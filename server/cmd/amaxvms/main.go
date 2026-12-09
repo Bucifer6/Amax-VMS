@@ -15,11 +15,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 	"github.com/Bucifer6/amax-vms/server/internal/tlsutil"
@@ -53,6 +55,8 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "HTTPS listen address")
 	fs.StringVar(&cfg.DataDir, "data", cfg.DataDir, "data directory")
+	mediamtxPath := fs.String("mediamtx", "", "path to the mediamtx binary (default: next to amaxvms, then PATH)")
+	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	fs.Parse(args)
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -81,7 +85,37 @@ func serve(args []string) error {
 	}
 	defer db.Close()
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, Store: db, Log: log}
+
+	// Live view and recording run in MediaMTX. Without it the API still works.
+	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
+		log.Warn("live view and recording are off", "reason", err)
+	} else {
+		dataAbs, _ := filepath.Abs(cfg.DataDir)
+		mgr, err := media.NewManager(media.Settings{
+			Binary:        bin,
+			DataDir:       dataAbs,
+			CertFile:      filepath.Join(dataAbs, "server.crt"),
+			KeyFile:       filepath.Join(dataAbs, "server.key"),
+			RetentionDays: *retention,
+		}, log)
+		if err != nil {
+			return err
+		}
+		cams, err := db.Cameras(ctx)
+		if err != nil {
+			return err
+		}
+		if err := mgr.Sync(cams); err != nil {
+			return err
+		}
+		apiServer.Media = mgr
+		go mgr.Run(ctx)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           apiServer.Handler(),
@@ -89,8 +123,6 @@ func serve(args []string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -19,6 +19,12 @@ import (
 const token = "secret-token-secret-token-secret-token"
 
 func newCameraServer(t *testing.T) *httptest.Server {
+	ts := httptest.NewTLSServer(newCameraAPI(t).Handler())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func newCameraAPI(t *testing.T) *Server {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -36,9 +42,7 @@ func newCameraServer(t *testing.T) *httptest.Server {
 				[]onvif.Profile{{Token: "p1", Name: "Primary", Encoding: "H264", Width: 2048, Height: 1536, FrameRate: 20, StreamURI: "rtsp://10.0.0.5/defaultPrimary"}}, nil
 		},
 	}
-	ts := httptest.NewTLSServer(s.Handler())
-	t.Cleanup(ts.Close)
-	return ts
+	return s
 }
 
 func do(t *testing.T, ts *httptest.Server, method, path string, body any) (*http.Response, []byte) {
