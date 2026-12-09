@@ -1,0 +1,126 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+func init() { bcryptCost = 4 } // keep tests fast
+
+func openTest(t *testing.T) *Store {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestUsersAndSessions(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+
+	if _, err := s.AddUser(ctx, "john", "short", RoleAdmin); !errors.Is(err, ErrWeakPassword) {
+		t.Errorf("weak password: %v", err)
+	}
+	if _, err := s.AddUser(ctx, "bad name!", "longenough123", RoleAdmin); err == nil {
+		t.Error("expected invalid username error")
+	}
+	admin, err := s.AddUser(ctx, "john", "correct horse battery", RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUser(ctx, "JOHN", "another password", RoleViewer); !errors.Is(err, ErrUsernameTaken) {
+		t.Errorf("duplicate (case-insensitive) username: %v", err)
+	}
+
+	if _, _, _, err := s.Login(ctx, "john", "wrong password"); !errors.Is(err, ErrBadLogin) {
+		t.Errorf("wrong password: %v", err)
+	}
+	if _, _, _, err := s.Login(ctx, "nobody", "whatever123"); !errors.Is(err, ErrBadLogin) {
+		t.Errorf("unknown user: %v", err)
+	}
+	tok, u, _, err := s.Login(ctx, "John", "correct horse battery")
+	if err != nil || u.ID != admin.ID || len(tok) != 64 {
+		t.Fatalf("login: %v %+v %q", err, u, tok)
+	}
+	if got, _, err := s.UserForToken(ctx, tok); err != nil || got.Username != "john" {
+		t.Fatalf("UserForToken: %v %+v", err, got)
+	}
+	if _, _, err := s.UserForToken(ctx, tok[:63]+"0"); err == nil {
+		t.Error("altered token accepted")
+	}
+
+	// The last admin is protected.
+	viewer := RoleViewer
+	yes := true
+	if _, err := s.UpdateUser(ctx, admin.ID, UserUpdate{Role: &viewer}); !errors.Is(err, ErrLastAdmin) {
+		t.Errorf("demote last admin: %v", err)
+	}
+	if _, err := s.UpdateUser(ctx, admin.ID, UserUpdate{Disabled: &yes}); !errors.Is(err, ErrLastAdmin) {
+		t.Errorf("disable last admin: %v", err)
+	}
+	if err := s.DeleteUser(ctx, admin.ID); !errors.Is(err, ErrLastAdmin) {
+		t.Errorf("delete last admin: %v", err)
+	}
+
+	// A second admin makes it possible, and disabling ends sessions.
+	if _, err := s.AddUser(ctx, "backup", "backup password 1", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateUser(ctx, admin.ID, UserUpdate{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.UserForToken(ctx, tok); err == nil {
+		t.Error("session survived disabling the user")
+	}
+	if _, _, _, err := s.Login(ctx, "john", "correct horse battery"); !errors.Is(err, ErrBadLogin) {
+		t.Error("disabled user could log in")
+	}
+
+	if err := s.Logout(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	users, err := s.Users(ctx)
+	if err != nil || len(users) != 2 {
+		t.Fatalf("Users: %v %v", users, err)
+	}
+}
+
+func TestPasswordChangeEndsSessions(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	u, _ := s.AddUser(ctx, "op", "operator password", RoleOperator)
+	tok, _, _, err := s.Login(ctx, "op", "operator password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	np := "a new password!"
+	if _, err := s.UpdateUser(ctx, u.ID, UserUpdate{Password: &np}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.UserForToken(ctx, tok); err == nil {
+		t.Error("old session still valid after password change")
+	}
+	if _, _, _, err := s.Login(ctx, "op", np); err != nil {
+		t.Errorf("new password: %v", err)
+	}
+}
+
+func TestAudit(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	s.Audit(ctx, "john", "camera.add", "camera 1", "10.0.0.2")
+	s.Audit(ctx, "john", "user.add", "user 2", "10.0.0.2")
+	log, err := s.AuditLog(ctx, 10)
+	if err != nil || len(log) != 2 || log[0].Action != "user.add" {
+		t.Fatalf("audit = %+v, %v", log, err)
+	}
+}
+
+func TestRoles(t *testing.T) {
+	if !RoleAdmin.AtLeast(RoleOperator) || RoleViewer.AtLeast(RoleOperator) || Role("x").Valid() {
+		t.Error("role ordering wrong")
+	}
+}

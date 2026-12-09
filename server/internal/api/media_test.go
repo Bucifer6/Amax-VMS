@@ -38,12 +38,11 @@ func TestMediaFollowsCameras(t *testing.T) {
 
 	res, body = do(t, ts, "GET", "/api/v1/media", nil)
 	var info struct {
-		Available  bool               `json:"available"`
-		ViewerPass string             `json:"viewer_pass"`
-		Streams    []media.StreamPath `json:"streams"`
+		Available bool               `json:"available"`
+		Streams   []media.StreamPath `json:"streams"`
 	}
 	json.Unmarshal(body, &info)
-	if res.StatusCode != http.StatusOK || !info.Available || info.ViewerPass == "" || len(info.Streams) != 1 || info.Streams[0].Path != "cam1_hi" {
+	if res.StatusCode != http.StatusOK || !info.Available || len(info.Streams) != 1 || info.Streams[0].Path != "cam1_hi" {
 		t.Errorf("media info: %d %s", res.StatusCode, body)
 	}
 

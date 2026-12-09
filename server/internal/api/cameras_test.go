@@ -111,3 +111,5 @@ func TestCameraLifecycle(t *testing.T) {
 		t.Errorf("empty list: %s", body)
 	}
 }
+
+func init() { storeFastHash() }

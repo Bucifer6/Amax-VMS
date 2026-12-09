@@ -9,8 +9,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +19,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +36,9 @@ type Settings struct {
 	CertFile, KeyFile string
 	// RetentionDays is how long recordings are kept.
 	RetentionDays int
+	// AuthURL is the server's internal endpoint that MediaMTX asks whether a
+	// viewer may watch, for example http://127.0.0.1:7444/media-auth.
+	AuthURL string
 	// Ports; zero means the default.
 	WebRTCPort, HLSPort, RTSPSPort, PlaybackPort, APIPort int
 }
@@ -130,8 +130,8 @@ func q(s string) string {
 }
 
 // RenderConfig returns the MediaMTX configuration for the cameras.
-// viewerUser and viewerPass are the credentials clients use to watch.
-func RenderConfig(set Settings, viewerUser, viewerPass string, cams []store.Camera) ([]byte, error) {
+// Every viewer is checked by the server at set.AuthURL.
+func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	set.defaults()
 	rec := filepath.ToSlash(filepath.Join(set.DataDir, "recordings")) + "/%path/%Y-%m-%d_%H-%M-%S-%f"
 	cert, key := filepath.ToSlash(set.CertFile), filepath.ToSlash(set.KeyFile)
@@ -142,19 +142,10 @@ func RenderConfig(set Settings, viewerUser, viewerPass string, cams []store.Came
 	w("logLevel: info")
 	w("logDestinations: [stdout]")
 	w("")
-	w("authMethod: internal")
-	w("authInternalUsers:")
-	w("  - user: %s", q(viewerUser))
-	w("    pass: %s", q(viewerPass))
-	w("    ips: []")
-	w("    permissions:")
-	w("      - action: read")
-	w("      - action: playback")
-	w("  - user: any")
-	w("    pass:")
-	w("    ips: [\"127.0.0.1\", \"::1\"]")
-	w("    permissions:")
-	w("      - action: api")
+	w("# Every request is checked by Amax VMS: users log in with their username")
+	w("# and their session token as the password.")
+	w("authMethod: http")
+	w("authHTTPAddress: %s", q(set.AuthURL))
 	w("")
 	w("api: true")
 	w("apiAddress: %s", q(fmt.Sprintf("127.0.0.1:%d", set.APIPort)))
@@ -224,16 +215,14 @@ func RenderConfig(set Settings, viewerUser, viewerPass string, cams []store.Came
 
 // Manager owns the MediaMTX process and its configuration.
 type Manager struct {
-	set        Settings
-	log        *slog.Logger
-	viewerUser string
-	viewerPass string
+	set Settings
+	log *slog.Logger
 
 	mu      sync.Mutex
 	written []byte
 }
 
-// NewManager prepares the media folder and viewer credentials.
+// NewManager prepares the media and recordings folders.
 func NewManager(set Settings, log *slog.Logger) (*Manager, error) {
 	set.defaults()
 	if err := os.MkdirAll(filepath.Join(set.DataDir, "media"), 0o700); err != nil {
@@ -242,11 +231,7 @@ func NewManager(set Settings, log *slog.Logger) (*Manager, error) {
 	if err := os.MkdirAll(filepath.Join(set.DataDir, "recordings"), 0o700); err != nil {
 		return nil, err
 	}
-	pass, err := loadOrCreateSecret(filepath.Join(set.DataDir, "media", "viewer.secret"))
-	if err != nil {
-		return nil, err
-	}
-	return &Manager{set: set, log: log, viewerUser: "viewer", viewerPass: pass}, nil
+	return &Manager{set: set, log: log}, nil
 }
 
 // ConfigPath is where the MediaMTX configuration is written.
@@ -254,16 +239,13 @@ func (m *Manager) ConfigPath() string {
 	return filepath.Join(m.set.DataDir, "media", "mediamtx.yml")
 }
 
-// Viewer returns the credentials clients use for WebRTC, HLS, RTSPS and playback.
-func (m *Manager) Viewer() (user, pass string) { return m.viewerUser, m.viewerPass }
-
 // Settings returns the effective settings, with defaults filled in.
 func (m *Manager) Settings() Settings { return m.set }
 
 // Sync rewrites the configuration for the cameras when it has changed.
 // The file is replaced atomically and MediaMTX reloads it.
 func (m *Manager) Sync(cams []store.Camera) error {
-	cfg, err := RenderConfig(m.set, m.viewerUser, m.viewerPass, cams)
+	cfg, err := RenderConfig(m.set, cams)
 	if err != nil {
 		return err
 	}
@@ -357,20 +339,4 @@ func FindBinary(explicit string) (string, error) {
 		return p, nil
 	}
 	return "", errors.New("mediamtx not found next to amaxvms or on PATH")
-}
-
-func loadOrCreateSecret(path string) (string, error) {
-	if b, err := os.ReadFile(path); err == nil {
-		if s := strings.TrimSpace(string(b)); len(s) >= 32 {
-			return s, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	var raw [24]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	s := hex.EncodeToString(raw[:])
-	return s, os.WriteFile(path, []byte(s+"\n"), 0o600)
 }

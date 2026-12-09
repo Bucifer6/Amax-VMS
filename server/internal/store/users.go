@@ -1,0 +1,413 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// Role decides what a user may do.
+type Role string
+
+const (
+	// RoleViewer watches live video and recordings.
+	RoleViewer Role = "viewer"
+	// RoleOperator is a viewer who can also export video and handle events.
+	RoleOperator Role = "operator"
+	// RoleAdmin manages cameras, users, webhooks and settings.
+	RoleAdmin Role = "admin"
+)
+
+// Valid reports whether r is a known role.
+func (r Role) Valid() bool { return r == RoleViewer || r == RoleOperator || r == RoleAdmin }
+
+// AtLeast reports whether r has at least the rights of min.
+func (r Role) AtLeast(min Role) bool { return rank(r) >= rank(min) }
+
+func rank(r Role) int {
+	switch r {
+	case RoleAdmin:
+		return 3
+	case RoleOperator:
+		return 2
+	case RoleViewer:
+		return 1
+	}
+	return 0
+}
+
+// User is a person who can log in.
+type User struct {
+	ID        int64     `json:"id"`
+	Username  string    `json:"username"`
+	Role      Role      `json:"role"`
+	Disabled  bool      `json:"disabled"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// AuditEntry records who did what.
+type AuditEntry struct {
+	ID     int64     `json:"id"`
+	At     time.Time `json:"at"`
+	Actor  string    `json:"actor"`
+	Action string    `json:"action"`
+	Target string    `json:"target"`
+	IP     string    `json:"ip"`
+}
+
+// Errors returned by user operations.
+var (
+	ErrBadLogin      = errors.New("wrong username or password")
+	ErrWeakPassword  = errors.New("password must be at least 10 characters")
+	ErrUsernameTaken = errors.New("username already exists")
+	ErrLastAdmin     = errors.New("the last enabled admin cannot be removed, disabled or demoted")
+	ErrBadUsername   = errors.New("username must be 1 to 64 letters, digits or . _ - @")
+	ErrBadRole       = errors.New("role must be viewer, operator or admin")
+)
+
+const usersSchema = `
+CREATE TABLE IF NOT EXISTS users (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+	password_hash TEXT NOT NULL,
+	role          TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
+	disabled      INTEGER NOT NULL DEFAULT 0,
+	created_at    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+	token_hash TEXT PRIMARY KEY,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit (
+	id     INTEGER PRIMARY KEY AUTOINCREMENT,
+	at     INTEGER NOT NULL,
+	actor  TEXT NOT NULL,
+	action TEXT NOT NULL,
+	target TEXT NOT NULL DEFAULT '',
+	ip     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+`
+
+// SessionLifetime is how long a login lasts.
+const SessionLifetime = 30 * 24 * time.Hour
+
+// bcryptCost is a variable so tests can make hashing fast.
+var bcryptCost = 12
+
+func validUsername(u string) bool {
+	if len(u) < 1 || len(u) > 64 {
+		return false
+	}
+	for _, r := range u {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-@", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// AddUser creates a user.
+func (s *Store) AddUser(ctx context.Context, username, password string, role Role) (User, error) {
+	username = strings.TrimSpace(username)
+	if !validUsername(username) {
+		return User{}, ErrBadUsername
+	}
+	if !role.Valid() {
+		return User{}, ErrBadRole
+	}
+	if len(password) < 10 {
+		return User{}, ErrWeakPassword
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err != nil {
+		return User{}, err
+	}
+	u := User{Username: username, Role: role, CreatedAt: time.Now().UTC().Truncate(time.Second)}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)`,
+		username, string(hash), string(role), u.CreatedAt.Unix())
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return User{}, ErrUsernameTaken
+		}
+		return User{}, err
+	}
+	u.ID, err = res.LastInsertId()
+	return u, err
+}
+
+// Users lists every user.
+func (s *Store) Users(ctx context.Context) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, username, role, disabled, created_at FROM users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// UserByID returns one user.
+func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at FROM users WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
+type scanner interface{ Scan(...any) error }
+
+func scanUser(row scanner) (User, error) {
+	var u User
+	var role string
+	var disabled, created int64
+	if err := row.Scan(&u.ID, &u.Username, &role, &disabled, &created); err != nil {
+		return User{}, err
+	}
+	u.Role, u.Disabled, u.CreatedAt = Role(role), disabled != 0, time.Unix(created, 0).UTC()
+	return u, nil
+}
+
+// UserUpdate holds the fields to change; nil means leave as is.
+type UserUpdate struct {
+	Role     *Role
+	Password *string
+	Disabled *bool
+}
+
+// UpdateUser changes a user's role, password or disabled flag. Changing the
+// password or disabling the user ends their sessions.
+func (s *Store) UpdateUser(ctx context.Context, id int64, up UserUpdate) (User, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback()
+	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at FROM users WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	losesAdmin := cur.Role == RoleAdmin && !cur.Disabled &&
+		((up.Role != nil && *up.Role != RoleAdmin) || (up.Disabled != nil && *up.Disabled))
+	if losesAdmin {
+		if err := ensureAnotherAdmin(ctx, tx, id); err != nil {
+			return User{}, err
+		}
+	}
+	endSessions := false
+	if up.Role != nil {
+		if !up.Role.Valid() {
+			return User{}, ErrBadRole
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET role = ? WHERE id = ?`, string(*up.Role), id); err != nil {
+			return User{}, err
+		}
+		cur.Role = *up.Role
+	}
+	if up.Password != nil {
+		if len(*up.Password) < 10 {
+			return User{}, ErrWeakPassword
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(*up.Password), bcryptCost)
+		if err != nil {
+			return User{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, string(hash), id); err != nil {
+			return User{}, err
+		}
+		endSessions = true
+	}
+	if up.Disabled != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET disabled = ? WHERE id = ?`, boolInt(*up.Disabled), id); err != nil {
+			return User{}, err
+		}
+		cur.Disabled = *up.Disabled
+		endSessions = endSessions || *up.Disabled
+	}
+	if endSessions {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
+			return User{}, err
+		}
+	}
+	return cur, tx.Commit()
+}
+
+// DeleteUser removes a user and their sessions.
+func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at FROM users WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if cur.Role == RoleAdmin && !cur.Disabled {
+		if err := ensureAnotherAdmin(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func ensureAnotherAdmin(ctx context.Context, tx *sql.Tx, exceptID int64) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0 AND id != ?`, exceptID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
+// Login checks a username and password and starts a session. It returns the
+// session token, which is shown once; only its hash is stored.
+func (s *Store) Login(ctx context.Context, username, password string) (string, User, time.Time, error) {
+	var hash string
+	var id int64
+	var disabled int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, password_hash, disabled FROM users WHERE username = ?`, strings.TrimSpace(username)).Scan(&id, &hash, &disabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Spend the same time as a real check so usernames can't be probed.
+		_ = bcrypt.CompareHashAndPassword(dummyHash(), []byte(password))
+		return "", User{}, time.Time{}, ErrBadLogin
+	}
+	if err != nil {
+		return "", User{}, time.Time{}, err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || disabled != 0 {
+		return "", User{}, time.Time{}, ErrBadLogin
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", User{}, time.Time{}, err
+	}
+	token := hex.EncodeToString(raw[:])
+	now := time.Now().UTC()
+	exp := now.Add(SessionLifetime).Truncate(time.Second)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+		hashToken(token), id, now.Unix(), exp.Unix()); err != nil {
+		return "", User{}, time.Time{}, err
+	}
+	u, err := s.UserByID(ctx, id)
+	return token, u, exp, err
+}
+
+// UserForToken returns the enabled user a session token belongs to, and when it expires.
+func (s *Store) UserForToken(ctx context.Context, token string) (User, time.Time, error) {
+	if len(token) != 64 {
+		return User{}, time.Time{}, ErrNotFound
+	}
+	var id, exp int64
+	err := s.db.QueryRowContext(ctx, `SELECT user_id, expires_at FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &exp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, time.Time{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, time.Time{}, err
+	}
+	expires := time.Unix(exp, 0).UTC()
+	if time.Now().After(expires) {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
+		return User{}, time.Time{}, ErrNotFound
+	}
+	u, err := s.UserByID(ctx, id)
+	if err != nil {
+		return User{}, time.Time{}, err
+	}
+	if u.Disabled {
+		return User{}, time.Time{}, ErrNotFound
+	}
+	return u, expires, nil
+}
+
+// Logout ends a session.
+func (s *Store) Logout(ctx context.Context, token string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
+	return err
+}
+
+// Audit records an action.
+func (s *Store) Audit(ctx context.Context, actor, action, target, ip string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, ?, ?, ?)`,
+		time.Now().UTC().Unix(), actor, action, target, ip)
+	return err
+}
+
+// AuditLog returns the newest entries first, at most limit of them.
+func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, at, actor, action, target, ip FROM audit ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditEntry{}
+	for rows.Next() {
+		var e AuditEntry
+		var at int64
+		if err := rows.Scan(&e.ID, &at, &e.Actor, &e.Action, &e.Target, &e.IP); err != nil {
+			return nil, err
+		}
+		e.At = time.Unix(at, 0).UTC()
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+var (
+	dummyOnce sync.Once
+	dummy     []byte
+)
+
+// dummyHash is compared against when a username doesn't exist.
+func dummyHash() []byte {
+	dummyOnce.Do(func() { dummy, _ = bcrypt.GenerateFromPassword([]byte("not-a-real-password"), bcryptCost) })
+	return dummy
+}
+
+func hashToken(t string) string {
+	sum := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(sum[:])
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// SetBcryptCostForTests lowers the hashing cost so other packages' tests run quickly.
+func SetBcryptCostForTests(cost int) { bcryptCost = cost }

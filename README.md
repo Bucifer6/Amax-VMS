@@ -32,19 +32,46 @@ curl -k -X POST -H "Authorization: Bearer $(cat data/admin.token)" https://local
 
 ONVIF discovery uses UDP multicast, so the server must be on the same network segment as the cameras, and the firewall must allow UDP port 3702.
 
-## Camera API
+## Users and roles
 
-All endpoints except health need `Authorization: Bearer <admin token>`.
+On first run the server prints a bootstrap **admin API token** (kept in `data/admin.token`). Use it once to create real users, then log in as them:
 
-| Method and path | What it does |
+```sh
+curl -k -X POST -H "Authorization: Bearer $(cat data/admin.token)" https://localhost:7443/api/v1/users \
+  -d '{"username":"john","password":"at least 10 characters","role":"admin"}'
+curl -k https://localhost:7443/api/v1/auth/login -d '{"username":"john","password":"at least 10 characters"}'
+```
+
+Login returns a session `token` (valid 30 days) to send as `Authorization: Bearer <token>`.
+
+| Role | Can |
 | --- | --- |
-| `GET /api/v1/health` | Server status and version |
-| `POST /api/v1/cameras/discover` | Lists ONVIF cameras that answer on the local network |
-| `POST /api/v1/cameras` | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door"}`. The server reads its model and streams over ONVIF |
-| `GET /api/v1/cameras` | Lists cameras and their streams |
-| `GET /api/v1/cameras/{id}` | One camera |
-| `DELETE /api/v1/cameras/{id}` | Removes a camera |
-| `GET /api/v1/media` | Where to watch: ports, viewer login and one path per stream |
+| `viewer` | Watch live video and recordings, list cameras |
+| `operator` | Everything a viewer can, plus exports and alarm handling (coming) |
+| `admin` | Everything: cameras, users, audit log |
+
+Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
+
+## API
+
+All endpoints except health and login need `Authorization: Bearer <token>`. The role needed is shown for each.
+
+| Method and path | Role | What it does |
+| --- | --- | --- |
+| `GET /api/v1/health` | none | Server status and version |
+| `POST /api/v1/auth/login` | none | Log in: `{"username", "password"}` |
+| `POST /api/v1/auth/logout` | viewer | End this session |
+| `GET /api/v1/me` | viewer | Who am I |
+| `GET /api/v1/cameras` | viewer | Lists cameras and their streams |
+| `GET /api/v1/cameras/{id}` | viewer | One camera |
+| `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
+| `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
+| `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door"}`. The server reads its model and streams over ONVIF |
+| `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
+| `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}` |
+| `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled` |
+| `DELETE /api/v1/users/{id}` | admin | Remove a user |
+| `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 
 Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together.
 
@@ -60,7 +87,7 @@ Live view and recording run in [MediaMTX](https://github.com/bluenviron/mediamtx
 
 The server writes MediaMTX's configuration from the camera list, so it never needs editing by hand. For each camera it pulls up to two streams once: the largest as `cam<ID>_hi`, and the smallest as `cam<ID>_lo` when the camera has another. Both are recorded in 10-minute fragmented MP4 files under `data/recordings`, kept for 30 days (`-retention-days`).
 
-Every media listener uses the server's TLS certificate, and nobody can publish streams into it. `GET /api/v1/media` returns the viewer login. Then:
+Every media listener uses the server's TLS certificate, and nobody can publish streams into it. MediaMTX asks the server about every viewer, so log in to it with **your username and your session token as the password** (or `Authorization: Bearer <token>`). Then:
 
 | Use | URL |
 | --- | --- |

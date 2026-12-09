@@ -3,11 +3,9 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/media"
@@ -33,6 +31,8 @@ type Server struct {
 	// Media is nil when MediaMTX is not installed; cameras can still be added.
 	Media *media.Manager
 	Log   *slog.Logger
+
+	limiter loginLimiter
 }
 
 // ProbeCamera is the production ProbeFunc, using the ONVIF client.
@@ -51,14 +51,26 @@ func ProbeCamera(ctx context.Context, deviceURL, username, password string) (onv
 
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
+	viewer, operator, admin := store.RoleViewer, store.RoleOperator, store.RoleAdmin
+	_ = operator // operator-only actions (exports, alarms) arrive later
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.health)
-	mux.Handle("POST /api/v1/cameras/discover", s.requireAdmin(http.HandlerFunc(s.discover)))
-	mux.Handle("GET /api/v1/cameras", s.requireAdmin(http.HandlerFunc(s.listCameras)))
-	mux.Handle("POST /api/v1/cameras", s.requireAdmin(http.HandlerFunc(s.addCamera)))
-	mux.Handle("GET /api/v1/cameras/{id}", s.requireAdmin(http.HandlerFunc(s.getCamera)))
-	mux.Handle("DELETE /api/v1/cameras/{id}", s.requireAdmin(http.HandlerFunc(s.deleteCamera)))
-	mux.Handle("GET /api/v1/media", s.requireAdmin(http.HandlerFunc(s.mediaInfo)))
+	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.Handle("POST /api/v1/auth/logout", s.require(viewer, s.logout))
+	mux.Handle("GET /api/v1/me", s.require(viewer, s.me))
+
+	mux.Handle("GET /api/v1/cameras", s.require(viewer, s.listCameras))
+	mux.Handle("GET /api/v1/cameras/{id}", s.require(viewer, s.getCamera))
+	mux.Handle("POST /api/v1/cameras/discover", s.require(admin, s.discover))
+	mux.Handle("POST /api/v1/cameras", s.require(admin, s.addCamera))
+	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
+	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
+
+	mux.Handle("GET /api/v1/users", s.require(admin, s.listUsers))
+	mux.Handle("POST /api/v1/users", s.require(admin, s.addUser))
+	mux.Handle("PATCH /api/v1/users/{id}", s.require(admin, s.updateUser))
+	mux.Handle("DELETE /api/v1/users/{id}", s.require(admin, s.deleteUser))
+	mux.Handle("GET /api/v1/audit", s.require(admin, s.auditLog))
 	return securityHeaders(mux)
 }
 
@@ -76,20 +88,6 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
-}
-
-// requireAdmin accepts only requests carrying "Authorization: Bearer <admin token>".
-func (s *Server) requireAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || s.AdminToken == "" ||
-			subtle.ConstantTimeCompare([]byte(got), []byte(s.AdminToken)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="amax-vms"`)
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func securityHeaders(next http.Handler) http.Handler {
