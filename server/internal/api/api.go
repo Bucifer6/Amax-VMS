@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -29,7 +30,9 @@ type Server struct {
 	Discover   DiscoverFunc
 	Probe      ProbeFunc
 	Store      *store.Store
-	Log        *slog.Logger
+	// Media is nil when MediaMTX is not installed; cameras can still be added.
+	Media *media.Manager
+	Log   *slog.Logger
 }
 
 // ProbeCamera is the production ProbeFunc, using the ONVIF client.
@@ -55,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras", s.requireAdmin(http.HandlerFunc(s.addCamera)))
 	mux.Handle("GET /api/v1/cameras/{id}", s.requireAdmin(http.HandlerFunc(s.getCamera)))
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.requireAdmin(http.HandlerFunc(s.deleteCamera)))
+	mux.Handle("GET /api/v1/media", s.requireAdmin(http.HandlerFunc(s.mediaInfo)))
 	return securityHeaders(mux)
 }
 

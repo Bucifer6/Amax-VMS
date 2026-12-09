@@ -66,6 +66,7 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("camera deleted", "id", id)
+	s.syncMedia(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -130,6 +131,7 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("camera added", "id", cam.ID, "model", cam.Model, "streams", len(cam.Streams))
+	s.syncMedia(r.Context())
 	writeJSON(w, http.StatusCreated, cam)
 }
 

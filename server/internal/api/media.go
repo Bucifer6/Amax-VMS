@@ -1,0 +1,59 @@
+package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
+)
+
+// syncMedia rewrites the media configuration after the camera list changes.
+// A failure is logged, not returned: the camera change itself succeeded.
+func (s *Server) syncMedia(ctx context.Context) {
+	if s.Media == nil {
+		return
+	}
+	cams, err := s.Store.Cameras(ctx)
+	if err == nil {
+		err = s.Media.Sync(cams)
+	}
+	if err != nil {
+		s.Log.Error("cannot update media configuration", "err", err)
+	}
+}
+
+// mediaInfo tells clients where and how to watch: ports, viewer credentials
+// and one path per camera stream ("hi" and, where the camera has one, "lo").
+//
+// WebRTC:   https://<server>:<webrtc_port>/<path>/whep
+// HLS:      https://<server>:<hls_port>/<path>/index.m3u8
+// RTSPS:    rtsps://<server>:<rtsps_port>/<path>
+// Playback: https://<server>:<playback_port>/list?path=<path>
+func (s *Server) mediaInfo(w http.ResponseWriter, r *http.Request) {
+	if s.Media == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "reason": "mediamtx is not installed beside the server"})
+		return
+	}
+	cams, err := s.Store.Cameras(r.Context())
+	if err != nil {
+		s.internalError(w, "list cameras", err)
+		return
+	}
+	set := s.Media.Settings()
+	user, pass := s.Media.Viewer()
+	paths := media.Paths(cams)
+	if paths == nil {
+		paths = []media.StreamPath{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":      true,
+		"viewer_user":    user,
+		"viewer_pass":    pass,
+		"webrtc_port":    set.WebRTCPort,
+		"hls_port":       set.HLSPort,
+		"rtsps_port":     set.RTSPSPort,
+		"playback_port":  set.PlaybackPort,
+		"retention_days": set.RetentionDays,
+		"streams":        paths,
+	})
+}
