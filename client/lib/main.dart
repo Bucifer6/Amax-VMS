@@ -1,0 +1,81 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'api/client.dart';
+import 'api/models.dart';
+import 'screens/cameras.dart';
+import 'screens/connect.dart';
+import 'state/board.dart';
+import 'state/saved.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final saved = await SavedServer.load();
+  runApp(AmaxVmsApp(saved: saved));
+}
+
+class AmaxVmsApp extends StatefulWidget {
+  const AmaxVmsApp({super.key, required this.saved});
+
+  final SavedServer saved;
+
+  @override
+  State<AmaxVmsApp> createState() => _AmaxVmsAppState();
+}
+
+class _AmaxVmsAppState extends State<AmaxVmsApp> {
+  late SavedServer _saved = widget.saved;
+  ApiClient? _client;
+  User? _user;
+  Board? _board;
+
+  void _connected(ApiClient client, User user) {
+    final board = Board(client)..start();
+    setState(() {
+      _client = client;
+      _user = user;
+      _board = board;
+    });
+  }
+
+  Future<void> _logout() async {
+    final client = _client;
+    _board?.dispose();
+    setState(() {
+      _client = null;
+      _user = null;
+      _board = null;
+    });
+    try {
+      await client?.logout();
+    } catch (_) {
+      // The session ends on the server when it expires anyway.
+    }
+    client?.close();
+    _saved = await SavedServer.load();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Amax VMS',
+      theme: ThemeData(
+        colorSchemeSeed: const Color(0xFF1F5FAD),
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        colorSchemeSeed: const Color(0xFF1F5FAD),
+        brightness: Brightness.dark,
+        useMaterial3: true,
+      ),
+      home: _board == null
+          ? ConnectScreen(
+              key: ValueKey(_saved.address),
+              saved: _saved,
+              onConnected: _connected,
+              onSave: (s) => s.save(),
+            )
+          : CamerasScreen(board: _board!, user: _user!, onLogout: _logout),
+    );
+  }
+}
