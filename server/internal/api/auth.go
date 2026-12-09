@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"net"
 	"net/http"
 	"strconv"
@@ -148,6 +149,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrBadLogin) {
 		s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "")
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
+		if s.limiter.blocked(ip, time.Now()) {
+			// Sent once, when this failure is the one that blocks the address.
+			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
+		}
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong username or password"})
 		return
 	}

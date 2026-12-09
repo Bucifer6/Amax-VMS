@@ -72,6 +72,12 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled` |
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
+| `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
+| `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
+| `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
+| `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
+| `DELETE /api/v1/webhooks/{id}` | admin | Remove a webhook |
+| `POST /api/v1/webhooks/{id}/test` | admin | Send a `webhook.test` event now and report the result |
 
 Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together.
 
@@ -98,3 +104,25 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 | Recorded clip | `https://<server>:9996/get?path=cam1_hi&start=2026-12-10T09:00:00Z&duration=60` |
 
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
+
+## Events and webhooks
+
+| Event | When |
+| --- | --- |
+| `camera.added`, `camera.removed` | A camera is added or removed |
+| `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
+| `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
+| `security.login_failed` | Someone gave a wrong username or password |
+| `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
+| `webhook.test` | The test button was pressed |
+
+A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all. Each delivery is a JSON `POST` of the event, retried twice (after 5 and 30 seconds) if the receiver doesn't answer 2xx. These headers come with it:
+
+| Header | Value |
+| --- | --- |
+| `X-AmaxVMS-Event` | The event type |
+| `X-AmaxVMS-Delivery` | The event ID, the same on retries |
+| `X-AmaxVMS-Timestamp` | Unix seconds when it was sent |
+| `X-AmaxVMS-Signature` | `sha256=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook's secret |
+
+Receivers should recompute the signature, compare it in constant time and reject timestamps more than 5 minutes old. Webhook secrets are stored encrypted, like camera passwords.

@@ -1,0 +1,183 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+// publish sends an event to live clients and webhooks, if events are wired up.
+func (s *Server) publish(typ string, cameraID int64, data map[string]any) {
+	if s.Bus != nil {
+		s.Bus.Publish(events.New(typ, cameraID, data))
+	}
+}
+
+// eventStream sends events to the client as Server-Sent Events until it disconnects.
+// A comment line is sent every 25 seconds so proxies keep the connection open.
+func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok || s.Bus == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "events are not available"})
+		return
+	}
+	// Only events for everyone go to viewers; security events are for admins.
+	admin := who(r).Role.AtLeast(store.RoleAdmin)
+	ch, stop := s.Bus.Subscribe(64)
+	defer stop()
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	ping := time.NewTicker(25 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ping.C:
+			fmt.Fprint(w, ": ping\n\n")
+		case e, ok := <-ch:
+			if !ok {
+				return
+			}
+			if !admin && !forViewers(e.Type) {
+				continue
+			}
+			b, _ := json.Marshal(e)
+			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", e.ID, e.Type, b)
+		}
+		flusher.Flush()
+	}
+}
+
+func forViewers(typ string) bool {
+	switch typ {
+	case events.CameraAdded, events.CameraRemoved, events.CameraOnline, events.CameraOffline,
+		events.RecordingStart, events.RecordingStop:
+		return true
+	}
+	return false
+}
+
+// status returns each stream's live state, as last seen in MediaMTX.
+func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
+	if s.Monitor == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "streams": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"available": true, "streams": s.Monitor.Status()})
+}
+
+func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
+	hooks, err := s.Store.Webhooks(r.Context(), false)
+	if err != nil {
+		s.internalError(w, "list webhooks", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhooks": hooks})
+}
+
+func (s *Server) addWebhook(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL    string   `json:"url"`
+		Events []string `json:"events"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	hook, err := s.Store.AddWebhook(r.Context(), req.URL, req.Events)
+	if errors.Is(err, store.ErrBadWebhook) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "add webhook", err)
+		return
+	}
+	s.audit(r, "", "webhook.add", "webhook "+strconv.FormatInt(hook.ID, 10)+" "+hook.URL)
+	// The secret is in this response only; it is never shown again.
+	writeJSON(w, http.StatusCreated, hook)
+}
+
+func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": `send {"enabled": true} or {"enabled": false}`})
+		return
+	}
+	if !s.webhookResult(w, "update webhook", s.Store.SetWebhookEnabled(r.Context(), id, *req.Enabled)) {
+		return
+	}
+	s.audit(r, "", "webhook.update", fmt.Sprintf("webhook %d enabled=%t", id, *req.Enabled))
+	hook, err := s.Store.Webhook(r.Context(), id, false)
+	if !s.webhookResult(w, "get webhook", err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, hook)
+}
+
+func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if !s.webhookResult(w, "delete webhook", s.Store.DeleteWebhook(r.Context(), id)) {
+		return
+	}
+	s.audit(r, "", "webhook.delete", "webhook "+strconv.FormatInt(id, 10))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// testWebhook sends a webhook.test event to one webhook now and reports what happened.
+func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	hook, err := s.Store.Webhook(r.Context(), id, true)
+	if !s.webhookResult(w, "get webhook", err) {
+		return
+	}
+	d := s.Webhooks
+	if d == nil {
+		d = &events.Dispatcher{Log: s.Log}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if err := d.DeliverNow(ctx, hook, events.New(events.WebhookTest, 0, map[string]any{"message": "test delivery from Amax VMS"})); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"delivered": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"delivered": true})
+}
+
+func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bool {
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "webhook not found"})
+		return false
+	}
+	if err != nil {
+		s.internalError(w, what, err)
+		return false
+	}
+	return true
+}

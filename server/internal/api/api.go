@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -30,7 +31,12 @@ type Server struct {
 	Store      *store.Store
 	// Media is nil when MediaMTX is not installed; cameras can still be added.
 	Media *media.Manager
-	Log   *slog.Logger
+	// Bus carries events to live clients and webhooks; Webhooks delivers them.
+	Bus      *events.Bus
+	Webhooks *events.Dispatcher
+	// Monitor reports stream state; nil without MediaMTX.
+	Monitor *media.Monitor
+	Log     *slog.Logger
 
 	limiter loginLimiter
 }
@@ -65,6 +71,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras", s.require(admin, s.addCamera))
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
+	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
+	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
+
+	mux.Handle("GET /api/v1/webhooks", s.require(admin, s.listWebhooks))
+	mux.Handle("POST /api/v1/webhooks", s.require(admin, s.addWebhook))
+	mux.Handle("PATCH /api/v1/webhooks/{id}", s.require(admin, s.updateWebhook))
+	mux.Handle("DELETE /api/v1/webhooks/{id}", s.require(admin, s.deleteWebhook))
+	mux.Handle("POST /api/v1/webhooks/{id}/test", s.require(admin, s.testWebhook))
 
 	mux.Handle("GET /api/v1/users", s.require(admin, s.listUsers))
 	mux.Handle("POST /api/v1/users", s.require(admin, s.addUser))
