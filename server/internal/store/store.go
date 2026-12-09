@@ -1,0 +1,281 @@
+// Package store keeps cameras and their streams in a SQLite database.
+// Camera passwords are encrypted with a key kept beside the database.
+package store
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite" // pure-Go SQLite driver, no cgo needed
+)
+
+// ErrNotFound is returned when a camera does not exist.
+var ErrNotFound = errors.New("not found")
+
+// Stream is one video stream a camera offers (an ONVIF media profile).
+type Stream struct {
+	ProfileToken string `json:"profile_token"`
+	Name         string `json:"name"`
+	Encoding     string `json:"encoding"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	FrameRate    int    `json:"frame_rate"`
+	BitrateKbps  int    `json:"bitrate_kbps"`
+	RTSPURL      string `json:"rtsp_url"`
+}
+
+// Camera is a camera added to the system. Password is never sent to API clients.
+type Camera struct {
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+	DeviceURL    string    `json:"device_url"`
+	Username     string    `json:"username"`
+	Password     string    `json:"-"`
+	Manufacturer string    `json:"manufacturer"`
+	Model        string    `json:"model"`
+	Firmware     string    `json:"firmware"`
+	Serial       string    `json:"serial"`
+	Streams      []Stream  `json:"streams"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// Store is the database handle.
+type Store struct {
+	db   *sql.DB
+	aead cipher.AEAD
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS cameras (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	name         TEXT NOT NULL,
+	device_url   TEXT NOT NULL UNIQUE,
+	username     TEXT NOT NULL,
+	password_enc TEXT NOT NULL,
+	manufacturer TEXT NOT NULL DEFAULT '',
+	model        TEXT NOT NULL DEFAULT '',
+	firmware     TEXT NOT NULL DEFAULT '',
+	serial       TEXT NOT NULL DEFAULT '',
+	created_at   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS streams (
+	camera_id     INTEGER NOT NULL REFERENCES cameras(id) ON DELETE CASCADE,
+	position      INTEGER NOT NULL,
+	profile_token TEXT NOT NULL,
+	name          TEXT NOT NULL,
+	encoding      TEXT NOT NULL,
+	width         INTEGER NOT NULL,
+	height        INTEGER NOT NULL,
+	frame_rate    INTEGER NOT NULL,
+	bitrate_kbps  INTEGER NOT NULL,
+	rtsp_url      TEXT NOT NULL,
+	PRIMARY KEY (camera_id, profile_token)
+);
+`
+
+// Open opens (or creates) amaxvms.db and secret.key in dataDir.
+func Open(dataDir string) (*Store, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	key, err := loadOrCreateKey(filepath.Join(dataDir, "secret.key"))
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	dsn := "file:" + filepath.Join(dataDir, "amaxvms.db") + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create schema: %w", err)
+	}
+	return &Store{db: db, aead: aead}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// AddCamera saves a new camera and its streams, filling in ID and CreatedAt.
+func (s *Store) AddCamera(ctx context.Context, c *Camera) error {
+	enc, err := s.encrypt(c.Password)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	c.CreatedAt = time.Now().UTC().Truncate(time.Second)
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO cameras (name, device_url, username, password_enc, manufacturer, model, firmware, serial, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.Name, c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.CreatedAt.Unix())
+	if err != nil {
+		return err
+	}
+	if c.ID, err = res.LastInsertId(); err != nil {
+		return err
+	}
+	for i, st := range c.Streams {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO streams (camera_id, position, profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.ID, i, st.ProfileToken, st.Name, st.Encoding, st.Width, st.Height, st.FrameRate, st.BitrateKbps, st.RTSPURL); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// HasDeviceURL reports whether a camera with this device URL already exists.
+func (s *Store) HasDeviceURL(ctx context.Context, deviceURL string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cameras WHERE device_url = ?`, deviceURL).Scan(&n)
+	return n > 0, err
+}
+
+// Camera returns one camera with its streams and decrypted password.
+func (s *Store) Camera(ctx context.Context, id int64) (Camera, error) {
+	cams, err := s.query(ctx, `WHERE id = ?`, id)
+	if err != nil {
+		return Camera{}, err
+	}
+	if len(cams) == 0 {
+		return Camera{}, ErrNotFound
+	}
+	return cams[0], nil
+}
+
+// Cameras returns every camera, ordered by ID.
+func (s *Store) Cameras(ctx context.Context) ([]Camera, error) {
+	return s.query(ctx, ``)
+}
+
+// DeleteCamera removes a camera and its streams.
+func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM cameras WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, created_at
+		 FROM cameras `+where+` ORDER BY id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	var cams []Camera
+	for rows.Next() {
+		var c Camera
+		var enc string
+		var created int64
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &created); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if c.Password, err = s.decrypt(enc); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("camera %d: %w", c.ID, err)
+		}
+		c.CreatedAt = time.Unix(created, 0).UTC()
+		cams = append(cams, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range cams {
+		if cams[i].Streams, err = s.streams(ctx, cams[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return cams, nil
+}
+
+func (s *Store) streams(ctx context.Context, cameraID int64) ([]Stream, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url
+		 FROM streams WHERE camera_id = ? ORDER BY position`, cameraID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Stream{}
+	for rows.Next() {
+		var st Stream
+		if err := rows.Scan(&st.ProfileToken, &st.Name, &st.Encoding, &st.Width, &st.Height, &st.FrameRate, &st.BitrateKbps, &st.RTSPURL); err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) encrypt(plain string) (string, error) {
+	nonce := make([]byte, s.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := s.aead.Seal(nonce, nonce, []byte(plain), nil)
+	return base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+func (s *Store) decrypt(enc string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return "", err
+	}
+	ns := s.aead.NonceSize()
+	if len(raw) < ns {
+		return "", errors.New("encrypted password is too short")
+	}
+	plain, err := s.aead.Open(nil, raw[:ns], raw[ns:], nil)
+	if err != nil {
+		return "", errors.New("cannot decrypt password: secret.key does not match the database")
+	}
+	return string(plain), nil
+}
+
+func loadOrCreateKey(path string) ([]byte, error) {
+	key, err := os.ReadFile(path)
+	if err == nil {
+		if len(key) != 32 {
+			return nil, fmt.Errorf("%s must be 32 bytes", path)
+		}
+		return key, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	key = make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	return key, os.WriteFile(path, key, 0o600)
+}

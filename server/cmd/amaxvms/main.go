@@ -2,6 +2,7 @@
 //
 //	amaxvms serve     start the HTTPS API (default)
 //	amaxvms discover  list ONVIF cameras on the local network and exit
+//	amaxvms probe     read one camera's details and streams over ONVIF
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
 	"github.com/Bucifer6/amax-vms/server/internal/tlsutil"
 )
 
@@ -35,8 +37,10 @@ func main() {
 		err = serve(args)
 	case "discover":
 		err = discover(args)
+	case "probe":
+		err = probe(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve or discover)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, discover or probe)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amaxvms:", err)
@@ -71,9 +75,16 @@ func serve(args []string) error {
 		fmt.Fprintf(os.Stderr, "\nAdmin API token (also saved in %s/admin.token):\n  %s\n\n", cfg.DataDir, token)
 	}
 
+	db, err := store.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, Store: db, Log: log}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           (&api.Server{AdminToken: token, Discover: onvif.Discover, Log: log}).Handler(),
+		Handler:           apiServer.Handler(),
 		TLSConfig:         tlsutil.ServerConfig(cert),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -119,6 +130,32 @@ func discover(args []string) error {
 		for _, x := range d.XAddrs {
 			fmt.Printf("%-16s %s\n", "", x)
 		}
+	}
+	return nil
+}
+
+func probe(args []string) error {
+	fs := flag.NewFlagSet("probe", flag.ExitOnError)
+	user := fs.String("user", "", "camera ONVIF username")
+	pass := fs.String("pass", "", "camera ONVIF password")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: amaxvms probe -user NAME -pass PASSWORD ADDRESS")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if fs.NArg() != 1 {
+		fs.Usage()
+		return errors.New("give exactly one camera address")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	info, profiles, err := api.ProbeCamera(ctx, onvif.DeviceURLForHost(fs.Arg(0)), *user, *pass)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s %s  firmware %s  serial %s\n", info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber)
+	for _, p := range profiles {
+		fmt.Printf("  %-20s %-5s %4dx%-4d %2d fps %5d kbps  %s\n", p.Name, p.Encoding, p.Width, p.Height, p.FrameRate, p.Bitrate, p.StreamURI)
 	}
 	return nil
 }

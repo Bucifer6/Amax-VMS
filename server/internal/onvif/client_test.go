@@ -1,0 +1,164 @@
+package onvif
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeCamera is a minimal ONVIF device and media service. Its clock runs one
+// hour ahead to check that the client corrects for clock skew.
+type fakeCamera struct {
+	t        *testing.T
+	user     string
+	pass     string
+	skew     time.Duration
+	srv      *httptest.Server
+	authSeen int
+}
+
+var (
+	reUser    = regexp.MustCompile(`<Username>([^<]*)</Username>`)
+	rePass    = regexp.MustCompile(`#PasswordDigest">([^<]*)</Password>`)
+	reNonce   = regexp.MustCompile(`#Base64Binary">([^<]*)</Nonce>`)
+	reCreated = regexp.MustCompile(`<Created[^>]*>([^<]*)</Created>`)
+	reToken   = regexp.MustCompile(`<trt:ProfileToken>([^<]*)</trt:ProfileToken>`)
+)
+
+func newFakeCamera(t *testing.T) *fakeCamera {
+	f := &fakeCamera{t: t, user: "admin", pass: "p@ss<word>", skew: time.Hour}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeCamera) authorised(body string) bool {
+	u, p, n, c := reUser.FindStringSubmatch(body), rePass.FindStringSubmatch(body), reNonce.FindStringSubmatch(body), reCreated.FindStringSubmatch(body)
+	if u == nil || p == nil || n == nil || c == nil {
+		return false
+	}
+	created, err := time.Parse("2006-01-02T15:04:05.000Z", c[1])
+	if err != nil {
+		return false
+	}
+	camNow := time.Now().UTC().Add(f.skew)
+	if d := created.Sub(camNow); d > 5*time.Second || d < -5*time.Second {
+		return false // real cameras reject tokens outside their clock window
+	}
+	nonce, _ := base64.StdEncoding.DecodeString(n[1])
+	return u[1] == "admin" && p[1] == PasswordDigest(nonce, c[1], f.pass)
+}
+
+func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	body := string(b)
+	reply := func(inner string) {
+		w.Header().Set("Content-Type", "application/soap+xml")
+		fmt.Fprintf(w, `<?xml version="1.0"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><env:Body>%s</env:Body></env:Envelope>`, inner)
+	}
+	if strings.Contains(body, "GetSystemDateAndTime") {
+		now := time.Now().UTC().Add(f.skew)
+		reply(fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
+			now.Hour(), now.Minute(), now.Second(), now.Year(), int(now.Month()), now.Day()))
+		return
+	}
+	if !f.authorised(body) {
+		w.WriteHeader(http.StatusBadRequest)
+		reply(`<env:Fault><env:Code><env:Value>env:Sender</env:Value><env:Subcode><env:Value>ter:NotAuthorized</env:Value></env:Subcode></env:Code><env:Reason><env:Text>Sender not authorized</env:Text></env:Reason></env:Fault>`)
+		return
+	}
+	f.authSeen++
+	switch {
+	case strings.Contains(body, "GetCapabilities"):
+		// The camera reports an internal address; the client must keep using the one it reached.
+		reply(`<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Media><tt:XAddr>http://10.99.99.99/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities></tds:GetCapabilitiesResponse>`)
+	case strings.Contains(body, "GetDeviceInformation"):
+		reply(`<tds:GetDeviceInformationResponse><tds:Manufacturer>AXIS</tds:Manufacturer><tds:Model>P3268-LVE</tds:Model><tds:FirmwareVersion>11.11.73</tds:FirmwareVersion><tds:SerialNumber>B8A44F000001</tds:SerialNumber><tds:HardwareId>9C1</tds:HardwareId></tds:GetDeviceInformationResponse>`)
+	case strings.Contains(body, "GetProfiles"):
+		if !strings.HasSuffix(r.URL.Path, "/media_service") {
+			f.t.Errorf("GetProfiles sent to %s, want the media service", r.URL.Path)
+		}
+		reply(`<trt:GetProfilesResponse>` +
+			`<trt:Profiles token="profile_1_h265" fixed="true"><tt:Name>High</tt:Name><tt:VideoEncoderConfiguration token="v1"><tt:Name>v1</tt:Name><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>3840</tt:Width><tt:Height>2160</tt:Height></tt:Resolution><tt:RateControl><tt:FrameRateLimit>25</tt:FrameRateLimit><tt:BitrateLimit>8000</tt:BitrateLimit></tt:RateControl></tt:VideoEncoderConfiguration></trt:Profiles>` +
+			`<trt:Profiles token="profile_2_h264" fixed="true"><tt:Name>Low</tt:Name><tt:VideoEncoderConfiguration token="v2"><tt:Name>v2</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution><tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl></tt:VideoEncoderConfiguration></trt:Profiles>` +
+			`<trt:Profiles token="audio_only"><tt:Name>Audio</tt:Name></trt:Profiles>` +
+			`</trt:GetProfilesResponse>`)
+	case strings.Contains(body, "GetStreamUri"):
+		tok := reToken.FindStringSubmatch(body)
+		reply(`<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://10.99.99.99:554/axis-media/media.amp?profile=` + tok[1] + `</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse>`)
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+func TestClientReadsCamera(t *testing.T) {
+	cam := newFakeCamera(t)
+	c := NewClient(cam.srv.URL+"/onvif/device_service", "admin", "p@ss<word>")
+	ctx := context.Background()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	info, err := c.DeviceInformation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Manufacturer != "AXIS" || info.Model != "P3268-LVE" || info.SerialNumber != "B8A44F000001" {
+		t.Errorf("info = %+v", info)
+	}
+	profiles, err := c.Profiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 2 {
+		t.Fatalf("got %d profiles, want 2 (audio-only skipped): %+v", len(profiles), profiles)
+	}
+	hi, lo := profiles[0], profiles[1]
+	if hi.Encoding != "H265" || hi.Width != 3840 || hi.FrameRate != 25 || lo.Encoding != "H264" || lo.Width != 640 {
+		t.Errorf("profiles = %+v", profiles)
+	}
+	camHost := strings.TrimPrefix(cam.srv.URL, "http://")
+	camHost = camHost[:strings.LastIndex(camHost, ":")]
+	want := "rtsp://" + camHost + ":554/axis-media/media.amp?profile=profile_2_h264"
+	if lo.StreamURI != want {
+		t.Errorf("StreamURI = %q, want %q", lo.StreamURI, want)
+	}
+}
+
+func TestClientWrongPassword(t *testing.T) {
+	cam := newFakeCamera(t)
+	c := NewClient(cam.srv.URL+"/onvif/device_service", "admin", "wrong")
+	if err := c.Connect(context.Background()); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("err = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestPasswordDigestKnownValue(t *testing.T) {
+	// Worked example from the WS-Security UsernameToken profile style:
+	// Base64(SHA1(nonce + created + password)).
+	nonce, _ := base64.StdEncoding.DecodeString("LKqI6G/AikKCQrN0zqZFlg==")
+	got := PasswordDigest(nonce, "2010-09-16T07:50:45Z", "userpassword")
+	if got != "tuOSpGlFlIXsozq4HFNeeGeFLEI=" {
+		t.Errorf("digest = %s", got)
+	}
+}
+
+func TestDeviceURLForHost(t *testing.T) {
+	cases := map[string]string{
+		"192.168.1.20":                   "http://192.168.1.20/onvif/device_service",
+		"192.168.1.20:8080":              "http://192.168.1.20:8080/onvif/device_service",
+		"https://cam.local/onvif/device": "https://cam.local/onvif/device",
+	}
+	for in, want := range cases {
+		if got := DeviceURLForHost(in); got != want {
+			t.Errorf("DeviceURLForHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
