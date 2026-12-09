@@ -1,0 +1,7 @@
+# Server runtime data (certificates, tokens, recordings)
+server/data/
+data/
+# Build output
+dist/
+*.exe
+/server/amaxvms
