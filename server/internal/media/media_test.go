@@ -37,7 +37,7 @@ func TestSelectStreams(t *testing.T) {
 }
 
 func TestRenderConfig(t *testing.T) {
-	cfg, err := RenderConfig(Settings{DataDir: "/var/amax", CertFile: "/var/amax/server.crt", KeyFile: "/var/amax/server.key"}, "viewer", "vpass", cams())
+	cfg, err := RenderConfig(Settings{DataDir: "/var/amax", CertFile: "/var/amax/server.crt", KeyFile: "/var/amax/server.key", AuthURL: "http://127.0.0.1:7444/media-auth"}, cams())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +48,7 @@ func TestRenderConfig(t *testing.T) {
 		`rtspEncryption: "strict"`, `webrtcEncryption: true`, `hlsEncryption: true`, `playbackEncryption: true`,
 		`recordDeleteAfter: 720h`, `"/var/amax/recordings/%path/%Y-%m-%d_%H-%M-%S-%f"`,
 		`apiAddress: "127.0.0.1:9997"`, `rtmp: false`, `srt: false`,
+		`authMethod: http`, `authHTTPAddress: "http://127.0.0.1:7444/media-auth"`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("config is missing %s", want)
@@ -56,14 +57,14 @@ func TestRenderConfig(t *testing.T) {
 	if strings.Contains(s, "cam3") {
 		t.Error("camera without streams should be skipped")
 	}
-	if strings.Contains(s, "action: publish") {
-		t.Error("nobody should be allowed to publish")
+	if strings.Contains(s, "authInternalUsers") {
+		t.Error("internal users should not be configured")
 	}
 }
 
 func TestRenderConfigRejectsOddScheme(t *testing.T) {
 	c := []store.Camera{{ID: 9, Streams: []store.Stream{{RTSPURL: "http://10.0.0.9/stream"}}}}
-	if _, err := RenderConfig(Settings{}, "v", "p", c); err == nil {
+	if _, err := RenderConfig(Settings{}, c); err == nil {
 		t.Error("expected error for non-RTSP stream URL")
 	}
 }
@@ -87,11 +88,6 @@ func TestManagerSyncWritesOnlyOnChange(t *testing.T) {
 	st2, _ := os.Stat(m.ConfigPath())
 	if !st1.ModTime().Equal(st2.ModTime()) {
 		t.Error("unchanged camera list rewrote the config")
-	}
-	user, pass := m.Viewer()
-	m2, _ := NewManager(Settings{DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if u2, p2 := m2.Viewer(); u2 != user || p2 != pass || len(pass) < 32 {
-		t.Error("viewer credentials should persist across restarts")
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -95,7 +96,17 @@ func serve(args []string) error {
 		log.Warn("live view and recording are off", "reason", err)
 	} else {
 		dataAbs, _ := filepath.Abs(cfg.DataDir)
+		// MediaMTX asks this loopback-only listener whether each viewer may watch.
+		authLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		authSrv := &http.Server{Handler: apiServer.MediaAuthHandler(), ReadHeaderTimeout: 5 * time.Second}
+		go authSrv.Serve(authLn)
+		defer authSrv.Close()
+
 		mgr, err := media.NewManager(media.Settings{
+			AuthURL:       "http://" + authLn.Addr().String() + "/media-auth",
 			Binary:        bin,
 			DataDir:       dataAbs,
 			CertFile:      filepath.Join(dataAbs, "server.crt"),

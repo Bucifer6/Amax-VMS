@@ -1,0 +1,181 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func doAs(t *testing.T, ts *httptest.Server, tok, method, path string, body any) (*http.Response, []byte) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, ts.URL+path, rd)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	res, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	out, _ := io.ReadAll(res.Body)
+	return res, out
+}
+
+func loginAs(t *testing.T, ts *httptest.Server, user, pass string) string {
+	t.Helper()
+	res, body := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": user, "password": pass})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("login %s: %d %s", user, res.StatusCode, body)
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(body, &out)
+	return out.Token
+}
+
+func TestRolesAndAudit(t *testing.T) {
+	ts := newCameraServer(t)
+
+	// The bootstrap token creates the first users.
+	for _, u := range []map[string]string{
+		{"username": "john", "password": "admin password 1", "role": "admin"},
+		{"username": "guard", "password": "viewer password 1", "role": "viewer"},
+	} {
+		if res, body := doAs(t, ts, token, "POST", "/api/v1/users", u); res.StatusCode != http.StatusCreated {
+			t.Fatalf("add user: %d %s", res.StatusCode, body)
+		}
+	}
+	if res, _ := doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "x", "password": "short", "role": "viewer"}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("weak password: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "y", "password": "long enough 1", "role": "boss"}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad role: %d", res.StatusCode)
+	}
+
+	admin := loginAs(t, ts, "john", "admin password 1")
+	guard := loginAs(t, ts, "guard", "viewer password 1")
+
+	// A viewer can watch but not change anything.
+	if res, _ := doAs(t, ts, guard, "GET", "/api/v1/cameras", nil); res.StatusCode != http.StatusOK {
+		t.Errorf("viewer list cameras: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, guard, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.5", "password": "right"}); res.StatusCode != http.StatusForbidden {
+		t.Errorf("viewer add camera: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, guard, "GET", "/api/v1/users", nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("viewer list users: %d", res.StatusCode)
+	}
+	if res, body := doAs(t, ts, guard, "GET", "/api/v1/me", nil); res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"role":"viewer"`) {
+		t.Errorf("me: %d %s", res.StatusCode, body)
+	}
+
+	// An admin can.
+	if res, body := doAs(t, ts, admin, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.5", "username": "admin", "password": "right"}); res.StatusCode != http.StatusCreated {
+		t.Errorf("admin add camera: %d %s", res.StatusCode, body)
+	}
+
+	// Logging out ends the session.
+	if res, _ := doAs(t, ts, guard, "POST", "/api/v1/auth/logout", nil); res.StatusCode != http.StatusNoContent {
+		t.Errorf("logout: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, guard, "GET", "/api/v1/cameras", nil); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("after logout: %d", res.StatusCode)
+	}
+
+	// The audit log names who did what.
+	res, body := doAs(t, ts, admin, "GET", "/api/v1/audit", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("audit: %d", res.StatusCode)
+	}
+	for _, want := range []string{`"actor":"system","action":"user.add"`, `"actor":"john","action":"camera.add"`, `"actor":"guard","action":"logout"`, `"action":"login"`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("audit log missing %s", want)
+		}
+	}
+	if strings.Contains(string(body), "password 1") {
+		t.Error("audit log contains a password")
+	}
+
+	// The last admin is protected through the API too.
+	var users struct {
+		Users []struct {
+			ID       int64  `json:"id"`
+			Username string `json:"username"`
+		} `json:"users"`
+	}
+	_, body = doAs(t, ts, admin, "GET", "/api/v1/users", nil)
+	json.Unmarshal(body, &users)
+	for _, u := range users.Users {
+		if u.Username == "john" {
+			res, _ := doAs(t, ts, admin, "PATCH", "/api/v1/users/"+itoa(u.ID), map[string]string{"role": "viewer"})
+			if res.StatusCode != http.StatusConflict {
+				t.Errorf("demote last admin: %d", res.StatusCode)
+			}
+		}
+	}
+}
+
+func TestLoginLimiter(t *testing.T) {
+	ts := newCameraServer(t)
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "john", "password": "admin password 1", "role": "admin"})
+	for i := 0; i < loginMaxFails; i++ {
+		res, _ := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": "john", "password": "nope"})
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d", i, res.StatusCode)
+		}
+	}
+	res, _ := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": "john", "password": "admin password 1"})
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("after %d failures: %d, want 429", loginMaxFails, res.StatusCode)
+	}
+}
+
+func TestMediaAuth(t *testing.T) {
+	s := newCameraAPI(t)
+	api := httptest.NewTLSServer(s.Handler())
+	defer api.Close()
+	doAs(t, api, token, "POST", "/api/v1/users", map[string]string{"username": "guard", "password": "viewer password 1", "role": "viewer"})
+	tok := loginAs(t, api, "guard", "viewer password 1")
+
+	auth := httptest.NewServer(s.MediaAuthHandler())
+	defer auth.Close()
+	ask := func(req map[string]string) int {
+		b, _ := json.Marshal(req)
+		res, err := http.Post(auth.URL, "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	cases := []struct {
+		name string
+		req  map[string]string
+		want int
+	}{
+		{"viewer token as password", map[string]string{"ip": "10.0.0.9", "user": "guard", "password": tok, "action": "read", "path": "cam1_lo"}, 200},
+		{"viewer token as bearer", map[string]string{"ip": "10.0.0.9", "token": tok, "action": "playback", "path": "cam1_hi"}, 200},
+		{"wrong token", map[string]string{"ip": "10.0.0.9", "password": strings.Repeat("a", 64), "action": "read"}, 401},
+		{"no token", map[string]string{"ip": "10.0.0.9", "action": "read"}, 401},
+		{"publish never", map[string]string{"ip": "127.0.0.1", "token": tok, "action": "publish"}, 401},
+		{"api from localhost", map[string]string{"ip": "127.0.0.1", "action": "api"}, 200},
+		{"api from network", map[string]string{"ip": "10.0.0.9", "action": "api"}, 401},
+	}
+	for _, c := range cases {
+		if got := ask(c.req); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func itoa(i int64) string { b, _ := json.Marshal(i); return string(b) }

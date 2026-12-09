@@ -1,0 +1,331 @@
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+// principal is whoever made a request.
+type principal struct {
+	Name string
+	Role store.Role
+	// Token is the session token, empty for the bootstrap admin token.
+	Token string
+}
+
+type ctxKey struct{}
+
+func who(r *http.Request) principal {
+	p, _ := r.Context().Value(ctxKey{}).(principal)
+	return p
+}
+
+// authenticate accepts the bootstrap admin token or a user's session token.
+func (s *Server) authenticate(ctx context.Context, token string) (principal, bool) {
+	if token == "" {
+		return principal{}, false
+	}
+	if s.AdminToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.AdminToken)) == 1 {
+		return principal{Name: "system", Role: store.RoleAdmin}, true
+	}
+	if s.Store == nil {
+		return principal{}, false
+	}
+	u, _, err := s.Store.UserForToken(ctx, token)
+	if err != nil {
+		return principal{}, false
+	}
+	return principal{Name: u.Username, Role: u.Role, Token: token}, true
+}
+
+// require lets a request through only with a valid token whose role is at least min.
+func (s *Server) require(min store.Role, next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		p, ok := s.authenticate(r.Context(), token)
+		ok = ok && hasBearer
+		if !ok {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="amax-vms"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if !p.Role.AtLeast(min) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "your role does not allow this"})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+	})
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// audit records an action by the request's user. Failures are logged only.
+func (s *Server) audit(r *http.Request, actor, action, target string) {
+	if s.Store == nil {
+		return
+	}
+	if actor == "" {
+		actor = who(r).Name
+	}
+	if err := s.Store.Audit(r.Context(), actor, action, target, clientIP(r)); err != nil {
+		s.Log.Error("cannot write audit log", "err", err)
+	}
+}
+
+// loginLimiter slows password guessing: after 5 failures from one IP in
+// 15 minutes, further attempts from it are refused until the window passes.
+type loginLimiter struct {
+	mu   sync.Mutex
+	fail map[string][]time.Time
+}
+
+const (
+	loginWindow   = 15 * time.Minute
+	loginMaxFails = 5
+)
+
+func (l *loginLimiter) blocked(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.recent(ip, now)) >= loginMaxFails
+}
+
+func (l *loginLimiter) failed(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fail == nil {
+		l.fail = map[string][]time.Time{}
+	}
+	l.fail[ip] = append(l.recent(ip, now), now)
+}
+
+func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
+	var keep []time.Time
+	for _, t := range l.fail[ip] {
+		if now.Sub(t) < loginWindow {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) == 0 {
+		delete(l.fail, ip)
+	} else {
+		l.fail[ip] = keep
+	}
+	return keep
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if s.limiter.blocked(ip, time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed logins; try again in 15 minutes"})
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	token, u, exp, err := s.Store.Login(r.Context(), req.Username, req.Password)
+	if errors.Is(err, store.ErrBadLogin) {
+		s.limiter.failed(ip, time.Now())
+		s.audit(r, req.Username, "login.failed", "")
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong username or password"})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "login", err)
+		return
+	}
+	s.audit(r, u.Username, "login", "")
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	p := who(r)
+	if p.Token != "" {
+		if err := s.Store.Logout(r.Context(), p.Token); err != nil {
+			s.internalError(w, "logout", err)
+			return
+		}
+		s.audit(r, "", "logout", "")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	p := who(r)
+	writeJSON(w, http.StatusOK, map[string]any{"username": p.Name, "role": p.Role})
+}
+
+func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := s.Store.Users(r.Context())
+	if err != nil {
+		s.internalError(w, "list users", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string     `json:"username"`
+		Password string     `json:"password"`
+		Role     store.Role `json:"role"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	u, err := s.Store.AddUser(r.Context(), req.Username, req.Password, req.Role)
+	if errors.Is(err, store.ErrUsernameTaken) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	if !s.userError(w, err) {
+		return
+	}
+	s.audit(r, "", "user.add", u.Username+" ("+string(u.Role)+")")
+	writeJSON(w, http.StatusCreated, u)
+}
+
+func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Role     *store.Role `json:"role"`
+		Password *string     `json:"password"`
+		Disabled *bool       `json:"disabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	u, err := s.Store.UpdateUser(r.Context(), id, store.UserUpdate{Role: req.Role, Password: req.Password, Disabled: req.Disabled})
+	if !s.userError(w, err) {
+		return
+	}
+	var changed []string
+	if req.Role != nil {
+		changed = append(changed, "role="+string(*req.Role))
+	}
+	if req.Password != nil {
+		changed = append(changed, "password")
+	}
+	if req.Disabled != nil {
+		changed = append(changed, "disabled="+strconv.FormatBool(*req.Disabled))
+	}
+	s.audit(r, "", "user.update", u.Username+": "+strings.Join(changed, ", "))
+	writeJSON(w, http.StatusOK, u)
+}
+
+func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	u, err := s.Store.UserByID(r.Context(), id)
+	if !s.userError(w, err) {
+		return
+	}
+	if !s.userError(w, s.Store.DeleteUser(r.Context(), id)) {
+		return
+	}
+	s.audit(r, "", "user.delete", u.Username)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// userError writes the response for a user-store error and reports whether there was none.
+func (s *Server) userError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
+	case errors.Is(err, store.ErrLastAdmin):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, store.ErrWeakPassword), errors.Is(err, store.ErrBadRole), errors.Is(err, store.ErrBadUsername):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	default:
+		s.internalError(w, "update user", err)
+	}
+	return false
+}
+
+func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	entries, err := s.Store.AuditLog(r.Context(), limit)
+	if err != nil {
+		s.internalError(w, "read audit log", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// MediaAuthHandler answers MediaMTX's "may this request go ahead?" calls.
+// Serve it only on a loopback listener. Viewers pass their session token as
+// the password (or as a Bearer token); localhost may use MediaMTX's API.
+func (s *Server) MediaAuthHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			IP       string `json:"ip"`
+			User     string `json:"user"`
+			Password string `json:"password"`
+			Token    string `json:"token"`
+			Action   string `json:"action"`
+			Path     string `json:"path"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch req.Action {
+		case "api", "metrics", "pprof":
+			if ip := net.ParseIP(req.IP); ip != nil && ip.IsLoopback() {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		case "read", "playback":
+			token := req.Token
+			if token == "" {
+				token = req.Password
+			}
+			if p, ok := s.authenticate(r.Context(), token); ok && p.Role.AtLeast(store.RoleViewer) {
+				var exp *time.Time
+				if p.Token != "" {
+					if _, e, err := s.Store.UserForToken(r.Context(), token); err == nil {
+						exp = &e
+					}
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"expireAt": exp})
+				return
+			}
+		}
+		// publish and anything unknown are always refused
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+}

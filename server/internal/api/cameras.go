@@ -35,7 +35,7 @@ func (s *Server) listCameras(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getCamera(w http.ResponseWriter, r *http.Request) {
-	id, ok := cameraID(w, r)
+	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
@@ -52,7 +52,7 @@ func (s *Server) getCamera(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
-	id, ok := cameraID(w, r)
+	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
@@ -66,6 +66,7 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("camera deleted", "id", id)
+	s.audit(r, "", "camera.delete", "camera "+strconv.FormatInt(id, 10))
 	s.syncMedia(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -131,14 +132,15 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("camera added", "id", cam.ID, "model", cam.Model, "streams", len(cam.Streams))
+	s.audit(r, "", "camera.add", "camera "+strconv.FormatInt(cam.ID, 10)+" "+cam.Name)
 	s.syncMedia(r.Context())
 	writeJSON(w, http.StatusCreated, cam)
 }
 
-func cameraID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera id"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return 0, false
 	}
 	return id, true

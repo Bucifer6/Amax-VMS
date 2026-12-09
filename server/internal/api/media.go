@@ -22,8 +22,9 @@ func (s *Server) syncMedia(ctx context.Context) {
 	}
 }
 
-// mediaInfo tells clients where and how to watch: ports, viewer credentials
-// and one path per camera stream ("hi" and, where the camera has one, "lo").
+// mediaInfo tells clients where and how to watch: ports and one path per
+// camera stream ("hi" and, where the camera has one, "lo"). Clients log in to
+// the media server with their username and their session token as password.
 //
 // WebRTC:   https://<server>:<webrtc_port>/<path>/whep
 // HLS:      https://<server>:<hls_port>/<path>/index.m3u8
@@ -40,15 +41,13 @@ func (s *Server) mediaInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := s.Media.Settings()
-	user, pass := s.Media.Viewer()
 	paths := media.Paths(cams)
 	if paths == nil {
 		paths = []media.StreamPath{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"available":      true,
-		"viewer_user":    user,
-		"viewer_pass":    pass,
+		"login":          "username, with your session token as the password (or Authorization: Bearer <token>)",
 		"webrtc_port":    set.WebRTCPort,
 		"hls_port":       set.HLSPort,
 		"rtsps_port":     set.RTSPSPort,
