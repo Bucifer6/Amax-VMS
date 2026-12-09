@@ -1,11 +1,20 @@
 name: release
 
+# Publish a release from GitHub (Releases > Draft a new release > new tag
+# such as v0.1.0 > Publish), or push a v* tag. Either way the binaries are
+# built and attached to the release.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: write
+
+# A release made in the UI can fire both triggers; run them one at a time.
+concurrency:
+  group: release-${{ github.ref_name }}
 
 env:
   # MediaMTX version bundled with each release. Update deliberately.
@@ -62,6 +71,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --generate-notes \
-            --title "Amax VMS $GITHUB_REF_NAME" \
-            --notes "Each download contains the amaxvms server and MediaMTX $MEDIAMTX_VERSION (MIT licence) for live view and recording. Unpack it and run ./amaxvms serve."
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Release made in the GitHub UI: attach the builds to it.
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes \
+              --title "Amax VMS $GITHUB_REF_NAME" \
+              --notes "Each download contains the amaxvms server and MediaMTX $MEDIAMTX_VERSION (MIT licence) for live view and recording. Unpack it and run ./amaxvms serve."
+          fi
