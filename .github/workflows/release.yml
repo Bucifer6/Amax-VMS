@@ -12,6 +12,10 @@ on:
 permissions:
   contents: write
 
+# A release made in the UI can fire both triggers; run them one at a time.
+concurrency:
+  group: release-${{ github.ref_name }}
+
 env:
   # MediaMTX version bundled with each release. Update deliberately.
   MEDIAMTX_VERSION: latest
