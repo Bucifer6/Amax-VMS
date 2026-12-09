@@ -22,6 +22,7 @@ import (
 
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -89,7 +90,10 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, Store: db, Log: log}
+	bus := &events.Bus{}
+	hooks := &events.Dispatcher{Source: db, Log: log}
+	go hooks.Run(ctx, bus)
+	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
@@ -125,6 +129,11 @@ func serve(args []string) error {
 		}
 		apiServer.Media = mgr
 		go mgr.Run(ctx)
+
+		// Watch MediaMTX for cameras going on or offline and recording stopping.
+		mon := &media.Monitor{APIURL: fmt.Sprintf("http://127.0.0.1:%d", mgr.Settings().APIPort), Bus: bus}
+		apiServer.Monitor = mon
+		go mon.Run(ctx, 10*time.Second)
 	}
 
 	srv := &http.Server{

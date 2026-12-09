@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"net/http"
 	"strconv"
 	"strings"
@@ -67,6 +68,7 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("camera deleted", "id", id)
 	s.audit(r, "", "camera.delete", "camera "+strconv.FormatInt(id, 10))
+	s.publish(events.CameraRemoved, id, nil)
 	s.syncMedia(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -133,6 +135,7 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("camera added", "id", cam.ID, "model", cam.Model, "streams", len(cam.Streams))
 	s.audit(r, "", "camera.add", "camera "+strconv.FormatInt(cam.ID, 10)+" "+cam.Name)
+	s.publish(events.CameraAdded, cam.ID, map[string]any{"name": cam.Name, "model": cam.Model})
 	s.syncMedia(r.Context())
 	writeJSON(w, http.StatusCreated, cam)
 }
