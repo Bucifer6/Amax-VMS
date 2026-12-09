@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
 // Version is the server version reported by the health endpoint.
@@ -19,11 +20,30 @@ var Version = "dev"
 // DiscoverFunc finds ONVIF devices; it is onvif.Discover in production.
 type DiscoverFunc func(ctx context.Context, timeout time.Duration) ([]onvif.Device, error)
 
+// ProbeFunc connects to a camera and reads its details and video profiles.
+type ProbeFunc func(ctx context.Context, deviceURL, username, password string) (onvif.DeviceInfo, []onvif.Profile, error)
+
 // Server holds the API's dependencies.
 type Server struct {
 	AdminToken string
 	Discover   DiscoverFunc
+	Probe      ProbeFunc
+	Store      *store.Store
 	Log        *slog.Logger
+}
+
+// ProbeCamera is the production ProbeFunc, using the ONVIF client.
+func ProbeCamera(ctx context.Context, deviceURL, username, password string) (onvif.DeviceInfo, []onvif.Profile, error) {
+	c := onvif.NewClient(deviceURL, username, password)
+	if err := c.Connect(ctx); err != nil {
+		return onvif.DeviceInfo{}, nil, err
+	}
+	info, err := c.DeviceInformation(ctx)
+	if err != nil {
+		return onvif.DeviceInfo{}, nil, err
+	}
+	profiles, err := c.Profiles(ctx)
+	return info, profiles, err
 }
 
 // Handler returns the API's HTTP handler.
@@ -31,6 +51,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.Handle("POST /api/v1/cameras/discover", s.requireAdmin(http.HandlerFunc(s.discover)))
+	mux.Handle("GET /api/v1/cameras", s.requireAdmin(http.HandlerFunc(s.listCameras)))
+	mux.Handle("POST /api/v1/cameras", s.requireAdmin(http.HandlerFunc(s.addCamera)))
+	mux.Handle("GET /api/v1/cameras/{id}", s.requireAdmin(http.HandlerFunc(s.getCamera)))
+	mux.Handle("DELETE /api/v1/cameras/{id}", s.requireAdmin(http.HandlerFunc(s.deleteCamera)))
 	return securityHeaders(mux)
 }
 

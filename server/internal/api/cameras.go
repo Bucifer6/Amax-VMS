@@ -1,0 +1,148 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+type addCameraRequest struct {
+	// Address is an IP, host:port or full ONVIF device service URL.
+	Address  string `json:"address"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// Name is optional; the camera model is used when it is empty.
+	Name string `json:"name"`
+}
+
+func (s *Server) listCameras(w http.ResponseWriter, r *http.Request) {
+	cams, err := s.Store.Cameras(r.Context())
+	if err != nil {
+		s.internalError(w, "list cameras", err)
+		return
+	}
+	if cams == nil {
+		cams = []store.Camera{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cameras": cams})
+}
+
+func (s *Server) getCamera(w http.ResponseWriter, r *http.Request) {
+	id, ok := cameraID(w, r)
+	if !ok {
+		return
+	}
+	cam, err := s.Store.Camera(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "get camera", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cam)
+}
+
+func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
+	id, ok := cameraID(w, r)
+	if !ok {
+		return
+	}
+	err := s.Store.DeleteCamera(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "delete camera", err)
+		return
+	}
+	s.Log.Info("camera deleted", "id", id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
+	var req addCameraRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	req.Address = strings.TrimSpace(req.Address)
+	if req.Address == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "address is required"})
+		return
+	}
+	deviceURL := onvif.DeviceURLForHost(req.Address)
+
+	exists, err := s.Store.HasDeviceURL(r.Context(), deviceURL)
+	if err != nil {
+		s.internalError(w, "check camera", err)
+		return
+	}
+	if exists {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this camera has already been added"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	info, profiles, err := s.Probe(ctx, deviceURL, req.Username, req.Password)
+	if errors.Is(err, onvif.ErrUnauthorized) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "the camera rejected the username or password"})
+		return
+	}
+	if err != nil {
+		s.Log.Warn("cannot read camera", "device_url", deviceURL, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "cannot read the camera over ONVIF: " + err.Error()})
+		return
+	}
+
+	cam := store.Camera{
+		Name:         strings.TrimSpace(req.Name),
+		DeviceURL:    deviceURL,
+		Username:     req.Username,
+		Password:     req.Password,
+		Manufacturer: info.Manufacturer,
+		Model:        info.Model,
+		Firmware:     info.FirmwareVersion,
+		Serial:       info.SerialNumber,
+	}
+	if cam.Name == "" {
+		cam.Name = strings.TrimSpace(info.Manufacturer + " " + info.Model)
+	}
+	for _, p := range profiles {
+		cam.Streams = append(cam.Streams, store.Stream{
+			ProfileToken: p.Token, Name: p.Name, Encoding: p.Encoding,
+			Width: p.Width, Height: p.Height, FrameRate: p.FrameRate, BitrateKbps: p.Bitrate,
+			RTSPURL: p.StreamURI,
+		})
+	}
+	if err := s.Store.AddCamera(r.Context(), &cam); err != nil {
+		s.internalError(w, "save camera", err)
+		return
+	}
+	s.Log.Info("camera added", "id", cam.ID, "model", cam.Model, "streams", len(cam.Streams))
+	writeJSON(w, http.StatusCreated, cam)
+}
+
+func cameraID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera id"})
+		return 0, false
+	}
+	return id, true
+}
+
+func (s *Server) internalError(w http.ResponseWriter, what string, err error) {
+	s.Log.Error(what, "err", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": what + " failed"})
+}
