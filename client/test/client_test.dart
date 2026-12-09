@@ -1,0 +1,147 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:amax_vms/api/client.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const testFingerprint =
+    '4dfb70144de2d8426db3e500d194b1f7e2a5a7b727b4138fa5767b1192a2c50a';
+
+/// A small HTTPS server with the test certificate that mimics the VMS API.
+Future<HttpServer> fakeServer() async {
+  final ctx = SecurityContext()
+    ..useCertificateChain('test/fixtures/test.crt')
+    ..usePrivateKey('test/fixtures/test.key');
+  final server = await HttpServer.bindSecure(
+    InternetAddress.loopbackIPv4,
+    0,
+    ctx,
+  );
+  server.listen((req) async {
+    final res = req.response;
+    res.headers.contentType = ContentType.json;
+    final auth = req.headers.value(HttpHeaders.authorizationHeader);
+    switch ('${req.method} ${req.uri.path}') {
+      case 'POST /api/v1/auth/login':
+        final body = jsonDecode(await utf8.decodeStream(req)) as Map;
+        if (body['password'] != 'right') {
+          res.statusCode = 401;
+          res.write(jsonEncode({'error': 'wrong username or password'}));
+        } else {
+          res.write(
+            jsonEncode({
+              'token': 't0k',
+              'user': {'id': 1, 'username': body['username'], 'role': 'viewer'},
+            }),
+          );
+        }
+      case 'GET /api/v1/cameras' when auth == 'Bearer t0k':
+        res.write(
+          jsonEncode({
+            'cameras': [
+              {
+                'id': 1,
+                'name': 'Front',
+                'manufacturer': 'Avigilon',
+                'model': '3.0C-H3A-BO1-IR',
+                'streams': [
+                  {
+                    'name': 'Primary',
+                    'encoding': 'H264',
+                    'width': 2048,
+                    'height': 1536,
+                    'frame_rate': 20,
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      case 'GET /api/v1/events' when auth == 'Bearer t0k':
+        res.headers.contentType = ContentType('text', 'event-stream');
+        res.write(': connected\n\n');
+        res.write(
+          'event: camera.offline\ndata: ${jsonEncode({
+            'id': 'e1',
+            'type': 'camera.offline',
+            'at': '2026-12-10T09:00:00Z',
+            'camera_id': 1,
+            'data': {'role': 'hi'},
+          })}\n\n',
+        );
+      default:
+        res.statusCode = 401;
+        res.write(jsonEncode({'error': 'unauthorized'}));
+    }
+    await res.close();
+  });
+  return server;
+}
+
+void main() {
+  late HttpServer server;
+  late Uri base;
+  setUp(() async {
+    server = await fakeServer();
+    base = Uri.parse('https://127.0.0.1:${server.port}');
+  });
+  tearDown(() => server.close(force: true));
+
+  test('serverUri fills in https and the default port', () {
+    expect(serverUri('192.168.1.10').toString(), 'https://192.168.1.10:7443');
+    expect(serverUri(' vms.local:9443 ').toString(), 'https://vms.local:9443');
+    expect(() => serverUri('http://vms'), throwsFormatException);
+    expect(() => serverUri(''), throwsFormatException);
+  });
+
+  test(
+    'an unknown certificate is refused and reported with its fingerprint',
+    () async {
+      final c = ApiClient(base);
+      await expectLater(
+        c.login('john', 'right'),
+        throwsA(
+          isA<UntrustedCertificate>()
+              .having((e) => e.fingerprint, 'fingerprint', testFingerprint)
+              .having((e) => e.changed, 'changed', false),
+        ),
+      );
+      c.close();
+    },
+  );
+
+  test('a different pinned certificate is reported as changed', () async {
+    final c = ApiClient(base, pinnedFingerprint: 'ab' * 32);
+    await expectLater(
+      c.login('john', 'right'),
+      throwsA(
+        isA<UntrustedCertificate>().having((e) => e.changed, 'changed', true),
+      ),
+    );
+    c.close();
+  });
+
+  test('with the pinned certificate: login, cameras and events', () async {
+    final c = ApiClient(base, pinnedFingerprint: testFingerprint);
+    await expectLater(
+      c.login('john', 'wrong'),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.message,
+          'message',
+          'wrong username or password',
+        ),
+      ),
+    );
+    final user = await c.login('john', 'right');
+    expect(user.username, 'john');
+    expect(c.token, 't0k');
+    final cams = await c.cameras();
+    expect(cams.single.model, '3.0C-H3A-BO1-IR');
+    expect(cams.single.streams.single.summary, 'H264 2048x1536 @ 20 fps');
+    final events = await c.events().toList();
+    expect(events.single.type, 'camera.offline');
+    expect(events.single.cameraId, 1);
+    c.close();
+  });
+}

@@ -1,0 +1,173 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+
+import 'models.dart';
+import 'sse.dart';
+
+/// The server answered with an error.
+class ApiException implements Exception {
+  const ApiException(this.statusCode, this.message);
+
+  final int statusCode;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// The server's certificate isn't the one the user trusted. The server makes
+/// its own certificate, so on first connection the user compares
+/// [fingerprint] with the "TLS certificate" line the server logs at start.
+class UntrustedCertificate implements Exception {
+  const UntrustedCertificate(this.fingerprint, {required this.changed});
+
+  /// SHA-256 of the certificate, as 64 hex digits.
+  final String fingerprint;
+
+  /// True when a different certificate was trusted before, which can mean
+  /// someone is intercepting the connection.
+  final bool changed;
+
+  @override
+  String toString() => changed
+      ? 'The server certificate has changed.'
+      : 'The server certificate is not trusted yet.';
+}
+
+/// SHA-256 fingerprint of a certificate, in the same form the server logs.
+String certificateFingerprint(X509Certificate cert) =>
+    sha256.convert(cert.der).toString();
+
+/// Normalises what a user typed ("192.168.1.10", "vms.local:7443",
+/// "https://vms") to the server's base URL. The API port defaults to 7443.
+Uri serverUri(String input) {
+  var text = input.trim();
+  if (text.isEmpty) throw const FormatException('Enter the server address.');
+  if (!text.contains('://')) text = 'https://$text';
+  final u = Uri.parse(text);
+  if (u.scheme != 'https') {
+    throw const FormatException('The server only accepts https.');
+  }
+  if (u.host.isEmpty) throw const FormatException('Enter the server address.');
+  return Uri(scheme: 'https', host: u.host, port: u.hasPort ? u.port : 7443);
+}
+
+/// What the camera board reads from a server; [ApiClient] in the app.
+abstract interface class VmsSource {
+  Future<List<Camera>> cameras();
+  Future<ServerStatus> status();
+  Stream<VmsEvent> events();
+}
+
+/// Talks to one Amax VMS server over HTTPS, accepting only the certificate
+/// whose fingerprint was pinned.
+class ApiClient implements VmsSource {
+  ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
+    : _http = http ?? HttpClient() {
+    _http.connectionTimeout = const Duration(seconds: 10);
+    _http.badCertificateCallback = (cert, host, port) {
+      final fp = certificateFingerprint(cert);
+      if (fp == pinnedFingerprint) return true;
+      _lastRejected = fp;
+      return false;
+    };
+  }
+
+  final Uri base;
+
+  /// The trusted certificate's fingerprint, or null before the first connection.
+  String? pinnedFingerprint;
+
+  /// The session token, set by [login].
+  String? token;
+
+  final HttpClient _http;
+  String? _lastRejected;
+
+  Future<dynamic> _request(String method, String path, {Object? body}) async {
+    try {
+      final req = await _http.openUrl(method, base.resolve(path));
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (token != null) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      if (body != null) {
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(body));
+      }
+      final res = await req.close().timeout(const Duration(seconds: 30));
+      final text = await res.transform(utf8.decoder).join();
+      final json = text.isEmpty ? null : jsonDecode(text);
+      if (res.statusCode >= 400) {
+        final msg = json is Map && json['error'] is String
+            ? json['error'] as String
+            : 'The server answered ${res.statusCode}.';
+        throw ApiException(res.statusCode, msg);
+      }
+      return json;
+    } on HandshakeException {
+      final fp = _lastRejected;
+      if (fp != null) {
+        throw UntrustedCertificate(fp, changed: pinnedFingerprint != null);
+      }
+      rethrow;
+    }
+  }
+
+  /// Logs in and keeps the session token for later calls.
+  Future<User> login(String username, String password) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/auth/login',
+      body: {'username': username, 'password': password},
+    );
+    token = j['token'] as String;
+    return User.fromJson(j['user'] as Map<String, dynamic>);
+  }
+
+  Future<void> logout() async {
+    try {
+      await _request('POST', '/api/v1/auth/logout');
+    } finally {
+      token = null;
+    }
+  }
+
+  @override
+  Future<List<Camera>> cameras() async {
+    final j = await _request('GET', '/api/v1/cameras');
+    return [
+      for (final c in (j['cameras'] as List? ?? const []))
+        Camera.fromJson(c as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<ServerStatus> status() async =>
+      ServerStatus.fromJson(await _request('GET', '/api/v1/status'));
+
+  /// Live events until the connection drops; the caller reconnects.
+  @override
+  Stream<VmsEvent> events() async* {
+    final req = await _http.openUrl('GET', base.resolve('/api/v1/events'));
+    req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    final res = await req.close();
+    if (res.statusCode != 200) {
+      await res.drain<void>();
+      throw ApiException(res.statusCode, 'Live events are not available.');
+    }
+    await for (final m in parseSse(res)) {
+      try {
+        yield VmsEvent.fromJson(jsonDecode(m.data) as Map<String, dynamic>);
+      } on FormatException {
+        // Skip anything that isn't an event.
+      }
+    }
+  }
+
+  void close() => _http.close(force: true);
+}
