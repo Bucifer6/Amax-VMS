@@ -89,3 +89,86 @@ func TestAckAlarm(t *testing.T) {
 		t.Fatalf("after: %+v", later)
 	}
 }
+
+func TestAlarmClaimNotesAndPlan(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	a, _, err := s.StartAlarm(ctx, 1, "person", "", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.ClaimAlarm(ctx, a.ID, "sam", false, t0.Add(time.Minute))
+	if err != nil || got.ClaimedBy != "sam" || got.Claimed == nil {
+		t.Fatalf("claim: %+v %v", got, err)
+	}
+	// Someone else can take it over, and a claim can be let go.
+	if got, _ = s.ClaimAlarm(ctx, a.ID, "jo", false, t0.Add(2*time.Minute)); got.ClaimedBy != "jo" {
+		t.Fatalf("take over: %+v", got)
+	}
+	if got, _ = s.ClaimAlarm(ctx, a.ID, "jo", true, t0); got.ClaimedBy != "" || got.Claimed != nil {
+		t.Fatalf("release: %+v", got)
+	}
+	if _, err := s.ClaimAlarm(ctx, 999, "jo", false, t0); err != ErrNotFound {
+		t.Fatalf("claim missing alarm: %v", err)
+	}
+
+	if _, err := s.AddAlarmNote(ctx, a.ID, "jo", "   ", t0); err != ErrBadNote {
+		t.Fatalf("empty note: %v", err)
+	}
+	if _, err := s.AddAlarmNote(ctx, 999, "jo", "hello", t0); err != ErrNotFound {
+		t.Fatalf("note on missing alarm: %v", err)
+	}
+	for i, text := range []string{"Called the guard", " Guard on site, all clear "} {
+		if _, err := s.AddAlarmNote(ctx, a.ID, "jo", text, t0.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes, err := s.AlarmNotes(ctx, a.ID)
+	if err != nil || len(notes) != 2 || notes[1].Text != "Guard on site, all clear" || notes[0].By != "jo" {
+		t.Fatalf("notes: %+v %v", notes, err)
+	}
+
+	if err := s.SetAlarmRule(ctx, a.ID, 7); err != nil {
+		t.Fatal(err)
+	}
+	// The first rule to set its plan keeps it.
+	_ = s.SetAlarmRule(ctx, a.ID, 8)
+	if got, _ := s.Alarm(ctx, a.ID); got.RuleID != 7 {
+		t.Fatalf("rule: %+v", got)
+	}
+
+	// An acknowledged alarm can't be claimed, and pruning removes notes.
+	if _, ok, err := s.AckAlarm(ctx, a.ID, "jo", t0.Add(3*time.Minute)); !ok || err != nil {
+		t.Fatalf("ack: %v %v", ok, err)
+	}
+	if _, err := s.ClaimAlarm(ctx, a.ID, "sam", false, t0); err != ErrNotFound {
+		t.Fatalf("claim acknowledged alarm: %v", err)
+	}
+	if _, err := s.PruneAlarms(ctx, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if notes, _ := s.AlarmNotes(ctx, a.ID); len(notes) != 0 {
+		t.Fatalf("notes left after prune: %+v", notes)
+	}
+}
+
+func TestRulePlanIsTidied(t *testing.T) {
+	r := Rule{Name: "Out of hours", Enabled: true, When: RuleTrigger{Event: RuleAlarmStarts},
+		Actions: []RuleAction{{Type: ActionBookmark}},
+		Plan:    []string{"  Check   the camera ", "", "Call the keyholder"}}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Plan) != 2 || r.Plan[0] != "Check the camera" {
+		t.Fatalf("plan: %q", r.Plan)
+	}
+	r.Plan = make([]string, MaxPlanSteps+1)
+	for i := range r.Plan {
+		r.Plan[i] = "step"
+	}
+	if err := r.Validate(); err == nil {
+		t.Fatal("too many steps accepted")
+	}
+}

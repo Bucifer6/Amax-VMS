@@ -10,11 +10,14 @@ import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/camera_device.dart';
 import 'package:amax_vms/screens/cameras.dart';
+import 'package:amax_vms/screens/connect.dart';
 import 'package:amax_vms/screens/maps.dart';
 import 'package:amax_vms/screens/settings.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
+import 'package:amax_vms/state/saved.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/two_factor.dart';
@@ -23,6 +26,9 @@ import 'package:amax_vms/ui/widgets.dart';
 import 'package:amax_vms/ui/zones.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../test/camera_device_test.dart' show FakeDevice;
+
 import 'package:material_ui/material_ui.dart';
 
 final _now = DateTime.now();
@@ -30,7 +36,7 @@ const _assets = 'tool/screenshots/assets';
 
 Uint8List _file(String name) => File('$_assets/$name').readAsBytesSync();
 
-class _Source implements VmsSource {
+class _Source implements VmsSource, AlarmResponseSource {
   static const _cams = [
     (1, 'Main gate', 'Head office/Outside', 'Avigilon', '3.0C-H3A-BO1-IR'),
     (2, 'Car park north', 'Head office/Car park', 'Axis', 'P3268-LVE'),
@@ -106,6 +112,23 @@ class _Source implements VmsSource {
       cameraId: 6,
       kind: 'tamper',
       started: _now.subtract(const Duration(minutes: 3)),
+      claimed: _now.subtract(const Duration(minutes: 2)),
+      claimedBy: 'john',
+      ruleId: 3,
+      notes: [
+        AlarmNote(
+          id: 1,
+          at: _now.subtract(const Duration(minutes: 1)),
+          by: 'john',
+          text: 'Camera knocked off line. Picture shows the fence, no one in view.',
+        ),
+      ],
+      plan: const [
+        'Look at the camera and the cameras either side',
+        'Call the keyholder on 07700 900123',
+        'If someone is on site, call the police on 999',
+        'Book an engineer visit to re-aim the camera',
+      ],
     ),
     Alarm(
       id: 40,
@@ -149,6 +172,19 @@ class _Source implements VmsSource {
   @override
   Future<Alarm> acknowledge(int alarmId) async =>
       alarmList.firstWhere((a) => a.id == alarmId);
+
+  @override
+  Future<Alarm> alarm(int id) async => alarmList.firstWhere((a) => a.id == id);
+
+  @override
+  Future<Alarm> claimAlarm(int id, {bool release = false}) async => alarm(id);
+
+  @override
+  Future<AlarmNote> addAlarmNote(int id, String text) async =>
+      AlarmNote(id: 9, at: DateTime.now(), by: 'john', text: text);
+
+  @override
+  Future<Alarm> acknowledgeWithNote(int id, String note) async => alarm(id);
 }
 
 class _Maps implements MapSource {
@@ -698,6 +734,17 @@ Future<void> _loadFonts() async {
     }
     await roboto.load();
   }
+  final inter = FontLoader('Inter');
+  for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+    inter.addFont(
+      Future.value(
+        ByteData.sublistView(
+          File('assets/fonts/Inter-$w.ttf').readAsBytesSync(),
+        ),
+      ),
+    );
+  }
+  await inter.load();
   final icons = FontLoader('MaterialIcons')
     ..addFont(
       Future.value(
@@ -737,6 +784,7 @@ Future<void> _precache(WidgetTester tester) async {
     ]) {
       await precacheImage(MemoryImage(b), ctx);
     }
+    await precacheImage(const AssetImage(AmaxBrand.logo), ctx);
   });
   await tester.pumpAndSettle();
 }
@@ -797,6 +845,9 @@ void main() {
       name: 'All sites',
       columns: 3,
       cells: [1, 2, 3, 4, 5, 6, 7, 8, null],
+      tours: {
+        8: const CameraTour(cameras: [5, 7, 2], seconds: 10),
+      },
     ),
   ]);
 
@@ -812,7 +863,14 @@ void main() {
       for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();
-        if (page == 'Alarms') await tester.tap(find.text('History'));
+        if (page == 'Alarms') {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pumpAndSettle();
+          await _shot(tester, 'desktop-alarm-response-${b.name}');
+          await tester.tap(find.text('History'));
+        }
         if (page == 'Focus') await tester.tap(find.text('Perimeter east').last);
         await tester.pumpAndSettle();
         await tester.runAsync(
@@ -851,6 +909,29 @@ void main() {
           await tester.pumpAndSettle();
         }
       }
+    });
+  }
+
+  for (final b in Brightness.values) {
+    testWidgets('sign in ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1600, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: ConnectScreen(
+            saved: const SavedServer(
+              address: 'vms.amax.local',
+              username: 'john',
+            ),
+            onConnected: (_, _) {},
+          ),
+        ),
+      );
+      await _precache(tester);
+      await _shot(tester, 'sign-in-${b.name}');
     });
   }
 
@@ -1132,6 +1213,48 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'two-factor-dark');
   });
+
+  for (final b in Brightness.values) {
+    testWidgets('camera picture and streams ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => CameraDeviceDialog(
+                      source: FakeDevice(),
+                      camera: const Camera(
+                        id: 6,
+                        name: 'Perimeter east',
+                        manufacturer: 'Avigilon',
+                        model: '3.0C-H3A-BO1-IR',
+                        streams: [],
+                      ),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'camera-picture-${b.name}');
+      await tester.tap(find.text('Streams'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'camera-streams-${b.name}');
+    });
+  }
 
   testWidgets('check an exported clip', (tester) async {
     tester.view.physicalSize = const Size(1000, 800);

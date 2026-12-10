@@ -533,6 +533,11 @@ class Alarm {
     this.ended,
     this.acked,
     this.ackedBy = '',
+    this.claimed,
+    this.claimedBy = '',
+    this.ruleId = 0,
+    this.notes = const [],
+    this.plan = const [],
   });
 
   final int id;
@@ -552,13 +557,32 @@ class Alarm {
   final DateTime? acked;
   final String ackedBy;
 
+  /// Who is dealing with it, since when; empty if nobody has said so.
+  final DateTime? claimed;
+  final String claimedBy;
+
+  /// The rule whose response plan applies, 0 for none.
+  final int ruleId;
+
+  /// Operators' notes, oldest first, and the response plan's steps. Only
+  /// a single alarm read from the server carries them.
+  final List<AlarmNote> notes;
+  final List<String> plan;
+
   bool get active => ended == null;
 
   /// Motion and analytics detections are shown but need no
   /// acknowledgement; tampering and inputs do.
   bool get needsAck => !isActivityKind(kind) && acked == null;
 
-  Alarm copyWith({DateTime? ended, DateTime? acked, String? ackedBy}) => Alarm(
+  Alarm copyWith({
+    DateTime? ended,
+    DateTime? acked,
+    String? ackedBy,
+    DateTime? Function()? claimed,
+    String? claimedBy,
+    List<AlarmNote>? notes,
+  }) => Alarm(
     id: id,
     cameraId: cameraId,
     kind: kind,
@@ -567,6 +591,11 @@ class Alarm {
     ended: ended ?? this.ended,
     acked: acked ?? this.acked,
     ackedBy: ackedBy ?? this.ackedBy,
+    claimed: claimed != null ? claimed() : this.claimed,
+    claimedBy: claimedBy ?? this.claimedBy,
+    ruleId: ruleId,
+    notes: notes ?? this.notes,
+    plan: plan,
   );
 
   static DateTime? _time(Object? v) =>
@@ -581,6 +610,38 @@ class Alarm {
     ended: _time(j['ended_at']),
     acked: _time(j['acked_at']),
     ackedBy: j['acked_by'] as String? ?? '',
+    claimed: _time(j['claimed_at']),
+    claimedBy: j['claimed_by'] as String? ?? '',
+    ruleId: (j['rule_id'] as num?)?.toInt() ?? 0,
+    notes: [
+      for (final n in j['notes'] as List? ?? const [])
+        AlarmNote.fromJson(n as Map<String, dynamic>),
+    ],
+    plan: [for (final p in j['plan'] as List? ?? const []) p as String],
+  );
+}
+
+/// Something an operator wrote about an alarm.
+class AlarmNote {
+  const AlarmNote({
+    required this.id,
+    required this.at,
+    required this.by,
+    required this.text,
+  });
+
+  final int id;
+  final DateTime at;
+  final String by;
+  final String text;
+
+  factory AlarmNote.fromJson(Map<String, dynamic> j) => AlarmNote(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    at:
+        DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    by: j['by'] as String? ?? '',
+    text: j['text'] as String? ?? '',
   );
 }
 
@@ -1104,11 +1165,16 @@ class Rule {
     this.doors = const [],
     this.points = const [],
     this.conditions = const [],
+    this.plan = const [],
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// Response plan: steps shown to the operator on alarms this rule raises
+  /// or handles.
+  final List<String> plan;
 
   /// Doors and points that count, for door and point events; empty means
   /// any.
@@ -1163,6 +1229,7 @@ class Rule {
     doors: doors,
     points: points,
     conditions: conditions,
+    plan: plan,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -1204,11 +1271,13 @@ class Rule {
         for (final c in (when['conditions'] as List? ?? const []))
           RuleCondition.fromJson((c as Map).cast<String, dynamic>()),
       ],
+      plan: [for (final p in (j['plan'] as List? ?? const [])) p as String],
     );
   }
 
   Map<String, dynamic> toJson() => {
     'name': name,
+    'plan': plan,
     'enabled': enabled,
     'cooldown': cooldown,
     'when': {
@@ -1866,6 +1935,181 @@ class Point {
     text: j['text'] as String? ?? '',
     changed: DateTime.tryParse(j['changed_at'] as String? ?? '')?.toLocal(),
   );
+}
+
+/// The lowest and highest value a camera setting takes.
+class SettingRange {
+  const SettingRange(this.min, this.max);
+  final double min, max;
+
+  static SettingRange? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final lo = (j['min'] as num?)?.toDouble();
+    final hi = (j['max'] as num?)?.toDouble();
+    return lo == null || hi == null || hi <= lo ? null : SettingRange(lo, hi);
+  }
+}
+
+/// A camera's picture settings. A null number or empty mode is one the
+/// camera does not offer; in a change, one to leave as it is.
+class PictureSettings {
+  const PictureSettings({
+    this.brightness,
+    this.contrast,
+    this.saturation,
+    this.sharpness,
+    this.irCut = '',
+    this.wdr = '',
+    this.wdrLevel,
+    this.backlight = '',
+  });
+
+  final double? brightness, contrast, saturation, sharpness, wdrLevel;
+
+  /// Day/night filter: ON (day), OFF (night) or AUTO.
+  final String irCut;
+
+  /// Wide dynamic range and backlight compensation: ON or OFF.
+  final String wdr, backlight;
+
+  factory PictureSettings.fromJson(Map<String, dynamic> j) => PictureSettings(
+    brightness: (j['brightness'] as num?)?.toDouble(),
+    contrast: (j['contrast'] as num?)?.toDouble(),
+    saturation: (j['saturation'] as num?)?.toDouble(),
+    sharpness: (j['sharpness'] as num?)?.toDouble(),
+    irCut: j['ir_cut'] as String? ?? '',
+    wdr: j['wdr'] as String? ?? '',
+    wdrLevel: (j['wdr_level'] as num?)?.toDouble(),
+    backlight: j['backlight'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'brightness': ?brightness,
+    'contrast': ?contrast,
+    'saturation': ?saturation,
+    'sharpness': ?sharpness,
+    if (irCut.isNotEmpty) 'ir_cut': irCut,
+    if (wdr.isNotEmpty) 'wdr': wdr,
+    'wdr_level': ?wdrLevel,
+    if (backlight.isNotEmpty) 'backlight': backlight,
+  };
+}
+
+/// Which picture settings a camera offers, and their ranges.
+class PictureOptions {
+  const PictureOptions({
+    this.brightness,
+    this.contrast,
+    this.saturation,
+    this.sharpness,
+    this.wdrLevel,
+    this.irCut = const [],
+    this.wdr = const [],
+    this.backlight = const [],
+  });
+
+  final SettingRange? brightness, contrast, saturation, sharpness, wdrLevel;
+  final List<String> irCut, wdr, backlight;
+
+  static List<String> _list(Object? j) => [
+    for (final s in (j as List? ?? const [])) s as String,
+  ];
+
+  factory PictureOptions.fromJson(Map<String, dynamic> j) => PictureOptions(
+    brightness: SettingRange.fromJson(j['brightness']),
+    contrast: SettingRange.fromJson(j['contrast']),
+    saturation: SettingRange.fromJson(j['saturation']),
+    sharpness: SettingRange.fromJson(j['sharpness']),
+    wdrLevel: SettingRange.fromJson(j['wdr_level']),
+    irCut: _list(j['ir_cut']),
+    wdr: _list(j['wdr']),
+    backlight: _list(j['backlight']),
+  );
+}
+
+/// One video stream's encoder settings and what the camera allows.
+class StreamSettings {
+  const StreamSettings({
+    required this.token,
+    required this.name,
+    required this.encoding,
+    required this.width,
+    required this.height,
+    required this.frameRate,
+    required this.bitrate,
+    this.gop = 0,
+    this.sizes = const [],
+    this.frameRates,
+    this.gops,
+    this.bitrates,
+  });
+
+  final String token, name, encoding;
+  final int width, height, frameRate, bitrate, gop;
+  final List<(int, int)> sizes;
+  final SettingRange? frameRates, gops, bitrates;
+
+  factory StreamSettings.fromJson(Map<String, dynamic> j) {
+    final o = (j['options'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return StreamSettings(
+      token: j['token'] as String? ?? '',
+      name: j['name'] as String? ?? '',
+      encoding: j['encoding'] as String? ?? '',
+      width: (j['width'] as num?)?.toInt() ?? 0,
+      height: (j['height'] as num?)?.toInt() ?? 0,
+      frameRate: (j['frame_rate'] as num?)?.toInt() ?? 0,
+      bitrate: (j['bitrate_kbps'] as num?)?.toInt() ?? 0,
+      gop: (j['gop'] as num?)?.toInt() ?? 0,
+      sizes: [
+        for (final s in (o['sizes'] as List? ?? const []))
+          (((s as Map)['width'] as num).toInt(), (s['height'] as num).toInt()),
+      ],
+      frameRates: SettingRange.fromJson(o['frame_rate']),
+      gops: SettingRange.fromJson(o['gop']),
+      bitrates: SettingRange.fromJson(o['bitrate_kbps']),
+    );
+  }
+}
+
+/// A camera's own settings, read from the camera; each part has an error
+/// of its own, as many cameras offer only one.
+class CameraDeviceSettings {
+  const CameraDeviceSettings({
+    this.webPage = '',
+    this.picture,
+    this.pictureOptions = const PictureOptions(),
+    this.pictureError = '',
+    this.streams = const [],
+    this.streamsError = '',
+  });
+
+  final String webPage;
+  final PictureSettings? picture;
+  final PictureOptions pictureOptions;
+  final String pictureError;
+  final List<StreamSettings> streams;
+  final String streamsError;
+
+  factory CameraDeviceSettings.fromJson(Map<String, dynamic> j) =>
+      CameraDeviceSettings(
+        webPage: j['web_page'] as String? ?? '',
+        picture: j['picture'] is Map
+            ? PictureSettings.fromJson(
+                (j['picture'] as Map).cast<String, dynamic>(),
+              )
+            : null,
+        pictureOptions: j['picture_options'] is Map
+            ? PictureOptions.fromJson(
+                (j['picture_options'] as Map).cast<String, dynamic>(),
+              )
+            : const PictureOptions(),
+        pictureError: j['picture_error'] as String? ?? '',
+        streams: [
+          for (final s in (j['streams'] as List? ?? const []))
+            StreamSettings.fromJson((s as Map).cast<String, dynamic>()),
+        ],
+        streamsError: j['streams_error'] as String? ?? '',
+      );
 }
 
 /// A box around one thing in a training picture: its class and x0, y0,

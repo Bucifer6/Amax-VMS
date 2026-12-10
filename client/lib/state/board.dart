@@ -104,6 +104,9 @@ class Board extends ChangeNotifier {
       _alarms.values.toList()..sort((a, b) => b.started.compareTo(a.started));
 
   /// Alarms waiting for someone to acknowledge them, newest first.
+  /// The alarm with this id, if the board holds it.
+  Alarm? alarm(int id) => _alarms[id];
+
   List<Alarm> get unacknowledged => alarms.where((a) => a.needsAck).toList();
 
   StreamSubscription<VmsEvent>? _sub;
@@ -179,12 +182,30 @@ class Board extends ChangeNotifier {
     }
   }
 
-  /// Acknowledges an alarm; the server tells every client.
-  Future<void> acknowledge(Alarm a) async {
-    final done = await source.acknowledge(a.id);
+  /// Acknowledges an alarm; the server tells every client. A note, when
+  /// given and the server takes them, is kept with it.
+  Future<void> acknowledge(Alarm a, {String note = ''}) async {
+    final r = response;
+    final done = r != null && note.trim().isNotEmpty
+        ? await r.acknowledgeWithNote(a.id, note.trim())
+        : await source.acknowledge(a.id);
     _alarms[a.id] = done;
     _notify();
   }
+
+  /// Claims, notes and response plans, when the server has them.
+  AlarmResponseSource? get response =>
+      source is AlarmResponseSource ? source as AlarmResponseSource : null;
+
+  /// Says the user is dealing with an alarm, or no longer is.
+  Future<void> claim(Alarm a, {bool release = false}) async {
+    final done = await response!.claimAlarm(a.id, release: release);
+    _alarms[a.id] = done;
+    _notify();
+  }
+
+  /// Bumped when someone writes a note, so open alarm pages reload.
+  int notesVersion = 0;
 
   void _listen() {
     if (_disposed) return;
@@ -245,7 +266,10 @@ class Board extends ChangeNotifier {
       case 'alarm.started':
       case 'alarm.ended':
       case 'alarm.acknowledged':
+      case 'alarm.claimed':
         _alarmEvent(e);
+      case 'alarm.note':
+        notesVersion++;
       case 'map.changed':
         mapsVersion++;
       case 'door.event':
@@ -301,6 +325,14 @@ class Board extends ChangeNotifier {
           _alarms[id] = was.copyWith(
             acked: e.at.toLocal(),
             ackedBy: e.data['by'] as String? ?? '',
+          );
+        }
+      case 'alarm.claimed':
+        if (was != null) {
+          final by = e.data['by'] as String? ?? '';
+          _alarms[id] = was.copyWith(
+            claimed: () => by.isEmpty ? null : e.at.toLocal(),
+            claimedBy: by,
           );
         }
     }

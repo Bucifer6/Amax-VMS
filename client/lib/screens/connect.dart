@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/saved.dart';
+import '../ui/brand.dart';
+import '../ui/theme.dart';
 
 /// Opens a client for a server; replaced in tests.
 typedef ClientFactory = ApiClient Function(Uri base, String? fingerprint);
@@ -176,102 +178,149 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 380),
-            child: AutofillGroup(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Amax VMS',
-                    style: Theme.of(context).textTheme.headlineMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  TextField(
-                    key: const Key('address'),
-                    controller: _address,
-                    decoration: const InputDecoration(
-                      labelText: 'Server',
-                      hintText: '192.168.1.10 or vms.local',
-                      helperText:
-                          'Away from the site: the remote address from '
-                          'Server settings, such as relay.example.com/3f0a…',
-                      helperMaxLines: 2,
-                    ),
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const Key('username'),
-                    controller: _username,
-                    decoration: const InputDecoration(labelText: 'Username'),
-                    autofillHints: const [AutofillHints.username],
-                    autocorrect: false,
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const Key('password'),
-                    controller: _password,
-                    decoration: const InputDecoration(labelText: 'Password'),
-                    obscureText: true,
-                    autofillHints: const [AutofillHints.password],
-                    onSubmitted: (_) => _busy ? null : _connect(),
-                  ),
-                  if (_needCode) ...[
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('code'),
-                      controller: _code,
-                      autofocus: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Code from your authenticator app',
-                        helperText: 'The 6-digit code shown for Amax VMS',
-                      ),
-                      keyboardType: TextInputType.number,
-                      autofillHints: const [AutofillHints.oneTimeCode],
-                      autocorrect: false,
-                      maxLength: 7,
-                      buildCounter: (
-                        _, {
-                        required currentLength,
-                        required isFocused,
-                        maxLength,
-                      }) => null,
-                      onSubmitted: (_) => _busy ? null : _connect(),
-                    ),
-                  ],
-                  const SizedBox(height: 20),
-                  FilledButton(
-                    onPressed: _busy ? null : _connect,
-                    child: _busy
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Text('Log in'),
-                  ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      _error!,
-                      key: const Key('error'),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+    final theme = Theme.of(context);
+    Widget form(BoxConstraints box) => Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(28, 28, 28, 24),
+              child: _form(context, logo: box.maxWidth < 820),
             ),
           ),
         ),
       ),
     );
+    return Scaffold(
+      body: LayoutBuilder(
+        builder: (context, box) {
+          if (box.maxWidth < 820) return form(box);
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                flex: 5,
+                child: ColoredBox(
+                  color: AmaxBrand.rail,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const AmaxLogo(width: 300),
+                        const SizedBox(height: 32),
+                        Text(
+                          'Video management for the sites we protect',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: AmaxBrand.railText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(flex: 4, child: form(box)),
+            ],
+          );
+        },
+      ),
+    );
   }
+
+  Widget _form(BuildContext context, {required bool logo}) => AutofillGroup(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (logo) ...[
+          const Center(child: AmaxLogo(width: 150)),
+          const SizedBox(height: 16),
+        ],
+        const Center(child: AmaxProductName()),
+        const SizedBox(height: 8),
+        const SizedBox(height: 16),
+        Text(
+          'Sign in',
+          style: Theme.of(context).textTheme.headlineSmall
+              ?.copyWith(fontWeight: FontWeight.w700),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 24),
+        TextField(
+          key: const Key('address'),
+          controller: _address,
+          decoration: const InputDecoration(
+            labelText: 'Server',
+            hintText: '192.168.1.10 or vms.local',
+            helperText:
+                'Away from the site: the remote address from '
+                'Server settings, such as relay.example.com/3f0a…',
+            helperMaxLines: 2,
+          ),
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('username'),
+          controller: _username,
+          decoration: const InputDecoration(labelText: 'Username'),
+          autofillHints: const [AutofillHints.username],
+          autocorrect: false,
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('password'),
+          controller: _password,
+          decoration: const InputDecoration(labelText: 'Password'),
+          obscureText: true,
+          autofillHints: const [AutofillHints.password],
+          onSubmitted: (_) => _busy ? null : _connect(),
+        ),
+        if (_needCode) ...[
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('code'),
+            controller: _code,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Code from your authenticator app',
+              helperText: 'The 6-digit code shown for Amax VMS',
+            ),
+            keyboardType: TextInputType.number,
+            autofillHints: const [AutofillHints.oneTimeCode],
+            autocorrect: false,
+            maxLength: 7,
+            buildCounter: (
+              _, {
+              required currentLength,
+              required isFocused,
+              maxLength,
+            }) => null,
+            onSubmitted: (_) => _busy ? null : _connect(),
+          ),
+        ],
+        const SizedBox(height: 20),
+        FilledButton(
+          onPressed: _busy ? null : _connect,
+          child: _busy
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Log in'),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 16),
+          Text(
+            _error!,
+            key: const Key('error'),
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
+      ],
+    ),
+  );
 }

@@ -4,6 +4,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
+import '../ui/brand.dart';
 import '../ui/theme.dart';
 import '../ui/two_factor.dart';
 import '../ui/verify_export.dart';
@@ -186,57 +187,88 @@ class _HomeShellState extends State<HomeShell> {
           if (!pages.contains(_current)) _current = _Page.live;
           final index = pages.indexOf(_current);
           final body = _body(wide);
-          return Scaffold(
-            appBar: AppBar(
-              title: Text(_current.title),
-              actions: _barActions(context, waiting, rail),
-            ),
-            body: rail
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      NavigationRail(
-                        selectedIndex: index,
-                        onDestinationSelected: (i) => _go(pages[i]),
-                        destinations: [
-                          for (final p in pages)
-                            NavigationRailDestination(
-                              icon: _icon(p, false, badge),
-                              selectedIcon: _icon(p, true, badge),
-                              label: Text(p.title),
-                            ),
-                        ],
-                      ),
-                      const VerticalDivider(width: 1),
-                      Expanded(child: body),
-                    ],
-                  )
-                : body,
-            bottomNavigationBar: rail
+          final appBar = AppBar(
+            toolbarHeight: 64,
+            leadingWidth: rail ? null : 76,
+            leading: rail
                 ? null
-                : NavigationBar(
-                    selectedIndex: index,
-                    onDestinationSelected: (i) => _go(pages[i]),
-                    destinations: [
-                      for (final p in pages)
-                        NavigationDestination(
-                          icon: _icon(p, false, badge),
-                          selectedIcon: _icon(p, true, badge),
-                          label: p.title,
-                        ),
-                    ],
+                : const Padding(
+                    padding: EdgeInsets.only(left: 12),
+                    child: Center(child: AmaxLogo(width: 60)),
                   ),
-            floatingActionButton:
-                _current == _Page.live &&
-                    !wide &&
-                    widget.user.isAdmin &&
-                    widget.actions.addCamera != null
-                ? FloatingActionButton.extended(
-                    onPressed: () => widget.actions.addCamera!(context),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add camera'),
-                  )
-                : null,
+            title: Text(_current.title),
+            actions: [
+              ..._barActions(context, waiting, rail),
+              const SizedBox(width: 12),
+            ],
+          );
+          final fab =
+              _current == _Page.live &&
+                  !wide &&
+                  widget.user.isAdmin &&
+                  widget.actions.addCamera != null
+              ? FloatingActionButton.extended(
+                  onPressed: () => widget.actions.addCamera!(context),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add camera'),
+                )
+              : null;
+          if (rail) {
+            return Scaffold(
+              backgroundColor: AmaxBrand.rail,
+              body: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SafeArea(
+                    right: false,
+                    child: NavigationRail(
+                      minWidth: 88,
+                      groupAlignment: -1,
+                      leading: const Padding(
+                        padding: EdgeInsets.fromLTRB(0, 14, 0, 24),
+                        child: AmaxLogo(width: 70),
+                      ),
+                      trailing: _railFoot(context),
+                      selectedIndex: index,
+                      onDestinationSelected: (i) => _go(pages[i]),
+                      destinations: [
+                        for (final p in pages)
+                          NavigationRailDestination(
+                            icon: _icon(p, false, badge),
+                            selectedIcon: _icon(p, true, badge),
+                            label: Text(p.title),
+                            padding: const EdgeInsets.only(bottom: 6),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Scaffold(
+                      appBar: appBar,
+                      body: body,
+                      floatingActionButton: fab,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+          return Scaffold(
+            appBar: appBar,
+            body: body,
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: index,
+              onDestinationSelected: (i) => _go(pages[i]),
+              destinations: [
+                for (final p in pages)
+                  NavigationDestination(
+                    icon: _icon(p, false, badge),
+                    selectedIcon: _icon(p, true, badge),
+                    label: p.title,
+                  ),
+              ],
+            ),
+            floatingActionButton: fab,
           );
         },
       ),
@@ -371,25 +403,25 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ),
       if (waiting > 0 && _current != _Page.alarms && roomy)
-        TextButton.icon(
-          onPressed: () => _go(_Page.alarms),
-          icon: Icon(Icons.notification_important, color: colors.alarm),
-          label: Text(
-            waiting == 1
-                ? '1 alarm to acknowledge'
-                : '$waiting alarms to acknowledge',
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.alarm.withValues(alpha: 0.14),
+              foregroundColor: colors.alarm,
+            ),
+            onPressed: () => _go(_Page.alarms),
+            icon: const Icon(Icons.notification_important),
+            label: Text(
+              waiting == 1
+                  ? '1 alarm to acknowledge'
+                  : '$waiting alarms to acknowledge',
+            ),
           ),
         ),
       Tooltip(
         message: live ? 'Live updates on' : 'Reconnecting for live updates',
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Icon(
-            live ? Icons.sensors : Icons.sensors_off,
-            size: 20,
-            color: live ? colors.normal : colors.offline,
-          ),
-        ),
+        child: _LiveChip(live: live, compact: !roomy),
       ),
       IconButton(
         tooltip: 'Refresh',
@@ -400,7 +432,7 @@ class _HomeShellState extends State<HomeShell> {
         valueListenable: widget.theme,
         builder: (context, mode, _) => PopupMenuButton<String>(
           tooltip: 'Account and settings',
-          icon: const Icon(Icons.account_circle),
+          icon: _Avatar(name: widget.user.username),
           onSelected: (v) => switch (v) {
             'logout' => widget.onLogout(),
             'password' => _changePassword(context),
@@ -409,18 +441,7 @@ class _HomeShellState extends State<HomeShell> {
               context: context,
               builder: (_) => VerifyExportDialog(source: widget.exports!),
             ),
-            'settings' => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => SettingsPage(
-                  source: widget.admin!,
-                  me: widget.user,
-                  cameras: widget.board.cameras,
-                  ptz: widget.admin is PtzSource
-                      ? widget.admin! as PtzSource
-                      : null,
-                ),
-              ),
-            ),
+            'settings' => _openSettings(context),
             'system' => widget.theme.set(ThemeMode.system),
             'light' => widget.theme.set(ThemeMode.light),
             'dark' => widget.theme.set(ThemeMode.dark),
@@ -471,4 +492,96 @@ class _HomeShellState extends State<HomeShell> {
       ),
     ];
   }
+
+  /// Server settings at the foot of the side menu, for admins.
+  Widget? _railFoot(BuildContext context) {
+    if (!widget.user.isAdmin || widget.admin == null) return null;
+    return Expanded(
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: IconButton(
+            tooltip: 'Server settings',
+            color: AmaxBrand.railText,
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => _openSettings(context),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openSettings(BuildContext context) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => SettingsPage(
+        source: widget.admin!,
+        me: widget.user,
+        cameras: widget.board.cameras,
+        ptz: widget.admin is PtzSource ? widget.admin! as PtzSource : null,
+      ),
+    ),
+  );
+}
+
+/// Whether live updates are flowing, as a small pill with a dot.
+class _LiveChip extends StatelessWidget {
+  const _LiveChip({required this.live, this.compact = false});
+
+  final bool live;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = StateColors.read(context);
+    final color = live ? colors.normal : colors.offline;
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 6),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            live ? Icons.sensors : Icons.sensors_off,
+            size: 16,
+            color: color,
+          ),
+          if (!compact) ...[
+            const SizedBox(width: 6),
+            Text(
+              live ? 'Live' : 'Reconnecting',
+              style: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(color: color, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The signed-in user's initial in a gold circle.
+class _Avatar extends StatelessWidget {
+  const _Avatar({required this.name});
+
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => CircleAvatar(
+    radius: 16,
+    backgroundColor: AmaxBrand.gold,
+    foregroundColor: AmaxBrand.charcoal,
+    child: Text(
+      name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+      style: const TextStyle(
+        fontFamily: AmaxBrand.font,
+        fontWeight: FontWeight.w700,
+        fontSize: 14,
+      ),
+    ),
+  );
 }

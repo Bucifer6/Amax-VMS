@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -18,7 +19,31 @@ type Alarm struct {
 	// Acked is when someone acknowledged it, and AckedBy who.
 	Acked   *time.Time `json:"acked_at,omitempty"`
 	AckedBy string     `json:"acked_by,omitempty"`
+	// ClaimedBy is the operator dealing with it, since Claimed, so others
+	// know it is in hand before it is acknowledged.
+	Claimed   *time.Time `json:"claimed_at,omitempty"`
+	ClaimedBy string     `json:"claimed_by,omitempty"`
+	// RuleID is the rule whose response plan applies, if any.
+	RuleID int64 `json:"rule_id,omitempty"`
+	// Notes and Plan are filled in only for a single alarm (AlarmNotes,
+	// and the rule's plan).
+	Notes []AlarmNote `json:"notes,omitempty"`
+	Plan  []string    `json:"plan,omitempty"`
 }
+
+// AlarmNote is something an operator wrote about an alarm.
+type AlarmNote struct {
+	ID   int64     `json:"id"`
+	At   time.Time `json:"at"`
+	By   string    `json:"by"`
+	Text string    `json:"text"`
+}
+
+// MaxAlarmNote is the longest note, in characters.
+const MaxAlarmNote = 2000
+
+// ErrBadNote means a note was empty or too long.
+var ErrBadNote = errors.New("a note must be 1 to 2000 characters")
 
 const alarmsSchema = `
 CREATE TABLE IF NOT EXISTS alarms (
@@ -33,7 +58,117 @@ CREATE TABLE IF NOT EXISTS alarms (
 );
 CREATE INDEX IF NOT EXISTS alarms_started ON alarms (started_at);
 CREATE INDEX IF NOT EXISTS alarms_open ON alarms (camera_id, kind, source) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS alarm_notes (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	alarm_id INTEGER NOT NULL REFERENCES alarms(id) ON DELETE CASCADE,
+	at       INTEGER NOT NULL,
+	author   TEXT NOT NULL,
+	text     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS alarm_notes_alarm ON alarm_notes (alarm_id);
 `
+
+// alarmColumns are the columns scanAlarm reads, in order.
+const alarmColumns = `id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by, claimed_at, claimed_by, rule_id`
+
+func scanAlarm(row scanner) (Alarm, error) {
+	var a Alarm
+	var started int64
+	var ended, acked, claimed sql.NullInt64
+	if err := row.Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended, &acked, &a.AckedBy, &claimed, &a.ClaimedBy, &a.RuleID); err != nil {
+		return Alarm{}, err
+	}
+	a.Started = time.UnixMilli(started).UTC()
+	for _, v := range []struct {
+		n   sql.NullInt64
+		dst **time.Time
+	}{{ended, &a.Ended}, {acked, &a.Acked}, {claimed, &a.Claimed}} {
+		if v.n.Valid {
+			t := time.UnixMilli(v.n.Int64).UTC()
+			*v.dst = &t
+		}
+	}
+	return a, nil
+}
+
+// Alarm returns one alarm, or ErrNotFound.
+func (s *Store) Alarm(ctx context.Context, id int64) (Alarm, error) {
+	a, err := scanAlarm(s.db.QueryRowContext(ctx, `SELECT `+alarmColumns+` FROM alarms WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Alarm{}, ErrNotFound
+	}
+	return a, err
+}
+
+// SetAlarmRule records which rule's response plan applies to an alarm,
+// unless one already does.
+func (s *Store) SetAlarmRule(ctx context.Context, id, ruleID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE alarms SET rule_id = ? WHERE id = ? AND rule_id = 0`, ruleID, id)
+	return err
+}
+
+// ClaimAlarm records that a user is dealing with an alarm, or with
+// release that they no longer are. Anyone may take over a claim; only an
+// unacknowledged alarm can be claimed.
+func (s *Store) ClaimAlarm(ctx context.Context, id int64, by string, release bool, at time.Time) (Alarm, error) {
+	var res sql.Result
+	var err error
+	if release {
+		res, err = s.db.ExecContext(ctx, `UPDATE alarms SET claimed_at = NULL, claimed_by = '' WHERE id = ?`, id)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE alarms SET claimed_at = ?, claimed_by = ? WHERE id = ? AND acked_at IS NULL`,
+			at.UTC().UnixMilli(), by, id)
+	}
+	if err != nil {
+		return Alarm{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		if err == nil {
+			err = ErrNotFound
+		}
+		return Alarm{}, err
+	}
+	return s.Alarm(ctx, id)
+}
+
+// AddAlarmNote adds an operator's note to an alarm.
+func (s *Store) AddAlarmNote(ctx context.Context, id int64, by, text string, at time.Time) (AlarmNote, error) {
+	text = strings.TrimSpace(text)
+	if text == "" || len([]rune(text)) > MaxAlarmNote {
+		return AlarmNote{}, ErrBadNote
+	}
+	if _, err := s.AlarmCamera(ctx, id); err != nil {
+		return AlarmNote{}, err
+	}
+	at = at.UTC().Truncate(time.Millisecond)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO alarm_notes (alarm_id, at, author, text) VALUES (?, ?, ?, ?)`,
+		id, at.UnixMilli(), by, text)
+	if err != nil {
+		return AlarmNote{}, err
+	}
+	nid, err := res.LastInsertId()
+	return AlarmNote{ID: nid, At: at, By: by, Text: text}, err
+}
+
+// AlarmNotes lists an alarm's notes, oldest first.
+func (s *Store) AlarmNotes(ctx context.Context, id int64) ([]AlarmNote, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, at, author, text FROM alarm_notes WHERE alarm_id = ? ORDER BY at, id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AlarmNote{}
+	for rows.Next() {
+		var n AlarmNote
+		var at int64
+		if err := rows.Scan(&n.ID, &at, &n.By, &n.Text); err != nil {
+			return nil, err
+		}
+		n.At = time.UnixMilli(at).UTC()
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
 
 // StartAlarm records that an alarm began, unless the same one is already open.
 // It returns the alarm, and false when it was already open.
@@ -118,7 +253,7 @@ func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
 		after = f.After.UTC().UnixMilli()
 	}
 	restrict, only := f.Only.sqlArgs()
-	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by FROM alarms
+	rows, err := s.db.QueryContext(ctx, `SELECT `+alarmColumns+` FROM alarms
 		WHERE (? = 0 OR camera_id = ?) AND (? = 0 OR camera_id IN (SELECT value FROM json_each(?)))
 		AND started_at < ? AND started_at >= ? AND (? = 0 OR acked_at IS NULL)
 		ORDER BY started_at DESC, id DESC LIMIT ?`,
@@ -129,20 +264,9 @@ func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
 	defer rows.Close()
 	out := []Alarm{}
 	for rows.Next() {
-		var a Alarm
-		var started int64
-		var ended, acked sql.NullInt64
-		if err := rows.Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended, &acked, &a.AckedBy); err != nil {
+		a, err := scanAlarm(rows)
+		if err != nil {
 			return nil, err
-		}
-		if acked.Valid {
-			t := time.UnixMilli(acked.Int64).UTC()
-			a.Acked = &t
-		}
-		a.Started = time.UnixMilli(started).UTC()
-		if ended.Valid {
-			e := time.UnixMilli(ended.Int64).UTC()
-			a.Ended = &e
 		}
 		out = append(out, a)
 	}
@@ -160,22 +284,8 @@ func (s *Store) AckAlarm(ctx context.Context, id int64, by string, at time.Time)
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return Alarm{}, false, err
 	}
-	var a Alarm
-	var started int64
-	var ended, acked sql.NullInt64
-	err = s.db.QueryRowContext(ctx, `SELECT id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by FROM alarms WHERE id = ?`, id).
-		Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended, &acked, &a.AckedBy)
-	if err != nil {
-		return Alarm{}, false, err
-	}
-	a.Started = time.UnixMilli(started).UTC()
-	if ended.Valid {
-		t := time.UnixMilli(ended.Int64).UTC()
-		a.Ended = &t
-	}
-	t := time.UnixMilli(acked.Int64).UTC()
-	a.Acked = &t
-	return a, true, nil
+	a, err := s.Alarm(ctx, id)
+	return a, err == nil, err
 }
 
 // PruneAlarms deletes alarms that started before 'before'.

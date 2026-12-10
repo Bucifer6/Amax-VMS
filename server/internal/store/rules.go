@@ -73,9 +73,18 @@ type Rule struct {
 	Actions []RuleAction `json:"actions"`
 	// Cooldown is the least time, in seconds, between two runs of the rule
 	// for one camera, so a busy scene doesn't send a flood of emails.
-	Cooldown int       `json:"cooldown"`
-	Updated  time.Time `json:"updated_at"`
+	Cooldown int `json:"cooldown"`
+	// Plan is the response plan: steps for the operator, shown with the
+	// alarms the rule starts on or raises.
+	Plan    []string  `json:"plan,omitempty"`
+	Updated time.Time `json:"updated_at"`
 }
+
+// Limits on a response plan.
+const (
+	MaxPlanSteps = 20
+	MaxPlanStep  = 300
+)
 
 // RuleTrigger says which events start a rule.
 type RuleTrigger struct {
@@ -182,6 +191,24 @@ func (r *Rule) Validate() error {
 		default:
 			return badRule("a condition's state is active, normal or fault")
 		}
+	}
+	plan := r.Plan[:0:0]
+	for _, step := range r.Plan {
+		step = strings.Join(strings.Fields(step), " ")
+		if step == "" {
+			continue
+		}
+		if len([]rune(step)) > MaxPlanStep {
+			return badRule("a response plan step is at most %d characters", MaxPlanStep)
+		}
+		plan = append(plan, step)
+	}
+	if len(plan) > MaxPlanSteps {
+		return badRule("a response plan has at most %d steps", MaxPlanSteps)
+	}
+	r.Plan = plan
+	if len(r.Plan) == 0 {
+		r.Plan = nil
 	}
 	if r.Cooldown < 0 || r.Cooldown > MaxRuleCooldown {
 		return badRule("cooldown is 0 to %d seconds", MaxRuleCooldown)
@@ -394,6 +421,7 @@ type ruleBody struct {
 	When     RuleTrigger  `json:"when"`
 	Actions  []RuleAction `json:"actions"`
 	Cooldown int          `json:"cooldown"`
+	Plan     []string     `json:"plan,omitempty"`
 }
 
 // Rules lists every rule, by name.
@@ -434,7 +462,7 @@ func scanRule(row scanner) (Rule, error) {
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
 		return Rule{}, fmt.Errorf("rule %d: %w", r.ID, err)
 	}
-	r.Enabled, r.When, r.Actions, r.Cooldown = enabled != 0, b.When, b.Actions, b.Cooldown
+	r.Enabled, r.When, r.Actions, r.Cooldown, r.Plan = enabled != 0, b.When, b.Actions, b.Cooldown, b.Plan
 	r.Updated = time.UnixMilli(updated).UTC()
 	return r, nil
 }
@@ -444,7 +472,7 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
-	body, err := json.Marshal(ruleBody{When: r.When, Actions: r.Actions, Cooldown: r.Cooldown})
+	body, err := json.Marshal(ruleBody{When: r.When, Actions: r.Actions, Cooldown: r.Cooldown, Plan: r.Plan})
 	if err != nil {
 		return err
 	}

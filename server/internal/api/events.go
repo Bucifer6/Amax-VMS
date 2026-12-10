@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
@@ -111,7 +113,7 @@ const RulePopup = "rule.popup"
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, MapChanged,
+		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
 		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, store.RuleObjectClass:
 		return true
 	}
@@ -303,6 +305,18 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// An optional note says what was done, kept with the alarm.
+	var req struct {
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if n := []rune(strings.TrimSpace(req.Note)); len(n) > store.MaxAlarmNote {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrBadNote.Error()})
+		return
+	}
 	a, ok, err := s.Store.AckAlarm(r.Context(), id, user, time.Now())
 	if err != nil {
 		s.internalError(w, "acknowledge alarm", err)
@@ -311,6 +325,11 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
 		return
+	}
+	if strings.TrimSpace(req.Note) != "" {
+		if n, err := s.Store.AddAlarmNote(r.Context(), id, user, req.Note, time.Now()); err == nil {
+			s.publish(AlarmNoted, a.CameraID, map[string]any{"alarm_id": a.ID, "note_id": n.ID, "by": n.By, "text": n.Text})
+		}
 	}
 	s.audit(r, user, "alarm.acknowledge", strconv.FormatInt(id, 10))
 	s.publish(AlarmAcked, a.CameraID, map[string]any{"alarm_id": a.ID, "kind": a.Kind, "by": user})

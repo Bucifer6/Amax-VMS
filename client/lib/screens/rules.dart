@@ -462,6 +462,9 @@ class _RuleDialogState extends State<RuleDialog> {
   late bool _scheduled = widget.rule?.schedule != null;
   late RuleSchedule _schedule = widget.rule?.schedule ?? const RuleSchedule();
   late int _cooldown = widget.rule?.cooldown ?? 60;
+  late final _plan = TextEditingController(
+    text: (widget.rule?.plan ?? const []).join('\n'),
+  );
   late final Set<int> _doors = {...?widget.rule?.doors};
   late final Set<int> _points = {...?widget.rule?.points};
   late final List<RuleCondition> _conditions = [...?widget.rule?.conditions];
@@ -475,6 +478,7 @@ class _RuleDialogState extends State<RuleDialog> {
   @override
   void dispose() {
     _name.dispose();
+    _plan.dispose();
     for (final a in _actions) {
       a.dispose();
     }
@@ -518,6 +522,10 @@ class _RuleDialogState extends State<RuleDialog> {
       conditions: [
         for (final c in _conditions)
           if (c.pointId != 0) c,
+      ],
+      plan: [
+        for (final l in _plan.text.split('\n'))
+          if (l.trim().isNotEmpty) l.trim(),
       ],
     );
     setState(() {
@@ -884,6 +892,25 @@ class _RuleDialogState extends State<RuleDialog> {
                     ],
                   ),
                 ),
+              ),
+            ),
+            _section('Response plan'),
+            Text(
+              'Steps for the operator, one per line. They show beside the '
+              'alarm so whoever answers it can tick them off.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const ValueKey('rule-plan'),
+              controller: _plan,
+              minLines: 3,
+              maxLines: 8,
+              decoration: const InputDecoration(
+                hintText:
+                    'Check the camera for people\n'
+                    'Call the keyholder\n'
+                    'If confirmed, call the police',
               ),
             ),
             if (_error != null)

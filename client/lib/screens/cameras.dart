@@ -2,7 +2,9 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart';
 import '../api/models.dart';
+import 'camera_device.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
 import '../ui/theme.dart';
@@ -295,14 +297,27 @@ class CameraPage extends StatelessWidget {
               if (tile != null && canRemove)
                 PopupMenuButton<String>(
                   tooltip: 'More',
-                  onSelected: (v) => v == 'edit'
-                      ? _edit(context, tile)
-                      : _confirmRemove(context, tile),
+                  onSelected: (v) => switch (v) {
+                    'edit' => _edit(context, tile),
+                    'device' => showDialog<void>(
+                      context: context,
+                      builder: (_) => CameraDeviceDialog(
+                        source: board.source as CameraDeviceSource,
+                        camera: tile.camera,
+                      ),
+                    ),
+                    _ => _confirmRemove(context, tile),
+                  },
                   itemBuilder: (_) => [
                     if (actions.editCamera != null)
                       const PopupMenuItem(
                         value: 'edit',
                         child: Text('Camera settings'),
+                      ),
+                    if (board.source is CameraDeviceSource)
+                      const PopupMenuItem(
+                        value: 'device',
+                        child: Text('Picture and streams'),
                       ),
                     const PopupMenuItem(
                       value: 'remove',
@@ -715,6 +730,9 @@ class _AlarmBanner extends StatelessWidget {
             ),
             if (onReplay != null)
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: scheme.onErrorContainer,
+                ),
                 onPressed: onReplay,
                 child: const Text('Play recording'),
               ),

@@ -15,6 +15,12 @@ Made with sample data and still pictures in place of video (`client/tool/screens
 | ![Site map](docs/screenshots/desktop-maps-light.png) | ![Alarm history](docs/screenshots/desktop-alarms-light.png) |
 | **Phone** | **Server settings** |
 | ![Phone, dark theme](docs/screenshots/phone-live-dark.png) | ![Users](docs/screenshots/settings-users-light.png) |
+| **Sign in** | |
+| ![Sign-in screen](docs/screenshots/sign-in-light.png) | |
+
+The app uses the Amax Projects look from the Amax Portal: charcoal and gold,
+the Amax Projects logo (`client/assets/brand`) and the Inter font (SIL Open
+Font Licence, `client/assets/fonts/Inter-OFL.txt`).
 
 ## Layout
 
