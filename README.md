@@ -88,7 +88,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
-| `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
+| `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (detections, motion, tamper, inputs), newest first |
 | `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
 | `GET /api/v1/bookmarks?camera=1&after=...&before=...&q=van&limit=200` | viewer | Bookmarks on recordings, newest first; `q` searches the notes |
 | `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
@@ -133,7 +133,9 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 | Recordings list | `https://<server>:9996/list?path=cam1_hi` |
 | Recorded clip | `https://<server>:9996/get?path=cam1_hi&start=2026-12-10T09:00:00Z&duration=60` |
 
-The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection and digital inputs need to be turned on in the camera itself. Alarm history is kept as long as recordings.
+The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection, digital inputs and analytics need to be turned on in the camera itself. Alarm history is kept as long as recordings.
+
+Camera analytics come in as detections. The server reads the ONVIF rule engine events (area intrusion `FieldDetector`, line crossing `LineDetector`, loitering, `ObjectDetection` with its classes) and the vendors' own, such as AXIS Object Analytics scenarios. When the camera says what it saw, the kind is `person` or `vehicle`; otherwise it is `object`, named after the camera's rule or scenario. A detection with no start and end, such as a line being crossed, is recorded as a moment. Detections, like motion, need no acknowledgement. Set up the rules (and, for AXIS Object Analytics, one scenario per class, such as "Humans in area") in the camera's own web page.
 
 Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. The server, not MediaMTX, deletes old recordings, every 15 minutes:
 
@@ -153,7 +155,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | `camera.changed` | An admin renamed a camera or moved it to another group |
 | `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
-| `alarm.started`, `alarm.ended` | A camera reported motion, tampering or an input change. `data.kind` is `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
+| `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
 | `alarm.acknowledged` | Someone acknowledged an alarm. `data.by` is their username |
 | `map.changed` | An admin created, changed or deleted a site map. `data.map_id` names it |
 | `bookmark.added` / `bookmark.removed` | Someone bookmarked a recording, or removed a bookmark. `data.id` names it |

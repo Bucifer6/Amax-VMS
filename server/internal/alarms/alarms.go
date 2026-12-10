@@ -143,6 +143,12 @@ func (w *Watcher) watch(ctx context.Context, cam store.Camera) {
 }
 
 func (w *Watcher) handle(ctx context.Context, cameraID int64, a onvif.Alarm) {
+	if a.Pulse {
+		// A moment: recorded as an alarm that starts and ends at once.
+		w.handle(ctx, cameraID, onvif.Alarm{Kind: a.Kind, Source: a.Source, Active: true, Time: a.Time, Topic: a.Topic})
+		w.handle(ctx, cameraID, onvif.Alarm{Kind: a.Kind, Source: a.Source, Active: false, Time: a.Time, Topic: a.Topic})
+		return
+	}
 	var (
 		rec   store.Alarm
 		isNew bool

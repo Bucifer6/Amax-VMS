@@ -577,7 +577,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                             const SizedBox(width: 16),
                             _Key(
                               color: StateColors.read(context).motion,
-                              label: 'Motion',
+                              label: 'Motion, detections',
                             ),
                             if (widget.bookmarks != null) ...[
                               const SizedBox(width: 16),
@@ -822,10 +822,10 @@ class _TimelinePainter extends CustomPainter {
     canvas.restore();
     // Alarms in a lane under the bar: motion first, so alarms that need
     // attention are drawn on top.
-    for (final kind in const ['motion', 'other']) {
-      final paint = Paint()..color = kind == 'motion' ? motion : alarm;
+    for (final activity in const [true, false]) {
+      final paint = Paint()..color = activity ? motion : alarm;
       for (final a in alarms) {
-        if ((a.kind == 'motion') != (kind == 'motion')) continue;
+        if (isActivityKind(a.kind) != activity) continue;
         final from = a.started;
         final to = a.ended ?? DateTime.now();
         if (!to.isAfter(start) || !from.isBefore(end)) continue;

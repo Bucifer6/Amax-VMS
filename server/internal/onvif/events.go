@@ -16,6 +16,12 @@ const (
 	AlarmMotion = "motion"
 	AlarmTamper = "tamper"
 	AlarmInput  = "input"
+	// Detections from camera analytics. Person and vehicle are used when the
+	// camera says what it saw; object covers line crossing, area intrusion,
+	// loitering and analytics scenarios with no class.
+	AlarmPerson  = "person"
+	AlarmVehicle = "vehicle"
+	AlarmObject  = "object"
 )
 
 // Notification is one event message from a camera, as received.
@@ -29,7 +35,7 @@ type Notification struct {
 
 // Alarm is a notification the server understands: something started or stopped.
 type Alarm struct {
-	Kind   string // AlarmMotion, AlarmTamper or AlarmInput
+	Kind   string // one of the Alarm* kinds
 	Source string // which detector, window or input, when the camera says
 	Active bool
 	Time   time.Time
@@ -37,12 +43,16 @@ type Alarm struct {
 	// Initial is true for the state a camera reports when a subscription
 	// starts, which is not a change.
 	Initial bool
+	// Pulse is true for a detection with no state, such as a line being
+	// crossed: it starts and ends at Time.
+	Pulse bool
 }
 
 // Classify turns a camera notification into an alarm, or reports false
 // for events the server doesn't use. It recognises the ONVIF standard
 // topics and the common variants from Axis, Avigilon, Hanwha, Hikvision
-// and Dahua, which all carry a boolean data item.
+// and Dahua. Most carry a boolean data item; analytics events with none,
+// such as tns1:RuleEngine/LineDetector/Crossed, are pulses.
 func Classify(n Notification) (Alarm, bool) {
 	topic := strings.ToLower(n.Topic)
 	var kind string
@@ -51,6 +61,8 @@ func Classify(n Notification) (Alarm, bool) {
 		strings.Contains(topic, "imagetooblurry"), strings.Contains(topic, "imagetoodark"),
 		strings.Contains(topic, "imagetoobright"):
 		kind = AlarmTamper
+	case isAnalytics(topic):
+		kind = analyticsKind(topic, n.Data)
 	case strings.Contains(topic, "motion"):
 		kind = AlarmMotion
 	case strings.Contains(topic, "digitalinput"), strings.Contains(topic, "io/port"),
@@ -59,27 +71,127 @@ func Classify(n Notification) (Alarm, bool) {
 	default:
 		return Alarm{}, false
 	}
-	active, ok := boolItem(n.Data)
-	if !ok {
-		return Alarm{}, false
-	}
-	return Alarm{
+	a := Alarm{
 		Kind:    kind,
 		Source:  sourceName(n.Source),
-		Active:  active,
 		Time:    n.Time,
 		Topic:   n.Topic,
 		Initial: n.Operation == "Initialized",
-	}, true
+	}
+	analytics := kind == AlarmPerson || kind == AlarmVehicle || kind == AlarmObject
+	active, ok := boolItem(n.Data, !analytics)
+	switch {
+	case ok:
+		a.Active = active
+	case analytics:
+		// A detection with no state is a moment, not a period. The state a
+		// camera reports when subscribing is not a new detection.
+		if a.Initial || n.Operation == "Deleted" {
+			return Alarm{}, false
+		}
+		a.Active, a.Pulse = true, true
+	default:
+		return Alarm{}, false
+	}
+	if a.Source == "" && analytics {
+		// Axis Object Analytics names the scenario in the topic only.
+		a.Source = n.Topic[strings.LastIndex(n.Topic, "/")+1:]
+	}
+	return a, true
 }
 
+// analyticsTopics are parts of topics used for object analytics: the
+// ONVIF rule engine detectors and the vendors' own names.
+var analyticsTopics = []string{
+	"fielddetector", "linedetector", "loiteringdetector", "objectdetection",
+	"objectanalytics", "intrusion", "linecross", "crossline", "loitering",
+	"humandetect", "peopledetect", "persondetect", "vehicledetect",
+	"objectclassification", "objectinarea", "objectinfield", "objectdetector",
+}
+
+func isAnalytics(topic string) bool {
+	for _, t := range analyticsTopics {
+		if strings.Contains(topic, t) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	personWords  = []string{"human", "person", "people", "pedestrian", "face"}
+	vehicleWords = []string{"vehicle", "car", "truck", "bus", "bike", "bicycle", "motorcycle", "licenseplate"}
+)
+
+// analyticsKind says whether a detection was of a person, a vehicle or
+// an unnamed object, from the class the camera gives in its data
+// (ONVIF ClassTypes and similar) or else in its topic.
+func analyticsKind(topic string, data map[string]string) string {
+	for _, name := range []string{"ClassTypes", "ClassType", "Class", "ObjectType", "ObjectClass", "Type", "TargetType"} {
+		if v, ok := data[name]; ok {
+			if k := classOf(strings.ToLower(v)); k != "" {
+				return k
+			}
+		}
+	}
+	if k := classOf(topic); k != "" {
+		return k
+	}
+	return AlarmObject
+}
+
+func classOf(s string) string {
+	for _, w := range personWords {
+		if containsWord(s, w) {
+			return AlarmPerson
+		}
+	}
+	for _, w := range vehicleWords {
+		if containsWord(s, w) {
+			return AlarmVehicle
+		}
+	}
+	return ""
+}
+
+// containsWord is strings.Contains for short words that turn up inside
+// others ("car" in "scenario", "face" in "interface"): it needs the word
+// to start the text or follow a non-letter. Topics run words together
+// ("FaceDetector"), so nothing is needed after it.
+func containsWord(s, w string) bool {
+	if len(w) > 4 {
+		return strings.Contains(s, w)
+	}
+	for i := 0; ; {
+		j := strings.Index(s[i:], w)
+		if j < 0 {
+			return false
+		}
+		j += i
+		if j == 0 || !isLetter(s[j-1]) {
+			return true
+		}
+		i = j + 1
+	}
+}
+
+func isLetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
 // boolItem finds the state in an event's data: IsMotion, State,
-// LogicalState, IsTamper, active and similar names, or the only item.
-func boolItem(data map[string]string) (bool, bool) {
-	for _, name := range []string{"IsMotion", "State", "LogicalState", "IsTamper", "IsInside", "active", "Active", "Value"} {
+// LogicalState, IsTamper, active and similar names, or, when loose, the
+// only item. Analytics data is not loose: its only item may be an object
+// id or a class.
+func boolItem(data map[string]string, loose bool) (bool, bool) {
+	for _, name := range []string{"IsMotion", "State", "LogicalState", "IsTamper", "IsInside", "isDetected", "IsDetected", "active", "Active"} {
 		if v, ok := data[name]; ok {
 			return parseBool(v)
 		}
+	}
+	if !loose {
+		return false, false
+	}
+	if v, ok := data["Value"]; ok {
+		return parseBool(v)
 	}
 	if len(data) == 1 {
 		for _, v := range data {
