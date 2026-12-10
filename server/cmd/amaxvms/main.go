@@ -167,7 +167,7 @@ func serve(ctx context.Context, args []string) error {
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	host, _ := os.Hostname()
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)

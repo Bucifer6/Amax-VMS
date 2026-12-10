@@ -481,3 +481,17 @@ func loadOrCreateKey(path string) ([]byte, error) {
 func (c Camera) RecordingAt(t time.Time) bool {
 	return !c.RecordingOff && c.RecordSchedule.Contains(t)
 }
+
+// SetStreamFormat records a stream's new size, frame rate and bitrate
+// after its encoder was changed; zero values are left as they are.
+func (s *Store) SetStreamFormat(ctx context.Context, cameraID int64, profileToken string, width, height, frameRate, bitrateKbps int) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE streams SET
+		   width = CASE WHEN ? > 0 THEN ? ELSE width END,
+		   height = CASE WHEN ? > 0 THEN ? ELSE height END,
+		   frame_rate = CASE WHEN ? > 0 THEN ? ELSE frame_rate END,
+		   bitrate_kbps = CASE WHEN ? > 0 THEN ? ELSE bitrate_kbps END
+		 WHERE camera_id = ? AND profile_token = ?`,
+		width, width, height, height, frameRate, frameRate, bitrateKbps, bitrateKbps, cameraID, profileToken)
+	return err
+}

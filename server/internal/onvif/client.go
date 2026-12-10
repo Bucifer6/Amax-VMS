@@ -26,11 +26,12 @@ type Client struct {
 	Password  string
 	HTTP      *http.Client
 
-	mediaURL  string
-	eventsURL string
-	ptzURL    string
-	clockSkew time.Duration // camera clock minus our clock
-	now       func() time.Time
+	mediaURL   string
+	eventsURL  string
+	ptzURL     string
+	imagingURL string
+	clockSkew  time.Duration // camera clock minus our clock
+	now        func() time.Time
 }
 
 // NewClient returns a client for the device service at deviceURL
@@ -120,6 +121,9 @@ func (c *Client) Connect(ctx context.Context) error {
 					PTZ struct {
 						XAddr string `xml:"XAddr"`
 					} `xml:"PTZ"`
+					Imaging struct {
+						XAddr string `xml:"XAddr"`
+					} `xml:"Imaging"`
 				} `xml:"Capabilities"`
 			} `xml:"GetCapabilitiesResponse"`
 		} `xml:"Body"`
@@ -130,6 +134,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.mediaURL = c.sameHost(strings.TrimSpace(caps.Body.Resp.Caps.Media.XAddr))
 	c.eventsURL = c.sameHost(strings.TrimSpace(caps.Body.Resp.Caps.Events.XAddr))
 	c.ptzURL = c.sameHost(strings.TrimSpace(caps.Body.Resp.Caps.PTZ.XAddr))
+	c.imagingURL = c.sameHost(strings.TrimSpace(caps.Body.Resp.Caps.Imaging.XAddr))
 	if c.mediaURL == "" {
 		return fmt.Errorf("camera did not report a media service")
 	}
@@ -274,6 +279,7 @@ func (c *Client) callWith(ctx context.Context, hc *http.Client, endpoint string,
 		`xmlns:trt="http://www.onvif.org/ver10/media/wsdl" ` +
 		`xmlns:tev="http://www.onvif.org/ver10/events/wsdl" ` +
 		`xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" ` +
+		`xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl" ` +
 		`xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" ` +
 		`xmlns:wsa="http://www.w3.org/2005/08/addressing" ` +
 		`xmlns:tt="http://www.onvif.org/ver10/schema">` +

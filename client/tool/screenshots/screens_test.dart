@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/camera_device.dart';
 import 'package:amax_vms/screens/cameras.dart';
 import 'package:amax_vms/screens/connect.dart';
 import 'package:amax_vms/screens/maps.dart';
@@ -25,6 +26,9 @@ import 'package:amax_vms/ui/widgets.dart';
 import 'package:amax_vms/ui/zones.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../test/camera_device_test.dart' show FakeDevice;
+
 import 'package:material_ui/material_ui.dart';
 
 final _now = DateTime.now();
@@ -1206,6 +1210,48 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'two-factor-dark');
   });
+
+  for (final b in Brightness.values) {
+    testWidgets('camera picture and streams ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => CameraDeviceDialog(
+                      source: FakeDevice(),
+                      camera: const Camera(
+                        id: 6,
+                        name: 'Perimeter east',
+                        manufacturer: 'Avigilon',
+                        model: '3.0C-H3A-BO1-IR',
+                        streams: [],
+                      ),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'camera-picture-${b.name}');
+      await tester.tap(find.text('Streams'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'camera-streams-${b.name}');
+    });
+  }
 
   testWidgets('check an exported clip', (tester) async {
     tester.view.physicalSize = const Size(1000, 800);

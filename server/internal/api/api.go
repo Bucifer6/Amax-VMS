@@ -63,6 +63,9 @@ type Server struct {
 	// Remote links the server to a relay for access from outside the
 	// site; nil means remote access is off.
 	Remote RemoteAccess
+	// Settings reads and changes cameras' picture and stream settings;
+	// nil means they can't be.
+	Settings CameraSettings
 	// Relays switches camera outputs; nil means none can be.
 	Relays RelayController
 	// Integrations runs panel, MQTT and other links; nil runs none.
@@ -127,6 +130,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
 	mux.Handle("GET /api/v1/exports/verify", s.require(operator, s.verifyExport))
 	mux.Handle("GET /api/v1/cameras/{id}/snapshot", s.require(viewer, s.snapshot))
+	mux.Handle("GET /api/v1/cameras/{id}/settings", s.require(admin, s.getCameraSettings))
+	mux.Handle("PUT /api/v1/cameras/{id}/settings/picture", s.require(admin, s.setCameraPicture))
+	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
 	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
 	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))

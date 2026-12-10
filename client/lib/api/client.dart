@@ -189,6 +189,23 @@ abstract interface class MapSource {
   Future<List<Door>> doors();
 }
 
+/// A camera's own picture and stream settings (admins).
+abstract interface class CameraDeviceSource {
+  Future<CameraDeviceSettings> cameraSettings(int cameraId);
+  Future<void> setPicture(int cameraId, PictureSettings change);
+
+  /// Changes a stream; zero values are left as they are.
+  Future<void> setStream(
+    int cameraId,
+    String token, {
+    int width = 0,
+    int height = 0,
+    int frameRate = 0,
+    int bitrate = 0,
+    int gop = 0,
+  });
+}
+
 /// Pan, tilt and zoom (operators and admins).
 abstract interface class PtzSource {
   Future<PtzInfo> ptzInfo(int cameraId);
@@ -357,7 +374,8 @@ class ApiClient
         ExportSource,
         AdminSource,
         TwoFactorSource,
-        AlarmResponseSource {
+        AlarmResponseSource,
+        CameraDeviceSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1300,6 +1318,41 @@ class ApiClient
         ExportRecord.fromJson((e as Map).cast<String, dynamic>()),
     ];
   }
+
+  @override
+  Future<CameraDeviceSettings> cameraSettings(int cameraId) async =>
+      CameraDeviceSettings.fromJson(
+        await _request('GET', '/api/v1/cameras/$cameraId/settings')
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<void> setPicture(int cameraId, PictureSettings change) => _request(
+    'PUT',
+    '/api/v1/cameras/$cameraId/settings/picture',
+    body: change.toJson(),
+  );
+
+  @override
+  Future<void> setStream(
+    int cameraId,
+    String token, {
+    int width = 0,
+    int height = 0,
+    int frameRate = 0,
+    int bitrate = 0,
+    int gop = 0,
+  }) => _request(
+    'PUT',
+    '/api/v1/cameras/$cameraId/settings/streams/${Uri.encodeComponent(token)}',
+    body: {
+      if (width > 0) 'width': width,
+      if (height > 0) 'height': height,
+      if (frameRate > 0) 'frame_rate': frameRate,
+      if (bitrate > 0) 'bitrate_kbps': bitrate,
+      if (gop > 0) 'gop': gop,
+    },
+  );
 
   @override
   Future<List<Relay>> relays(int cameraId) async {
