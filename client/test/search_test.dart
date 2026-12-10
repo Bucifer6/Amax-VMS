@@ -66,6 +66,7 @@ class FakeObjects implements ObjectSource {
     int? cameraId,
     DateTime? after,
     int limit = 200,
+    int? like,
   }) async {
     queries.add(query);
     final red = query.contains('red');

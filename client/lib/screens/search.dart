@@ -112,6 +112,9 @@ class _SearchPageState extends State<SearchPage> {
   List<SearchHit>? _hits;
   SearchMode _mode = SearchMode.events;
   ObjectResults? _found;
+
+  /// The object whose look-alikes are listed, if any.
+  SeenObject? _like;
   final _pictures = <int, Future<Uint8List>>{};
   String? _error;
   bool _busy = false;
@@ -142,7 +145,8 @@ class _SearchPageState extends State<SearchPage> {
     if (_mode == SearchMode.objects && objects != null) {
       try {
         final found = await objects.objects(
-          query: _query.text.trim(),
+          query: _like == null ? _query.text.trim() : '',
+          like: _like?.id,
           cameraId: _camera,
           after: after,
           limit: 500,
@@ -242,8 +246,21 @@ class _SearchPageState extends State<SearchPage> {
                 Text(summary, style: theme.textTheme.labelLarge),
                 if (found.ignored.isNotEmpty)
                   Text(
-                    'Not understood, so left out: ${found.ignored.join(', ')}',
+                    'Not understood, so left out: ${found.ignored.join(', ')}.'
+                    '${found.freeText ? '' : ' An admin can turn on free-text search in Settings > System.'}',
                     style: muted,
+                  ),
+                if (_like != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: InputChip(
+                      label: Text('Looks like: ${_like!.description}'),
+                      onDeleted: () {
+                        _like = null;
+                        _search();
+                      },
+                      deleteButtonTooltipMessage: 'Back to the search',
+                    ),
                   ),
               ],
             ),
@@ -286,24 +303,44 @@ class _SearchPageState extends State<SearchPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Expanded(
-                          child: ColoredBox(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            child: FutureBuilder<Uint8List>(
-                              future: _picture(o.id),
-                              builder: (context, snap) => snap.hasData
-                                  ? Image.memory(
-                                      snap.data!,
-                                      fit: BoxFit.contain,
-                                      gaplessPlayback: true,
-                                      semanticLabel: o.description,
-                                    )
-                                  : Icon(
-                                      o.kind == 'vehicle'
-                                          ? Icons.directions_car
-                                          : Icons.person,
-                                      color: theme.colorScheme.outline,
-                                    ),
-                            ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              ColoredBox(
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
+                                child: FutureBuilder<Uint8List>(
+                                  future: _picture(o.id),
+                                  builder: (context, snap) => snap.hasData
+                                      ? Image.memory(
+                                          snap.data!,
+                                          fit: BoxFit.contain,
+                                          gaplessPlayback: true,
+                                          semanticLabel: o.description,
+                                        )
+                                      : Icon(
+                                          o.kind == 'vehicle'
+                                              ? Icons.directions_car
+                                              : Icons.person,
+                                          color: theme.colorScheme.outline,
+                                        ),
+                                ),
+                              ),
+                              if (found.freeText)
+                                Positioned(
+                                  top: 4,
+                                  right: 4,
+                                  child: IconButton.filledTonal(
+                                    tooltip: 'Find look-alikes',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      _like = o;
+                                      _search();
+                                    },
+                                    icon: const Icon(Icons.image_search),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                         Padding(
@@ -318,8 +355,12 @@ class _SearchPageState extends State<SearchPage> {
                                 style: theme.textTheme.bodyMedium,
                               ),
                               Text(
-                                '${formatWhen(context, o.started)} · '
-                                '${_name(o.cameraId)}',
+                                [
+                                  formatWhen(context, o.started),
+                                  _name(o.cameraId),
+                                  if (_like != null && o.match > 0)
+                                    '${(o.match * 100).round()}% match',
+                                ].join(' · '),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: muted,
@@ -382,7 +423,10 @@ class _SearchPageState extends State<SearchPage> {
                   controller: _query,
                   style: const TextStyle(fontSize: 16),
                   textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => _search(),
+                  onSubmitted: (_) {
+                    _like = null;
+                    _search();
+                  },
                   decoration: InputDecoration(
                     labelText: 'Search',
                     hintText: _mode == SearchMode.objects
@@ -391,7 +435,10 @@ class _SearchPageState extends State<SearchPage> {
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: IconButton(
                       tooltip: 'Search now',
-                      onPressed: _search,
+                      onPressed: () {
+                        _like = null;
+                        _search();
+                      },
                       icon: const Icon(Icons.arrow_forward),
                     ),
                   ),

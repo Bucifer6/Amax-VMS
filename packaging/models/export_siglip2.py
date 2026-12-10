@@ -55,11 +55,9 @@ for name, mod, arg, inp in [("vision", Vision(model), pix, "pixel_values"), ("te
     f32 = out / f"siglip2-{name}-f32.onnx"
     torch.onnx.export(mod, (arg,), f32, input_names=[inp], output_names=["embedding"],
                       dynamic_axes={inp: {0: "batch"}, "embedding": {0: "batch"}}, opset_version=17, dynamo=False)
-    quantize_dynamic(f32, out / f"siglip2-{name}.onnx", weight_type=QuantType.QInt8, per_channel=False,
+    quantize_dynamic(f32, out / f"siglip2-{name}.onnx", weight_type=QuantType.QInt8, per_channel=True,
                      op_types_to_quantize=["MatMul", "Gather"])
-    f32.unlink()
-    for extra in out.glob(f"siglip2-{name}-f32.onnx*"):
-        extra.unlink()
+    (out / f"siglip2-{name}-f32.onnx").rename(out.parent / f"siglip2-{name}-f32.onnx")
 
 proc.tokenizer.save_pretrained(out / "tok")
 (out / "tok" / "tokenizer.json").rename(out / "siglip2-tokenizer.json")
@@ -81,6 +79,24 @@ ts = ort.InferenceSession(str(out / "siglip2-text.onnx"))
 q_img = vs.run(None, {"pixel_values": ip["pixel_values"].numpy()})[0]
 q_txt = ts.run(None, {"input_ids": tok["input_ids"].numpy()})[0]
 print("int8 vs float cosine: image", float((q_img * ref_img).sum()), "text", [float(v) for v in (q_txt * ref_txt).sum(-1)])
+
+# The same on real photos, and whether captions still pick the right one.
+from skimage import data as skdata
+photos = {"astronaut": skdata.astronaut(), "coffee": skdata.coffee(), "cat": skdata.chelsea(), "rocket": skdata.rocket()}
+captions = ["an astronaut", "a cup of coffee", "a cat", "a rocket", "a red car", "a person with a backpack"]
+pp = proc.image_processor(images=list(photos.values()), return_tensors="pt")["pixel_values"]
+ct = proc.tokenizer(captions, padding="max_length", max_length=TEXT_LEN, truncation=True, return_tensors="pt")["input_ids"]
+with torch.no_grad():
+    f_img = Vision(model)(pp).numpy()
+    f_txt = Text(model)(ct).numpy()
+fv = ort.InferenceSession(str(out.parent / "siglip2-vision-f32.onnx"))
+i_img = vs.run(None, {"pixel_values": pp.numpy()})[0]
+i_txt = ts.run(None, {"input_ids": ct.numpy()})[0]
+print("photos int8 vs float cosine", [round(float(v), 4) for v in (i_img * f_img).sum(-1)])
+print("captions int8 vs float cosine", [round(float(v), 4) for v in (i_txt * f_txt).sum(-1)])
+for label, a, b in [("float", f_img, f_txt), ("int8", i_img, i_txt)]:
+    sim = b @ a.T
+    print(label, "best photo per caption", [list(photos)[k] for k in sim.argmax(1)], "probabilities", np.round(1 / (1 + np.exp(-(sim * float(model.logit_scale.exp()) + float(model.logit_bias)))), 3).tolist())
 scale = float(model.logit_scale.exp())
 bias = float(model.logit_bias)
 sims = q_txt @ q_img.T

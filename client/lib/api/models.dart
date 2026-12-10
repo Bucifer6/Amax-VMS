@@ -1321,9 +1321,13 @@ class SeenObject {
     this.upper = '',
     this.lower = '',
     this.carrying = const [],
+    this.match = 0,
   });
 
   final int id, cameraId;
+
+  /// How well it matched a free-text or look-alike search, 0 to 1.
+  final double match;
 
   /// person or vehicle.
   final String kind;
@@ -1368,6 +1372,7 @@ class SeenObject {
     upper: j['upper'] as String? ?? '',
     lower: j['lower'] as String? ?? '',
     carrying: [for (final c in (j['carrying'] as List? ?? const [])) '$c'],
+    match: (j['match'] as num?)?.toDouble() ?? 0,
   );
 }
 
@@ -1377,13 +1382,56 @@ class ObjectResults {
     this.objects = const [],
     this.understood = '',
     this.ignored = const [],
+    this.freeText = false,
+    this.ranked = false,
   });
 
   final List<SeenObject> objects;
+
+  /// Whether the server can search in free text (its model is ready).
+  final bool freeText;
+
+  /// Whether the results are best match first rather than newest first.
+  final bool ranked;
 
   /// What the server searched for, in words, such as "red cars".
   final String understood;
 
   /// Words the server did not understand.
   final List<String> ignored;
+}
+
+/// Whether free-text footage search is ready on the server.
+class SearchModelStatus {
+  const SearchModelStatus({
+    this.state = 'off',
+    this.done = 0,
+    this.total = 0,
+    this.error = '',
+    this.indexed = 0,
+    this.waiting = 0,
+  });
+
+  /// off (the server can't run it), missing, downloading, loading, ready
+  /// or failed.
+  final String state;
+  final int done, total;
+  final String error;
+
+  /// Pictures the model has looked at, and pictures waiting.
+  final int indexed, waiting;
+
+  bool get busy => state == 'downloading' || state == 'loading';
+
+  factory SearchModelStatus.fromJson(Map<String, dynamic> j) {
+    int n(Object? v) => (v as num?)?.toInt() ?? 0;
+    return SearchModelStatus(
+      state: j['state'] as String? ?? 'off',
+      done: n(j['done']),
+      total: n(j['total']),
+      error: j['error'] as String? ?? '',
+      indexed: n(j['indexed']),
+      waiting: n(j['waiting']),
+    );
+  }
 }

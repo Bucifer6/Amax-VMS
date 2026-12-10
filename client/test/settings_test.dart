@@ -37,6 +37,11 @@ class FakeAdmin implements AdminSource {
   );
 
   @override
+  Future<SearchModelStatus> searchModel() async =>
+      const SearchModelStatus(state: 'ready', indexed: 18240, waiting: 12);
+  @override
+  Future<SearchModelStatus> downloadSearchModel() async => searchModel();
+  @override
   Future<SystemInfo> systemInfo() async => system;
 
   final users_ = <UserAccount>[

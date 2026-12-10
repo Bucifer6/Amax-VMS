@@ -113,6 +113,7 @@ abstract interface class ObjectSource {
     int? cameraId,
     DateTime? after,
     int limit = 200,
+    int? like,
   });
 
   /// A small JPEG of the object at its clearest.
@@ -219,6 +220,12 @@ abstract interface class DoorSource {
 
 /// Server settings for admins: users, webhooks and the audit log.
 abstract interface class AdminSource {
+  /// Whether free-text footage search is ready.
+  Future<SearchModelStatus> searchModel();
+
+  /// Starts downloading the free-text search model.
+  Future<SearchModelStatus> downloadSearchModel();
+
   Future<List<UserAccount>> users();
   Future<UserAccount> addUser(String username, String password, String role);
   Future<UserAccount> updateUser(
@@ -613,6 +620,18 @@ class ApiClient
   }
 
   @override
+  Future<SearchModelStatus> searchModel() async => SearchModelStatus.fromJson(
+    await _request('GET', '/api/v1/ai/search-model') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<SearchModelStatus> downloadSearchModel() async =>
+      SearchModelStatus.fromJson(
+        await _request('POST', '/api/v1/ai/search-model/download')
+            as Map<String, dynamic>,
+      );
+
+  @override
   Future<SystemInfo> systemInfo() async => SystemInfo.fromJson(
     await _request('GET', '/api/v1/system') as Map<String, dynamic>,
   );
@@ -695,9 +714,11 @@ class ApiClient
     int? cameraId,
     DateTime? after,
     int limit = 200,
+    int? like,
   }) async {
     final q = {
       if (query.isNotEmpty) 'q': query,
+      if (like != null) 'like': '$like',
       if (cameraId != null) 'camera': '$cameraId',
       if (after != null) 'after': after.toUtc().toIso8601String(),
       'limit': '$limit',
@@ -713,6 +734,8 @@ class ApiClient
       ],
       understood: j['understood'] as String? ?? '',
       ignored: [for (final w in (j['ignored'] as List? ?? const [])) '$w'],
+      freeText: j['free_text'] as bool? ?? false,
+      ranked: j['ranked'] as bool? ?? false,
     );
   }
 

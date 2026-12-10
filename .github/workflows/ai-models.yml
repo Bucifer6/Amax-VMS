@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
-      - run: pip install "transformers==4.56.2" sentencepiece protobuf onnx onnxruntime==1.23.2 numpy pillow
+      - run: pip install "transformers==4.56.2" sentencepiece protobuf onnx onnxruntime==1.23.2 numpy pillow scikit-image
       - run: python packaging/models/export_siglip2.py out
       - name: Publish
         env:

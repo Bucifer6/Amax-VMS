@@ -302,6 +302,11 @@ class _Admin implements AdminSource {
   @override
   Future<String?> testWebhook(int id) async => null;
   @override
+  Future<SearchModelStatus> searchModel() async =>
+      const SearchModelStatus(state: 'ready', indexed: 18240, waiting: 12);
+  @override
+  Future<SearchModelStatus> downloadSearchModel() async => searchModel();
+  @override
   Future<SystemInfo> systemInfo() async => SystemInfo(
     version: '0.7.0',
     startedAt: _now.subtract(const Duration(days: 3, hours: 4)),
@@ -383,6 +388,7 @@ class _Objects implements ObjectSource {
     int? cameraId,
     DateTime? after,
     int limit = 200,
+    int? like,
   }) async {
     final all = [
       _o(1, 2, 'vehicle', 'car', 12, colour: 'red'),
