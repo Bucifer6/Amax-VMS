@@ -110,10 +110,47 @@ class _HomeShellState extends State<HomeShell> {
           final body = _body(wide);
           return Scaffold(
             appBar: AppBar(
-              title: Text(_current.title),
-              actions: _barActions(context, waiting, rail),
+              centerTitle: false,
+              title: wide
+                  ? Row(
+                      children: [
+                        const Icon(Icons.grid_view),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Amax VMS',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final page in pages)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 4),
+                                    child: ChoiceChip(
+                                      avatar: _icon(
+                                        page,
+                                        page == _current,
+                                        badge,
+                                      ),
+                                      showCheckmark: false,
+                                      label: Text(page.title),
+                                      selected: page == _current,
+                                      onSelected: (_) => _go(page),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : Text(_current.title),
+              actions: _barActions(context, waiting, box.maxWidth >= 1280),
             ),
-            body: rail
+            body: rail && !wide
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -184,6 +221,13 @@ class _HomeShellState extends State<HomeShell> {
       return EmptyState(
         icon: Icons.videocam_outlined,
         title: 'No cameras yet',
+        action: wide && widget.user.isAdmin && widget.actions.addCamera != null
+            ? FilledButton.icon(
+                onPressed: () => widget.actions.addCamera!(context),
+                icon: const Icon(Icons.add),
+                label: const Text('Add camera'),
+              )
+            : null,
         message: widget.user.isAdmin
             ? 'Add the cameras on this network to start watching and '
                   'recording them.'

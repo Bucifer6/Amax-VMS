@@ -40,6 +40,15 @@ class CameraTile {
           null => Attention.unknown,
         };
 
+  bool matchesSearch(String lowerCaseQuery) =>
+      lowerCaseQuery.isEmpty ||
+      [
+        name,
+        camera.manufacturer,
+        camera.model,
+        camera.group,
+      ].any((value) => value.toLowerCase().contains(lowerCaseQuery));
+
   String get name => camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name;
 }
 
@@ -52,6 +61,9 @@ class Board extends ChangeNotifier {
   final Duration retryDelay;
 
   List<Camera> _cameras = const [];
+
+  /// Every camera the user can see, as last loaded.
+  List<Camera> get cameras => _cameras;
   final Map<String, StreamStatus> _status = {};
   bool _mediaAvailable = false;
 

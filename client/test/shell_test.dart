@@ -98,7 +98,7 @@ void main() {
         actions: VmsActions(video: videoActions().video, addCamera: (_) {}),
       ),
     );
-    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'Live'), findsOneWidget);
     expect(find.text('Add camera'), findsOneWidget);
     // The starter view shows camera 1 in a single tile, at best quality.
     expect(find.text('tile:cam1_hi'), findsOneWidget);
@@ -116,6 +116,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
     expect(find.widgetWithText(ListTile, 'Yard'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Hide camera list'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Show camera list'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Yard'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
 
     await tester.tap(find.byTooltip('New view'));
     await tester.pumpAndSettle();

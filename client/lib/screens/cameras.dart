@@ -5,6 +5,7 @@ import '../state/board.dart';
 import '../state/groups.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
+import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
 import '../ui/zoom.dart';
 
@@ -15,15 +16,23 @@ class CameraWall extends StatelessWidget {
     required this.board,
     required this.user,
     required this.actions,
+    this.query = '',
   });
 
   final Board board;
+  final String query;
   final User user;
   final VmsActions actions;
 
   @override
   Widget build(BuildContext context) {
-    final groups = groupTiles(board.tiles);
+    final filter = query.trim().toLowerCase();
+    final groups = groupTiles(
+      board.tiles.where((tile) => tile.matchesSearch(filter)),
+    );
+    if (groups.isEmpty && filter.isNotEmpty) {
+      return const EmptyState(icon: Icons.search, title: 'No cameras match');
+    }
     final headed =
         groups.length > 1 ||
         (groups.isNotEmpty && groups.first.path.isNotEmpty);
@@ -238,6 +247,7 @@ class CameraPage extends StatelessWidget {
         recordingOff: tile.camera.recordingOff,
         retentionDays: tile.camera.retentionDays,
         keepAllDays: tile.camera.keepAllDays,
+        recordSchedule: tile.camera.recordSchedule,
         defaultRetentionDays: board.media.retentionDays,
       ),
     );
@@ -362,8 +372,12 @@ class EditCameraDialog extends StatefulWidget {
     this.recordingOff = false,
     this.retentionDays = 0,
     this.keepAllDays = 0,
+    this.recordSchedule,
     this.defaultRetentionDays = 0,
   });
+
+  /// Records only in this window; null records all the time.
+  final RuleSchedule? recordSchedule;
 
   final String name, group;
   final bool recordingOff;
@@ -388,6 +402,10 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
   late bool _recording = !widget.recordingOff;
   late int _days = widget.retentionDays;
   late int _keepAll = widget.keepAllDays;
+  late bool _scheduled = widget.recordSchedule != null;
+  late RuleSchedule _schedule =
+      widget.recordSchedule ??
+      const RuleSchedule(days: [1, 2, 3, 4, 5], from: '18:00', to: '07:00');
   String? _error;
 
   static const _choices = [1, 3, 7, 14, 30, 60, 90, 180, 365];
@@ -416,6 +434,7 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       recordingOff: !_recording,
       retentionDays: _days,
       keepAllDays: _keepAll,
+      recordSchedule: _recording && _scheduled ? _schedule : null,
     ));
   }
 
@@ -462,13 +481,36 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             contentPadding: EdgeInsets.zero,
             title: const Text('Record'),
             subtitle: Text(
-              _recording
-                  ? 'Recording all the time'
-                  : 'Not recording; live video still works',
+              !_recording
+                  ? 'Not recording; live video still works'
+                  : _scheduled
+                  ? 'Recording ${describeSchedule(_schedule)}'
+                  : 'Recording all the time',
             ),
             value: _recording,
             onChanged: (v) => setState(() => _recording = v),
           ),
+          if (_recording) ...[
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('Only at set times'),
+              subtitle: const Text(
+                'Outside them the camera does not record; live video still '
+                'works',
+              ),
+              value: _scheduled,
+              onChanged: (v) => setState(() => _scheduled = v ?? false),
+            ),
+            if (_scheduled)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: ScheduleEditor(
+                  schedule: _schedule,
+                  onChanged: (v) => setState(() => _schedule = v),
+                ),
+              ),
+          ],
           DropdownButtonFormField<int>(
             initialValue: _days,
             isExpanded: true,

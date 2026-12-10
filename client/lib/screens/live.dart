@@ -10,7 +10,7 @@ import 'cameras.dart';
 
 /// Live video. In a wide window: a camera list beside a grid of tiles that
 /// the user arranges into saved views. On a phone: every camera as a card.
-class LivePage extends StatelessWidget {
+class LivePage extends StatefulWidget {
   const LivePage({
     super.key,
     required this.board,
@@ -33,37 +33,85 @@ class LivePage extends StatelessWidget {
   final bool wide;
 
   @override
+  State<LivePage> createState() => _LivePageState();
+}
+
+class _LivePageState extends State<LivePage> {
+  bool _showCameras = true;
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (!wide) return CameraWall(board: board, user: user, actions: actions);
+    final LivePage(:board, :views, :user, :actions, :wide, :onAddCamera) =
+        widget;
+    if (!wide) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Find a camera',
+                prefixIcon: Icon(Icons.search),
+              ),
+            ),
+          ),
+          Expanded(
+            child: CameraWall(
+              board: board,
+              user: user,
+              actions: actions,
+              query: _search.text,
+            ),
+          ),
+        ],
+      );
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(
-          width: 280,
-          child: CameraList(
-            board: board,
-            onPick: (id) => views.place(views.selectedCell, id),
-            onShowAll: views.showAll,
-            footer: onAddCamera == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: OutlinedButton.icon(
-                      onPressed: () => onAddCamera!(context),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Add camera'),
+        Offstage(
+          offstage: !_showCameras,
+          child: SizedBox(
+            width: 256,
+            child: CameraList(
+              board: board,
+              onPick: (id) => views.place(views.selectedCell, id),
+              onShowAll: views.showAll,
+              footer: onAddCamera == null
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: OutlinedButton.icon(
+                        onPressed: () => onAddCamera(context),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add camera'),
+                      ),
                     ),
-                  ),
+            ),
           ),
         ),
-        const VerticalDivider(width: 1),
+        if (_showCameras) const VerticalDivider(width: 1),
         Expanded(
           child: ListenableBuilder(
             listenable: views,
             builder: (context, _) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _ViewBar(views: views),
+                _ViewBar(
+                  views: views,
+                  showCameras: _showCameras,
+                  toggleCameras: () =>
+                      setState(() => _showCameras = !_showCameras),
+                ),
                 const Divider(height: 1),
                 Expanded(
                   child: ViewGrid(
@@ -73,11 +121,64 @@ class LivePage extends StatelessWidget {
                     actions: actions,
                   ),
                 ),
+                const Divider(height: 1),
+                _selectionBar(context),
               ],
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _selectionBar(BuildContext context) {
+    final views = widget.views;
+    final cell = views.selectedCell;
+    final id = views.current.cells[cell];
+    final tile = id == null ? null : widget.board.tile(id);
+    final stream = id == null ? null : widget.board.media.fullStream(id);
+    final recordings = widget.actions.recordings;
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        child: Row(
+          children: [
+            Icon(Icons.grid_view, size: 16, color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Tile ${cell + 1}  ·  ${tile?.name ?? 'Empty'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge,
+              ),
+            ),
+            TextButton.icon(
+              onPressed: tile == null
+                  ? null
+                  : () => openCamera(
+                      context,
+                      widget.board,
+                      widget.user,
+                      widget.actions,
+                      tile.camera.id,
+                    ),
+              icon: const Icon(Icons.fullscreen),
+              label: const Text('Full size'),
+            ),
+            if (recordings != null)
+              TextButton.icon(
+                onPressed: tile == null || stream == null
+                    ? null
+                    : () => recordings(context, tile.camera, stream),
+                icon: const Icon(Icons.history),
+                label: const Text('Recordings'),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -114,17 +215,6 @@ class _CameraListState extends State<CameraList> {
     super.dispose();
   }
 
-  bool _matches(CameraTile t, String q) {
-    if (q.isEmpty) return true;
-    final c = t.camera;
-    return [
-      t.name,
-      c.manufacturer,
-      c.model,
-      c.group,
-    ].any((s) => s.toLowerCase().contains(q));
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -134,7 +224,23 @@ class _CameraListState extends State<CameraList> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Row(
+              children: [
+                const Icon(Icons.videocam_outlined, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('Cameras', style: theme.textTheme.titleMedium),
+                ),
+                Text(
+                  '${widget.board.tiles.length}',
+                  style: theme.textTheme.labelLarge,
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: TextField(
               controller: _search,
               onChanged: (_) => setState(() {}),
@@ -162,7 +268,7 @@ class _CameraListState extends State<CameraList> {
               builder: (context, _) {
                 final q = _search.text.trim().toLowerCase();
                 final tiles = widget.board.tiles
-                    .where((t) => _matches(t, q))
+                    .where((t) => t.matchesSearch(q))
                     .toList();
                 if (tiles.isEmpty) {
                   return EmptyState(
@@ -314,7 +420,14 @@ class _CameraRow extends StatelessWidget {
 }
 
 class _ViewBar extends StatelessWidget {
-  const _ViewBar({required this.views});
+  const _ViewBar({
+    required this.views,
+    required this.showCameras,
+    required this.toggleCameras,
+  });
+
+  final bool showCameras;
+  final VoidCallback toggleCameras;
 
   final Views views;
 
@@ -354,6 +467,11 @@ class _ViewBar extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
+          IconButton(
+            tooltip: showCameras ? 'Hide camera list' : 'Show camera list',
+            onPressed: toggleCameras,
+            icon: Icon(showCameras ? Icons.chevron_left : Icons.chevron_right),
+          ),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -522,6 +640,10 @@ class _Cell extends StatelessWidget {
           label: tile == null ? 'Empty tile ${index + 1}' : tile.name,
           child: GestureDetector(
             onTap: () => views.selectCell(index),
+            onDoubleTap: tile == null
+                ? null
+                : () =>
+                      openCamera(context, board, user, actions, tile.camera.id),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
               child: body,

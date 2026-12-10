@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../state/board.dart';
 
-const _accent = Color(0xFF1F5FAD);
+const _accent = Color(0xFF147B83);
 
 /// Colours that carry a meaning, so every screen uses the same ones.
 /// Each is always shown with a word or icon too, never alone.
@@ -131,12 +131,12 @@ ThemeData buildTheme(Brightness brightness) {
   if (dark) {
     // Dark grey, not black, with surfaces raised by lighter greys.
     scheme = scheme.copyWith(
-      surface: const Color(0xFF17191C),
-      surfaceContainerLowest: const Color(0xFF111315),
-      surfaceContainerLow: const Color(0xFF1C1F22),
-      surfaceContainer: const Color(0xFF212428),
-      surfaceContainerHigh: const Color(0xFF282B30),
-      surfaceContainerHighest: const Color(0xFF30343A),
+      surface: const Color(0xFF10191F),
+      surfaceContainerLowest: const Color(0xFF0B1116),
+      surfaceContainerLow: const Color(0xFF162229),
+      surfaceContainer: const Color(0xFF1C2A32),
+      surfaceContainerHigh: const Color(0xFF23343D),
+      surfaceContainerHighest: const Color(0xFF2D424C),
       onSurface: const Color(0xFFE6E8EB),
       onSurfaceVariant: const Color(0xFFB4BAC1),
     );
@@ -146,6 +146,16 @@ ThemeData buildTheme(Brightness brightness) {
     useMaterial3: true,
     visualDensity: VisualDensity.standard,
     extensions: [dark ? StateColors.dark : StateColors.light],
+    scaffoldBackgroundColor: scheme.surfaceContainerLowest,
+    appBarTheme: AppBarThemeData(
+      backgroundColor: scheme.surfaceContainerLow,
+      elevation: 0,
+      shape: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+    ),
+    chipTheme: ChipThemeData(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+      selectedColor: scheme.secondaryContainer,
+    ),
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant,
       space: 1,
@@ -155,7 +165,7 @@ ThemeData buildTheme(Brightness brightness) {
       elevation: 0,
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(6),
         side: BorderSide(color: scheme.outlineVariant),
       ),
     ),
