@@ -15,7 +15,8 @@ few hundred pictures) and on the CPU otherwise (much slower). Needs Python
 3.10 to 3.12 and:
 
     pip install torch torchvision      # the CUDA build: see pytorch.org
-    pip install --no-deps "yolox @ git+https://github.com/Megvii-BaseDetection/YOLOX@6ddff4824372906469a7fae2dc3206c7aa4bbaee"
+    pip install setuptools wheel
+    pip install --no-deps --no-build-isolation "yolox @ git+https://github.com/Megvii-BaseDetection/YOLOX@6ddff4824372906469a7fae2dc3206c7aa4bbaee"
     pip install loguru thop opencv-python-headless psutil tabulate tqdm onnx numpy
 """
 

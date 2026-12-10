@@ -27,7 +27,7 @@ jobs:
       - name: Install the training script's needs (CPU build of PyTorch)
         run: |
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1 torchvision==0.22.1
-          pip install --no-deps "yolox @ git+https://github.com/Megvii-BaseDetection/YOLOX@6ddff4824372906469a7fae2dc3206c7aa4bbaee"
+          pip install setuptools wheel && pip install --no-deps --no-build-isolation "yolox @ git+https://github.com/Megvii-BaseDetection/YOLOX@6ddff4824372906469a7fae2dc3206c7aa4bbaee"
           pip install loguru thop opencv-python-headless psutil tabulate tqdm onnx numpy onnxruntime==1.23.2
       - run: python packaging/models/make_test_kit.py kit.zip
       - run: python packaging/models/train_detector.py kit.zip --epochs 4 --batch 8 --out amaxvms-detector.zip
