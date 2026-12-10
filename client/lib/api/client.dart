@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'models.dart';
+import 'relay.dart';
+
+export 'relay.dart' show RelayAddress, RelayTunnel;
 import 'sse.dart';
 
 /// The server answered with an error.
@@ -134,6 +137,10 @@ abstract interface class MapSource {
   Future<void> deleteMap(int id);
   Future<Uint8List> mapImage(int id);
   Future<SiteMap> uploadMapImage(int id, List<int> image);
+
+  /// Points and doors that map icons can show.
+  Future<List<Point>> points();
+  Future<List<Door>> doors();
 }
 
 /// Pan, tilt and zoom (operators and admins).
@@ -232,6 +239,46 @@ abstract interface class AdminSource {
 
   /// Sends a test email; returns null when it went, or what went wrong.
   Future<String?> testMail(String to);
+
+  /// Panels, MQTT brokers and other systems that report points.
+  Future<List<Integration>> integrations();
+
+  /// Starting line patterns for fire panels.
+  Future<List<LinePattern>> firePanelPatterns();
+
+  /// What [patterns] make of a panel line: null if none matches, else a
+  /// short description such as "Z7 active (fire)" or "reset".
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  );
+
+  /// Adds the integration when its id is 0, or replaces it; an empty
+  /// [password] keeps the saved one unless [clearPassword].
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  });
+  Future<void> deleteIntegration(int id);
+
+  /// Replaces an HTTP integration's token, returned in the result.
+  Future<Integration> newIntegrationToken(int id);
+  Future<List<Point>> points();
+  Future<Point> updatePoint(Point p);
+  Future<void> deletePoint(int id);
+
+  /// Remote access through a relay.
+  Future<RemoteAccess> remote();
+
+  /// Sets the relay; an empty [address] turns remote access off, and an
+  /// empty [joinKey] keeps the saved key unless [clearJoinKey].
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  });
   Future<List<Webhook>> webhooks();
   Future<Webhook> addWebhook(String url, List<String> events);
   Future<Webhook> setWebhookEnabled(int id, bool enabled);
@@ -257,18 +304,23 @@ class ApiClient
         ExportSource,
         AdminSource,
         TwoFactorSource {
-  ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
+  ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
     _http.badCertificateCallback = (cert, host, port) {
       final fp = certificateFingerprint(cert);
       if (fp == pinnedFingerprint) return true;
+      // Through a relay, the address itself names the server's certificate.
+      if (tunnel?.address.matches(fp) ?? false) return true;
       _lastRejected = fp;
       return false;
     };
   }
 
   final Uri base;
+
+  /// The relay the server is reached through, or null on its own network.
+  final RelayTunnel? tunnel;
 
   /// The trusted certificate's fingerprint, or null before the first connection.
   String? pinnedFingerprint;
@@ -309,8 +361,24 @@ class ApiClient
       return json;
     } on HandshakeException {
       final fp = _lastRejected;
+      if (fp != null && tunnel != null) {
+        throw const ApiException(
+          0,
+          'The server behind this relay address is not the one it names. '
+          'Check the address.',
+        );
+      }
       if (fp != null) {
         throw UntrustedCertificate(fp, changed: pinnedFingerprint != null);
+      }
+      rethrow;
+    } on IOException {
+      final why = tunnel?.lastError;
+      if (why != null) {
+        throw ApiException(
+          0,
+          'Cannot reach the server through the relay: $why',
+        );
       }
       rethrow;
     }
@@ -489,6 +557,110 @@ class ApiClient
           },
         ) as Map<String, dynamic>,
       );
+
+  @override
+  Future<List<Integration>> integrations() async => [
+    for (final j in await _request('GET', '/api/v1/integrations') as List)
+      Integration.fromJson(j as Map<String, dynamic>),
+  ];
+
+  @override
+  Future<List<LinePattern>> firePanelPatterns() async {
+    final j = await _request(
+      'GET',
+      '/api/v1/integrations/presets',
+    ) as Map<String, dynamic>;
+    return [
+      for (final p in j['fire_panel_patterns'] as List? ?? const [])
+        LinePattern.fromJson(p as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  ) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/integrations/test-line',
+      body: {
+        'patterns': [for (final p in patterns) p.toJson()],
+        'kind': kind,
+        'line': line,
+      },
+    ) as Map<String, dynamic>;
+    if (j['matched'] != true) return null;
+    if (j['reset'] == true) return 'reset';
+    return '${j['point']} ${j['state']} (${j['kind']})';
+  }
+
+  @override
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  }) async => Integration.fromJson(
+    await _request(
+      i.id == 0 ? 'POST' : 'PUT',
+      i.id == 0 ? '/api/v1/integrations' : '/api/v1/integrations/${i.id}',
+      body: {
+        ...i.toJson(password: password),
+        'clear_password': clearPassword,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteIntegration(int id) =>
+      _request('DELETE', '/api/v1/integrations/$id');
+
+  @override
+  Future<Integration> newIntegrationToken(int id) async => Integration.fromJson(
+    await _request('POST', '/api/v1/integrations/$id/token')
+        as Map<String, dynamic>,
+  );
+
+  @override
+  Future<List<Point>> points() async => [
+    for (final j in await _request('GET', '/api/v1/points') as List)
+      Point.fromJson(j as Map<String, dynamic>),
+  ];
+
+  @override
+  Future<Point> updatePoint(Point p) async => Point.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/points/${p.id}',
+      body: {'name': p.name, 'kind': p.kind, 'cameras': p.cameras},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deletePoint(int id) => _request('DELETE', '/api/v1/points/$id');
+
+  @override
+  Future<RemoteAccess> remote() async => RemoteAccess.fromJson(
+    await _request('GET', '/api/v1/remote') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  }) async => RemoteAccess.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/remote',
+      body: {
+        'address': address,
+        'join_key': joinKey,
+        'clear_join_key': clearJoinKey,
+      },
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<String?> testMail(String to) async {
@@ -1002,8 +1174,17 @@ class ApiClient
   );
 
   @override
-  Future<MediaInfo> mediaInfo() async =>
-      MediaInfo.fromJson(await _request('GET', '/api/v1/media'));
+  Future<MediaInfo> mediaInfo() async {
+    final m = MediaInfo.fromJson(await _request('GET', '/api/v1/media'));
+    final t = tunnel;
+    // Through a relay, the media ports are local ports of the tunnel.
+    return t == null
+        ? m
+        : m.withPorts(
+            webrtcPort: t.port('webrtc'),
+            playbackPort: t.port('playback'),
+          );
+  }
 
   /// Sends a WebRTC offer to the media server's WHEP endpoint for [path]
   /// and returns its answer. The media server uses the same certificate as
@@ -1115,7 +1296,10 @@ class ApiClient
   String _mediaAuth() =>
       'Basic ${base64Encode(utf8.encode('${username ?? ''}:${token ?? ''}'))}';
 
-  void close() => _http.close(force: true);
+  void close() {
+    _http.close(force: true);
+    tunnel?.close();
+  }
 }
 
 class _DigestSink implements Sink<Digest> {

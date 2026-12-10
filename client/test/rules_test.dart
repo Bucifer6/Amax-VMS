@@ -5,7 +5,7 @@ import 'package:amax_vms/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-class FakeRules implements AdminSource, PtzSource {
+class FakeRules implements AdminSource, PtzSource, DoorSource {
   final rules_ = <Rule>[];
   var mail_ = const MailSettings();
   final saved = <Map<String, dynamic>>[];
@@ -53,6 +53,88 @@ class FakeRules implements AdminSource, PtzSource {
   }
 
   @override
+  Future<RemoteAccess> remote() async => const RemoteAccess();
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  }) async => const RemoteAccess();
+
+  var integrations_ = <Integration>[];
+  var points_ = <Point>[];
+
+  @override
+  Future<List<Integration>> integrations() async => integrations_;
+
+  @override
+  Future<List<LinePattern>> firePanelPatterns() async => const [
+    LinePattern(
+      match: r'(?i)fire.*?zone (?P<zone>\d+)',
+      action: 'active',
+      kind: 'fire',
+    ),
+  ];
+
+  @override
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  ) async => line.contains('FIRE') ? 'Z3 active (fire)' : null;
+
+  @override
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  }) async {
+    final saved = Integration(
+      id: i.id == 0 ? integrations_.length + 1 : i.id,
+      type: i.type,
+      name: i.name,
+      enabled: i.enabled,
+      address: i.address,
+      topics: i.topics,
+      patterns: i.patterns,
+      kind: i.kind,
+      token: i.id == 0 && i.type == 'http' ? 'int_secret' : '',
+    );
+    integrations_ = [
+      for (final x in integrations_)
+        if (x.id != saved.id) x,
+      saved,
+    ];
+    return saved;
+  }
+
+  @override
+  Future<void> deleteIntegration(int id) async => integrations_ = [
+    for (final x in integrations_)
+      if (x.id != id) x,
+  ];
+
+  @override
+  Future<Integration> newIntegrationToken(int id) async =>
+      Integration(id: id, type: 'http', name: 'x', token: 'int_new');
+
+  @override
+  Future<List<Point>> points() async => points_;
+
+  @override
+  Future<Point> updatePoint(Point p) async {
+    points_ = [for (final x in points_) x.id == p.id ? p : x];
+    return p;
+  }
+
+  @override
+  Future<void> deletePoint(int id) async => points_ = [
+    for (final x in points_)
+      if (x.id != id) x,
+  ];
+
+  @override
   Future<String?> testMail(String to) async {
     tests.add(to);
     return to.startsWith('bad') ? '550 no such user' : null;
@@ -70,6 +152,11 @@ class FakeRules implements AdminSource, PtzSource {
   @override
   Future<List<Relay>> relays(int cameraId) async =>
       cameraId == 2 ? const [Relay(token: 'Siren')] : const [];
+
+  @override
+  Future<List<Door>> doors() async => const [
+    Door(id: 4, systemId: 1, externalId: 'D4', name: 'Back door'),
+  ];
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
@@ -94,11 +181,14 @@ const cams = [
   ),
 ];
 
-Future<FakeRules> pump(WidgetTester tester) async {
-  tester.view.physicalSize = const Size(1000, 1600);
+Future<FakeRules> pump(
+  WidgetTester tester, {
+  List<Point> points = const [],
+}) async {
+  tester.view.physicalSize = const Size(1000, 2400);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final f = FakeRules();
+  final f = FakeRules()..points_ = [...points];
   await tester.pumpWidget(
     MaterialApp(
       theme: buildTheme(Brightness.light),
@@ -192,6 +282,9 @@ void main() {
         'from': '18:00',
         'to': '06:00',
       },
+      'doors': <int>[],
+      'points': <int>[],
+      'conditions': <Map<String, dynamic>>[],
     });
     expect(j['actions'], [
       {'type': 'ptz_preset', 'camera_id': 2, 'preset': '1'},
@@ -243,6 +336,139 @@ void main() {
       {'type': 'relay', 'camera_id': 2, 'relay': 'Siren', 'seconds': 30},
     ]);
     expect(find.textContaining('Then: switch output'), findsOneWidget);
+  });
+
+  testWidgets('a smoke detector raises an alarm and posts to Teams while '
+      'the intruder alarm is set', (tester) async {
+    final f = await pump(
+      tester,
+      points: const [
+        Point(
+          id: 7,
+          integrationId: 1,
+          key: 'L1D12',
+          name: 'Kitchen smoke',
+          kind: 'smoke',
+        ),
+        Point(
+          id: 9,
+          integrationId: 1,
+          key: 'Z1',
+          name: 'Intruder set',
+          kind: 'intruder',
+        ),
+      ],
+    );
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Fire');
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A detector or zone goes active').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'Smoke detector'));
+    await tester.tap(find.widgetWithText(FilterChip, 'Kitchen smoke'));
+    await tester.tap(find.text('Add a condition'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<int>, 'Detector or zone'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Intruder set').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Raise an alarm'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show a camera to operators'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Post to Teams, Slack or other chat'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Webhook address'),
+      'https://example.webhook.office.com/x',
+    );
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final j = f.saved.last;
+    expect(j['when']['event'], 'point.active');
+    expect(j['when']['kinds'], ['smoke']);
+    expect(j['when']['points'], [7]);
+    expect(j['when']['conditions'], [
+      {'type': 'point', 'point_id': 9, 'state': 'active'},
+    ]);
+    expect(j['actions'], [
+      {'type': 'alarm', 'camera_id': 0, 'note': ''},
+      {'type': 'popup', 'camera_id': 0, 'note': ''},
+      {
+        'type': 'chat',
+        'chat': 'teams',
+        'url': 'https://example.webhook.office.com/x',
+        'note': '',
+      },
+    ]);
+    expect(
+      find.textContaining(
+        'A detector or zone goes active: Smoke detector · Kitchen smoke · '
+        'while Intruder set is active',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Then: raise alarm, show camera, post to chat'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a door rule picks doors; sign-in rules have no cameras', (
+    tester,
+  ) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Forced');
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A door event (access, forced, held)').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'Back door'));
+    await tester.pumpAndSettle();
+    expect(find.text('Only these doors:'), findsOneWidget);
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Someone fails to sign in').last);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SwitchListTile, 'Any camera'), findsNothing);
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Post to Teams, Slack or other chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Microsoft Teams'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Slack').last);
+    await tester.pumpAndSettle();
+    expect(find.text('A Slack incoming webhook for the channel'), findsOne);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Webhook address'),
+      'https://hooks.slack.com/services/x',
+    );
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final j = f.saved.last;
+    expect(j['when']['event'], 'security.login_failed');
+    expect(j['when']['doors'], <int>[]);
+    expect(j['actions'][0]['chat'], 'slack');
   });
 
   testWidgets('the server error shows in the rule dialog', (tester) async {

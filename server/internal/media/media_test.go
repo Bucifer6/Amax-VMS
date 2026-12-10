@@ -167,3 +167,19 @@ func TestRenderConfigRecordSchedule(t *testing.T) {
 		t.Error("recording off wins over the schedule")
 	}
 }
+
+func TestRenderConfigICEServers(t *testing.T) {
+	set := Settings{DataDir: "/data", AuthURL: "http://127.0.0.1:1/media-auth"}
+	cfg, err := RenderConfig(set, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cfg), "webrtcICEServers2") {
+		t.Error("ICE servers without a relay")
+	}
+	set.ICEServers = []string{"stun:relay.example.com:3478"}
+	cfg, _ = RenderConfig(set, nil)
+	if !strings.Contains(string(cfg), "webrtcICEServers2:\n  - url: \"stun:relay.example.com:3478\"\n") {
+		t.Errorf("config:\n%s", cfg)
+	}
+}

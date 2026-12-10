@@ -1,0 +1,26 @@
+# Amax VMS relay, for remote access to sites without port forwarding.
+# Install: copy amaxrelay to /usr/local/bin, run
+#   sudo mkdir -p /etc/amaxrelay && amaxrelay new-key | sudo tee /etc/amaxrelay/key
+# set your domain below, then
+#   sudo systemctl enable --now amaxrelay
+# Open 443/tcp and 3478/udp. Port 443 is also used to get the certificate.
+[Unit]
+Description=Amax VMS relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/amaxrelay -domain relay.example.com -join-key-file /etc/amaxrelay/key -data /var/lib/amaxrelay
+DynamicUser=yes
+StateDirectory=amaxrelay
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

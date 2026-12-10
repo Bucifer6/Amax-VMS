@@ -66,7 +66,10 @@ class _AlarmsPageState extends State<AlarmsPage> {
         final seen = <int>{};
         final all = [
           for (final a in [...board.alarms, ..._older])
-            if (seen.add(a.id) && _kinds.contains(a.kind)) a,
+            // Kinds with no chip (points, rules) always show.
+            if (seen.add(a.id) &&
+                (_kinds.contains(a.kind) || !alarmKinds.contains(a.kind)))
+              a,
         ];
         final list = _show == _Show.waiting ? waiting : all;
         return Column(
@@ -212,7 +215,9 @@ class AlarmRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '${alarmKindLabel(a.kind)}$source on $camera',
+          a.cameraId == 0
+              ? '${alarmKindLabel(a.kind)}$source'
+              : '${alarmKindLabel(a.kind)}$source on $camera',
           style: theme.textTheme.titleSmall,
         ),
         const SizedBox(height: 4),

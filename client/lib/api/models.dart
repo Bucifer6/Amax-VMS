@@ -307,9 +307,14 @@ class MediaInfo {
     this.retentionDays = 0,
     this.streams = const [],
     this.objectDetection = false,
+    this.iceServers = const [],
   });
 
   final bool available;
+
+  /// STUN servers, such as stun:relay.example.com:3478, that help live
+  /// video go peer to peer from outside the site.
+  final List<String> iceServers;
 
   /// Whether the server can look for people and vehicles itself.
   final bool objectDetection;
@@ -349,6 +354,18 @@ class MediaInfo {
     return best;
   }
 
+  /// The same, with the media ports changed, as through a relay.
+  MediaInfo withPorts({required int webrtcPort, required int playbackPort}) =>
+      MediaInfo(
+        available: available,
+        webrtcPort: webrtcPort,
+        playbackPort: playbackPort,
+        retentionDays: retentionDays,
+        streams: streams,
+        objectDetection: objectDetection,
+        iceServers: iceServers,
+      );
+
   StreamPath? _pick(int cameraId, List<String> roles) {
     for (final r in roles) {
       for (final s in streams) {
@@ -364,6 +381,9 @@ class MediaInfo {
     playbackPort: (j['playback_port'] as num?)?.toInt() ?? 9996,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     objectDetection: j['object_detection'] as bool? ?? false,
+    iceServers: [
+      for (final u in (j['ice_servers'] as List? ?? const [])) u as String,
+    ],
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         StreamPath.fromJson(s as Map<String, dynamic>),
@@ -636,7 +656,7 @@ class MapShape {
     this.color = '#1F5FAD',
   });
 
-  /// line, rect or text (zone is kept for later use).
+  /// line, arrow, rect, circle or text (zone is kept for later use).
   final String type;
 
   /// Fractions of the plan's size, as (x, y).
@@ -664,6 +684,59 @@ class MapShape {
   );
 }
 
+/// An icon on a map: a detector, door, sign or other symbol. Linked to a
+/// point or door, it shows that one's state; tapping it opens its cameras.
+class MapDevice {
+  MapDevice({
+    required this.x,
+    required this.y,
+    required this.icon,
+    this.label = '',
+    this.color = '',
+    this.size = 1,
+    this.pointId = 0,
+    this.doorId = 0,
+    List<int>? cameras,
+  }) : cameras = cameras ?? [];
+
+  double x, y;
+  String icon, label;
+
+  /// #RRGGBB, or empty for the icon's own colour.
+  String color;
+  double size;
+  int pointId, doorId;
+
+  /// Cameras to open; empty uses the linked point's or door's.
+  final List<int> cameras;
+
+  Map<String, Object> toJson() => {
+    'x': x,
+    'y': y,
+    'icon': icon,
+    if (label.isNotEmpty) 'label': label,
+    if (color.isNotEmpty) 'color': color,
+    if (size != 1) 'size': size,
+    if (pointId != 0) 'point_id': pointId,
+    if (doorId != 0) 'door_id': doorId,
+    if (cameras.isNotEmpty) 'cameras': cameras,
+  };
+
+  factory MapDevice.fromJson(Map<String, dynamic> j) => MapDevice(
+    x: (j['x'] as num?)?.toDouble() ?? 0,
+    y: (j['y'] as num?)?.toDouble() ?? 0,
+    icon: j['icon'] as String? ?? 'other',
+    label: j['label'] as String? ?? '',
+    color: j['color'] as String? ?? '',
+    size: (j['size'] as num?)?.toDouble() ?? 1,
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    doorId: (j['door_id'] as num?)?.toInt() ?? 0,
+    cameras: [
+      for (final c in j['cameras'] as List? ?? const []) (c as num).toInt(),
+    ],
+  );
+}
+
 /// A site plan with cameras and drawings on it.
 class SiteMap {
   SiteMap({
@@ -674,8 +747,10 @@ class SiteMap {
     this.hasImage = false,
     List<MapCamera>? cameras,
     List<MapShape>? shapes,
+    List<MapDevice>? devices,
   }) : cameras = cameras ?? [],
-       shapes = shapes ?? [];
+       shapes = shapes ?? [],
+       devices = devices ?? [];
 
   final int id;
   String name;
@@ -683,10 +758,12 @@ class SiteMap {
   final bool hasImage;
   final List<MapCamera> cameras;
   final List<MapShape> shapes;
+  final List<MapDevice> devices;
 
   Map<String, Object> layoutJson() => {
     'cameras': cameras.map((c) => c.toJson()).toList(),
     'shapes': shapes.map((s) => s.toJson()).toList(),
+    'devices': devices.map((d) => d.toJson()).toList(),
   };
 
   /// A deep copy, to edit without changing the shown map until saved.
@@ -714,6 +791,10 @@ class SiteMap {
       shapes: [
         for (final s in (layout['shapes'] as List? ?? const []))
           MapShape.fromJson((s as Map).cast<String, dynamic>()),
+      ],
+      devices: [
+        for (final d in (layout['devices'] as List? ?? const []))
+          MapDevice.fromJson((d as Map).cast<String, dynamic>()),
       ],
     );
   }
@@ -937,7 +1018,34 @@ const ruleEvents = {
   'alarm.ended': 'An alarm or detection ends',
   'camera.offline': 'A camera goes offline',
   'camera.online': 'A camera comes back online',
+  'door.event': 'A door event (access, forced, held)',
+  'point.active': 'A detector or zone goes active',
+  'point.fault': 'A detector or zone reports a fault',
+  'point.normal': 'A detector or zone goes back to normal',
+  'security.login_failed': 'Someone fails to sign in',
+  'storage.pruned': 'The disk fills up',
 };
+
+/// A condition that must hold for a rule to run: a point in a state.
+class RuleCondition {
+  const RuleCondition({required this.pointId, this.state = 'active'});
+
+  final int pointId;
+
+  /// active, normal or fault.
+  final String state;
+
+  factory RuleCondition.fromJson(Map<String, dynamic> j) => RuleCondition(
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    state: j['state'] as String? ?? 'active',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'type': 'point',
+    'point_id': pointId,
+    'state': state,
+  };
+}
 
 /// Does something when an event happens.
 class Rule {
@@ -952,11 +1060,21 @@ class Rule {
     this.schedule,
     this.actions = const [],
     this.cooldown = 60,
+    this.doors = const [],
+    this.points = const [],
+    this.conditions = const [],
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// Doors and points that count, for door and point events; empty means
+  /// any.
+  final List<int> doors, points;
+
+  /// What must also be true for the rule to run.
+  final List<RuleCondition> conditions;
 
   /// One of [ruleEvents]' keys.
   final String event;
@@ -976,6 +1094,15 @@ class Rule {
   final int cooldown;
 
   bool get isAlarm => event.startsWith('alarm.');
+  bool get isDoor => event == 'door.event';
+  bool get isPoint => event.startsWith('point.');
+
+  /// Whether [kinds] means something for the event.
+  bool get hasKinds => isAlarm || isDoor || isPoint;
+
+  /// Whether the event can come from cameras, so the camera filter counts.
+  bool get hasCameras =>
+      !event.startsWith('security.') && event != 'storage.pruned';
 
   Rule copyWith({bool? enabled}) => Rule(
     id: id,
@@ -988,6 +1115,9 @@ class Rule {
     schedule: schedule,
     actions: actions,
     cooldown: cooldown,
+    doors: doors,
+    points: points,
+    conditions: conditions,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -1017,6 +1147,18 @@ class Rule {
           RuleAction.fromJson((a as Map).cast<String, dynamic>()),
       ],
       cooldown: (j['cooldown'] as num?)?.toInt() ?? 0,
+      doors: [
+        for (final d in (when['doors'] as List? ?? const []))
+          (d as num).toInt(),
+      ],
+      points: [
+        for (final p in (when['points'] as List? ?? const []))
+          (p as num).toInt(),
+      ],
+      conditions: [
+        for (final c in (when['conditions'] as List? ?? const []))
+          RuleCondition.fromJson((c as Map).cast<String, dynamic>()),
+      ],
     );
   }
 
@@ -1026,10 +1168,13 @@ class Rule {
     'cooldown': cooldown,
     'when': {
       'event': event,
-      'kinds': isAlarm ? kinds : const <String>[],
-      'cameras': cameras,
-      'groups': groups,
+      'kinds': hasKinds ? kinds : const <String>[],
+      'cameras': hasCameras ? cameras : const <int>[],
+      'groups': hasCameras ? groups : const <String>[],
       'schedule': schedule?.toJson(),
+      'doors': isDoor ? doors : const <int>[],
+      'points': isPoint ? points : const <int>[],
+      'conditions': [for (final c in conditions) c.toJson()],
     },
     'actions': [for (final a in actions) a.toJson()],
   };
@@ -1066,6 +1211,17 @@ const ruleActions = {
   'email': 'Send an email',
   'http': 'Call a URL',
   'relay': 'Switch a camera output',
+  'alarm': 'Raise an alarm',
+  'popup': 'Show a camera to operators',
+  'chat': 'Post to Teams, Slack or other chat',
+};
+
+/// Chat systems a rule can post to, with how the app names them.
+const chatServices = {
+  'teams': 'Microsoft Teams',
+  'slack': 'Slack',
+  'google_chat': 'Google Chat',
+  'discord': 'Discord',
 };
 
 /// One thing a rule does.
@@ -1080,9 +1236,13 @@ class RuleAction {
     this.url = '',
     this.relay = '',
     this.seconds = 5,
+    this.chat = 'teams',
   });
 
   final String type;
+
+  /// For chat: one of [chatServices]' keys, with [url] the webhook.
+  final String chat;
 
   /// The PTZ camera; 0 means the camera that started the rule.
   final int cameraId;
@@ -1105,6 +1265,7 @@ class RuleAction {
     url: j['url'] as String? ?? '',
     relay: j['relay'] as String? ?? '',
     seconds: (j['seconds'] as num?)?.toInt() ?? 5,
+    chat: j['chat'] as String? ?? 'teams',
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -1118,6 +1279,8 @@ class RuleAction {
       'relay': relay,
       'seconds': seconds,
     },
+    'alarm' || 'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
+    'chat' => {'type': type, 'chat': chat, 'url': url, 'note': note},
     _ => {'type': type},
   };
 }
@@ -1264,5 +1427,216 @@ class Door {
     last: j['last_event'] == null
         ? null
         : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),
+  );
+}
+
+/// How the server is reached from outside the site through a relay.
+class RemoteAccess {
+  const RemoteAccess({
+    this.address = '',
+    this.joinKeySet = false,
+    this.siteId = '',
+    this.appAddress = '',
+    this.waiting = 0,
+    this.connectedAt,
+    this.error = '',
+  });
+
+  /// The relay, as host or host:port; empty when remote access is off.
+  final String address;
+  final bool joinKeySet;
+  final String siteId;
+
+  /// What people type in the app to connect from anywhere.
+  final String appAddress;
+
+  /// Links open and ready at the relay; more than 0 means it is reachable.
+  final int waiting;
+  final DateTime? connectedAt;
+  final String error;
+
+  bool get enabled => address.isNotEmpty;
+  bool get online => enabled && waiting > 0;
+
+  factory RemoteAccess.fromJson(Map<String, dynamic> j) {
+    final s = j['status'] as Map<String, dynamic>? ?? const {};
+    final at = s['connected_at'] as String?;
+    return RemoteAccess(
+      address: j['address'] as String? ?? '',
+      joinKeySet: j['join_key_set'] as bool? ?? false,
+      siteId: j['site_id'] as String? ?? '',
+      appAddress: j['app_address'] as String? ?? '',
+      waiting: (s['waiting'] as num?)?.toInt() ?? 0,
+      connectedAt: at == null ? null : DateTime.tryParse(at)?.toLocal(),
+      error: s['error'] as String? ?? '',
+    );
+  }
+}
+
+/// A line pattern for a panel's printer output.
+class LinePattern {
+  const LinePattern({
+    required this.match,
+    required this.action,
+    this.kind = '',
+  });
+
+  /// A regular expression; its group "point" (or loop and device, or zone)
+  /// names the detector.
+  final String match;
+
+  /// active, normal, fault or reset.
+  final String action;
+  final String kind;
+
+  factory LinePattern.fromJson(Map<String, dynamic> j) => LinePattern(
+    match: j['match'] as String? ?? '',
+    action: j['action'] as String? ?? 'active',
+    kind: j['kind'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'match': match,
+    'action': action,
+    if (kind.isNotEmpty) 'kind': kind,
+  };
+}
+
+/// A link to another system that reports points: a fire or intruder panel
+/// through an IP serial converter, an MQTT broker, or HTTP calls.
+class Integration {
+  const Integration({
+    this.id = 0,
+    required this.type,
+    required this.name,
+    this.enabled = true,
+    this.address = '',
+    this.tls = false,
+    this.username = '',
+    this.passwordSet = false,
+    this.topics = const [],
+    this.publish = '',
+    this.patterns = const [],
+    this.kind = 'other',
+    this.token = '',
+    this.connected,
+    this.since,
+    this.error = '',
+    this.lines = const [],
+  });
+
+  final int id;
+
+  /// serial, mqtt or http.
+  final String type;
+  final String name;
+  final bool enabled;
+  final String address;
+  final bool tls;
+  final String username;
+  final bool passwordSet;
+  final List<String> topics;
+  final String publish;
+  final List<LinePattern> patterns;
+  final String kind;
+
+  /// Shown once for HTTP integrations, when made or replaced.
+  final String token;
+
+  /// Whether it is connected now; null when it isn't running.
+  final bool? connected;
+  final DateTime? since;
+  final String error;
+
+  /// The last lines a panel sent, newest last.
+  final List<String> lines;
+
+  factory Integration.fromJson(Map<String, dynamic> j) {
+    final c = j['config'] as Map<String, dynamic>? ?? const {};
+    final st = j['status'] as Map<String, dynamic>?;
+    final since = st?['since'] as String?;
+    return Integration(
+      id: (j['id'] as num?)?.toInt() ?? 0,
+      type: j['type'] as String? ?? '',
+      name: j['name'] as String? ?? '',
+      enabled: j['enabled'] as bool? ?? false,
+      address: c['address'] as String? ?? '',
+      tls: c['tls'] as bool? ?? false,
+      username: c['username'] as String? ?? '',
+      passwordSet: c['password_set'] as bool? ?? false,
+      topics: [for (final t in c['topics'] as List? ?? const []) t as String],
+      publish: c['publish'] as String? ?? '',
+      patterns: [
+        for (final p in c['patterns'] as List? ?? const [])
+          LinePattern.fromJson(p as Map<String, dynamic>),
+      ],
+      kind: c['kind'] as String? ?? 'other',
+      token: j['token'] as String? ?? '',
+      connected: st?['connected'] as bool?,
+      since: since == null ? null : DateTime.tryParse(since)?.toLocal(),
+      error: st?['error'] as String? ?? '',
+      lines: [for (final l in st?['lines'] as List? ?? const []) l as String],
+    );
+  }
+
+  /// The body for saving it; an empty [password] keeps the saved one.
+  Map<String, dynamic> toJson({String password = ''}) => {
+    'type': type,
+    'name': name,
+    'enabled': enabled,
+    'config': {
+      'address': address,
+      'tls': tls,
+      'username': username,
+      'password': password,
+      'topics': topics,
+      'publish': publish,
+      'patterns': [for (final p in patterns) p.toJson()],
+      'kind': kind,
+    },
+  };
+}
+
+/// One detector, zone or input reported by an integration.
+class Point {
+  const Point({
+    required this.id,
+    required this.integrationId,
+    required this.key,
+    required this.name,
+    required this.kind,
+    this.cameras = const [],
+    this.state = 'normal',
+    this.text = '',
+    this.changed,
+  });
+
+  final int id;
+  final int integrationId;
+  final String key;
+  final String name;
+  final String kind;
+  final List<int> cameras;
+
+  /// normal, active or fault.
+  final String state;
+  final String text;
+  final DateTime? changed;
+
+  bool get active => state == 'active';
+  bool get fault => state == 'fault';
+
+  factory Point.fromJson(Map<String, dynamic> j) => Point(
+    id: (j['id'] as num?)?.toInt() ?? (j['point_id'] as num?)?.toInt() ?? 0,
+    integrationId: (j['integration_id'] as num?)?.toInt() ?? 0,
+    key: j['key'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? 'other',
+    cameras: [
+      for (final c in j['cameras'] as List? ?? const []) (c as num).toInt(),
+    ],
+    state: j['state'] as String? ?? 'normal',
+    text: j['text'] as String? ?? '',
+    changed: DateTime.tryParse(j['changed_at'] as String? ?? '')?.toLocal(),
   );
 }

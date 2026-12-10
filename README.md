@@ -131,10 +131,10 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
 | `POST /api/v1/cameras/{id}/ptz/stop`, `POST /api/v1/cameras/{id}/ptz/preset` `{"token"}` | operator | Stop, or go to a preset (audited) |
-| `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan) and drawings (lines, rectangles, zones, labels) |
+| `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan), drawings (lines, arrows, rectangles, circles, zones, labels) and icons (`devices`: a symbol such as `smoke` or `fire_exit`, a label and size, an optional `point_id` or `door_id` whose state it shows, and the `cameras` it opens) |
 | `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
-| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, up to 15 MB |
+| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. The app draws PDF plans itself and sends the first page as a PNG |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
@@ -211,15 +211,33 @@ Receivers should recompute the signature, compare it in constant time and reject
 
 ## Rules
 
-Admins set rules in the app (Settings, Rules). A rule says **when** (an alarm or detection starts or ends, or a camera goes offline or comes back), optionally **which kinds** (person, vehicle, motion, ...), **which cameras** (cameras or groups), and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**:
+Admins set rules in the app (Settings, Rules). A rule says **when**, optionally **which kinds**, **which cameras** (cameras or groups), **only while** (conditions) and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**. A rule can do several things at once.
+
+When:
+
+- an alarm or detection starts or ends (person, vehicle, motion, a detector from an integration, ...);
+- a camera goes offline or comes back;
+- a door event from an access control system (access granted or denied, door forced or held open, ...), for any door or chosen doors;
+- a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
+- someone fails to sign in;
+- the disk fills up and the oldest recordings are deleted early.
+
+Only while: each condition names a detector or zone and the state it must be in, such as "only while the intruder alarm set point is active". All conditions must hold.
+
+Then:
 
 - turn a PTZ camera to a preset (the camera that raised it, or another one);
 - add a bookmark, so it is easy to find in Search;
 - send an email;
-- call a URL (GET or POST), for an I/O box, a siren or another system.
-- switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one.
+- call a URL (GET or POST), for an I/O box, a siren or another system;
+- switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one;
+- **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message;
+- **show a camera**: every open app that can see the camera opens it full size, with the rule's message (event `rule.popup`);
+- **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS.
 
-A rule runs at most once per camera in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
+Events with no camera (a point with no linked camera, a failed sign-in, a full disk) still run rules that are not limited to cameras; actions that need a camera (PTZ, output, bookmark) then need one picked in the action. Alarms and popups a rule makes never start other rules, so rules cannot loop.
+
+A rule runs at most once per camera (and per door or point) in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 
@@ -285,6 +303,66 @@ the cameras that watch it.
 
 Live clients and webhooks get a `door.event` for each event. Users limited
 to some cameras only see the doors of those cameras.
+
+## Integrations
+
+Server settings → Integrations links other systems that report **points**
+(detectors, zones, inputs). An active point raises an alarm of its kind on
+the cameras it is linked to (or with no camera), a fault raises a "fault"
+alarm, and both end when the point returns to normal. Rules can act on
+these alarms like any other. Points appear as `point.changed` events.
+
+- **Fire or intruder panel**: most panels have a printer port (RS232). Wire
+  it to an IP serial converter (Moxa NPort, USR-TCP232 and similar) set to
+  TCP server mode at the panel's baud rate, and give its `host:port`. The
+  server reads each printed line and tries the line patterns in order: Go
+  regular expressions whose named groups `loop` and `device` (key `L1D12`),
+  `zone` (`Z3`) or `point` name the detector, with an action of active,
+  normal, fault or reset. A fire panel preset covers common English
+  printouts; the dialog can try a line, and the menu shows the last lines
+  received to tune patterns against.
+- **MQTT**: subscribes to topic filters on a broker (TLS and sign-in
+  optional). Each topic is a point; payloads `ON`/`OFF`, `1`/`0`, `alarm`,
+  `fault` or JSON `{"state": "active", "text": "...", "kind": "smoke"}` set
+  it. With a publish prefix, every server event is also sent to
+  `<prefix>/<event type>` as JSON.
+- **HTTP**: other systems call `POST /api/v1/points/events` with
+  `Authorization: Bearer int_...` and `{"point": "...", "state": "active"}`
+  or `{"reset": true}`.
+
+New points are named after their key; name them, set what they are and link
+cameras by tapping them in the list.
+
+## Remote access
+
+Sites can be reached from anywhere without port forwarding, a VPN or
+Tailscale. The server keeps a few outbound connections open to a small relay
+(`amaxrelay`); an app connects to the relay, which joins the two. TLS runs
+end to end inside that pipe, so the relay never sees the video or passwords:
+the app checks that the server's certificate matches the site ID in the
+address, and normal sign-in and two-factor still apply. Live video tries a
+direct peer-to-peer WebRTC path first (the relay answers STUN on UDP 3478 so
+both sides learn their public addresses).
+
+Run a relay on any small cloud server with ports 443/tcp and 3478/udp open:
+
+```
+amaxrelay new-key > /etc/amaxrelay/key
+amaxrelay -domain relay.example.com -join-key-file /etc/amaxrelay/key
+```
+
+Releases include `amaxrelay-<version>-linux-<arch>.tar.gz` with a systemd
+unit (`amaxrelay.service`; set your domain in it). `-domain` gets a Let's
+Encrypt certificate by itself; `-cert`/`-key` use your
+own instead. Without a join key, any server could use the relay, so `-open`
+must be passed to allow that.
+
+On the site, an admin opens Server settings → System → Set up remote access
+and enters the relay address and join key (or `PUT /api/v1/remote` with
+`{"address": "relay.example.com", "join_key": "..."}`). The page shows the
+remote address, such as `relay.example.com/5bdfc49c5df696a24cf8`, which people
+type in the app instead of the server's local address. The site ID is the
+first 20 hex digits of the SHA-256 of the server's certificate.
 
 ## Releasing
 

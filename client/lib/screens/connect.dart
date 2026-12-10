@@ -10,6 +10,14 @@ typedef ClientFactory = ApiClient Function(Uri base, String? fingerprint);
 ApiClient defaultClientFactory(Uri base, String? fingerprint) =>
     ApiClient(base, pinnedFingerprint: fingerprint);
 
+/// Opens a client for a server behind a relay; replaced in tests.
+typedef RelayClientFactory = Future<ApiClient> Function(RelayAddress address);
+
+Future<ApiClient> defaultRelayClientFactory(RelayAddress address) async {
+  final tunnel = await RelayTunnel.open(address);
+  return ApiClient(tunnel.base, tunnel: tunnel);
+}
+
 /// Server address and login.
 class ConnectScreen extends StatefulWidget {
   const ConnectScreen({
@@ -17,12 +25,14 @@ class ConnectScreen extends StatefulWidget {
     required this.saved,
     required this.onConnected,
     this.clientFactory = defaultClientFactory,
+    this.relayClientFactory = defaultRelayClientFactory,
     this.onSave,
   });
 
   final SavedServer saved;
   final void Function(ApiClient client, User user) onConnected;
   final ClientFactory clientFactory;
+  final RelayClientFactory relayClientFactory;
 
   /// Remembers the server; [SavedServer.save] in the app.
   final Future<void> Function(SavedServer)? onSave;
@@ -60,10 +70,16 @@ class _ConnectScreenState extends State<ConnectScreen> {
     });
     ApiClient? client;
     try {
-      final base = serverUri(_address.text);
       // A fingerprint belongs to one server address.
       if (_address.text.trim() != _pinnedFor) _fingerprint = null;
-      client = widget.clientFactory(base, _fingerprint);
+      final relay = RelayAddress.parse(_address.text);
+      if (relay != null) {
+        // The relay address names the server's certificate itself.
+        _fingerprint = null;
+        client = await widget.relayClientFactory(relay);
+      } else {
+        client = widget.clientFactory(serverUri(_address.text), _fingerprint);
+      }
       final code = _code.text.replaceAll(' ', '');
       final user = await client.login(
         _username.text.trim(),
@@ -182,6 +198,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Server',
                       hintText: '192.168.1.10 or vms.local',
+                      helperText:
+                          'Away from the site: the remote address from '
+                          'Server settings, such as relay.example.com/3f0a…',
+                      helperMaxLines: 2,
                     ),
                     keyboardType: TextInputType.url,
                     autocorrect: false,

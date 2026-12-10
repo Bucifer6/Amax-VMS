@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:amax_vms/api/client.dart';
@@ -14,6 +15,15 @@ const admin = User(id: 1, username: 'john', role: 'admin');
 const viewer = User(id: 2, username: 'guard', role: 'viewer');
 
 class FakeMaps implements MapSource {
+  var points_ = <Point>[];
+  var doors_ = <Door>[];
+
+  @override
+  Future<List<Point>> points() async => points_;
+
+  @override
+  Future<List<Door>> doors() async => doors_;
+
   final List<SiteMap> stored = [];
   SiteMap? saved;
   var nextId = 1;
@@ -45,8 +55,13 @@ class FakeMaps implements MapSource {
   @override
   Future<Uint8List> mapImage(int id) async => Uint8List(0);
 
+  List<int>? uploaded;
+
   @override
-  Future<SiteMap> uploadMapImage(int id, List<int> image) async => map(id);
+  Future<SiteMap> uploadMapImage(int id, List<int> image) async {
+    uploaded = image;
+    return map(id);
+  }
 }
 
 Future<Board> board() async {
@@ -55,11 +70,32 @@ Future<Board> board() async {
   return b;
 }
 
-Widget app(Board b, User u, FakeMaps maps) => MaterialApp(
+Widget app(
+  Board b,
+  User u,
+  FakeMaps maps, {
+  Future<Uint8List?> Function()? pick,
+  Future<Uint8List> Function(Uint8List)? pdf,
+}) => MaterialApp(
   theme: buildTheme(Brightness.light),
   home: Scaffold(
-    body: MapsPage(board: b, user: u, source: maps),
+    body: MapsPage(
+      board: b,
+      user: u,
+      source: maps,
+      pickImage: pick ?? () async => null,
+      pdfToImage: pdf ?? (_) async => Uint8List(0),
+    ),
   ),
+);
+
+const kitchen = Point(
+  id: 9,
+  integrationId: 1,
+  key: 'L1D12',
+  name: 'Kitchen smoke',
+  kind: 'smoke',
+  cameras: [1],
 );
 
 void main() {
@@ -117,5 +153,106 @@ void main() {
     expect(find.text('Yard'), findsWidgets);
     expect(find.text('Edit map'), findsNothing);
     expect(find.bySemanticsLabel(RegExp('^Front, ')), findsOneWidget);
+  });
+
+  testWidgets('admins add a smoke detector icon linked to a point', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+    final maps = FakeMaps()
+      ..stored.add(SiteMap(id: 1, name: 'Ground'))
+      ..points_ = [kitchen];
+    await tester.pumpWidget(
+      app(
+        await board(),
+        admin,
+        maps,
+        pick: () async => Uint8List.fromList('%PDF-1.7 plan'.codeUnits),
+        pdf: (_) async => png,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit map'));
+    await tester.pumpAndSettle();
+
+    // A PDF plan is drawn in the app and sent as a PNG.
+    await tester.tap(find.text('Upload plan'));
+    await tester.pumpAndSettle();
+    expect(maps.uploaded, png);
+
+    await tester.tap(find.text('Add icon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Smoke detector'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit icon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nothing'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kitchen smoke (L1D12)').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save map'));
+    await tester.pumpAndSettle();
+    final dev = maps.saved!.devices.single;
+    expect(dev.icon, 'smoke');
+    expect(dev.pointId, 9);
+  });
+
+  testWidgets('an active detector flashes and opens its camera', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final b = await board();
+    final maps = FakeMaps()
+      ..stored.add(
+        SiteMap(
+          id: 1,
+          name: 'Ground',
+          devices: [MapDevice(x: 0.5, y: 0.5, icon: 'smoke', pointId: 9)],
+        ),
+      )
+      ..points_ = [kitchen];
+    await tester.pumpWidget(app(b, viewer, maps));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Kitchen smoke'), findsOneWidget);
+
+    b.apply(
+      VmsEvent(
+        id: 'e1',
+        type: 'point.changed',
+        at: DateTime.now(),
+        data: const {
+          'point_id': 9,
+          'integration_id': 1,
+          'key': 'L1D12',
+          'name': 'Kitchen smoke',
+          'kind': 'smoke',
+          'state': 'active',
+          'text': 'FIRE L1 D012',
+          'cameras': [1],
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.bySemanticsLabel('Kitchen smoke, active'), findsOneWidget);
+    expect(find.text('ACTIVE'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Kitchen smoke, active'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Active · FIRE L1 D012'), findsOneWidget);
+    await tester.tap(find.text('Front'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Open'), findsOneWidget);
   });
 }
