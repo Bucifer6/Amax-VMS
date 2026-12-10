@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"net/http"
 	"strconv"
@@ -21,6 +22,8 @@ type addCameraRequest struct {
 	Password string `json:"password"`
 	// Name is optional; the camera model is used when it is empty.
 	Name string `json:"name"`
+	// Group is optional, such as "Head office/Car park".
+	Group string `json:"group"`
 }
 
 func (s *Server) listCameras(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +76,37 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// updateCamera renames a camera or moves it to another group.
+func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name  *string `json:"name"`
+		Group *string `json:"group"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	cam, err := s.Store.UpdateCamera(r.Context(), id, store.CameraUpdate{Name: req.Name, Group: req.Group})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+		return
+	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	case err != nil:
+		s.internalError(w, "update camera", err)
+		return
+	}
+	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q", cam.ID, cam.Name, cam.Group))
+	s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "group": cam.Group})
+	writeJSON(w, http.StatusOK, cam)
+}
+
 func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 	var req addCameraRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
@@ -109,7 +143,13 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	group, err := store.CleanGroup(req.Group)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	cam := store.Camera{
+		Group:        group,
 		Name:         strings.TrimSpace(req.Name),
 		DeviceURL:    deviceURL,
 		Username:     req.Username,

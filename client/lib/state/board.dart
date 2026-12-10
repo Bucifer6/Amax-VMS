@@ -204,6 +204,7 @@ class Board extends ChangeNotifier {
     switch (e.type) {
       case 'camera.added':
       case 'camera.removed':
+      case 'camera.changed':
         refresh();
         return;
       case 'camera.online':

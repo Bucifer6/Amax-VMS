@@ -118,6 +118,25 @@ class Views extends ChangeNotifier {
     _changed();
   }
 
+  /// Shows these cameras in the current view, in order, with the smallest
+  /// grid that holds them (up to 4×4; the rest are left out).
+  void showAll(List<int> cameraIds) {
+    if (cameraIds.isEmpty) return;
+    final cols = viewSizes.firstWhere(
+      (n) => n * n >= cameraIds.length,
+      orElse: () => viewSizes.last,
+    );
+    current
+      ..columns = cols
+      ..cells = [
+        for (var i = 0; i < cols * cols; i++)
+          i < cameraIds.length ? cameraIds[i] : null,
+      ];
+    final empty = current.cells.indexOf(null);
+    selectedCell = empty >= 0 ? empty : 0;
+    _changed();
+  }
+
   void clear(int cell) {
     if (cell < 0 || cell >= current.cells.length) return;
     current.cells[cell] = null;

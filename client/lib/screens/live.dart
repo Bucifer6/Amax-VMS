@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
 import '../state/board.dart';
+import '../state/groups.dart';
 import '../state/views.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -42,6 +43,7 @@ class LivePage extends StatelessWidget {
           child: CameraList(
             board: board,
             onPick: (id) => views.place(views.selectedCell, id),
+            onShowAll: views.showAll,
             footer: onAddCamera == null
                 ? null
                 : Padding(
@@ -87,11 +89,15 @@ class CameraList extends StatefulWidget {
     super.key,
     required this.board,
     required this.onPick,
+    this.onShowAll,
     this.footer,
   });
 
   final Board board;
   final ValueChanged<int> onPick;
+
+  /// Shows a whole group's cameras in the view.
+  final ValueChanged<List<int>>? onShowAll;
   final Widget? footer;
 
   @override
@@ -100,6 +106,7 @@ class CameraList extends StatefulWidget {
 
 class _CameraListState extends State<CameraList> {
   final _search = TextEditingController();
+  final _collapsed = <String>{};
 
   @override
   void dispose() {
@@ -114,6 +121,7 @@ class _CameraListState extends State<CameraList> {
       t.name,
       c.manufacturer,
       c.model,
+      c.group,
     ].any((s) => s.toLowerCase().contains(q));
   }
 
@@ -133,7 +141,7 @@ class _CameraListState extends State<CameraList> {
               style: const TextStyle(fontSize: 16),
               decoration: const InputDecoration(
                 labelText: 'Find a camera',
-                hintText: 'Name or model',
+                hintText: 'Name, model or group',
                 prefixIcon: Icon(Icons.search),
               ),
             ),
@@ -162,13 +170,33 @@ class _CameraListState extends State<CameraList> {
                     title: q.isEmpty ? 'No cameras yet' : 'No cameras match',
                   );
                 }
-                return ListView.builder(
-                  itemCount: tiles.length,
-                  itemBuilder: (context, i) => _CameraRow(
-                    tiles[i],
-                    onPick: () => widget.onPick(tiles[i].camera.id),
-                  ),
-                );
+                final groups = groupTiles(tiles);
+                // Without any groups the list stays a plain list.
+                final headed =
+                    groups.length > 1 || groups.first.path.isNotEmpty;
+                final items = <Widget>[
+                  for (final g in groups) ...[
+                    if (headed)
+                      _GroupHeader(
+                        group: g,
+                        collapsed: _collapsed.contains(g.path) && q.isEmpty,
+                        onToggle: () => setState(() {
+                          if (!_collapsed.remove(g.path)) {
+                            _collapsed.add(g.path);
+                          }
+                        }),
+                        onShowAll: widget.onShowAll == null
+                            ? null
+                            : () => widget.onShowAll!([
+                                for (final t in g.tiles) t.camera.id,
+                              ]),
+                      ),
+                    if (!headed || !_collapsed.contains(g.path) || q.isNotEmpty)
+                      for (final t in g.tiles)
+                        _CameraRow(t, onPick: () => widget.onPick(t.camera.id)),
+                  ],
+                ];
+                return ListView(children: items);
               },
             ),
           ),
@@ -176,6 +204,70 @@ class _CameraListState extends State<CameraList> {
             const Divider(height: 1),
             widget.footer!,
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _GroupHeader extends StatelessWidget {
+  const _GroupHeader({
+    required this.group,
+    required this.collapsed,
+    required this.onToggle,
+    this.onShowAll,
+  });
+
+  final CameraGroup group;
+  final bool collapsed;
+  final VoidCallback onToggle;
+  final VoidCallback? onShowAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final n = group.tiles.length;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              button: true,
+              expanded: !collapsed,
+              child: InkWell(
+                onTap: onToggle,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          collapsed ? Icons.chevron_right : Icons.expand_more,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            '${group.label} ($n)',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (onShowAll != null)
+            TextButton(
+              onPressed: onShowAll,
+              child: Text(n > 16 ? 'Show first 16' : 'Show all'),
+            ),
+          const SizedBox(width: 8),
         ],
       ),
     );

@@ -68,3 +68,68 @@ func TestCameraRoundTrip(t *testing.T) {
 		t.Errorf("second delete: %v", err)
 	}
 }
+
+func TestCameraGroups(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	c := &Camera{Name: "Gate", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	if err := st.AddCamera(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	g := "  Head office /  Car   park "
+	got, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{Group: &g})
+	if err != nil || got.Group != "Head office/Car park" || got.Name != "Gate" {
+		t.Fatalf("update = %+v, %v", got, err)
+	}
+	n := " North gate "
+	if got, _ = st.UpdateCamera(ctx, c.ID, CameraUpdate{Name: &n}); got.Name != "North gate" || got.Group != "Head office/Car park" {
+		t.Fatalf("rename = %+v", got)
+	}
+	for _, bad := range []string{"a//b", "/a", strings.Repeat("x", 201)} {
+		if _, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{Group: &bad}); !errors.Is(err, ErrBadGroup) {
+			t.Errorf("group %q: err = %v", bad, err)
+		}
+	}
+	empty := " "
+	if _, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{Name: &empty}); !errors.Is(err, ErrBadName) {
+		t.Errorf("empty name: %v", err)
+	}
+	if _, err := st.UpdateCamera(ctx, 99, CameraUpdate{Name: &n}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing camera: %v", err)
+	}
+	// Reopening keeps the column and the data (the upgrade is idempotent).
+	st.Close()
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if got, _ := st.Camera(ctx, c.ID); got.Group != "Head office/Car park" {
+		t.Errorf("after reopen: %+v", got)
+	}
+}
+
+func TestUpgradeAddsGroupColumn(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make the database look like v0.4: no grp column.
+	if _, err := st.db.Exec(`ALTER TABLE cameras DROP COLUMN grp`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Cameras(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

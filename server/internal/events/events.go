@@ -13,6 +13,7 @@ import (
 const (
 	CameraAdded    = "camera.added"
 	CameraRemoved  = "camera.removed"
+	CameraChanged  = "camera.changed"
 	CameraOnline   = "camera.online"
 	CameraOffline  = "camera.offline"
 	RecordingStart = "recording.started"

@@ -110,6 +110,10 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         await board.refresh();
       },
       ptz: client,
+      editCamera: (camera, name, group) async {
+        await client.updateCamera(camera.id, name: name, group: group);
+        await board.refresh();
+      },
       recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => PlaybackPage(

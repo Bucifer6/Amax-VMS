@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
 import '../state/board.dart';
+import '../state/groups.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
 import '../ui/widgets.dart';
@@ -21,27 +22,53 @@ class CameraWall extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tiles = board.tiles;
-    return GridView.builder(
-      padding: const EdgeInsets.all(16),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 420,
-        childAspectRatio: 4 / 3.3,
-        mainAxisSpacing: 16,
-        crossAxisSpacing: 16,
-      ),
-      itemCount: tiles.length,
-      itemBuilder: (context, i) {
-        final t = tiles[i];
-        final stream = board.media.tileStream(t.camera.id);
-        return _Card(
-          t,
-          video: stream == null || actions.video == null
-              ? null
-              : actions.video!(context, stream, false),
-          onOpen: () => openCamera(context, board, user, actions, t.camera.id),
-        );
-      },
+    final groups = groupTiles(board.tiles);
+    final headed =
+        groups.length > 1 ||
+        (groups.isNotEmpty && groups.first.path.isNotEmpty);
+    const grid = SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: 420,
+      childAspectRatio: 4 / 3.3,
+      mainAxisSpacing: 16,
+      crossAxisSpacing: 16,
+    );
+    Widget card(BuildContext context, CameraTile t) {
+      final stream = board.media.tileStream(t.camera.id);
+      return _Card(
+        t,
+        video: stream == null || actions.video == null
+            ? null
+            : actions.video!(context, stream, false),
+        onOpen: () => openCamera(context, board, user, actions, t.camera.id),
+      );
+    }
+
+    return CustomScrollView(
+      slivers: [
+        for (final g in groups) ...[
+          if (headed)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    g.label,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+            ),
+          SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: SliverGrid.builder(
+              gridDelegate: grid,
+              itemCount: g.tiles.length,
+              itemBuilder: (context, i) => card(context, g.tiles[i]),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -200,6 +227,26 @@ class CameraPage extends StatelessWidget {
     }
   }
 
+  Future<void> _edit(BuildContext context, CameraTile tile) async {
+    final saved = await showDialog<(String, String)>(
+      context: context,
+      builder: (_) => EditCameraDialog(
+        name: tile.camera.name,
+        group: tile.camera.group,
+        groups: groupPaths(board.tiles),
+      ),
+    );
+    if (saved == null || !context.mounted) return;
+    try {
+      await actions.editCamera!(tile.camera, saved.$1, saved.$2);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not save it: $e')));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -231,9 +278,16 @@ class CameraPage extends StatelessWidget {
               if (tile != null && canRemove)
                 PopupMenuButton<String>(
                   tooltip: 'More',
-                  onSelected: (_) => _confirmRemove(context, tile),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
+                  onSelected: (v) => v == 'edit'
+                      ? _edit(context, tile)
+                      : _confirmRemove(context, tile),
+                  itemBuilder: (_) => [
+                    if (actions.editCamera != null)
+                      const PopupMenuItem(
+                        value: 'edit',
+                        child: Text('Rename or move to a group'),
+                      ),
+                    const PopupMenuItem(
                       value: 'remove',
                       child: Text('Remove camera'),
                     ),
@@ -288,6 +342,98 @@ class CameraPage extends StatelessWidget {
       },
     );
   }
+}
+
+/// Asks for a camera's name and group; returns (name, group) on save.
+class EditCameraDialog extends StatefulWidget {
+  const EditCameraDialog({
+    super.key,
+    required this.name,
+    required this.group,
+    required this.groups,
+  });
+
+  final String name, group;
+
+  /// Groups already in use, offered as the user types.
+  final List<String> groups;
+
+  @override
+  State<EditCameraDialog> createState() => _EditCameraDialogState();
+}
+
+class _EditCameraDialogState extends State<EditCameraDialog> {
+  late final _name = TextEditingController(text: widget.name);
+  late String _group = widget.group;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final name = _name.text.trim();
+    final group = _group.split('/').map((p) => p.trim()).join('/').trim();
+    if (name.isEmpty) {
+      setState(() => _error = 'Give the camera a name.');
+      return;
+    }
+    if (group.isNotEmpty && group.split('/').any((p) => p.isEmpty)) {
+      setState(() => _error = 'Each part of the group needs a name.');
+      return;
+    }
+    Navigator.pop(context, (name, group));
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Rename or move camera'),
+    content: SizedBox(
+      width: 400,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _name,
+            autofocus: true,
+            style: const TextStyle(fontSize: 16),
+            decoration: InputDecoration(labelText: 'Name', errorText: _error),
+          ),
+          const SizedBox(height: 16),
+          Autocomplete<String>(
+            initialValue: TextEditingValue(text: widget.group),
+            optionsBuilder: (v) {
+              final q = v.text.toLowerCase();
+              return widget.groups.where(
+                (g) => g.toLowerCase().contains(q) && g != v.text,
+              );
+            },
+            onSelected: (g) => _group = g,
+            fieldViewBuilder: (context, ctl, focus, onSubmit) => TextField(
+              controller: ctl,
+              focusNode: focus,
+              onChanged: (v) => _group = v,
+              style: const TextStyle(fontSize: 16),
+              decoration: const InputDecoration(
+                labelText: 'Group (optional)',
+                helperText:
+                    'Use / for areas within a site: Head office/Car park',
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _save, child: const Text('Save camera')),
+    ],
+  );
 }
 
 class _AlarmBanner extends StatelessWidget {
