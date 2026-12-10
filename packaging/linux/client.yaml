@@ -1,0 +1,35 @@
+# nfpm package for the app: .deb and .rpm. Built by client-installers.sh,
+# which sets VERSION, BUNDLE (the Flutter build bundle) and ICON.
+name: amaxvms-client
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: video
+priority: optional
+maintainer: Amax VMS
+description: |
+  Amax VMS app: live view, playback, alarms, maps and doors for an Amax VMS
+  server.
+vendor: Amax
+homepage: https://github.com/Bucifer6/Amax-VMS
+license: Proprietary
+overrides:
+  deb:
+    depends:
+      - libgtk-3-0 | libgtk-3-0t64
+      - libmpv2 | libmpv1
+  rpm:
+    depends:
+      - gtk3
+      - mpv-libs
+contents:
+  - src: ${BUNDLE}/
+    dst: /opt/amaxvms-client/
+    type: tree
+  - src: /opt/amaxvms-client/amax_vms
+    dst: /usr/bin/amaxvms-client
+    type: symlink
+  - src: packaging/linux/amaxvms-client.desktop
+    dst: /usr/share/applications/amaxvms-client.desktop
+  - src: ${ICON}
+    dst: /usr/share/icons/hicolor/256x256/apps/amaxvms-client.png
