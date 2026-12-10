@@ -60,6 +60,7 @@ func serve(args []string) error {
 	fs.StringVar(&cfg.DataDir, "data", cfg.DataDir, "data directory")
 	mediamtxPath := fs.String("mediamtx", "", "path to the mediamtx binary (default: next to amaxvms, then PATH)")
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
+	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk, deleting the oldest recordings early if needed (0: 5% of the disk, 1 to 50 GB)")
 	fs.Parse(args)
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -100,7 +101,7 @@ func serve(args []string) error {
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
@@ -138,6 +139,10 @@ func serve(args []string) error {
 		go mgr.Run(ctx)
 		// Recordings of removed cameras are deleted once past retention.
 		go mgr.RunSweeper(ctx, time.Hour, db.Cameras)
+		// When the disk is nearly full, the oldest recordings go first.
+		go mgr.RunStorageGuard(ctx, time.Minute, apiServer.MinFree, func(files int, bytes int64, d media.Disk) {
+			bus.Publish(events.New(api.StoragePruned, 0, map[string]any{"files": files, "bytes": bytes, "free": d.Free, "total": d.Total}))
+		})
 
 		// Watch MediaMTX for cameras going on or offline and recording stopping.
 		mon := &media.Monitor{APIURL: fmt.Sprintf("http://127.0.0.1:%d", mgr.Settings().APIPort), Bus: bus}

@@ -302,6 +302,19 @@ String formatWhen(BuildContext context, DateTime t) {
   return sameDay ? time : '${loc.formatShortMonthDay(t)}, $time';
 }
 
+/// A size in bytes as people read it: "820 MB", "1.4 GB", "2.1 TB".
+String formatBytes(int bytes) {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  var v = bytes.toDouble();
+  var u = 0;
+  while (v >= 1000 && u < units.length - 1) {
+    v /= 1000;
+    u++;
+  }
+  if (u == 0) return '$bytes bytes';
+  return '${v < 10 ? v.toStringAsFixed(1) : v.round()} ${units[u]}';
+}
+
 String formatLength(Duration d) {
   if (d.inSeconds < 60) return '${d.inSeconds} s';
   if (d.inMinutes < 60) return '${d.inMinutes} min';

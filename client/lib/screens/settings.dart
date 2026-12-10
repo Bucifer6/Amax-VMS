@@ -16,12 +16,13 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-    length: 3,
+    length: 4,
     child: Scaffold(
       appBar: AppBar(
         title: const Text('Server settings'),
         bottom: const TabBar(
           tabs: [
+            Tab(icon: Icon(Icons.monitor_heart_outlined), text: 'System'),
             Tab(icon: Icon(Icons.people_outline), text: 'Users'),
             Tab(icon: Icon(Icons.webhook), text: 'Webhooks'),
             Tab(icon: Icon(Icons.receipt_long_outlined), text: 'Audit log'),
@@ -30,6 +31,7 @@ class SettingsPage extends StatelessWidget {
       ),
       body: TabBarView(
         children: [
+          SystemTab(source: source),
           UsersTab(source: source, me: me),
           WebhooksTab(source: source),
           AuditTab(source: source),
@@ -424,6 +426,7 @@ const webhookFamilies = {
   'recording.*': 'Recording started or stopped',
   'security.*': 'Failed and blocked logins',
   'map.*': 'Site maps changed',
+  'storage.*': 'Disk nearly full, oldest recordings deleted',
   'bookmark.*': 'Bookmarks added or removed',
 };
 
@@ -846,6 +849,205 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
         ),
         FilledButton(onPressed: _save, child: const Text('Change password')),
       ],
+    );
+  }
+}
+
+/// Disk space, recordings by camera and how long the disk can keep them.
+class SystemTab extends StatefulWidget {
+  const SystemTab({super.key, required this.source});
+
+  final AdminSource source;
+
+  @override
+  State<SystemTab> createState() => _SystemTabState();
+}
+
+class _SystemTabState extends State<SystemTab> {
+  SystemInfo? _info;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final info = await widget.source.systemInfo();
+      if (mounted) {
+        setState(() {
+          _info = info;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = _message(e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = _info;
+    if (info == null) {
+      return Center(
+        child: _error == null
+            ? const CircularProgressIndicator()
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Could not load the system status: $_error'),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: _load,
+                    child: const Text('Try again'),
+                  ),
+                ],
+              ),
+      );
+    }
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final loc = MaterialLocalizations.of(context);
+    final cams = [...info.cameras]..sort((a, b) => b.bytes.compareTo(a.bytes));
+    final days = info.daysOfSpace;
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: LayoutBuilder(
+        builder: (context, box) => ListView(
+          // Keep lines a readable length on wide screens.
+          padding: EdgeInsets.symmetric(
+            horizontal: box.maxWidth > 932 ? (box.maxWidth - 900) / 2 : 16,
+            vertical: 16,
+          ),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Server ${info.version}'
+                    '${info.startedAt == null ? '' : ', running since ${loc.formatMediumDate(info.startedAt!)} ${loc.formatTimeOfDay(TimeOfDay.fromDateTime(info.startedAt!))}'}',
+                    style: muted,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Check again',
+                  onPressed: _load,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+            if (!info.mediaAvailable)
+              const ListTile(
+                leading: Icon(Icons.videocam_off_outlined),
+                title: Text('Recording is off'),
+                subtitle: Text(
+                  'MediaMTX was not found beside the server, so there is no '
+                  'live video or recording.',
+                ),
+              )
+            else ...[
+              Text('Recordings disk', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              if (info.diskTotal > 0) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: 1 - info.diskFree / info.diskTotal,
+                    minHeight: 12,
+                    color: info.diskLow ? theme.colorScheme.error : null,
+                    semanticsLabel: 'Disk used',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${formatBytes(info.diskFree)} free of '
+                  '${formatBytes(info.diskTotal)}. Recordings use '
+                  '${formatBytes(info.recordingsBytes)}.',
+                ),
+                if (info.diskLow)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber,
+                          color: theme.colorScheme.error,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'The disk is nearly full. Below '
+                            '${formatBytes(info.minFree)} free, the oldest '
+                            'recordings are deleted early.',
+                            style: TextStyle(color: theme.colorScheme.error),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+              const SizedBox(height: 4),
+              Text(
+                [
+                      if (info.retentionDays > 0)
+                        'Recordings are kept for ${info.retentionDays} days',
+                      if (info.minFree > 0)
+                        'at least ${formatBytes(info.minFree)} is kept free',
+                      if (days != null)
+                        'at the current rate the disk holds about '
+                            '${days.round()} days',
+                    ]
+                    .join(', ')
+                    .replaceFirstMapped(
+                      RegExp('^.'),
+                      (m) => m[0]!.toUpperCase(),
+                    ),
+                style: muted,
+              ),
+              const SizedBox(height: 24),
+              Text('Recordings by camera', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              for (final c in cams)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.videocam_outlined),
+                  title: Text(c.name.isEmpty ? 'Camera ${c.cameraId}' : c.name),
+                  subtitle: Text(
+                    c.bytes == 0
+                        ? 'Nothing recorded yet'
+                        : [
+                            'Since ${loc.formatMediumDate(c.oldest!)}',
+                            if (c.perDay > 0)
+                              'about ${formatBytes(c.perDay)} a day',
+                          ].join(', '),
+                  ),
+                  trailing: Text(
+                    formatBytes(c.bytes),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ),
+              if (info.removedCamerasBytes > 0)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.delete_outline),
+                  title: const Text('Removed cameras'),
+                  subtitle: const Text(
+                    'Deleted once they are older than the retention period',
+                  ),
+                  trailing: Text(
+                    formatBytes(info.removedCamerasBytes),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

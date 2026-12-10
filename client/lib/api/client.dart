@@ -153,6 +153,9 @@ abstract interface class AdminSource {
   /// Sends a test event now; returns null if it was delivered, else why not.
   Future<String?> testWebhook(int id);
   Future<List<AuditEntry>> auditLog({int limit = 200});
+
+  /// Version, disk space and what each camera's recordings take up.
+  Future<SystemInfo> systemInfo();
 }
 
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
@@ -329,6 +332,11 @@ class ApiClient
         AuditEntry.fromJson(e as Map<String, dynamic>),
     ];
   }
+
+  @override
+  Future<SystemInfo> systemInfo() async => SystemInfo.fromJson(
+    await _request('GET', '/api/v1/system') as Map<String, dynamic>,
+  );
 
   Future<void> logout() async {
     try {

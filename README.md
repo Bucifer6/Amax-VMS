@@ -86,6 +86,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled` |
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
+| `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
 | `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
 | `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
@@ -136,6 +137,8 @@ The server subscribes to every camera's ONVIF events (PullPoint), so motion dete
 
 Recordings are kept for `-retention-days` (30 by default). When a camera is removed, its recordings stay until they reach that age, then the server deletes them.
 
+The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes the oldest recordings, across all cameras, until there is enough again. It never deletes the file a camera is recording into. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
+
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
 
 ## Events and webhooks
@@ -152,6 +155,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | `bookmark.added` / `bookmark.removed` | Someone bookmarked a recording, or removed a bookmark. `data.id` names it |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
+| `storage.pruned` | The recordings disk was nearly full, so the oldest recordings were deleted early. `data.files`, `data.bytes`, `data.free`. Admins only |
 | `webhook.test` | The test button was pressed |
 
 A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all. Each delivery is a JSON `POST` of the event, retried twice (after 5 and 30 seconds) if the receiver doesn't answer 2xx. These headers come with it:

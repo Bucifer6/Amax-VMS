@@ -624,3 +624,89 @@ class AuditEntry {
     ip: j['ip'] as String? ?? '',
   );
 }
+
+/// What one camera's recordings take up on the server's disk.
+class CameraStorage {
+  const CameraStorage({
+    required this.cameraId,
+    required this.name,
+    required this.bytes,
+    this.oldest,
+    this.perDay = 0,
+  });
+
+  final int cameraId;
+  final String name;
+  final int bytes;
+
+  /// When its oldest kept recording starts; null if it has none.
+  final DateTime? oldest;
+
+  /// About how much it records in a day.
+  final int perDay;
+
+  factory CameraStorage.fromJson(Map<String, dynamic> j) => CameraStorage(
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+    bytes: (j['bytes'] as num?)?.toInt() ?? 0,
+    oldest: DateTime.tryParse(j['oldest'] as String? ?? '')?.toLocal(),
+    perDay: (j['per_day'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// The server's version, disk space and recordings, for admins.
+class SystemInfo {
+  const SystemInfo({
+    required this.version,
+    this.startedAt,
+    this.mediaAvailable = false,
+    this.retentionDays = 0,
+    this.diskTotal = 0,
+    this.diskFree = 0,
+    this.minFree = 0,
+    this.recordingsBytes = 0,
+    this.removedCamerasBytes = 0,
+    this.cameras = const [],
+  });
+
+  final String version;
+  final DateTime? startedAt;
+  final bool mediaAvailable;
+  final int retentionDays;
+  final int diskTotal, diskFree, minFree;
+  final int recordingsBytes, removedCamerasBytes;
+  final List<CameraStorage> cameras;
+
+  /// True when free space is close to the point where the server starts
+  /// deleting the oldest recordings early.
+  bool get diskLow => diskTotal > 0 && diskFree < minFree * 3 ~/ 2;
+
+  /// About how many days of recordings the disk can hold at the current
+  /// rate, or null when nothing is being recorded.
+  double? get daysOfSpace {
+    final perDay = cameras.fold(0, (n, c) => n + c.perDay);
+    if (perDay <= 0 || diskTotal == 0) return null;
+    final usable = recordingsBytes + diskFree - minFree;
+    return usable <= 0 ? 0 : usable / perDay;
+  }
+
+  factory SystemInfo.fromJson(Map<String, dynamic> j) {
+    final disk = j['disk'] as Map<String, dynamic>? ?? const {};
+    int n(Object? v) => (v as num?)?.toInt() ?? 0;
+    return SystemInfo(
+      version: j['version'] as String? ?? '',
+      startedAt: DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal(),
+      mediaAvailable: j['media_available'] as bool? ?? false,
+      retentionDays: n(j['retention_days']),
+      diskTotal: n(disk['total']),
+      diskFree: n(disk['free']),
+      minFree: n(j['min_free']),
+      recordingsBytes: n(j['recordings_bytes']),
+      removedCamerasBytes: n(j['removed_cameras_bytes']),
+      cameras: [
+        for (final c in (j['cameras'] as List? ?? const []))
+          CameraStorage.fromJson(c as Map<String, dynamic>),
+      ],
+    );
+  }
+}

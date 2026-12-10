@@ -2,10 +2,43 @@ import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/settings.dart';
 import 'package:amax_vms/ui/theme.dart';
+import 'package:amax_vms/ui/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class FakeAdmin implements AdminSource {
+  SystemInfo system = SystemInfo(
+    version: '0.7.0',
+    startedAt: DateTime(2026, 12, 10, 8),
+    mediaAvailable: true,
+    retentionDays: 30,
+    diskTotal: 2000000000000,
+    diskFree: 600000000000,
+    minFree: 50000000000,
+    recordingsBytes: 1200000000000,
+    removedCamerasBytes: 3000000000,
+    cameras: [
+      CameraStorage(
+        cameraId: 1,
+        name: 'Gate',
+        bytes: 400000000000,
+        oldest: DateTime(2026, 11, 10),
+        perDay: 13000000000,
+      ),
+      CameraStorage(
+        cameraId: 2,
+        name: 'Yard',
+        bytes: 800000000000,
+        oldest: DateTime(2026, 11, 10),
+        perDay: 27000000000,
+      ),
+      const CameraStorage(cameraId: 3, name: 'New', bytes: 0),
+    ],
+  );
+
+  @override
+  Future<SystemInfo> systemInfo() async => system;
+
   final users_ = <UserAccount>[
     const UserAccount(id: 1, username: 'john', role: 'admin'),
     const UserAccount(id: 2, username: 'guard', role: 'viewer'),
@@ -95,12 +128,54 @@ Widget app(FakeAdmin a) => MaterialApp(
 );
 
 void main() {
+  testWidgets('the system tab shows disk space and recordings by camera', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('600 GB free of 2.0 TB'), findsOneWidget);
+    expect(find.textContaining('kept for 30 days'), findsOneWidget);
+    // (1200 + 600 - 50) GB at 40 GB a day.
+    expect(find.textContaining('holds about 44 days'), findsOneWidget);
+    expect(find.textContaining('nearly full'), findsNothing);
+    // Biggest first.
+    expect(
+      tester.getTopLeft(find.text('Yard')).dy,
+      lessThan(tester.getTopLeft(find.text('Gate')).dy),
+    );
+    expect(find.text('Nothing recorded yet'), findsOneWidget);
+    expect(find.text('Removed cameras'), findsOneWidget);
+
+    a.system = const SystemInfo(
+      version: '0.7.0',
+      mediaAvailable: true,
+      diskTotal: 1000,
+      diskFree: 60,
+      minFree: 50,
+    );
+    await tester.tap(find.byTooltip('Check again'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('nearly full'), findsOneWidget);
+  });
+
+  test('formats sizes', () {
+    expect(formatBytes(512), '512 bytes');
+    expect(formatBytes(1400000000), '1.4 GB');
+    expect(formatBytes(820000000), '820 MB');
+  });
+
   testWidgets('admins add users and change roles', (tester) async {
     tester.view.physicalSize = const Size(1000, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final a = FakeAdmin();
     await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Users'));
     await tester.pumpAndSettle();
     expect(find.text('john (you)'), findsOneWidget);
     expect(find.byTooltip('Change john'), findsNothing);

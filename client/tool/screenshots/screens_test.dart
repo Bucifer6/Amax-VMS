@@ -240,6 +240,32 @@ class _Admin implements AdminSource {
   @override
   Future<String?> testWebhook(int id) async => null;
   @override
+  Future<SystemInfo> systemInfo() async => SystemInfo(
+    version: '0.7.0',
+    startedAt: _now.subtract(const Duration(days: 3, hours: 4)),
+    mediaAvailable: true,
+    retentionDays: 30,
+    diskTotal: 4000000000000,
+    diskFree: 1350000000000,
+    minFree: 50000000000,
+    recordingsBytes: 2580000000000,
+    removedCamerasBytes: 12000000000,
+    cameras: [
+      for (final (id, name, _, make, _) in _Source._cams)
+        if (id != 8)
+          CameraStorage(
+            cameraId: id,
+            name: name,
+            bytes: make == 'Axis' ? 520000000000 : 210000000000,
+            oldest: _now.subtract(const Duration(days: 30)),
+            perDay: make == 'Axis' ? 17300000000 : 7000000000,
+          )
+        else
+          CameraStorage(cameraId: id, name: name, bytes: 0),
+    ],
+  );
+
+  @override
   Future<List<AuditEntry>> auditLog({int limit = 200}) async {
     var t = _now;
     AuditEntry e(String actor, String action, String target, int minsAgo) {
@@ -444,6 +470,9 @@ void main() {
         home: SettingsPage(source: _Admin(), me: _john),
       ),
     );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-system-light');
+    await tester.tap(find.text('Users'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-users-light');
     await tester.tap(find.text('Webhooks'));
