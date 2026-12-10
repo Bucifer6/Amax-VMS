@@ -15,6 +15,20 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
+// AIStatus says what runs the server's AI models.
+type AIStatus struct {
+	// Runtime is "onnxruntime 1.23.2", or empty for the built-in engine.
+	Runtime string `json:"runtime,omitempty"`
+	// Device is cpu, cuda, openvino or coreml.
+	Device string `json:"device"`
+	// Accelerated is true when a graphics card or NPU does the work.
+	Accelerated bool `json:"accelerated"`
+	// Engine is what runs the person and vehicle detector.
+	Engine string `json:"engine,omitempty"`
+	// Note explains a slower setup, for the system page.
+	Note string `json:"note,omitempty"`
+}
+
 // Version is the server version reported by the health endpoint.
 var Version = "dev"
 
@@ -55,6 +69,11 @@ type Server struct {
 	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
+	// AI says what runs the AI models, for the system page.
+	AI AIStatus
+	// SearchModel is the free-text footage search model; nil turns
+	// free-text search off.
+	SearchModel SearchModel
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
 	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
 	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
@@ -126,6 +145,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/maps/{id}/image", s.require(viewer, s.getMapImage))
 	mux.Handle("PUT /api/v1/maps/{id}/image", s.require(admin, s.putMapImage))
 	mux.Handle("POST /api/v1/alarms/{id}/ack", s.require(operator, s.ackAlarm))
+	mux.Handle("GET /api/v1/objects", s.require(viewer, s.listObjects))
+	mux.Handle("GET /api/v1/objects/{id}/picture", s.require(viewer, s.objectPicture))
+	mux.Handle("GET /api/v1/ai/search-model", s.require(viewer, s.searchModelStatus))
+	mux.Handle("GET /api/v1/ai/classes", s.require(viewer, s.listClasses))
+	mux.Handle("POST /api/v1/ai/classes", s.require(admin, s.saveClass))
+	mux.Handle("PUT /api/v1/ai/classes/{id}", s.require(admin, s.saveClass))
+	mux.Handle("DELETE /api/v1/ai/classes/{id}", s.require(admin, s.deleteClass))
+	mux.Handle("POST /api/v1/ai/search-model/download", s.require(admin, s.downloadSearchModel))
 	mux.Handle("GET /api/v1/bookmarks", s.require(viewer, s.listBookmarks))
 	mux.Handle("POST /api/v1/bookmarks", s.require(operator, s.addBookmark))
 	mux.Handle("DELETE /api/v1/bookmarks/{id}", s.require(operator, s.deleteBookmark))

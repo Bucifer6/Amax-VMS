@@ -496,6 +496,11 @@ class _Admin implements AdminSource {
   @override
   Future<String?> testWebhook(int id) async => null;
   @override
+  Future<SearchModelStatus> searchModel() async =>
+      const SearchModelStatus(state: 'ready', indexed: 18240, waiting: 12);
+  @override
+  Future<SearchModelStatus> downloadSearchModel() async => searchModel();
+  @override
   Future<SystemInfo> systemInfo() async => SystemInfo(
     version: '0.7.0',
     startedAt: _now.subtract(const Duration(days: 3, hours: 4)),
@@ -545,6 +550,85 @@ class _Admin implements AdminSource {
       e('contractor', 'login_failed', '', 130),
     ];
   }
+}
+
+class _Objects implements ObjectSource {
+  SeenObject _o(
+    int id,
+    int cam,
+    String kind,
+    String cls,
+    int minutesAgo, {
+    String colour = '',
+    String upper = '',
+    String lower = '',
+    List<String> carrying = const [],
+  }) => SeenObject(
+    id: id,
+    cameraId: cam,
+    kind: kind,
+    objectClass: cls,
+    started: _now.subtract(Duration(minutes: minutesAgo)),
+    ended: _now.subtract(Duration(minutes: minutesAgo - 1)),
+    colour: colour,
+    upper: upper,
+    lower: lower,
+    carrying: carrying,
+  );
+
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  }) async {
+    final all = [
+      _o(1, 2, 'vehicle', 'car', 12, colour: 'red'),
+      _o(
+        2,
+        1,
+        'person',
+        'person',
+        26,
+        upper: 'blue',
+        lower: 'black',
+        carrying: const ['backpack'],
+      ),
+      _o(3, 5, 'vehicle', 'truck', 37, colour: 'white'),
+      _o(4, 2, 'vehicle', 'car', 58, colour: 'grey'),
+      _o(5, 3, 'person', 'person', 95, upper: 'red', lower: 'blue'),
+      _o(6, 2, 'vehicle', 'car', 140, colour: 'blue'),
+    ];
+    final car = query.contains('car');
+    return ObjectResults(
+      objects: [
+        for (final o in all)
+          if (!car || o.objectClass == 'car') o,
+      ],
+      understood: car ? 'cars' : 'people and vehicles',
+      freeText: true,
+    );
+  }
+
+  @override
+  Future<Uint8List> objectPicture(int id) async => _file('obj$id.jpg');
+
+  @override
+  Future<List<TaughtClass>> classes() async => const [
+    TaughtClass(id: 1, name: 'hi-vis vest', kind: 'person', matches: 14),
+    TaughtClass(id: 2, name: 'forklift', matches: 6),
+  ];
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) => throw UnimplementedError();
+  @override
+  Future<void> deleteClass(int id) async {}
 }
 
 class _Bookmarks implements BookmarkSource {
@@ -646,7 +730,11 @@ VmsActions _actions() => VmsActions(
 Future<void> _precache(WidgetTester tester) async {
   await tester.runAsync(() async {
     final ctx = tester.element(find.byType(Scaffold).first);
-    for (final b in [..._scenes.values, _file('plan.png')]) {
+    for (final b in [
+      ..._scenes.values,
+      _file('plan.png'),
+      for (var i = 1; i <= 6; i++) _file('obj$i.jpg'),
+    ]) {
       await precacheImage(MemoryImage(b), ctx);
     }
   });
@@ -694,6 +782,7 @@ void main() {
           actions: _actions(),
           maps: _Maps(),
           bookmarks: _Bookmarks(),
+          objects: _Objects(),
           admin: _Admin(),
           doors: _Doors(),
           onChangePassword: (_, _) async {},
@@ -731,6 +820,36 @@ void main() {
         );
         await tester.pumpAndSettle();
         await _shot(tester, 'desktop-${page.toLowerCase()}-${b.name}');
+        if (page == 'Search') {
+          await tester.tap(find.text('People and vehicles'));
+          await tester.pumpAndSettle();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pumpAndSettle();
+          await _shot(tester, 'desktop-search-objects-${b.name}');
+          if (b == Brightness.dark) {
+            await tester.tap(find.text('Teach it something new'));
+            await tester.pumpAndSettle();
+            for (final d in ['Person, blue top', 'Person, red top']) {
+              await tester.tap(find.textContaining(d));
+              await tester.pump();
+            }
+            await tester.tap(find.text('Grey car'));
+            await tester.pump();
+            await tester.tap(find.text('Grey car'));
+            await tester.enterText(
+              find.widgetWithText(TextField, 'Name'),
+              'delivery driver',
+            );
+            await tester.pumpAndSettle();
+            await _shot(tester, 'desktop-search-teach-${b.name}');
+            await tester.tap(find.text('Cancel'));
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.text('Events'));
+          await tester.pumpAndSettle();
+        }
       }
     });
   }

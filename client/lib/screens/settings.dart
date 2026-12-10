@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -962,7 +964,91 @@ class SystemTab extends StatefulWidget {
 
 class _SystemTabState extends State<SystemTab> {
   SystemInfo? _info;
+  SearchModelStatus? _model;
   String? _error;
+  Timer? _poll;
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadModel() async {
+    try {
+      final m = await widget.source.searchModel();
+      if (!mounted) return;
+      setState(() => _model = m);
+      _poll?.cancel();
+      if (m.busy) _poll = Timer(const Duration(seconds: 2), _loadModel);
+    } catch (_) {
+      // Older servers have no search model; leave the section out.
+    }
+  }
+
+  Future<void> _download() async {
+    try {
+      final m = await widget.source.downloadSearchModel();
+      if (mounted) setState(() => _model = m);
+      _loadModel();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_message(e))));
+      }
+    }
+  }
+
+  Widget _searchModelTile(SearchModelStatus m) {
+    String n(int v) => MaterialLocalizations.of(context).formatDecimal(v);
+    final (String title, String body, Widget? action) = switch (m.state) {
+      'missing' => (
+        'Free-text search is off',
+        'Download the search model (about 420 MB) to search footage in any '
+            'words, such as "hi-vis vest" or "dog", and to find people and '
+            'vehicles that look like one you pick. It runs on this server; '
+            'nothing is sent anywhere.',
+        FilledButton.tonal(onPressed: _download, child: const Text('Download')),
+      ),
+      'downloading' => (
+        'Downloading the search model',
+        m.total > 0
+            ? '${formatBytes(m.done)} of ${formatBytes(m.total)}'
+            : formatBytes(m.done),
+        null,
+      ),
+      'loading' => ('Loading the search model', 'Almost ready.', null),
+      'ready' => (
+        'Free-text search is on',
+        '${n(m.indexed)} pictures searchable'
+            '${m.waiting > 0 ? ', ${n(m.waiting)} waiting to be looked at' : ''}.',
+        null,
+      ),
+      'failed' => (
+        'The search model could not be set up',
+        m.error,
+        OutlinedButton(onPressed: _download, child: const Text('Try again')),
+      ),
+      _ => ('', '', null),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.manage_search),
+          title: Text(title),
+          subtitle: Text(body),
+          trailing: action,
+        ),
+        if (m.state == 'downloading')
+          LinearProgressIndicator(
+            value: m.total > 0 ? m.done / m.total : null,
+            semanticsLabel: 'Download progress',
+          ),
+      ],
+    );
+  }
 
   @override
   void initState() {
@@ -971,6 +1057,7 @@ class _SystemTabState extends State<SystemTab> {
   }
 
   Future<void> _load() async {
+    _loadModel();
     try {
       final info = await widget.source.systemInfo();
       if (mounted) {
@@ -1037,6 +1124,23 @@ class _SystemTabState extends State<SystemTab> {
                 ),
               ],
             ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                info.ai.accelerated ? Icons.memory : Icons.developer_board,
+              ),
+              title: Text('AI analytics: ${info.ai.label}'),
+              subtitle: Text(
+                info.ai.note.isNotEmpty
+                    ? info.ai.note
+                    : info.ai.accelerated
+                    ? 'Detection and search use the accelerator.'
+                    : 'Runs on the processor. A graphics card would let more '
+                          'cameras be checked at once and index footage faster.',
+              ),
+            ),
+            if (_model != null && _model!.state != 'off')
+              _searchModelTile(_model!),
             if (!info.mediaAvailable)
               const ListTile(
                 leading: Icon(Icons.videocam_off_outlined),

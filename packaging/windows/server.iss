@@ -42,6 +42,9 @@ Source: "{#Source}\amaxvms.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Source}\mediamtx.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Source}\MEDIAMTX-LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#Source}\YOLOX-LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Source}\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#Source}\ONNXRUNTIME-LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#Source}\ONNXRUNTIME-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#Source}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

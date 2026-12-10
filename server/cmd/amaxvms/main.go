@@ -28,10 +28,12 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/detect"
+	"github.com/Bucifer6/amax-vms/server/internal/embed"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/integrations"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/ort"
 	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -73,8 +75,10 @@ func run(cmd string, args []string) error {
 		err = discover(args)
 	case "probe":
 		err = probe(args)
+	case "ai-benchmark":
+		err = aiBenchmark(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve, discover, probe, install or uninstall)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, discover, probe, ai-benchmark, install or uninstall)", cmd)
 	}
 	return err
 }
@@ -88,6 +92,8 @@ func serve(ctx context.Context, args []string) error {
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk, deleting the oldest recordings early if needed (0: 5% of the disk, 1 to 50 GB)")
 	detectObjects := fs.Bool("detect-objects", true, "let cameras look for people and vehicles with the built-in model, while there is motion")
+	ortPath := fs.String("onnxruntime", "", "path to the ONNX Runtime library that runs the AI models fast (default: next to amaxvms or in its lib folder; without it a slower built-in engine is used)")
+	aiDevice := fs.String("ai-device", "auto", "where AI models run: auto (a graphics card when the ONNX Runtime library supports one, else the CPU), cpu, cuda, openvino or coreml")
 	analyticsEvery := fs.Duration("analytics-interval", time.Second, "time between the pictures the server's own analytics look at, per camera")
 	logFile := fs.String("log", "", "append the log to this file instead of the console, as the service does on Windows and macOS")
 	fs.Parse(args)
@@ -140,18 +146,28 @@ func serve(ctx context.Context, args []string) error {
 	watcher := &alarms.Watcher{Store: db, Bus: bus, Log: log}
 	go watcher.Run(ctx)
 	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Interval: max(*analyticsEvery, 200*time.Millisecond)}
+	ai := loadAI(*ortPath, *aiDevice, log)
 	if *detectObjects {
-		if det, err := detect.NewYOLOX(); err != nil {
+		if det, err := detect.NewYOLOX(ai.Runtime); err != nil {
 			log.Warn("object detection is off: cannot load the model", "err", err)
 		} else {
 			engine.Detector = det
+			ai.Status.Engine = det.Engine
+			log.Info("object detection on", "engine", det.Engine)
+		}
+	}
+	engine.Found = func(ctx context.Context, o store.Object) {
+		if err := db.AddObject(ctx, &o); err != nil && ctx.Err() == nil {
+			log.Warn("cannot save a seen object for search", "camera", o.CameraID, "err", err)
 		}
 	}
 	go engine.Run(ctx)
+	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log}
+	go searchModel.Run(ctx)
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	host, _ := os.Hostname()
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)
@@ -360,6 +376,11 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 		} else if n > 0 {
 			log.Info("pruned old alarm history", "alarms", n)
 		}
+		if n, err := db.PruneObjects(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune the footage search index", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old footage search entries", "objects", n)
+		}
 		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
 			log.Warn("cannot prune door events", "err", err)
 		} else if n > 0 {
@@ -371,4 +392,33 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 		case <-t.C:
 		}
 	}
+}
+
+type aiSetup struct {
+	// Runtime is ONNX Runtime, or nil when it is not installed.
+	Runtime *ort.Runtime
+	Status  api.AIStatus
+}
+
+// loadAI loads ONNX Runtime when it is installed, on the device asked for
+// or, with auto, a graphics card when there is one, else the CPU.
+func loadAI(path, device string, log *slog.Logger) aiSetup {
+	st := api.AIStatus{Device: "cpu", Engine: "built-in"}
+	p, err := ort.Find(path)
+	if err != nil {
+		log.Info("AI runs on the built-in engine, which is slower", "reason", err)
+		st.Note = "ONNX Runtime is not installed beside the server, so AI uses the slower built-in engine."
+		return aiSetup{Status: st}
+	}
+	rt, err := ort.Load(p, ort.Options{Device: device})
+	if err != nil {
+		log.Warn("AI runs on the built-in engine, which is slower", "reason", err)
+		st.Note = "ONNX Runtime could not be loaded: " + err.Error()
+		return aiSetup{Status: st}
+	}
+	st.Runtime = "onnxruntime " + rt.Version
+	st.Device = rt.Device
+	st.Accelerated = !rt.OnCPU()
+	log.Info("AI runs on ONNX Runtime", "version", rt.Version, "device", rt.Device)
+	return aiSetup{Runtime: rt, Status: st}
 }

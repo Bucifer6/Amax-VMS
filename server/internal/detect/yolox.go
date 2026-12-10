@@ -7,9 +7,11 @@ import (
 	"image"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/Bucifer6/amax-vms/server/internal/analytics"
+	"github.com/Bucifer6/amax-vms/server/internal/ort"
 )
 
 // The YOLOX-nano model (Apache License 2.0, Megvii), trained on COCO,
@@ -20,7 +22,17 @@ var yoloxNano []byte
 
 const inputSize = 416
 
-// COCO classes the server reports, by class index.
+// cocoNames are the model's 80 classes, in order.
+var cocoNames = strings.Fields(`person bicycle car motorcycle airplane bus train truck boat
+traffic_light fire_hydrant stop_sign parking_meter bench bird cat dog horse sheep cow
+elephant bear zebra giraffe backpack umbrella handbag tie suitcase frisbee skis
+snowboard sports_ball kite baseball_bat baseball_glove skateboard surfboard
+tennis_racket bottle wine_glass cup fork knife spoon bowl banana apple sandwich orange
+broccoli carrot hot_dog pizza donut cake chair couch potted_plant bed dining_table
+toilet tv laptop mouse remote keyboard cell_phone microwave oven toaster sink
+refrigerator book clock vase scissors teddy_bear hair_drier toothbrush`)
+
+// kinds are the classes the server raises alarms for, by class index.
 var kinds = map[int]string{
 	0: "person",
 	1: "vehicle", // bicycle
@@ -30,18 +42,42 @@ var kinds = map[int]string{
 	7: "vehicle", // truck
 }
 
-// YOLOX finds people and vehicles. It is safe for concurrent use; runs
-// take turns, since each one already uses every CPU.
+// reported are the classes Detect returns: people, vehicles, and what
+// people carry, which the footage search uses.
+var reported = map[int]bool{0: true, 1: true, 2: true, 3: true, 5: true, 7: true, 24: true, 25: true, 26: true, 28: true}
+
+// YOLOX finds people and vehicles. It is safe for concurrent use.
 type YOLOX struct {
 	// MinScore is the lowest confidence reported; default 0.45.
 	MinScore float64
+	// Engine says what runs the model: "onnxruntime 1.23.2 (cpu)" or
+	// "built-in".
+	Engine string
 
-	m  *model
-	mu sync.Mutex
+	m    *model       // the built-in interpreter, when ses is nil
+	ses  *ort.Session // ONNX Runtime, much faster, when available
+	mu   sync.Mutex   // the built-in interpreter's runs take turns
+	slot chan struct{}
 }
 
-// NewYOLOX loads the built-in model.
-func NewYOLOX() (*YOLOX, error) {
+// NewYOLOX loads the built-in model, run by ONNX Runtime when rt is not
+// nil and by the built-in interpreter otherwise.
+func NewYOLOX(rt *ort.Runtime) (*YOLOX, error) {
+	if rt != nil {
+		s, err := rt.NewSession(yoloxNano)
+		if err == nil {
+			// Each run uses several threads; two at once keeps the CPU busy
+			// without cameras queueing behind one another.
+			return &YOLOX{ses: s, Engine: "onnxruntime " + rt.Version + " (" + rt.Device + ")", slot: make(chan struct{}, 2)}, nil
+		}
+		// Fall back to the built-in interpreter, saying why.
+		y, berr := NewYOLOX(nil)
+		if berr != nil {
+			return nil, berr
+		}
+		y.Engine = "built-in (onnxruntime failed: " + err.Error() + ")"
+		return y, nil
+	}
 	m, err := parseModel(yoloxNano)
 	if err != nil {
 		return nil, err
@@ -53,7 +89,39 @@ func NewYOLOX() (*YOLOX, error) {
 			return nil, fmt.Errorf("detect: model uses %s, which is not supported", n.op)
 		}
 	}
-	return &YOLOX{m: m}, nil
+	return &YOLOX{m: m, Engine: "built-in"}, nil
+}
+
+// run runs the model on a 1x3x416x416 input.
+func (y *YOLOX) run(ctx context.Context, in *tensor) (*tensor, error) {
+	if y.ses == nil {
+		y.mu.Lock()
+		out, err := y.m.run(in)
+		y.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		var raw *tensor
+		for _, t := range out {
+			raw = t
+		}
+		return raw, nil
+	}
+	select {
+	case y.slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-y.slot }()
+	out, err := y.ses.Run([]ort.Tensor{{Shape: []int64{1, 3, inputSize, inputSize}, F: in.f}})
+	if err != nil {
+		return nil, err
+	}
+	shape := make([]int, len(out[0].Shape))
+	for i, d := range out[0].Shape {
+		shape[i] = int(d)
+	}
+	return &tensor{shape: shape, f: out[0].F}, nil
 }
 
 // Detect implements analytics.Detector.
@@ -62,15 +130,9 @@ func (y *YOLOX) Detect(ctx context.Context, img image.Image) ([]analytics.Detect
 		return nil, err
 	}
 	in, scale := letterbox(img)
-	y.mu.Lock()
-	out, err := y.m.run(in)
-	y.mu.Unlock()
+	raw, err := y.run(ctx, in)
 	if err != nil {
 		return nil, err
-	}
-	var raw *tensor
-	for _, t := range out {
-		raw = t
 	}
 	if raw == nil || len(raw.shape) != 3 || raw.shape[2] != 85 {
 		return nil, fmt.Errorf("detect: unexpected output")
@@ -131,7 +193,7 @@ func ycbcrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
 // each row is x, y, w, h on a grid cell, objectness, then 80 class scores.
 func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analytics.Detection {
 	type cand struct {
-		kind  string
+		cls   int
 		score float64
 		box   [4]float64 // pixels
 	}
@@ -151,8 +213,7 @@ func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analyt
 					continue
 				}
 				best, bestScore := -1, 0.0
-				for cls, k := range kinds {
-					_ = k
+				for cls := range reported {
 					if s := obj * float64(r[5+cls]); s > bestScore {
 						best, bestScore = cls, s
 					}
@@ -164,7 +225,7 @@ func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analyt
 				cy := (float64(r[1]) + float64(gy)) * float64(stride)
 				w := math.Exp(float64(r[2])) * float64(stride)
 				h := math.Exp(float64(r[3])) * float64(stride)
-				cands = append(cands, cand{kinds[best], bestScore, [4]float64{
+				cands = append(cands, cand{best, bestScore, [4]float64{
 					(cx - w/2) / scale, (cy - h/2) / scale, (cx + w/2) / scale, (cy + h/2) / scale,
 				}})
 			}
@@ -176,7 +237,7 @@ func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analyt
 	for _, c := range cands {
 		dup := false
 		for _, k := range kept {
-			if k.kind == c.kind && iou(k.box, c.box) > 0.45 {
+			if k.cls == c.cls && iou(k.box, c.box) > 0.45 {
 				dup = true
 				break
 			}
@@ -186,7 +247,7 @@ func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analyt
 		}
 		kept = append(kept, c)
 		clampf := func(v, hi float64) float64 { return math.Max(0, math.Min(1, v/hi)) }
-		out = append(out, analytics.Detection{Kind: c.kind, Score: c.score, Box: [4]float64{
+		out = append(out, analytics.Detection{Kind: kinds[c.cls], Class: cocoNames[c.cls], Score: c.score, Box: [4]float64{
 			clampf(c.box[0], imgW), clampf(c.box[1], imgH), clampf(c.box[2], imgW), clampf(c.box[3], imgH),
 		}})
 		if len(out) == 100 {

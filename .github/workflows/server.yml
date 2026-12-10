@@ -27,4 +27,9 @@ jobs:
           cache-dependency-path: server/go.sum
       - run: go vet ./...
       - run: go test ./...
+      - name: Test with ONNX Runtime
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz | tar -xz -C "$RUNNER_TEMP"
+          AMAXVMS_ONNXRUNTIME="$RUNNER_TEMP/onnxruntime-linux-x64-1.23.2/lib/libonnxruntime.so" go test ./internal/ort ./internal/detect
       - run: go build ./cmd/amaxvms

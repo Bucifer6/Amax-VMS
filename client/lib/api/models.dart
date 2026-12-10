@@ -948,9 +948,11 @@ class SystemInfo {
     this.recordingsBytes = 0,
     this.removedCamerasBytes = 0,
     this.cameras = const [],
+    this.ai = const AIStatus(),
   });
 
   final String version;
+  final AIStatus ai;
   final DateTime? startedAt;
   final bool mediaAvailable;
   final int retentionDays;
@@ -988,8 +990,46 @@ class SystemInfo {
         for (final c in (j['cameras'] as List? ?? const []))
           CameraStorage.fromJson(c as Map<String, dynamic>),
       ],
+      ai: AIStatus.fromJson(j['ai'] as Map<String, dynamic>? ?? const {}),
     );
   }
+}
+
+/// What runs the server's AI models.
+class AIStatus {
+  const AIStatus({
+    this.runtime = '',
+    this.device = 'cpu',
+    this.accelerated = false,
+    this.engine = '',
+    this.note = '',
+  });
+
+  final String runtime, device, engine, note;
+
+  /// True when a graphics card or NPU does the work.
+  final bool accelerated;
+
+  /// A short name for where the AI runs, such as "Graphics card (NVIDIA)".
+  String get label {
+    if (accelerated) {
+      return switch (device) {
+        'cuda' => 'Graphics card (NVIDIA)',
+        'openvino' => 'Intel graphics or NPU',
+        'coreml' => 'Apple Neural Engine',
+        _ => 'Accelerated ($device)',
+      };
+    }
+    return runtime.isEmpty ? 'CPU, built-in engine (slower)' : 'CPU';
+  }
+
+  factory AIStatus.fromJson(Map<String, dynamic> j) => AIStatus(
+    runtime: j['runtime'] as String? ?? '',
+    device: j['device'] as String? ?? 'cpu',
+    accelerated: j['accelerated'] as bool? ?? false,
+    engine: j['engine'] as String? ?? '',
+    note: j['note'] as String? ?? '',
+  );
 }
 
 /// Alarm kinds that report activity in view: motion, and the camera's
@@ -1428,6 +1468,188 @@ class Door {
         ? null
         : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),
   );
+}
+
+/// A person or vehicle the server's analytics followed through a camera's
+/// view, for searching footage.
+class SeenObject {
+  const SeenObject({
+    required this.id,
+    required this.cameraId,
+    required this.kind,
+    required this.started,
+    required this.ended,
+    this.objectClass = '',
+    this.colour = '',
+    this.upper = '',
+    this.lower = '',
+    this.carrying = const [],
+    this.match = 0,
+    this.labels = const [],
+  });
+
+  final int id, cameraId;
+
+  /// The taught classes it matches, by ID.
+  final List<int> labels;
+
+  /// How well it matched a free-text or look-alike search, 0 to 1.
+  final double match;
+
+  /// person or vehicle.
+  final String kind;
+
+  /// The detector's class: person, car, truck, bus, motorcycle or bicycle.
+  final String objectClass;
+  final DateTime started, ended;
+  final String colour, upper, lower;
+  final List<String> carrying;
+
+  /// What it was, in words, such as "Red car" or "Person, blue top,
+  /// backpack".
+  String get description {
+    final what = switch (objectClass) {
+      'truck' => 'van or truck',
+      'motorcycle' => 'motorbike',
+      'person' || '' => kind,
+      _ => objectClass,
+    };
+    final parts = <String>[
+      colour.isEmpty ? what : '$colour $what',
+      if (upper.isNotEmpty) '$upper top',
+      if (lower.isNotEmpty) '$lower bottoms',
+      ...carrying,
+    ];
+    final s = parts.join(', ');
+    return s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+  }
+
+  factory SeenObject.fromJson(Map<String, dynamic> j) => SeenObject(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    kind: j['kind'] as String? ?? '',
+    objectClass: j['class'] as String? ?? '',
+    started:
+        DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    ended:
+        DateTime.tryParse(j['ended_at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    colour: j['colour'] as String? ?? '',
+    upper: j['upper'] as String? ?? '',
+    lower: j['lower'] as String? ?? '',
+    carrying: [for (final c in (j['carrying'] as List? ?? const [])) '$c'],
+    match: (j['match'] as num?)?.toDouble() ?? 0,
+    labels: [
+      for (final l in (j['labels'] as List? ?? const [])) (l as num).toInt(),
+    ],
+  );
+}
+
+/// Something users taught the search to recognise from example
+/// pictures, such as "hi-vis vest".
+class TaughtClass {
+  const TaughtClass({
+    required this.id,
+    required this.name,
+    this.kind = '',
+    this.positives = const [],
+    this.negatives = const [],
+    this.accuracy = 0,
+    this.matches = 0,
+    this.by = '',
+  });
+
+  final int id;
+  final String name;
+
+  /// person, vehicle, or empty for either.
+  final String kind;
+
+  /// The pictures picked as examples of it, and of what it isn't.
+  final List<int> positives, negatives;
+
+  /// The share of the examples it gets right, 0 to 1.
+  final double accuracy;
+
+  /// How many people or vehicles match it.
+  final int matches;
+  final String by;
+
+  factory TaughtClass.fromJson(Map<String, dynamic> j) => TaughtClass(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? '',
+    positives: [
+      for (final v in (j['positives'] as List? ?? const [])) (v as num).toInt(),
+    ],
+    negatives: [
+      for (final v in (j['negatives'] as List? ?? const [])) (v as num).toInt(),
+    ],
+    accuracy: (j['accuracy'] as num?)?.toDouble() ?? 0,
+    matches: (j['matches'] as num?)?.toInt() ?? 0,
+    by: j['by'] as String? ?? '',
+  );
+}
+
+/// The answer to a footage search.
+class ObjectResults {
+  const ObjectResults({
+    this.objects = const [],
+    this.understood = '',
+    this.ignored = const [],
+    this.freeText = false,
+    this.ranked = false,
+  });
+
+  final List<SeenObject> objects;
+
+  /// Whether the server can search in free text (its model is ready).
+  final bool freeText;
+
+  /// Whether the results are best match first rather than newest first.
+  final bool ranked;
+
+  /// What the server searched for, in words, such as "red cars".
+  final String understood;
+
+  /// Words the server did not understand.
+  final List<String> ignored;
+}
+
+/// Whether free-text footage search is ready on the server.
+class SearchModelStatus {
+  const SearchModelStatus({
+    this.state = 'off',
+    this.done = 0,
+    this.total = 0,
+    this.error = '',
+    this.indexed = 0,
+    this.waiting = 0,
+  });
+
+  /// off (the server can't run it), missing, downloading, loading, ready
+  /// or failed.
+  final String state;
+  final int done, total;
+  final String error;
+
+  /// Pictures the model has looked at, and pictures waiting.
+  final int indexed, waiting;
+
+  bool get busy => state == 'downloading' || state == 'loading';
+
+  factory SearchModelStatus.fromJson(Map<String, dynamic> j) {
+    int n(Object? v) => (v as num?)?.toInt() ?? 0;
+    return SearchModelStatus(
+      state: j['state'] as String? ?? 'off',
+      done: n(j['done']),
+      total: n(j['total']),
+      error: j['error'] as String? ?? '',
+      indexed: n(j['indexed']),
+      waiting: n(j['waiting']),
+    );
+  }
 }
 
 /// How the server is reached from outside the site through a relay.
