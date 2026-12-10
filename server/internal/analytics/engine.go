@@ -151,15 +151,15 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 	if interval == 0 {
 		interval = time.Second
 	}
+	// Motion always runs: with motion events off it still decides when
+	// to look for objects, which is the costly part.
 	m := &Motion{Sensitivity: a.Sensitivity, Zones: a.Zones}
-	if !a.Motion {
-		m = nil
-	}
+	report := a.Motion
 	objects := newObjects(a, e.Detector)
 	defer func() {
 		// Settings changed or the camera went: end what was going on.
 		end := context.WithoutCancel(ctx)
-		if m != nil && m.Active() {
+		if report && m.Active() {
 			e.Emit(end, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: false, Time: e.Now()})
 		}
 		for _, kind := range objects.active() {
@@ -208,13 +208,11 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		}
 		failures = 0
 		now := e.Now()
-		if m != nil {
-			was := m.Active()
-			if is := m.Feed(img); is != was {
-				e.Emit(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: is, Time: now})
-			}
+		was := m.Active()
+		if is := m.Feed(img); is != was && report {
+			e.Emit(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: is, Time: now})
 		}
-		if objects != nil && (m == nil || m.Active() || objects.anyActive()) {
+		if objects != nil && (m.Active() || objects.anyActive()) {
 			// Only look for objects while something moves, which keeps the
 			// detector's work to the moments that matter.
 			for _, ch := range objects.feed(ctx, img, e.Log, cam.ID) {

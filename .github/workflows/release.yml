@@ -68,6 +68,8 @@ jobs:
             esac
             cp "work/mtx-$os-$arch/mediamtx$ext" "$pkg/"
             cp work/mtx-$os-$arch/LICENSE "$pkg/MEDIAMTX-LICENSE" 2>/dev/null || true
+            # The built-in person and vehicle model (Apache License 2.0).
+            cp server/internal/detect/YOLOX-LICENSE "$pkg/YOLOX-LICENSE"
             cp README.md "$pkg/"
             if [ "$os" = windows ]; then
               (cd work && zip -qr "../dist/$name.zip" "$name")

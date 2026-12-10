@@ -46,6 +46,8 @@ type Server struct {
 	PTZ PTZController
 	// Mail sends email for the test button; nil means email is off.
 	Mail Mailer
+	// ObjectDetection tells clients the server can find people and vehicles.
+	ObjectDetection bool
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
 	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
 	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.

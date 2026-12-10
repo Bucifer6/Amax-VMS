@@ -64,8 +64,8 @@ type Camera struct {
 	RecordSchedule *RuleSchedule `json:"record_schedule"`
 	// Analytics are the server's own analytics; nil means off.
 	Analytics *Analytics `json:"analytics"`
-	Streams        []Stream      `json:"streams"`
-	CreatedAt      time.Time     `json:"created_at"`
+	Streams   []Stream   `json:"streams"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // Store is the database handle.
