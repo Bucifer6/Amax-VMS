@@ -31,11 +31,16 @@ const (
 	// recordings deleted early because the disk was full.
 	RuleLoginFailed = "security.login_failed"
 	RuleDiskFull    = "storage.pruned"
+	// RuleObjectClass is a person or vehicle matching a class users
+	// taught the footage search, such as "hi-vis vest"; Kinds picks the
+	// classes by name. It comes a few seconds after the object leaves
+	// the camera's view, once the search model has looked at it.
+	RuleObjectClass = "object.class"
 )
 
 // RuleEvents lists what can start a rule.
 var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline,
-	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull}
+	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass}
 
 // Rule actions.
 const (

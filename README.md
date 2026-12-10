@@ -226,7 +226,8 @@ When:
 - a door event from an access control system (access granted or denied, door forced or held open, ...), for any door or chosen doors;
 - a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
 - someone fails to sign in;
-- the disk fills up and the oldest recordings are deleted early.
+- the disk fills up and the oldest recordings are deleted early;
+- something [taught to the footage search](#searching-footage-for-people-and-vehicles) is seen, such as a hi-vis vest or a forklift, for anything taught or chosen classes (event `object.class`). It comes a few seconds after the person or vehicle leaves the camera's view, once the search model has looked at its picture, and a bookmark from it starts just before it came into view.
 
 Only while: each condition names a detector or zone and the state it must be in, such as "only while the intruder alarm set point is active". All conditions must hold.
 
@@ -328,8 +329,7 @@ picture in the background. The name then works in searches like any other
 word (`person in a hi-vis vest on the loading bay camera`), the pictures it
 matches show it under their description, and **Taught** lists each class
 with how many pictures match it. More examples, including some of what it
-isn't, make it more accurate. Taught classes are not yet available as rule
-conditions.
+isn't, make it more accurate. A [rule](#rules) can start when one is seen.
 
 ![Teaching the search a new class](docs/screenshots/desktop-search-teach-dark.png)
 
@@ -344,6 +344,46 @@ conditions.
 | `POST /api/v1/ai/classes` | admin | Teaches a class: `{"name":"hi-vis vest","kind":"person","positives":[ids],"negatives":[ids]}`, at least 3 positives |
 | `PUT /api/v1/ai/classes/{id}` | admin | Teaches it again with other examples |
 | `DELETE /api/v1/ai/classes/{id}` | admin | Forgets a class |
+
+### Training the detector on your own pictures
+
+Taught classes recognise pictures the detector already found (people and
+vehicles). To find **new kinds of things**, such as forklifts, hard hats,
+pallets or a site's own vehicles, the detector itself can be trained on
+the site's pictures:
+
+1. In **Settings > System > Site detector**, an admin opens **Label
+   pictures**, takes pictures from the cameras and drags a box around each
+   thing to find, naming it (`forklift`). Aim for 100 or more boxes of each
+   class, in different places, light and weather; pictures with none of them
+   help too.
+2. **Download training kit** saves the labelled pictures as
+   `amaxvms-training.zip`.
+3. On a computer with an NVIDIA graphics card, run
+   [`packaging/models/train_detector.py`](packaging/models/train_detector.py)
+   on the kit (the script says what to install: PyTorch and YOLOX, both
+   Apache 2.0). It fine-tunes YOLOX-nano from its COCO weights, checks it
+   on every fifth picture, and writes `amaxvms-detector.zip`. A few hundred
+   pictures take minutes on a graphics card. The CPU works too, much more
+   slowly.
+4. **Install model** in the same place uploads it. The server runs it beside
+   the built-in detector, on the cameras that look for people and vehicles,
+   with the same GPU or CPU as the rest of the AI. What it finds raises
+   alarms of its own kind (`forklift`), so it shows in Alarms and Search and
+   [rules](#rules) can start on it. **Remove** goes back to the built-in
+   detector alone.
+
+| Endpoint | Role | Description |
+|---|---|---|
+| `GET /api/v1/ai/training` | admin | The training pictures (without the pictures) and how many boxes each class has |
+| `POST /api/v1/ai/training` | admin | `{"camera_id": 1}` takes a picture from the camera now. A JPEG or PNG body (`Content-Type: image/jpeg`, `?camera=1` optional) adds one |
+| `GET /api/v1/ai/training/{id}/picture` | admin | The picture |
+| `PUT /api/v1/ai/training/{id}` | admin | `{"boxes": [{"class": "forklift", "box": [x0, y0, x1, y1]}]}`, as fractions of the picture |
+| `DELETE /api/v1/ai/training/{id}` | admin | Removes a picture |
+| `GET /api/v1/ai/training/kit` | admin | The training kit (zip, YOLO layout) |
+| `GET /api/v1/ai/detector` | viewer | Whether a site detector is installed, its classes and how well it did in training |
+| `PUT /api/v1/ai/detector` | admin | Installs the script's `amaxvms-detector.zip` (the body is the zip) |
+| `DELETE /api/v1/ai/detector` | admin | Removes the site detector |
 
 `GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
 

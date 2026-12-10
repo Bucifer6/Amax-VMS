@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"strconv"
@@ -89,7 +90,8 @@ func TestDecodeAndNMS(t *testing.T) {
 	set(30*52+30, 0.9, 0.8, 2)  // car
 	set(40*52+40, 0.3, 0.9, 0)  // too weak
 	set(45*52+45, 0.9, 0.9, 16) // a dog: not reported
-	got := decode(f, rows, 0.5, 832, 832, 0.45)
+	coco := &YOLOX{names: cocoNames, report: reported, kindOf: kinds}
+	got := coco.decode(f, rows, 0.5, 832, 832, 0.45)
 	if len(got) != 2 || got[0].Kind != "person" || got[1].Kind != "vehicle" {
 		t.Fatalf("got %+v", got)
 	}
@@ -199,5 +201,83 @@ func TestONNXRuntimeMatches(t *testing.T) {
 	}
 	if worst > 1e-2 {
 		t.Fatalf("outputs differ by up to %g", worst)
+	}
+}
+
+func TestSiteModel(t *testing.T) {
+	// The COCO model stands in for a site model: what matters is that
+	// the classes come from the names and everything is reported.
+	if _, err := NewSiteModel(nil, yoloxNano, []string{"forklift", "hard hat"}); err == nil {
+		t.Fatal("a model with 80 classes loaded as 2")
+	}
+	names := make([]string, 80)
+	for i := range names {
+		names[i] = fmt.Sprintf("thing %d", i)
+	}
+	y, err := NewSiteModel(nil, yoloxNano, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 3549
+	f := make([]float32, rows*85)
+	r := f[(10*52+10)*85:]
+	r[0], r[1], r[2], r[3], r[4], r[5+16] = 0.5, 0.5, 1, 1, 0.9, 0.9
+	got := y.decode(f, rows, 0.5, 832, 832, 0.45)
+	if len(got) != 1 || got[0].Class != "thing 16" || !got[0].Custom || got[0].Kind != "" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// TestSiteModelFile loads a site model the training script made, named
+// by AMAXVMS_SITE_MODEL (CI's detector-kit job sets it), with the built-in
+// engine and, when AMAXVMS_ONNXRUNTIME names it, ONNX Runtime.
+func TestSiteModelFile(t *testing.T) {
+	path := os.Getenv("AMAXVMS_SITE_MODEL")
+	if path == "" {
+		t.Skip("AMAXVMS_SITE_MODEL is not set")
+	}
+	zipped, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimes := []*ort.Runtime{nil}
+	if lib := os.Getenv("AMAXVMS_ONNXRUNTIME"); lib != "" {
+		rt, err := ort.Load(lib, ort.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtimes = append(runtimes, rt)
+	}
+	for _, rt := range runtimes {
+		s := &Site{Dir: t.TempDir(), Runtime: rt}
+		if err := s.Install(zipped); err != nil {
+			t.Fatalf("runtime %v: %v", rt != nil, err)
+		}
+		st := s.Status()
+		t.Logf("installed: %+v", st)
+		if len(st.Info.Classes) == 0 {
+			t.Fatal("no classes")
+		}
+		// It finds the drawn things in a picture like the ones it learned.
+		img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+		for i := range img.Pix {
+			img.Pix[i] = 100
+		}
+		for y := 100; y < 200; y++ {
+			for x := 300; x < 400; x++ {
+				if (x-350)*(x-350)+(y-150)*(y-150) < 50*50 {
+					img.Set(x, y, color.RGBA{230, 30, 30, 255})
+				}
+			}
+		}
+		s.mu.RLock()
+		m := s.model
+		s.mu.RUnlock()
+		m.MinScore = 0.1
+		dets, err := m.Detect(context.Background(), img)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("engine %s found %+v", m.Engine, dets)
 	}
 }

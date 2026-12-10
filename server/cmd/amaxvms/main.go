@@ -147,11 +147,19 @@ func serve(ctx context.Context, args []string) error {
 	go watcher.Run(ctx)
 	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Interval: max(*analyticsEvery, 200*time.Millisecond)}
 	ai := loadAI(*ortPath, *aiDevice, log)
+	var site *detect.Site
 	if *detectObjects {
 		if det, err := detect.NewYOLOX(ai.Runtime); err != nil {
 			log.Warn("object detection is off: cannot load the model", "err", err)
 		} else {
-			engine.Detector = det
+			// The site's own trained model, once installed, runs beside it.
+			site = &detect.Site{Base: det, Dir: filepath.Join(cfg.DataDir, "models", "detector"), Runtime: ai.Runtime}
+			if err := site.Load(); err != nil {
+				log.Warn("the site detector could not be loaded; the built-in one carries on", "err", err)
+			} else if c := site.Classes(); len(c) > 0 {
+				log.Info("site detector on", "classes", c)
+			}
+			engine.Detector = site
 			ai.Status.Engine = det.Engine
 			log.Info("object detection on", "engine", det.Engine)
 		}
@@ -162,12 +170,15 @@ func serve(ctx context.Context, args []string) error {
 		}
 	}
 	go engine.Run(ctx)
-	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log}
+	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log, Bus: bus}
 	go searchModel.Run(ctx)
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
 	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	if site != nil {
+		apiServer.Site = site
+	}
 	host, _ := os.Hostname()
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)

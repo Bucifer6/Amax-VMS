@@ -77,6 +77,9 @@ type Server struct {
 	// SearchModel is the free-text footage search model; nil turns
 	// free-text search off.
 	SearchModel SearchModel
+	// Site is the detector trained on the site's own pictures; nil when
+	// object detection is off.
+	Site SiteModel
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
 	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
 	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
@@ -162,6 +165,15 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/ai/classes/{id}", s.require(admin, s.saveClass))
 	mux.Handle("DELETE /api/v1/ai/classes/{id}", s.require(admin, s.deleteClass))
 	mux.Handle("POST /api/v1/ai/search-model/download", s.require(admin, s.downloadSearchModel))
+	mux.Handle("GET /api/v1/ai/training", s.require(admin, s.listTraining))
+	mux.Handle("POST /api/v1/ai/training", s.require(admin, s.addTraining))
+	mux.Handle("GET /api/v1/ai/training/kit", s.require(admin, s.trainingKit))
+	mux.Handle("GET /api/v1/ai/training/{id}/picture", s.require(admin, s.trainingPicture))
+	mux.Handle("PUT /api/v1/ai/training/{id}", s.require(admin, s.setTrainingBoxes))
+	mux.Handle("DELETE /api/v1/ai/training/{id}", s.require(admin, s.deleteTraining))
+	mux.Handle("GET /api/v1/ai/detector", s.require(viewer, s.siteModelStatus))
+	mux.Handle("PUT /api/v1/ai/detector", s.require(admin, s.installSiteModel))
+	mux.Handle("DELETE /api/v1/ai/detector", s.require(admin, s.removeSiteModel))
 	mux.Handle("GET /api/v1/bookmarks", s.require(viewer, s.listBookmarks))
 	mux.Handle("POST /api/v1/bookmarks", s.require(operator, s.addBookmark))
 	mux.Handle("DELETE /api/v1/bookmarks/{id}", s.require(operator, s.deleteBookmark))

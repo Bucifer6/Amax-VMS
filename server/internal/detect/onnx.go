@@ -32,6 +32,7 @@ type attr struct {
 	f    float32
 	s    string
 	ints []int64
+	t    *tensor
 }
 
 var errModel = errors.New("detect: unreadable model")
@@ -121,6 +122,12 @@ func parseModel(b []byte) (*model, error) {
 			if err != nil {
 				return nil, err
 			}
+			// A Constant is a weight written as a node, as PyTorch's export
+			// leaves some: keep it with the weights.
+			if v := n.attrs["value"].t; n.op == "Constant" && v != nil && len(n.outputs) == 1 {
+				m.inits[n.outputs[0]] = v
+				continue
+			}
 			m.nodes = append(m.nodes, n)
 		case 5:
 			name, t, err := parseTensor(data)
@@ -200,6 +207,12 @@ func parseAttr(b []byte) (string, attr, error) {
 			a.i = int64(val)
 		case 4:
 			a.s = string(data)
+		case 5: // a tensor, as Constant nodes hold
+			_, t, err := parseTensor(data)
+			if err != nil {
+				return "", a, err
+			}
+			a.t = t
 		case 8:
 			if typ == 2 { // packed
 				p := &wire{b: data}

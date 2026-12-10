@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"image"
 	_ "image/jpeg" // object pictures are JPEGs
 	"io"
@@ -63,6 +64,9 @@ type Service struct {
 	Store   Store
 	Log     *slog.Logger
 	Client  *http.Client
+	// Bus, when set, gets an object.class event for each new object that
+	// matches a taught class, which rules can start on.
+	Bus *events.Bus
 
 	mu      sync.Mutex
 	status  Status
@@ -240,10 +244,44 @@ func (s *Service) indexSome(ctx context.Context) bool {
 		if emb != nil {
 			if l := s.labels(o.Kind, emb); len(l) > 0 {
 				s.Store.SetObjectLabels(ctx, o.ID, l)
+				s.announce(o, l)
 			}
 		}
 	}
 	return len(list) == 8
+}
+
+// FreshFor is how long after an object left the view a match still
+// starts rules: older ones, such as those indexed after the model was
+// first downloaded, are only labelled.
+const FreshFor = 10 * time.Minute
+
+// announce publishes an object.class event for each class a new object
+// matches.
+func (s *Service) announce(o store.Object, classes []int64) {
+	if s.Bus == nil || time.Since(o.Ended) > FreshFor {
+		return
+	}
+	s.mu.Lock()
+	names := map[int64]string{}
+	for _, c := range s.classes {
+		names[c.ID] = c.Name
+	}
+	s.mu.Unlock()
+	for _, id := range classes {
+		ev := events.New(store.RuleObjectClass, o.CameraID, map[string]any{
+			"kind":        names[id],
+			"class_id":    id,
+			"object_id":   o.ID,
+			"object_kind": o.Kind,
+			"started_at":  o.Started.Format(time.RFC3339Nano),
+			"ended_at":    o.Ended.Format(time.RFC3339Nano),
+		})
+		// When it was first seen, so a rule's bookmark starts just
+		// before it came into view.
+		ev.At = o.Started
+		s.Bus.Publish(ev)
+	}
 }
 
 // Download fetches the model files in the background, checks them

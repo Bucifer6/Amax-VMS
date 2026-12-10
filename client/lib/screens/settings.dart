@@ -8,6 +8,7 @@ import '../api/models.dart';
 import '../ui/widgets.dart';
 import 'integrations.dart';
 import 'rules.dart';
+import 'training.dart';
 
 /// Server settings for admins: users, webhooks and the audit log.
 class SettingsPage extends StatelessWidget {
@@ -51,7 +52,7 @@ class SettingsPage extends StatelessWidget {
       ),
       body: TabBarView(
         children: [
-          SystemTab(source: source),
+          SystemTab(source: source, cameras: cameras),
           UsersTab(source: source, me: me, cameras: cameras),
           RulesTab(source: source, cameras: cameras, ptz: ptz),
           IntegrationsTab(source: source, cameras: cameras),
@@ -954,9 +955,12 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
 
 /// Disk space, recordings by camera and how long the disk can keep them.
 class SystemTab extends StatefulWidget {
-  const SystemTab({super.key, required this.source});
+  const SystemTab({super.key, required this.source, this.cameras = const []});
 
   final AdminSource source;
+
+  /// The cameras, to take training pictures from.
+  final List<Camera> cameras;
 
   @override
   State<SystemTab> createState() => _SystemTabState();
@@ -1141,6 +1145,8 @@ class _SystemTabState extends State<SystemTab> {
             ),
             if (_model != null && _model!.state != 'off')
               _searchModelTile(_model!),
+            if (widget.source case final TrainingSource t)
+              SiteDetectorTile(source: t, cameras: widget.cameras),
             if (!info.mediaAvailable)
               const ListTile(
                 leading: Icon(Icons.videocam_off_outlined),

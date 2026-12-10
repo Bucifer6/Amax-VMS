@@ -153,6 +153,25 @@ abstract interface class ObjectSource {
   Future<void> deleteClass(int id);
 }
 
+/// Training the detector on the site's own pictures (admins).
+abstract interface class TrainingSource {
+  Future<TrainingSet> trainingPictures();
+
+  /// Takes a picture from the camera now and keeps it for labelling.
+  Future<TrainingPicture> takeTrainingPicture(int cameraId);
+  Future<Uint8List> trainingPicture(int id);
+  Future<TrainingPicture> setTrainingBoxes(int id, List<TrainingBox> boxes);
+  Future<void> deleteTrainingPicture(int id);
+
+  /// The labelled pictures as a zip for train_detector.py.
+  Future<Uint8List> trainingKit();
+  Future<SiteDetector> siteDetector();
+
+  /// Installs the training script's amaxvms-detector.zip.
+  Future<SiteDetector> installSiteDetector(List<int> zipped);
+  Future<void> removeSiteDetector();
+}
+
 /// Bookmarks on recordings: anyone can read them, operators add them.
 abstract interface class BookmarkSource {
   Future<List<Bookmark>> bookmarks({
@@ -370,6 +389,7 @@ class ApiClient
         PtzSource,
         BookmarkSource,
         ObjectSource,
+        TrainingSource,
         DoorSource,
         ExportSource,
         AdminSource,
@@ -992,6 +1012,82 @@ class ApiClient
   @override
   Future<Uint8List> objectPicture(int id) =>
       _bytes('/api/v1/objects/$id/picture');
+
+  @override
+  Future<TrainingSet> trainingPictures() async {
+    final j =
+        await _request('GET', '/api/v1/ai/training') as Map<String, dynamic>;
+    return TrainingSet(
+      pictures: [
+        for (final p in (j['pictures'] as List? ?? const []))
+          TrainingPicture.fromJson(p as Map<String, dynamic>),
+      ],
+      classes: {
+        for (final e in (j['classes'] as Map? ?? const {}).entries)
+          '${e.key}': (e.value as num).toInt(),
+      },
+    );
+  }
+
+  @override
+  Future<TrainingPicture> takeTrainingPicture(int cameraId) async =>
+      TrainingPicture.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/ai/training',
+          body: {'camera_id': cameraId},
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Uint8List> trainingPicture(int id) =>
+      _bytes('/api/v1/ai/training/$id/picture');
+
+  @override
+  Future<TrainingPicture> setTrainingBoxes(
+    int id,
+    List<TrainingBox> boxes,
+  ) async => TrainingPicture.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/ai/training/$id',
+      body: {
+        'boxes': [for (final b in boxes) b.toJson()],
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteTrainingPicture(int id) =>
+      _request('DELETE', '/api/v1/ai/training/$id');
+
+  @override
+  Future<Uint8List> trainingKit() => _bytes('/api/v1/ai/training/kit');
+
+  @override
+  Future<SiteDetector> siteDetector() async => SiteDetector.fromJson(
+    await _request('GET', '/api/v1/ai/detector') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<SiteDetector> installSiteDetector(List<int> zipped) async {
+    final res = await _raw('PUT', '/api/v1/ai/detector', body: zipped);
+    final text = utf8.decode(await consolidateBytes(res));
+    final j = text.isEmpty ? null : jsonDecode(text);
+    if (res.statusCode != HttpStatus.ok) {
+      throw ApiException(
+        res.statusCode,
+        j is Map && j['error'] is String
+            ? j['error'] as String
+            : 'The server answered ${res.statusCode}.',
+      );
+    }
+    return SiteDetector.fromJson(j as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> removeSiteDetector() =>
+      _request('DELETE', '/api/v1/ai/detector');
 
   @override
   Future<List<TaughtClass>> classes() async {
