@@ -138,3 +138,28 @@ func scanBookmark(row interface{ Scan(...any) error }) (Bookmark, error) {
 	}
 	return b, nil
 }
+
+// BookmarkedRanges returns, by camera, the stretches of recording that
+// bookmarks cover. A bookmark of a single moment covers a minute either
+// side, so the recording around it is kept.
+func (s *Store) BookmarkedRanges(ctx context.Context) (map[int64][][2]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT camera_id, start_at, end_at FROM bookmarks`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][][2]time.Time{}
+	for rows.Next() {
+		var cam, start int64
+		var end sql.NullInt64
+		if err := rows.Scan(&cam, &start, &end); err != nil {
+			return nil, err
+		}
+		from, to := time.UnixMilli(start), time.UnixMilli(start)
+		if end.Valid {
+			to = time.UnixMilli(end.Int64)
+		}
+		out[cam] = append(out[cam], [2]time.Time{from.Add(-time.Minute), to.Add(time.Minute)})
+	}
+	return out, rows.Err()
+}

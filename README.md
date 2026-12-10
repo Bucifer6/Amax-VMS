@@ -80,7 +80,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
 | `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door", "group": "Head office/Car park"}` (name and group optional). The server reads its model and streams over ONVIF |
-| `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none. A group is names separated by `/` |
+| `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}` and `{"retention_days": 7}` |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
 | `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}` |
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled` |
@@ -119,7 +119,7 @@ Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the k
 
 Live view and recording run in [MediaMTX](https://github.com/bluenviron/mediamtx) (MIT licence), which release downloads include beside `amaxvms`. When building from source, put the `mediamtx` binary next to `amaxvms`, on the PATH, or pass `-mediamtx /path/to/mediamtx`.
 
-The server writes MediaMTX's configuration from the camera list, so it never needs editing by hand. For each camera it pulls up to two streams once: the largest as `cam<ID>_hi`, and the smallest as `cam<ID>_lo` when the camera has another (Motion JPEG is skipped when there is anything else). Both are recorded in 10-minute fragmented MP4 files under `data/recordings`, kept for 30 days (`-retention-days`). When `hi` is H.265, which WebRTC live video can't play on every device, the best other H.264 stream is also offered as `cam<ID>_web`: pulled only while someone watches it, and not recorded.
+The server writes MediaMTX's configuration from the camera list, so it never needs editing by hand. For each camera it pulls up to two streams once: the largest as `cam<ID>_hi`, and the smallest as `cam<ID>_lo` when the camera has another (Motion JPEG is skipped when there is anything else). Both are recorded in 10-minute fragmented MP4 files under `data/recordings`, kept for 30 days (`-retention-days`) unless the camera has its own setting. When `hi` is H.265, which WebRTC live video can't play on every device, the best other H.264 stream is also offered as `cam<ID>_web`: pulled only while someone watches it, and not recorded.
 
 **Adaptive Stream**: the app shows `lo` in tiles small enough for it to look sharp, and switches a tile to `hi` (or `web`) when it is enlarged.
 
@@ -135,7 +135,11 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 
 The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection and digital inputs need to be turned on in the camera itself. Alarm history is kept as long as recordings.
 
-Recordings are kept for `-retention-days` (30 by default). When a camera is removed, its recordings stay until they reach that age, then the server deletes them.
+Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. The server, not MediaMTX, deletes old recordings, every 15 minutes:
+
+- each camera's recordings go once they are older than its retention;
+- a removed camera's recordings stay until they reach the default age;
+- recording that a bookmark covers (a single-moment bookmark covers a minute either side) is kept until the bookmark is removed.
 
 The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes the oldest recordings, across all cameras, until there is enough again. It never deletes the file a camera is recording into. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
 

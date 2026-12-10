@@ -137,10 +137,11 @@ func serve(args []string) error {
 		}
 		apiServer.Media = mgr
 		go mgr.Run(ctx)
-		// Recordings of removed cameras are deleted once past retention.
-		go mgr.RunSweeper(ctx, time.Hour, db.Cameras)
-		// When the disk is nearly full, the oldest recordings go first.
-		go mgr.RunStorageGuard(ctx, time.Minute, apiServer.MinFree, func(files int, bytes int64, d media.Disk) {
+		// The server deletes recordings past each camera's retention, keeping
+		// bookmarked ones; when the disk is nearly full, the oldest go first.
+		policy := retentionPolicy(db, *retention)
+		go mgr.RunRetention(ctx, 15*time.Minute, policy)
+		go mgr.RunStorageGuard(ctx, time.Minute, apiServer.MinFree, policy, func(files int, bytes int64, d media.Disk) {
 			bus.Publish(events.New(api.StoragePruned, 0, map[string]any{"files": files, "bytes": bytes, "free": d.Free, "total": d.Total}))
 		})
 
@@ -224,6 +225,28 @@ func probe(args []string) error {
 		fmt.Printf("  %-20s %-5s %4dx%-4d %2d fps %5d kbps  %s\n", p.Name, p.Encoding, p.Width, p.Height, p.FrameRate, p.Bitrate, p.StreamURI)
 	}
 	return nil
+}
+
+// retentionPolicy reads each camera's retention and the bookmarked
+// recordings to keep.
+func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (media.Retention, error) {
+	return func(ctx context.Context) (media.Retention, error) {
+		cams, err := db.Cameras(ctx)
+		if err != nil {
+			return media.Retention{}, err
+		}
+		marked, err := db.BookmarkedRanges(ctx)
+		if err != nil {
+			return media.Retention{}, err
+		}
+		days := map[int64]int{}
+		for _, c := range cams {
+			if c.RetentionDays > 0 {
+				days[c.ID] = c.RetentionDays
+			}
+		}
+		return media.Retention{DefaultDays: defaultDays, CameraDays: days, Protected: marked}, nil
+	}
 }
 
 // pruneAlarms deletes alarm history older than the recordings retention, daily.

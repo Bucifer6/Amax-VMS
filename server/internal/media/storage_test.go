@@ -52,7 +52,7 @@ func TestFreeUpDeletesOldestFirstAndKeepsNewest(t *testing.T) {
 		}
 		return Disk{Total: 400, Free: 400 - used}, nil
 	}
-	files, bytes, err := FreeUp(dir, 250, space)
+	files, bytes, err := FreeUp(dir, 250, space, Retention{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestFreeUpDeletesOldestFirstAndKeepsNewest(t *testing.T) {
 	}
 
 	// Enough space already: nothing is touched.
-	if files, _, _ := FreeUp(dir, 100, space); files != 0 {
+	if files, _, _ := FreeUp(dir, 100, space, Retention{}); files != 0 {
 		t.Errorf("deleted %d with space to spare", files)
 	}
 }
@@ -90,5 +90,30 @@ func TestDiskSpace(t *testing.T) {
 	d, err := DiskSpace(t.TempDir())
 	if err != nil || d.Total == 0 || d.Free > d.Total {
 		t.Fatalf("%+v %v", d, err)
+	}
+}
+
+func TestFreeUpKeepsBookmarkedRecordings(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"2026-12-01_00-00-00", "2026-12-03_00-00-00", "2026-12-05_00-00-00"}
+	writeSegments(t, dir, "cam1_hi", names...)
+	for _, n := range names {
+		start, _ := time.ParseInLocation("2006-01-02_15-04-05", n, time.Local)
+		end := start.Add(10 * time.Minute)
+		os.Chtimes(filepath.Join(dir, "cam1_hi", n+"-000000.mp4"), end, end)
+	}
+	space := func() (Disk, error) {
+		u, _ := Usage(dir)
+		return Disk{Total: 300, Free: 300 - uint64(u["cam1_hi"].Bytes)}, nil
+	}
+	at := time.Date(2026, 12, 1, 0, 5, 0, 0, time.Local)
+	keep := Retention{Protected: map[int64][][2]time.Time{1: {{at, at.Add(time.Minute)}}}}
+	// Asking for all 300 bytes: only the unmarked middle segment can go.
+	files, _, _ := FreeUp(dir, 300, space, keep)
+	if files != 1 {
+		t.Errorf("deleted %d files, want 1", files)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cam1_hi", names[0]+"-000000.mp4")); err != nil {
+		t.Error("bookmarked segment was deleted")
 	}
 }

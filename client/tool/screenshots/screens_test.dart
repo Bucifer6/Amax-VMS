@@ -336,7 +336,7 @@ VmsActions _actions() => VmsActions(
   recordings: (context, camera, stream, {at}) {},
   addCamera: (_) {},
   removeCamera: (_) async {},
-  editCamera: (_, _, _) async {},
+  editCamera: (_, _) async {},
 );
 
 Future<void> _precache(WidgetTester tester) async {

@@ -1,10 +1,15 @@
 package api
 
 import (
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
 
 func TestUpdateCamera(t *testing.T) {
@@ -39,5 +44,34 @@ func TestUpdateCamera(t *testing.T) {
 	_, body = do(t, ts, "GET", "/api/v1/audit", nil)
 	if !strings.Contains(string(body), "camera.update") {
 		t.Errorf("not audited: %s", body)
+	}
+}
+
+func TestUpdateCameraRecording(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := media.NewManager(media.Settings{DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := newCameraAPI(t)
+	api.Media = mgr
+	ts := httptest.NewTLSServer(api.Handler())
+	t.Cleanup(ts.Close)
+	do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.5", "username": "admin", "password": "right"})
+	res, body := do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"recording_off": true, "retention_days": 7})
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"recording_off":true`) || !strings.Contains(string(body), `"retention_days":7`) {
+		t.Fatalf("update: %d %s", res.StatusCode, body)
+	}
+	cfg, _ := os.ReadFile(mgr.ConfigPath())
+	if !strings.Contains(string(cfg), "record: false") || strings.Contains(string(cfg), "record: true") {
+		t.Errorf("recording still on in media config:\n%s", cfg)
+	}
+	if res, _ := do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"retention_days": 5000}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("too long: %d", res.StatusCode)
+	}
+	do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"recording_off": false})
+	cfg, _ = os.ReadFile(mgr.ConfigPath())
+	if !strings.Contains(string(cfg), "record: true") {
+		t.Errorf("recording not back on:\n%s", cfg)
 	}
 }

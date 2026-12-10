@@ -57,6 +57,8 @@ class Camera {
     required this.model,
     required this.streams,
     this.group = '',
+    this.recordingOff = false,
+    this.retentionDays = 0,
   });
 
   final int id;
@@ -69,12 +71,20 @@ class Camera {
   /// none.
   final String group;
 
+  /// True when the camera does not record; live video still works.
+  final bool recordingOff;
+
+  /// How many days its recordings are kept; 0 uses the server's default.
+  final int retentionDays;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
     manufacturer: j['manufacturer'] as String? ?? '',
     model: j['model'] as String? ?? '',
     group: j['group'] as String? ?? '',
+    recordingOff: j['recording_off'] as bool? ?? false,
+    retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),

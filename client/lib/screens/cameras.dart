@@ -228,17 +228,20 @@ class CameraPage extends StatelessWidget {
   }
 
   Future<void> _edit(BuildContext context, CameraTile tile) async {
-    final saved = await showDialog<(String, String)>(
+    final saved = await showDialog<CameraEdit>(
       context: context,
       builder: (_) => EditCameraDialog(
         name: tile.camera.name,
         group: tile.camera.group,
         groups: groupPaths(board.tiles),
+        recordingOff: tile.camera.recordingOff,
+        retentionDays: tile.camera.retentionDays,
+        defaultRetentionDays: board.media.retentionDays,
       ),
     );
     if (saved == null || !context.mounted) return;
     try {
-      await actions.editCamera!(tile.camera, saved.$1, saved.$2);
+      await actions.editCamera!(tile.camera, saved);
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context)
@@ -286,7 +289,7 @@ class CameraPage extends StatelessWidget {
                     if (actions.editCamera != null)
                       const PopupMenuItem(
                         value: 'edit',
-                        child: Text('Rename or move to a group'),
+                        child: Text('Camera settings'),
                       ),
                     const PopupMenuItem(
                       value: 'remove',
@@ -352,9 +355,17 @@ class EditCameraDialog extends StatefulWidget {
     required this.name,
     required this.group,
     required this.groups,
+    this.recordingOff = false,
+    this.retentionDays = 0,
+    this.defaultRetentionDays = 0,
   });
 
   final String name, group;
+  final bool recordingOff;
+
+  /// The camera's own retention; 0 uses [defaultRetentionDays], the
+  /// server's.
+  final int retentionDays, defaultRetentionDays;
 
   /// Groups already in use, offered as the user types.
   final List<String> groups;
@@ -366,7 +377,11 @@ class EditCameraDialog extends StatefulWidget {
 class _EditCameraDialogState extends State<EditCameraDialog> {
   late final _name = TextEditingController(text: widget.name);
   late String _group = widget.group;
+  late bool _recording = !widget.recordingOff;
+  late int _days = widget.retentionDays;
   String? _error;
+
+  static const _choices = [1, 3, 7, 14, 30, 60, 90, 180, 365];
 
   @override
   void dispose() {
@@ -385,12 +400,17 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       setState(() => _error = 'Each part of the group needs a name.');
       return;
     }
-    Navigator.pop(context, (name, group));
+    Navigator.pop(context, (
+      name: name,
+      group: group,
+      recordingOff: !_recording,
+      retentionDays: _days,
+    ));
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Rename or move camera'),
+    title: const Text('Camera settings'),
     content: SizedBox(
       width: 400,
       child: Column(
@@ -424,6 +444,43 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
               ),
             ),
           ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Record'),
+            subtitle: Text(
+              _recording
+                  ? 'Recording all the time'
+                  : 'Not recording; live video still works',
+            ),
+            value: _recording,
+            onChanged: (v) => setState(() => _recording = v),
+          ),
+          DropdownButtonFormField<int>(
+            initialValue: _days,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Keep recordings for',
+              helperText: 'Bookmarked recordings are kept until the bookmark is removed',
+              helperMaxLines: 2,
+            ),
+            items: [
+              DropdownMenuItem(
+                value: 0,
+                child: Text(
+                  widget.defaultRetentionDays > 0
+                      ? 'Server default (${_daysText(widget.defaultRetentionDays)})'
+                      : 'Server default',
+                ),
+              ),
+              for (final d in {
+                ..._choices,
+                if (_days > 0) _days,
+              }.toList()..sort())
+                DropdownMenuItem(value: d, child: Text(_daysText(d))),
+            ],
+            onChanged: (v) => setState(() => _days = v ?? 0),
+          ),
         ],
       ),
     ),
@@ -436,6 +493,14 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
     ],
   );
 }
+
+String _daysText(int d) => switch (d) {
+  1 => '1 day',
+  7 => '1 week',
+  14 => '2 weeks',
+  365 => '1 year',
+  _ => '$d days',
+};
 
 /// "H264 2048x1536", or both streams when live video uses a different one
 /// from the recording (an H.265 camera's H.264 copy, say).

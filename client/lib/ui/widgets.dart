@@ -42,14 +42,22 @@ class VmsActions {
   /// Removes a camera; offered to admins only.
   final Future<void> Function(Camera camera)? removeCamera;
 
-  /// Renames a camera or moves it to another group; offered to admins only.
-  final Future<void> Function(Camera camera, String name, String group)?
-  editCamera;
+  /// Saves a camera's name, group and recording settings; offered to
+  /// admins only.
+  final Future<void> Function(Camera camera, CameraEdit edit)? editCamera;
 
   /// Moves cameras that can pan, tilt or zoom; offered to operators and
   /// admins.
   final PtzSource? ptz;
 }
+
+/// What an admin changed in a camera's settings.
+typedef CameraEdit = ({
+  String name,
+  String group,
+  bool recordingOff,
+  int retentionDays,
+});
 
 /// A state shown as a coloured icon with its name, never colour alone.
 class StateLabel extends StatelessWidget {
