@@ -74,7 +74,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'Yard');
     await tester.pumpAndSettle();
     expect(find.text('Front'), findsNothing);
-    expect(find.text('Yard'), findsOneWidget);
+    expect(find.widgetWithText(Card, 'Yard'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
