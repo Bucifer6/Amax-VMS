@@ -96,6 +96,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/maps/{id}/image", s.require(viewer, s.getMapImage))
 	mux.Handle("PUT /api/v1/maps/{id}/image", s.require(admin, s.putMapImage))
 	mux.Handle("POST /api/v1/alarms/{id}/ack", s.require(operator, s.ackAlarm))
+	mux.Handle("GET /api/v1/bookmarks", s.require(viewer, s.listBookmarks))
+	mux.Handle("POST /api/v1/bookmarks", s.require(operator, s.addBookmark))
+	mux.Handle("DELETE /api/v1/bookmarks/{id}", s.require(operator, s.deleteBookmark))
 
 	mux.Handle("GET /api/v1/webhooks", s.require(admin, s.listWebhooks))
 	mux.Handle("POST /api/v1/webhooks", s.require(admin, s.addWebhook))

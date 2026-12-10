@@ -76,6 +76,9 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
 | `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
 | `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
+| `GET /api/v1/bookmarks?camera=1&after=...&before=...&q=van&limit=200` | viewer | Bookmarks on recordings, newest first; `q` searches the notes |
+| `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
+| `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any |
 | `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
@@ -133,6 +136,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | `alarm.started`, `alarm.ended` | A camera reported motion, tampering or an input change. `data.kind` is `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
 | `alarm.acknowledged` | Someone acknowledged an alarm. `data.by` is their username |
 | `map.changed` | An admin created, changed or deleted a site map. `data.map_id` names it |
+| `bookmark.added` / `bookmark.removed` | Someone bookmarked a recording, or removed a bookmark. `data.id` names it |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
 | `webhook.test` | The test button was pressed |

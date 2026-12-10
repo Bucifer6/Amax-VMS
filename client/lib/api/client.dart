@@ -86,6 +86,27 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// Bookmarks on recordings: anyone can read them, operators add them.
+abstract interface class BookmarkSource {
+  Future<List<Bookmark>> bookmarks({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    String query = '',
+    int limit = 200,
+  });
+
+  Future<Bookmark> addBookmark(
+    int cameraId,
+    DateTime start,
+    String note, {
+    DateTime? end,
+  });
+
+  /// Operators can remove their own bookmarks, admins anyone's.
+  Future<void> deleteBookmark(int id);
+}
+
 /// Site maps: what the Maps page reads and, for admins, changes.
 abstract interface class MapSource {
   Future<List<SiteMap>> maps();
@@ -115,7 +136,7 @@ abstract interface class PtzSource {
 
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
 /// whose fingerprint was pinned.
-class ApiClient implements VmsSource, MapSource, PtzSource {
+class ApiClient implements VmsSource, MapSource, PtzSource, BookmarkSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -256,6 +277,54 @@ class ApiClient implements VmsSource, MapSource, PtzSource {
     await _request('POST', '/api/v1/alarms/$alarmId/ack')
         as Map<String, dynamic>,
   );
+
+  @override
+  Future<List<Bookmark>> bookmarks({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    String query = '',
+    int limit = 200,
+  }) async {
+    final q = {
+      if (cameraId != null) 'camera': '$cameraId',
+      if (after != null) 'after': after.toUtc().toIso8601String(),
+      if (before != null) 'before': before.toUtc().toIso8601String(),
+      if (query.isNotEmpty) 'q': query,
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/bookmarks', queryParameters: q).toString(),
+    );
+    return [
+      for (final b in (j['bookmarks'] as List? ?? const []))
+        Bookmark.fromJson(b as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<Bookmark> addBookmark(
+    int cameraId,
+    DateTime start,
+    String note, {
+    DateTime? end,
+  }) async => Bookmark.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/bookmarks',
+      body: {
+        'camera_id': cameraId,
+        'start': start.toUtc().toIso8601String(),
+        if (end != null) 'end': end.toUtc().toIso8601String(),
+        'note': note,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteBookmark(int id) =>
+      _request('DELETE', '/api/v1/bookmarks/$id');
 
   /// Every site map, without layouts.
   @override

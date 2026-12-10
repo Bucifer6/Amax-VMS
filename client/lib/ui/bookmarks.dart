@@ -1,0 +1,150 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../api/models.dart';
+import '../state/timeline.dart';
+import 'widgets.dart';
+
+/// Asks for a bookmark's note. Returns the note, or null if cancelled.
+class BookmarkNoteDialog extends StatefulWidget {
+  const BookmarkNoteDialog({super.key, required this.when});
+
+  /// Describes what is being marked, such as "14:02:10" or a range.
+  final String when;
+
+  @override
+  State<BookmarkNoteDialog> createState() => _BookmarkNoteDialogState();
+}
+
+class _BookmarkNoteDialogState extends State<BookmarkNoteDialog> {
+  final _note = TextEditingController();
+
+  @override
+  void dispose() {
+    _note.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final text = _note.text.trim();
+    if (text.isNotEmpty) Navigator.pop(context, text);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Add bookmark'),
+    content: SizedBox(
+      width: 400,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('At ${widget.when}'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _note,
+            autofocus: true,
+            maxLength: 500,
+            minLines: 1,
+            maxLines: 4,
+            style: const TextStyle(fontSize: 16),
+            decoration: const InputDecoration(
+              labelText: 'Note',
+              hintText: 'What happened, such as "Van at the gate"',
+            ),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => _save(),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _note.text.trim().isEmpty ? null : _save,
+        child: const Text('Save bookmark'),
+      ),
+    ],
+  );
+}
+
+/// Asks before a bookmark is removed.
+Future<bool> confirmRemoveBookmark(BuildContext context, Bookmark b) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remove this bookmark?'),
+        content: Text('"${b.note}" at ${clock(b.start)} will be removed.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep bookmark'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove bookmark'),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+/// When a bookmark is, as text: "14:02:10" or "14:02:10 to 14:03:00 (50 s)".
+String bookmarkWhen(DateTime start, DateTime? end) => end == null
+    ? clock(start)
+    : '${clock(start)} to ${clock(end)} (${formatLength(end.difference(start))})';
+
+/// A day's bookmarks, oldest first. Tapping one plays from it.
+class BookmarkList extends StatelessWidget {
+  const BookmarkList({
+    super.key,
+    required this.bookmarks,
+    required this.onOpen,
+    this.canRemove,
+    this.onRemove,
+  });
+
+  final List<Bookmark> bookmarks;
+  final ValueChanged<Bookmark> onOpen;
+
+  /// Whether the user may remove a bookmark; null lets nobody.
+  final bool Function(Bookmark)? canRemove;
+  final ValueChanged<Bookmark>? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    if (bookmarks.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(24),
+        child: Text('No bookmarks on this day.', textAlign: TextAlign.center),
+      );
+    }
+    final sorted = [...bookmarks]..sort((a, b) => a.start.compareTo(b.start));
+    return ListView(
+      shrinkWrap: true,
+      children: [
+        for (final b in sorted)
+          ListTile(
+            leading: const Icon(Icons.bookmark),
+            title: Text(b.note),
+            subtitle: Text(
+              [
+                bookmarkWhen(b.start, b.end),
+                if (b.by.isNotEmpty) b.by,
+              ].join(' · '),
+            ),
+            onTap: () => onOpen(b),
+            trailing: onRemove != null && (canRemove?.call(b) ?? false)
+                ? IconButton(
+                    tooltip: 'Remove bookmark',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () => onRemove!(b),
+                  )
+                : null,
+          ),
+      ],
+    );
+  }
+}
