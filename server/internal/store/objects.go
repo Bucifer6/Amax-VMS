@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,6 +34,8 @@ type Object struct {
 	Picture []byte `json:"-"`
 	// Embedding is the search model's packed embedding of the picture.
 	Embedding []byte `json:"-"`
+	// Labels are the classes users taught that it matches, by ID.
+	Labels []int64 `json:"labels,omitempty"`
 }
 
 const objectsSchema = `
@@ -49,7 +52,8 @@ CREATE TABLE IF NOT EXISTS objects (
 	carrying   TEXT NOT NULL DEFAULT '',
 	score      REAL NOT NULL DEFAULT 0,
 	picture    BLOB,
-	embedding  BLOB
+	embedding  BLOB,
+	labels     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS objects_started ON objects (started_at);
 `
@@ -88,8 +92,10 @@ type ObjectFilter struct {
 	// Carrying lists things a person must have been seen with.
 	Carrying []string
 	// IDs, when set, keeps to these objects.
-	IDs   []int64
-	Limit int
+	IDs []int64
+	// Classes taught by users the object must match, by class ID.
+	Labels []int64
+	Limit  int
 	// WithEmbedding loads each object's embedding, and skips objects
 	// that have none yet.
 	WithEmbedding bool
@@ -114,7 +120,7 @@ func (s *Store) Objects(ctx context.Context, f ObjectFilter) ([]Object, error) {
 	if f.WithEmbedding {
 		emb = "embedding"
 	}
-	q := `SELECT id, camera_id, kind, class, started_at, ended_at, colour, upper, lower, carrying, score, ` + emb + ` FROM objects
+	q := `SELECT id, camera_id, kind, class, started_at, ended_at, colour, upper, lower, carrying, score, labels, ` + emb + ` FROM objects
 		WHERE (? = 0 OR camera_id = ?) AND (? = 0 OR camera_id IN (SELECT value FROM json_each(?)))
 		AND started_at < ? AND ended_at >= ?
 		AND (? = '' OR kind = ?)
@@ -132,6 +138,10 @@ func (s *Store) Objects(ctx context.Context, f ObjectFilter) ([]Object, error) {
 		q += ` AND id IN (SELECT value FROM json_each(?))`
 		args = append(args, string(ids))
 	}
+	for _, c := range f.Labels {
+		q += ` AND labels LIKE ?`
+		args = append(args, "%,"+labelOf(c)+",%")
+	}
 	for _, c := range f.Carrying {
 		q += ` AND carrying LIKE ?`
 		args = append(args, "%,"+c+",%")
@@ -147,14 +157,19 @@ func (s *Store) Objects(ctx context.Context, f ObjectFilter) ([]Object, error) {
 	for rows.Next() {
 		var o Object
 		var started, ended int64
-		var carrying string
-		if err := rows.Scan(&o.ID, &o.CameraID, &o.Kind, &o.Class, &started, &ended, &o.Colour, &o.Upper, &o.Lower, &carrying, &o.Score, &o.Embedding); err != nil {
+		var carrying, labels string
+		if err := rows.Scan(&o.ID, &o.CameraID, &o.Kind, &o.Class, &started, &ended, &o.Colour, &o.Upper, &o.Lower, &carrying, &o.Score, &labels, &o.Embedding); err != nil {
 			return nil, err
 		}
 		o.Started, o.Ended = time.UnixMilli(started).UTC(), time.UnixMilli(ended).UTC()
 		for _, c := range strings.Split(carrying, ",") {
 			if c != "" {
 				o.Carrying = append(o.Carrying, c)
+			}
+		}
+		for _, l := range strings.Split(labels, ",") {
+			if id, err := strconv.ParseInt(strings.TrimPrefix(l, "c"), 10, 64); err == nil && strings.HasPrefix(l, "c") {
+				o.Labels = append(o.Labels, id)
 			}
 		}
 		out = append(out, o)
@@ -185,7 +200,7 @@ func (s *Store) PruneObjects(ctx context.Context, before time.Time) (int64, erro
 // ObjectsToEmbed returns objects whose pictures the search model has not
 // looked at yet, newest first, so recent footage is searchable soonest.
 func (s *Store) ObjectsToEmbed(ctx context.Context, limit int) ([]Object, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, picture FROM objects WHERE embedding IS NULL ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, picture FROM objects WHERE embedding IS NULL ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +208,7 @@ func (s *Store) ObjectsToEmbed(ctx context.Context, limit int) ([]Object, error)
 	var out []Object
 	for rows.Next() {
 		var o Object
-		if err := rows.Scan(&o.ID, &o.Picture); err != nil {
+		if err := rows.Scan(&o.ID, &o.Kind, &o.Picture); err != nil {
 			return nil, err
 		}
 		out = append(out, o)

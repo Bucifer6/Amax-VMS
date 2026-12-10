@@ -19,7 +19,12 @@ type SearchModel interface {
 	Model() *embed.Model
 	Status(ctx context.Context) embed.Status
 	Download() error
+	// Relabel checks every object against the taught classes again.
+	Relabel()
 }
+
+// farFuture bounds searches that look at every object.
+var farFuture = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // A free-text result needs the model's estimate that the words describe
 // the picture to be at least minMatch, and at least 1/relMatch of the best
@@ -183,8 +188,21 @@ func describeQuery(f *store.ObjectFilter) string {
 // ?q=red car&camera=1&after=...&before=...&limit=100.
 func (s *Server) listObjects(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	parsed := ParseObjectQuery(q.Get("q"))
+	text := q.Get("q")
+	// Classes users taught come first: "hi-vis vest" is one of those,
+	// not a colour and a top.
+	classes, err := s.Store.Classes(r.Context())
+	if err != nil {
+		s.internalError(w, "list objects", err)
+		return
+	}
+	labels, labelNames, rest := takeClasses(text, classes)
+	parsed := ParseObjectQuery(rest)
 	f := parsed.Filter
+	f.Labels = labels
+	if len(labelNames) > 0 {
+		parsed.Understood += " matching " + strings.Join(labelNames, " and ")
+	}
 	f.Before = time.Now().Add(time.Minute)
 	if v := q.Get("camera"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -205,7 +223,6 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
-	var err error
 	if f.Only, err = s.restriction(r.Context(), who(r)); err != nil {
 		s.internalError(w, "list objects", err)
 		return
@@ -239,7 +256,7 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request) {
 		target = embed.Unpack(emb)
 		parsed.Understood = "people and vehicles that look like it"
 	} else if len(parsed.Ignored) > 0 && model != nil {
-		freeText = strings.TrimSpace(q.Get("q"))
+		freeText = rest
 		v, err := model.Text(freeText)
 		if err != nil {
 			s.internalError(w, "free-text search", err)

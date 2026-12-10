@@ -35,6 +35,9 @@ type Store interface {
 	ObjectsToEmbed(ctx context.Context, limit int) ([]store.Object, error)
 	SetObjectEmbedding(ctx context.Context, id int64, emb []byte) error
 	EmbeddingCounts(ctx context.Context) (done, waiting int64, err error)
+	Classes(ctx context.Context) ([]store.Class, error)
+	SetObjectLabels(ctx context.Context, id int64, classes []int64) error
+	EmbeddedObjects(ctx context.Context, f func(o store.Object) error) error
 }
 
 // Status says whether free-text search is ready, for the app.
@@ -61,10 +64,68 @@ type Service struct {
 	Log     *slog.Logger
 	Client  *http.Client
 
-	mu     sync.Mutex
-	status Status
-	model  *Model
-	busy   bool
+	mu      sync.Mutex
+	status  Status
+	model   *Model
+	busy    bool
+	classes []store.Class
+	relabel chan struct{}
+}
+
+// MinClassMatch is the probability above which an object counts as one
+// of a class users taught.
+const MinClassMatch = 0.5
+
+// labels returns the classes an embedding matches.
+func (s *Service) labels(kind string, emb []byte) []int64 {
+	s.mu.Lock()
+	classes := s.classes
+	s.mu.Unlock()
+	var out []int64
+	for _, c := range classes {
+		if (c.Kind == "" || c.Kind == kind) && len(c.Weights) > 0 && ClassifyPacked(c.Weights, emb) >= MinClassMatch {
+			out = append(out, c.ID)
+		}
+	}
+	return out
+}
+
+// Relabel reads the classes again and checks every object against them,
+// in the background, after a class is taught, changed or deleted.
+func (s *Service) Relabel() {
+	s.mu.Lock()
+	if s.relabel == nil {
+		s.relabel = make(chan struct{}, 1)
+	}
+	ch := s.relabel
+	s.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) loadClasses(ctx context.Context) {
+	classes, err := s.Store.Classes(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Warn("search: cannot read the taught classes", "err", err)
+		}
+		return
+	}
+	s.mu.Lock()
+	s.classes = classes
+	s.mu.Unlock()
+}
+
+func (s *Service) relabelAll(ctx context.Context) {
+	s.loadClasses(ctx)
+	err := s.Store.EmbeddedObjects(ctx, func(o store.Object) error {
+		return s.Store.SetObjectLabels(ctx, o.ID, s.labels(o.Kind, o.Embedding))
+	})
+	if err != nil && ctx.Err() == nil {
+		s.Log.Warn("search: cannot label objects", "err", err)
+	}
 }
 
 // Model returns the loaded model, or nil until it is ready.
@@ -110,12 +171,21 @@ func (s *Service) Run(ctx context.Context) {
 	if s.Runtime != nil && s.present() {
 		s.load()
 	}
+	s.loadClasses(ctx)
+	s.mu.Lock()
+	if s.relabel == nil {
+		s.relabel = make(chan struct{}, 1)
+	}
+	relabel := s.relabel
+	s.mu.Unlock()
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-relabel:
+			s.relabelAll(ctx)
 		case <-t.C:
 		}
 		for s.indexSome(ctx) {
@@ -166,6 +236,11 @@ func (s *Service) indexSome(ctx context.Context) bool {
 		}
 		if err := s.Store.SetObjectEmbedding(ctx, o.ID, emb); err != nil {
 			return false
+		}
+		if emb != nil {
+			if l := s.labels(o.Kind, emb); len(l) > 0 {
+				s.Store.SetObjectLabels(ctx, o.ID, l)
+			}
 		}
 	}
 	return len(list) == 8
