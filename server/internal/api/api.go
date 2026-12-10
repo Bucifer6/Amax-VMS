@@ -71,6 +71,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
 	mux.Handle("POST /api/v1/auth/logout", s.require(viewer, s.logout))
 	mux.Handle("GET /api/v1/me", s.require(viewer, s.me))
+	mux.Handle("POST /api/v1/me/password", s.require(viewer, s.changePassword))
 
 	mux.Handle("GET /api/v1/cameras", s.require(viewer, s.listCameras))
 	mux.Handle("GET /api/v1/cameras/{id}", s.require(viewer, s.getCamera))
