@@ -15,6 +15,20 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
+// AIStatus says what runs the server's AI models.
+type AIStatus struct {
+	// Runtime is "onnxruntime 1.23.2", or empty for the built-in engine.
+	Runtime string `json:"runtime,omitempty"`
+	// Device is cpu, cuda, openvino or coreml.
+	Device string `json:"device"`
+	// Accelerated is true when a graphics card or NPU does the work.
+	Accelerated bool `json:"accelerated"`
+	// Engine is what runs the person and vehicle detector.
+	Engine string `json:"engine,omitempty"`
+	// Note explains a slower setup, for the system page.
+	Note string `json:"note,omitempty"`
+}
+
 // Version is the server version reported by the health endpoint.
 var Version = "dev"
 
@@ -50,6 +64,8 @@ type Server struct {
 	Relays RelayController
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
+	// AI says what runs the AI models, for the system page.
+	AI AIStatus
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
 	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
 	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.

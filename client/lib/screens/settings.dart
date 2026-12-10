@@ -1032,6 +1032,21 @@ class _SystemTabState extends State<SystemTab> {
                 ),
               ],
             ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                info.ai.accelerated ? Icons.memory : Icons.developer_board,
+              ),
+              title: Text('AI analytics: ${info.ai.label}'),
+              subtitle: Text(
+                info.ai.note.isNotEmpty
+                    ? info.ai.note
+                    : info.ai.accelerated
+                    ? 'Detection and search use the accelerator.'
+                    : 'Runs on the processor. A graphics card would let more '
+                          'cameras be checked at once and index footage faster.',
+              ),
+            ),
             if (!info.mediaAvailable)
               const ListTile(
                 leading: Icon(Icons.videocam_off_outlined),

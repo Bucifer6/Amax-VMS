@@ -35,6 +35,32 @@ case "$asset" in
 esac
 cp "$tmp/mediamtx$ext" "$pkg/"
 cp "$tmp/LICENSE" "$pkg/MEDIAMTX-LICENSE" 2>/dev/null || true
+# ONNX Runtime (MIT), which runs the AI models much faster than the
+# built-in engine. Without it the server still works, more slowly.
+ortv=${ORT_VERSION:-1.23.2}
+case "$os/$arch" in
+  linux/amd64) ortpkg=onnxruntime-linux-x64-$ortv.tgz lib=libonnxruntime.so ;;
+  linux/arm64) ortpkg=onnxruntime-linux-aarch64-$ortv.tgz lib=libonnxruntime.so ;;
+  windows/amd64) ortpkg=onnxruntime-win-x64-$ortv.zip lib=onnxruntime.dll ;;
+  darwin/*) ortpkg=onnxruntime-osx-universal2-$ortv.tgz lib=libonnxruntime.dylib ;;
+esac
+ortdir=$out/ort-$os-$arch
+mkdir -p "$ortdir"
+curl -fsSL -o "$ortdir/$ortpkg" "https://github.com/microsoft/onnxruntime/releases/download/v$ortv/$ortpkg"
+case "$ortpkg" in
+  *.zip)
+    if command -v unzip >/dev/null; then
+      unzip -q -o "$ortdir/$ortpkg" -d "$ortdir"
+    else
+      7z x -y -o"$ortdir" "$ortdir/$ortpkg" >/dev/null
+    fi
+    ;;
+  *) tar -xzf "$ortdir/$ortpkg" -C "$ortdir" ;;
+esac
+ortroot=$ortdir/${ortpkg%.*}
+cp -L "$ortroot/lib/$lib" "$pkg/$lib"
+cp "$ortroot/LICENSE" "$pkg/ONNXRUNTIME-LICENSE"
+cp "$ortroot/ThirdPartyNotices.txt" "$pkg/ONNXRUNTIME-NOTICES.txt"
 # The built-in person and vehicle model (Apache License 2.0).
 cp server/internal/detect/YOLOX-LICENSE "$pkg/YOLOX-LICENSE"
 cp README.md "$pkg/"

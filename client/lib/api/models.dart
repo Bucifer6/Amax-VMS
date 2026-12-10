@@ -867,9 +867,11 @@ class SystemInfo {
     this.recordingsBytes = 0,
     this.removedCamerasBytes = 0,
     this.cameras = const [],
+    this.ai = const AIStatus(),
   });
 
   final String version;
+  final AIStatus ai;
   final DateTime? startedAt;
   final bool mediaAvailable;
   final int retentionDays;
@@ -907,8 +909,46 @@ class SystemInfo {
         for (final c in (j['cameras'] as List? ?? const []))
           CameraStorage.fromJson(c as Map<String, dynamic>),
       ],
+      ai: AIStatus.fromJson(j['ai'] as Map<String, dynamic>? ?? const {}),
     );
   }
+}
+
+/// What runs the server's AI models.
+class AIStatus {
+  const AIStatus({
+    this.runtime = '',
+    this.device = 'cpu',
+    this.accelerated = false,
+    this.engine = '',
+    this.note = '',
+  });
+
+  final String runtime, device, engine, note;
+
+  /// True when a graphics card or NPU does the work.
+  final bool accelerated;
+
+  /// A short name for where the AI runs, such as "Graphics card (NVIDIA)".
+  String get label {
+    if (accelerated) {
+      return switch (device) {
+        'cuda' => 'Graphics card (NVIDIA)',
+        'openvino' => 'Intel graphics or NPU',
+        'coreml' => 'Apple Neural Engine',
+        _ => 'Accelerated ($device)',
+      };
+    }
+    return runtime.isEmpty ? 'CPU, built-in engine (slower)' : 'CPU';
+  }
+
+  factory AIStatus.fromJson(Map<String, dynamic> j) => AIStatus(
+    runtime: j['runtime'] as String? ?? '',
+    device: j['device'] as String? ?? 'cpu',
+    accelerated: j['accelerated'] as bool? ?? false,
+    engine: j['engine'] as String? ?? '',
+    note: j['note'] as String? ?? '',
+  );
 }
 
 /// Alarm kinds that report activity in view: motion, and the camera's

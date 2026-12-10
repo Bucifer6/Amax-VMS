@@ -246,12 +246,29 @@ to install.
 
 **Look for people and vehicles** (shown when the server has its model)
 checks moving things with a built-in YOLOX-nano detector (Apache 2.0, see
-`server/internal/detect/THIRD_PARTY.md`), run by the server's own Go code:
-nothing to install, no GPU. It only runs while there is motion, and a
-person or vehicle standing in a zone is a `person` or `vehicle` alarm with
-source `server`. One check takes about 0.3 to 0.5 s on four cores, so it
-suits a few busy cameras at once rather than every camera all the time.
-Turn it off with `-detect-objects=false`.
+`server/internal/detect/THIRD_PARTY.md`). It only runs while there is
+motion, and a person or vehicle standing in a zone is a `person` or
+`vehicle` alarm with source `server`. Turn it off with
+`-detect-objects=false`.
+
+### What runs the AI
+
+The downloads and installers include ONNX Runtime (MIT licence), which
+runs the models about ten times faster than the server's own Go engine.
+The server finds it beside `amaxvms` (or use `-onnxruntime PATH`). With
+`-ai-device auto` (the default) it uses a graphics card when the ONNX
+Runtime library supports one (`cuda` for NVIDIA, `openvino` for Intel
+graphics and NPUs, `coreml` on Macs), and the CPU otherwise. The bundled
+library is the CPU build; to use an NVIDIA card, replace it with ONNX
+Runtime's GPU build (and install CUDA 12 and cuDNN). If no ONNX Runtime
+library is found, the built-in Go engine still works, more slowly. The app's
+**Settings > System** page shows which is in use.
+
+`amaxvms ai-benchmark` times the detector on the machine and says about how
+many cameras with something moving it can check at once, for sizing a
+server before cameras are added. On a 4-core test machine: about 23
+pictures a second with ONNX Runtime on the CPU, about 2.6 with the built-in
+engine.
 
 `GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
 

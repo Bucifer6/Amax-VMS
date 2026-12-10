@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/analytics"
+	"github.com/Bucifer6/amax-vms/server/internal/ort"
 )
 
 // patternInput is a deterministic test picture: smooth bands of 0..255 per
@@ -29,7 +30,7 @@ func patternInput() *tensor {
 }
 
 func TestModelRuns(t *testing.T) {
-	y, err := NewYOLOX()
+	y, err := NewYOLOX(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestDetectImageFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	y, _ := NewYOLOX()
+	y, _ := NewYOLOX(nil)
 	y.MinScore = 0.3
 	start := time.Now()
 	got, err := y.Detect(context.Background(), img)
@@ -158,3 +159,45 @@ func TestDetectImageFromEnv(t *testing.T) {
 }
 
 var analyticsDecode = analytics.Decode
+
+// TestONNXRuntimeMatches runs the same input through ONNX Runtime, when
+// AMAXVMS_ONNXRUNTIME names the library, and checks the boxes agree.
+func TestONNXRuntimeMatches(t *testing.T) {
+	p := os.Getenv("AMAXVMS_ONNXRUNTIME")
+	if p == "" {
+		t.Skip("set AMAXVMS_ONNXRUNTIME to an ONNX Runtime library to run")
+	}
+	rt, err := ort.Load(p, ort.Options{Device: "cpu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast, err := NewYOLOX(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(fast.Engine, "onnxruntime") {
+		t.Fatalf("engine %q", fast.Engine)
+	}
+	slow, _ := NewYOLOX(nil)
+	in := patternInput()
+	start := time.Now()
+	a, err := fast.run(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("onnxruntime run took %v", time.Since(start))
+	b, err := slow.run(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.f) != len(b.f) {
+		t.Fatalf("sizes %d and %d", len(a.f), len(b.f))
+	}
+	worst := 0.0
+	for i := range a.f {
+		worst = math.Max(worst, math.Abs(float64(a.f[i]-b.f[i])))
+	}
+	if worst > 1e-2 {
+		t.Fatalf("outputs differ by up to %g", worst)
+	}
+}

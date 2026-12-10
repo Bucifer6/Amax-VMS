@@ -57,6 +57,8 @@ case "$target" in
       chmod 755 "$dest/$b"
     done
     cp "$amd64"/MEDIAMTX-LICENSE "$amd64"/YOLOX-LICENSE "$amd64"/README.md "$dest/" 2>/dev/null || true
+    # ONNX Runtime's macOS library is already universal (Intel and Apple silicon).
+    cp "$amd64"/libonnxruntime.dylib "$amd64"/ONNXRUNTIME-LICENSE "$amd64"/ONNXRUNTIME-NOTICES.txt "$dest/" 2>/dev/null || true
     pkgbuild --root "$root" --identifier com.amaxvms.server --version "$version" \
       --scripts packaging/macos/scripts --install-location / \
       "$out/amaxvms-server-$tag-macos.pkg"

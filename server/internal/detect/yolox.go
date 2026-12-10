@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/Bucifer6/amax-vms/server/internal/analytics"
+	"github.com/Bucifer6/amax-vms/server/internal/ort"
 )
 
 // The YOLOX-nano model (Apache License 2.0, Megvii), trained on COCO,
@@ -30,18 +31,38 @@ var kinds = map[int]string{
 	7: "vehicle", // truck
 }
 
-// YOLOX finds people and vehicles. It is safe for concurrent use; runs
-// take turns, since each one already uses every CPU.
+// YOLOX finds people and vehicles. It is safe for concurrent use.
 type YOLOX struct {
 	// MinScore is the lowest confidence reported; default 0.45.
 	MinScore float64
+	// Engine says what runs the model: "onnxruntime 1.23.2 (cpu)" or
+	// "built-in".
+	Engine string
 
-	m  *model
-	mu sync.Mutex
+	m    *model       // the built-in interpreter, when ses is nil
+	ses  *ort.Session // ONNX Runtime, much faster, when available
+	mu   sync.Mutex   // the built-in interpreter's runs take turns
+	slot chan struct{}
 }
 
-// NewYOLOX loads the built-in model.
-func NewYOLOX() (*YOLOX, error) {
+// NewYOLOX loads the built-in model, run by ONNX Runtime when rt is not
+// nil and by the built-in interpreter otherwise.
+func NewYOLOX(rt *ort.Runtime) (*YOLOX, error) {
+	if rt != nil {
+		s, err := rt.NewSession(yoloxNano)
+		if err == nil {
+			// Each run uses several threads; two at once keeps the CPU busy
+			// without cameras queueing behind one another.
+			return &YOLOX{ses: s, Engine: "onnxruntime " + rt.Version + " (" + rt.Device + ")", slot: make(chan struct{}, 2)}, nil
+		}
+		// Fall back to the built-in interpreter, saying why.
+		y, berr := NewYOLOX(nil)
+		if berr != nil {
+			return nil, berr
+		}
+		y.Engine = "built-in (onnxruntime failed: " + err.Error() + ")"
+		return y, nil
+	}
 	m, err := parseModel(yoloxNano)
 	if err != nil {
 		return nil, err
@@ -53,7 +74,39 @@ func NewYOLOX() (*YOLOX, error) {
 			return nil, fmt.Errorf("detect: model uses %s, which is not supported", n.op)
 		}
 	}
-	return &YOLOX{m: m}, nil
+	return &YOLOX{m: m, Engine: "built-in"}, nil
+}
+
+// run runs the model on a 1x3x416x416 input.
+func (y *YOLOX) run(ctx context.Context, in *tensor) (*tensor, error) {
+	if y.ses == nil {
+		y.mu.Lock()
+		out, err := y.m.run(in)
+		y.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		var raw *tensor
+		for _, t := range out {
+			raw = t
+		}
+		return raw, nil
+	}
+	select {
+	case y.slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-y.slot }()
+	out, err := y.ses.Run([]ort.Tensor{{Shape: []int64{1, 3, inputSize, inputSize}, F: in.f}})
+	if err != nil {
+		return nil, err
+	}
+	shape := make([]int, len(out[0].Shape))
+	for i, d := range out[0].Shape {
+		shape[i] = int(d)
+	}
+	return &tensor{shape: shape, f: out[0].F}, nil
 }
 
 // Detect implements analytics.Detector.
@@ -62,15 +115,9 @@ func (y *YOLOX) Detect(ctx context.Context, img image.Image) ([]analytics.Detect
 		return nil, err
 	}
 	in, scale := letterbox(img)
-	y.mu.Lock()
-	out, err := y.m.run(in)
-	y.mu.Unlock()
+	raw, err := y.run(ctx, in)
 	if err != nil {
 		return nil, err
-	}
-	var raw *tensor
-	for _, t := range out {
-		raw = t
 	}
 	if raw == nil || len(raw.shape) != 3 || raw.shape[2] != 85 {
 		return nil, fmt.Errorf("detect: unexpected output")

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/Bucifer6/amax-vms/server/internal/ort"
 )
 
 // serviceName is the service's name in systemd, launchd and Windows.
@@ -119,7 +121,7 @@ func copyBinaries(from, to string) (string, error) {
 	if same {
 		return main, nil
 	}
-	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "MEDIAMTX-LICENSE", "YOLOX-LICENSE", "README.md"} {
+	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "MEDIAMTX-LICENSE", "YOLOX-LICENSE", ort.LibraryName(), "ONNXRUNTIME-LICENSE", "ONNXRUNTIME-NOTICES.txt", "README.md"} {
 		err := copyFile(filepath.Join(from, name), filepath.Join(to, name))
 		if errors.Is(err, os.ErrNotExist) && name != exeName("amaxvms") {
 			continue
