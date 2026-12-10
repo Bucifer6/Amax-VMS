@@ -101,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
 	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
+	mux.Handle("GET /api/v1/exports/verify", s.require(operator, s.verifyExport))
 	mux.Handle("GET /api/v1/cameras/{id}/snapshot", s.require(viewer, s.snapshot))
 	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
 	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))

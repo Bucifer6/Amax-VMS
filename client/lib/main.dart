@@ -188,6 +188,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 onChangePassword: _client!.changePassword,
                 twoFactor: _client,
                 doors: _client,
+                exports: _client,
               ),
       ),
     );

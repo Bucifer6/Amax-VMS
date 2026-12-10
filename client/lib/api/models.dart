@@ -440,6 +440,33 @@ class PtzPreset {
   );
 }
 
+/// A clip exported from the server, kept so a copy can be checked later.
+class ExportRecord {
+  const ExportRecord({
+    required this.cameraName,
+    required this.start,
+    required this.end,
+    required this.by,
+    required this.at,
+    this.stream = 'hi',
+    this.bytes = 0,
+  });
+
+  final String cameraName, stream, by;
+  final DateTime start, end, at;
+  final int bytes;
+
+  factory ExportRecord.fromJson(Map<String, dynamic> j) => ExportRecord(
+    cameraName: j['camera_name'] as String? ?? '',
+    start: DateTime.parse(j['start'] as String),
+    end: DateTime.parse(j['end'] as String),
+    by: j['by'] as String? ?? '',
+    at: DateTime.parse(j['at'] as String),
+    stream: j['stream'] as String? ?? 'hi',
+    bytes: (j['bytes'] as num?)?.toInt() ?? 0,
+  );
+}
+
 /// A camera's digital output, which can switch a gate, a light or a siren.
 class Relay {
   const Relay({required this.token, this.mode = '', this.idleState = ''});

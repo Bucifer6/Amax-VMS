@@ -113,6 +113,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
 | `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any |
 | `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
+| `GET /api/v1/exports/verify?sha256=...` | operator | Says whether this server exported a file with this SHA-256, and which clip, by whom and when. In the app: account menu, **Check an exported clip** (the file is hashed on the device, not uploaded) |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
 | `POST /api/v1/cameras/{id}/ptz/stop`, `POST /api/v1/cameras/{id}/ptz/preset` `{"token"}` | operator | Stop, or go to a preset (audited) |

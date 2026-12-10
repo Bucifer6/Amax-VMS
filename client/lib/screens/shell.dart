@@ -6,6 +6,7 @@ import '../state/board.dart';
 import '../state/views.dart';
 import '../ui/theme.dart';
 import '../ui/two_factor.dart';
+import '../ui/verify_export.dart';
 import '../ui/widgets.dart';
 import 'alarms.dart';
 import 'doors.dart';
@@ -32,7 +33,11 @@ class HomeShell extends StatefulWidget {
     this.onChangePassword,
     this.twoFactor,
     this.doors,
+    this.exports,
   });
+
+  /// Checks exported clips; offered to operators and admins when set.
+  final ExportSource? exports;
 
   /// Doors of access control systems; null hides the Doors page.
   final DoorSource? doors;
@@ -332,6 +337,10 @@ class _HomeShellState extends State<HomeShell> {
             'logout' => widget.onLogout(),
             'password' => _changePassword(context),
             'two-factor' => _twoFactor(context),
+            'verify' => showDialog<void>(
+              context: context,
+              builder: (_) => VerifyExportDialog(source: widget.exports!),
+            ),
             'settings' => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => SettingsPage(
@@ -370,6 +379,11 @@ class _HomeShellState extends State<HomeShell> {
               const PopupMenuItem(
                 value: 'settings',
                 child: Text('Server settings'),
+              ),
+            if (widget.user.canAcknowledge && widget.exports != null)
+              const PopupMenuItem(
+                value: 'verify',
+                child: Text('Check an exported clip'),
               ),
             if (widget.onChangePassword != null)
               const PopupMenuItem(

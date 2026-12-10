@@ -163,6 +163,13 @@ abstract interface class PtzSource {
   });
 }
 
+/// Checks exported clips against the server's record of exports.
+abstract interface class ExportSource {
+  /// The exports whose file had this SHA-256; empty means the file was
+  /// changed, or not exported by this server.
+  Future<List<ExportRecord>> verifyExport(String sha256);
+}
+
 /// Doors of access control systems: everyone sees the doors of their
 /// cameras, operators unlock them, admins set them up.
 abstract interface class DoorSource {
@@ -247,6 +254,7 @@ class ApiClient
         PtzSource,
         BookmarkSource,
         DoorSource,
+        ExportSource,
         AdminSource,
         TwoFactorSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
@@ -945,6 +953,18 @@ class ApiClient
     '/api/v1/cameras/$cameraId/ptz/move',
     body: {'pan': pan, 'tilt': tilt, 'zoom': zoom},
   );
+
+  @override
+  Future<List<ExportRecord>> verifyExport(String sha256) async {
+    final j = await _request(
+      'GET',
+      '/api/v1/exports/verify?sha256=${Uri.encodeQueryComponent(sha256)}',
+    ) as Map<String, dynamic>;
+    return [
+      for (final e in (j['matches'] as List? ?? const []))
+        ExportRecord.fromJson((e as Map).cast<String, dynamic>()),
+    ];
+  }
 
   @override
   Future<List<Relay>> relays(int cameraId) async {

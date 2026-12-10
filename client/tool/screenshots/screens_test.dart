@@ -17,6 +17,7 @@ import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/two_factor.dart';
+import 'package:amax_vms/ui/verify_export.dart';
 import 'package:amax_vms/ui/widgets.dart';
 import 'package:amax_vms/ui/zones.dart';
 import 'package:flutter/services.dart';
@@ -802,6 +803,42 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'two-factor-dark');
   });
+
+  testWidgets('check an exported clip', (tester) async {
+    tester.view.physicalSize = const Size(1000, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => VerifyExportDialog(
+                    source: _Exports(),
+                    hasher: () async => (
+                      'Gate_2026-12-10_09-00-00.mp4',
+                      '3f0a9c2e7d4b51a8e6c0f2d9b7a4e1c3d5f8a0b2c4e6f8091a2b3c4d5e6f7a8b',
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose file'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'verify-export-dark');
+  });
 }
 
 class _TwoFactor implements TwoFactorSource {
@@ -898,4 +935,18 @@ class _Doors implements DoorSource {
   }) async => (await doors()).first;
   @override
   Future<void> deleteDoor(int id) async {}
+}
+
+class _Exports implements ExportSource {
+  @override
+  Future<List<ExportRecord>> verifyExport(String sha256) async => [
+    ExportRecord(
+      cameraName: 'Gate',
+      start: DateTime(2026, 12, 10, 9),
+      end: DateTime(2026, 12, 10, 9, 1, 30),
+      by: 'jsmith',
+      at: DateTime(2026, 12, 10, 10, 12, 4),
+      bytes: 48 * 1048576,
+    ),
+  ];
 }
