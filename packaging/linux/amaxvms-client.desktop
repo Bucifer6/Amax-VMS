@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Amax VMS
+Comment=Watch and manage cameras on an Amax VMS server
+Exec=/opt/amaxvms-client/amax_vms
+Icon=amaxvms-client
+Terminal=false
+Categories=AudioVideo;Video;Security;
+StartupWMClass=amax_vms

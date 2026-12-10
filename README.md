@@ -25,6 +25,20 @@ Made with sample data and still pictures in place of video (`client/tool/screens
 
 ## Running the server
 
+### Installers
+
+Each release has installers that set everything up, as Avigilon and Axis software does:
+
+| | Server | App |
+|---|---|---|
+| Windows | `amaxvms-server-…-windows-x64-setup.exe`: installs in Program Files\Amax VMS, sets up and starts the `amaxvms` service and opens the firewall. Start menu has the admin token and data folder. Uninstall from Settings, Apps | `amaxvms-client-…-windows-x64-setup.exe`: Start menu and optional desktop shortcut; for everyone or just you |
+| macOS | `amaxvms-server-…-macos.pkg` (Intel and Apple silicon): installs in /usr/local/amaxvms and starts the service. Remove with `sudo /usr/local/amaxvms/amaxvms uninstall` | `amaxvms-client-…-macos.dmg`: drag Amax VMS to Applications |
+| Linux | `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, RHEL), amd64 and arm64: installs in /opt/amaxvms and starts the systemd service. `sudo apt remove amaxvms` or `sudo dnf remove amaxvms` removes it | `.deb` or `.rpm` (x64), with a menu entry |
+
+Upgrading is installing the new version over the old one: the service restarts with the settings it had. Removing the server keeps its data (database, certificate and recordings).
+
+The installers are not yet code-signed, so Windows SmartScreen says "Windows protected your PC" (choose **More info**, **Run anyway**) and macOS says the developer can't be verified (right-click the file, **Open**). Signing needs a code-signing certificate and an Apple Developer ID.
+
 Download the binary for your platform from the Releases page, or build it with Go 1.26 or newer:
 
 ```sh

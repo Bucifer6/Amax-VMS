@@ -119,7 +119,7 @@ func copyBinaries(from, to string) (string, error) {
 	if same {
 		return main, nil
 	}
-	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "MEDIAMTX-LICENSE", "README.md"} {
+	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "MEDIAMTX-LICENSE", "YOLOX-LICENSE", "README.md"} {
 		err := copyFile(filepath.Join(from, name), filepath.Join(to, name))
 		if errors.Is(err, os.ErrNotExist) && name != exeName("amaxvms") {
 			continue

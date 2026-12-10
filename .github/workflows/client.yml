@@ -3,9 +3,9 @@ name: client
 on:
   push:
     branches: [main]
-    paths: ["client/**", ".github/workflows/client.yml"]
+    paths: ["client/**", "packaging/**", ".github/workflows/client.yml"]
   pull_request:
-    paths: ["client/**", ".github/workflows/client.yml"]
+    paths: ["client/**", "packaging/**", ".github/workflows/client.yml"]
 
 permissions:
   contents: read
@@ -79,6 +79,20 @@ jobs:
             ios) mkdir -p Payload && cp -R build/ios/iphoneos/Runner.app Payload/ && zip -qry "../dist/amaxvms-client-pr${{ github.event.pull_request.number || github.run_number }}-ios-unsigned.ipa" Payload ;;
           esac
           ls -l ../dist
+      - if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos'
+        name: Installer
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            linux) GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.1
+                   export PATH="$(go env GOPATH)/bin:$PATH" ;;
+            windows) choco install innosetup -y --no-progress
+                     iscc=$(ls -d "/c/Program Files (x86)"/Inno\ Setup*/ | head -1)
+                     export PATH="$iscc:$PATH" ;;
+          esac
+          packaging/client-installers.sh ${{ matrix.target }} "pr${{ github.event.pull_request.number || github.run_number }}" dist
       - uses: actions/upload-artifact@v4
         with:
           name: client-${{ matrix.target }}
