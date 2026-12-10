@@ -27,6 +27,20 @@ type fakeStore struct {
 	mail      store.MailSettings
 	points    map[int64]store.Point
 	alarms    []string
+	// alarmRule is the rule each alarm's plan comes from.
+	alarmRule map[int64]int64
+}
+
+func (f *fakeStore) SetAlarmRule(_ context.Context, id, ruleID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.alarmRule == nil {
+		f.alarmRule = map[int64]int64{}
+	}
+	if _, ok := f.alarmRule[id]; !ok {
+		f.alarmRule[id] = ruleID
+	}
+	return nil
 }
 
 func (f *fakeStore) Rules(context.Context) ([]store.Rule, error) { return f.rules, nil }
@@ -412,5 +426,41 @@ func TestSMTP(t *testing.T) {
 	}()
 	if err := SMTP(ctx, m, []string{"guard@example.com"}, "Test", "x"); err == nil || !strings.Contains(err.Error(), "STARTTLS") {
 		t.Errorf("no STARTTLS: %v", err)
+	}
+}
+
+func TestPlanGoesWithAlarms(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Gate"}},
+		rules: []store.Rule{
+			{ID: 3, Name: "People at the gate", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts, Kinds: []string{"person"}},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}},
+				Plan:    []string{"Look at the gate camera", "Call the keyholder"}},
+			{ID: 4, Name: "No plan", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}}},
+			{ID: 5, Name: "Fire", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts, Kinds: []string{"tamper"}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+		},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(40), "kind": "person"}))
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(41), "kind": "motion"}))
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(42), "kind": "tamper"}))
+	e.Wait()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.alarmRule[40] != 3 {
+		t.Errorf("person alarm plan from rule %d, want 3", st.alarmRule[40])
+	}
+	if _, ok := st.alarmRule[41]; ok {
+		t.Errorf("an alarm got a plan from a rule with none: %v", st.alarmRule)
+	}
+	// The alarm a rule raises carries that rule.
+	if st.alarmRule[1] != 5 {
+		t.Errorf("raised alarm rule %d, want 5 (%v)", st.alarmRule[1], st.alarmRule)
 	}
 }

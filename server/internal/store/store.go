@@ -143,6 +143,10 @@ func Open(dataDir string) (*Store, error) {
 		{"users", "totp_last", "INTEGER NOT NULL DEFAULT 0"},
 		// Cameras a user may see, as JSON; empty means all.
 		{"users", "camera_access", "TEXT NOT NULL DEFAULT ''"},
+		// Who is dealing with an alarm, and the rule whose plan applies.
+		{"alarms", "claimed_at", "INTEGER"},
+		{"alarms", "claimed_by", "TEXT NOT NULL DEFAULT ''"},
+		{"alarms", "rule_id", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2]); err != nil {
 			db.Close()

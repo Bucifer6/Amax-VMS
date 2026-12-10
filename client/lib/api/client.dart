@@ -107,6 +107,21 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// Working an alarm through: who has it, notes, and the rule's response
+/// plan. Servers before 0.11 have none of it.
+abstract interface class AlarmResponseSource {
+  /// One alarm with its notes and response plan.
+  Future<Alarm> alarm(int id);
+
+  /// Says the user is dealing with the alarm, or with [release] no longer.
+  Future<Alarm> claimAlarm(int id, {bool release = false});
+
+  Future<AlarmNote> addAlarmNote(int id, String text);
+
+  /// Acknowledges the alarm, keeping [note] with it when not empty.
+  Future<Alarm> acknowledgeWithNote(int id, String note);
+}
+
 /// The footage search over people and vehicles the server has seen.
 abstract interface class ObjectSource {
   /// Searches in plain words, such as "red car" or "person with a
@@ -341,7 +356,8 @@ class ApiClient
         DoorSource,
         ExportSource,
         AdminSource,
-        TwoFactorSource {
+        TwoFactorSource,
+        AlarmResponseSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -894,6 +910,35 @@ class ApiClient
     await _request('POST', '/api/v1/alarms/$alarmId/ack')
         as Map<String, dynamic>,
   );
+
+  @override
+  Future<Alarm> alarm(int id) async => Alarm.fromJson(
+    await _request('GET', '/api/v1/alarms/$id') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Alarm> claimAlarm(int id, {bool release = false}) async =>
+      Alarm.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/alarms/$id/claim',
+          body: {'release': release},
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<AlarmNote> addAlarmNote(int id, String text) async =>
+      AlarmNote.fromJson(
+        await _request('POST', '/api/v1/alarms/$id/notes', body: {'text': text})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Alarm> acknowledgeWithNote(int id, String note) async =>
+      Alarm.fromJson(
+        await _request('POST', '/api/v1/alarms/$id/ack', body: {'note': note})
+            as Map<String, dynamic>,
+      );
 
   @override
   Future<ObjectResults> objects({

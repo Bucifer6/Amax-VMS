@@ -187,8 +187,9 @@ void main() {
     expect(find.text('1 alarm to acknowledge'), findsOneWidget);
     await tester.tap(find.text('1 alarm to acknowledge'));
     await tester.pumpAndSettle();
-    expect(find.text('Input (DI_1) on Front'), findsOneWidget);
+    expect(find.text('Input (DI_1) on Front'), findsWidgets);
     expect(find.text('Acknowledge'), findsNothing);
+    expect(find.text("I'm on it"), findsNothing);
     board.dispose();
 
     (board, views, src) = await setUpBoard(alarms: alarms);
@@ -208,11 +209,14 @@ void main() {
     expect(replay, 'cam1_hi@${started.hour}');
     await tester.tap(find.text('Acknowledge'));
     await tester.pumpAndSettle();
+    expect(find.text('Acknowledge this alarm?'), findsOneWidget);
+    await tester.tap(find.text('Acknowledge').last);
+    await tester.pumpAndSettle();
     expect(src.acked, [5]);
     expect(find.text('Nothing to acknowledge'), findsOneWidget);
     await tester.tap(find.text('History'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('acknowledged by john'), findsOneWidget);
+    expect(find.textContaining('Acknowledged by john'), findsWidgets);
     board.dispose();
   });
 

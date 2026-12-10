@@ -32,7 +32,7 @@ const _assets = 'tool/screenshots/assets';
 
 Uint8List _file(String name) => File('$_assets/$name').readAsBytesSync();
 
-class _Source implements VmsSource {
+class _Source implements VmsSource, AlarmResponseSource {
   static const _cams = [
     (1, 'Main gate', 'Head office/Outside', 'Avigilon', '3.0C-H3A-BO1-IR'),
     (2, 'Car park north', 'Head office/Car park', 'Axis', 'P3268-LVE'),
@@ -108,6 +108,23 @@ class _Source implements VmsSource {
       cameraId: 6,
       kind: 'tamper',
       started: _now.subtract(const Duration(minutes: 3)),
+      claimed: _now.subtract(const Duration(minutes: 2)),
+      claimedBy: 'john',
+      ruleId: 3,
+      notes: [
+        AlarmNote(
+          id: 1,
+          at: _now.subtract(const Duration(minutes: 1)),
+          by: 'john',
+          text: 'Camera knocked off line. Picture shows the fence, no one in view.',
+        ),
+      ],
+      plan: const [
+        'Look at the camera and the cameras either side',
+        'Call the keyholder on 07700 900123',
+        'If someone is on site, call the police on 999',
+        'Book an engineer visit to re-aim the camera',
+      ],
     ),
     Alarm(
       id: 40,
@@ -151,6 +168,19 @@ class _Source implements VmsSource {
   @override
   Future<Alarm> acknowledge(int alarmId) async =>
       alarmList.firstWhere((a) => a.id == alarmId);
+
+  @override
+  Future<Alarm> alarm(int id) async => alarmList.firstWhere((a) => a.id == id);
+
+  @override
+  Future<Alarm> claimAlarm(int id, {bool release = false}) async => alarm(id);
+
+  @override
+  Future<AlarmNote> addAlarmNote(int id, String text) async =>
+      AlarmNote(id: 9, at: DateTime.now(), by: 'john', text: text);
+
+  @override
+  Future<Alarm> acknowledgeWithNote(int id, String note) async => alarm(id);
 }
 
 class _Maps implements MapSource {
@@ -826,7 +856,14 @@ void main() {
       for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();
-        if (page == 'Alarms') await tester.tap(find.text('History'));
+        if (page == 'Alarms') {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pumpAndSettle();
+          await _shot(tester, 'desktop-alarm-response-${b.name}');
+          await tester.tap(find.text('History'));
+        }
         if (page == 'Focus') await tester.tap(find.text('Perimeter east').last);
         await tester.pumpAndSettle();
         await tester.runAsync(

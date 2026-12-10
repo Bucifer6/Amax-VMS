@@ -533,6 +533,11 @@ class Alarm {
     this.ended,
     this.acked,
     this.ackedBy = '',
+    this.claimed,
+    this.claimedBy = '',
+    this.ruleId = 0,
+    this.notes = const [],
+    this.plan = const [],
   });
 
   final int id;
@@ -552,13 +557,32 @@ class Alarm {
   final DateTime? acked;
   final String ackedBy;
 
+  /// Who is dealing with it, since when; empty if nobody has said so.
+  final DateTime? claimed;
+  final String claimedBy;
+
+  /// The rule whose response plan applies, 0 for none.
+  final int ruleId;
+
+  /// Operators' notes, oldest first, and the response plan's steps. Only
+  /// a single alarm read from the server carries them.
+  final List<AlarmNote> notes;
+  final List<String> plan;
+
   bool get active => ended == null;
 
   /// Motion and analytics detections are shown but need no
   /// acknowledgement; tampering and inputs do.
   bool get needsAck => !isActivityKind(kind) && acked == null;
 
-  Alarm copyWith({DateTime? ended, DateTime? acked, String? ackedBy}) => Alarm(
+  Alarm copyWith({
+    DateTime? ended,
+    DateTime? acked,
+    String? ackedBy,
+    DateTime? Function()? claimed,
+    String? claimedBy,
+    List<AlarmNote>? notes,
+  }) => Alarm(
     id: id,
     cameraId: cameraId,
     kind: kind,
@@ -567,6 +591,11 @@ class Alarm {
     ended: ended ?? this.ended,
     acked: acked ?? this.acked,
     ackedBy: ackedBy ?? this.ackedBy,
+    claimed: claimed != null ? claimed() : this.claimed,
+    claimedBy: claimedBy ?? this.claimedBy,
+    ruleId: ruleId,
+    notes: notes ?? this.notes,
+    plan: plan,
   );
 
   static DateTime? _time(Object? v) =>
@@ -581,6 +610,38 @@ class Alarm {
     ended: _time(j['ended_at']),
     acked: _time(j['acked_at']),
     ackedBy: j['acked_by'] as String? ?? '',
+    claimed: _time(j['claimed_at']),
+    claimedBy: j['claimed_by'] as String? ?? '',
+    ruleId: (j['rule_id'] as num?)?.toInt() ?? 0,
+    notes: [
+      for (final n in j['notes'] as List? ?? const [])
+        AlarmNote.fromJson(n as Map<String, dynamic>),
+    ],
+    plan: [for (final p in j['plan'] as List? ?? const []) p as String],
+  );
+}
+
+/// Something an operator wrote about an alarm.
+class AlarmNote {
+  const AlarmNote({
+    required this.id,
+    required this.at,
+    required this.by,
+    required this.text,
+  });
+
+  final int id;
+  final DateTime at;
+  final String by;
+  final String text;
+
+  factory AlarmNote.fromJson(Map<String, dynamic> j) => AlarmNote(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    at:
+        DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    by: j['by'] as String? ?? '',
+    text: j['text'] as String? ?? '',
   );
 }
 
@@ -1103,11 +1164,16 @@ class Rule {
     this.doors = const [],
     this.points = const [],
     this.conditions = const [],
+    this.plan = const [],
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// Response plan: steps shown to the operator on alarms this rule raises
+  /// or handles.
+  final List<String> plan;
 
   /// Doors and points that count, for door and point events; empty means
   /// any.
@@ -1158,6 +1224,7 @@ class Rule {
     doors: doors,
     points: points,
     conditions: conditions,
+    plan: plan,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -1199,11 +1266,13 @@ class Rule {
         for (final c in (when['conditions'] as List? ?? const []))
           RuleCondition.fromJson((c as Map).cast<String, dynamic>()),
       ],
+      plan: [for (final p in (j['plan'] as List? ?? const [])) p as String],
     );
   }
 
   Map<String, dynamic> toJson() => {
     'name': name,
+    'plan': plan,
     'enabled': enabled,
     'cooldown': cooldown,
     'when': {

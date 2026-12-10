@@ -33,6 +33,7 @@ type Store interface {
 	Point(ctx context.Context, id int64) (store.Point, error)
 	StartAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
 	EndAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
+	SetAlarmRule(ctx context.Context, id, ruleID int64) error
 }
 
 // Popup is the event that asks every open app to show a camera.
@@ -187,6 +188,12 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 		}
 		if !ok || !e.holds(ctx, r) || !e.due(r, cam.ID, door+point, now) {
 			continue
+		}
+		// The rule's response plan goes with the alarm that started it.
+		if id := toInt(ev.Data["alarm_id"]); id != 0 && len(r.Plan) > 0 && typ == store.RuleAlarmStarts {
+			if err := e.Store.SetAlarmRule(ctx, id, r.ID); err != nil {
+				e.Log.Warn("rules: cannot link the alarm to the rule's plan", "rule", r.ID, "err", err)
+			}
 		}
 		e.wg.Add(1)
 		go func() {
@@ -502,6 +509,11 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 	al, isNew, err := e.Store.StartAlarm(ctx, camID, AlarmKind, source, at)
 	if err != nil {
 		return err
+	}
+	if isNew {
+		if err := e.Store.SetAlarmRule(ctx, al.ID, r.ID); err != nil {
+			return err
+		}
 	}
 	if isNew && e.Bus != nil {
 		started := events.New("alarm.started", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID})
