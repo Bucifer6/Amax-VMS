@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
@@ -41,8 +42,11 @@ type Server struct {
 	// come from Media. Tests set them.
 	PlaybackURL    string
 	PlaybackClient *http.Client
+	// PTZ moves cameras; nil means no camera can move.
+	PTZ PTZController
 
-	limiter loginLimiter
+	limiter    loginLimiter
+	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
 }
 
 // ProbeCamera is the production ProbeFunc, using the ONVIF client.
@@ -75,6 +79,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
 	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
+	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
+	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
+	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))
+	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))

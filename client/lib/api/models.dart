@@ -272,6 +272,34 @@ class DiscoveredDevice {
   );
 }
 
+/// A saved pan, tilt and zoom position of a camera.
+class PtzPreset {
+  const PtzPreset({required this.token, required this.name});
+
+  final String token, name;
+
+  factory PtzPreset.fromJson(Map<String, dynamic> j) => PtzPreset(
+    token: j['token'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+  );
+}
+
+/// Whether a camera can pan, tilt or zoom, and its presets.
+class PtzInfo {
+  const PtzInfo({required this.supported, this.presets = const []});
+
+  final bool supported;
+  final List<PtzPreset> presets;
+
+  factory PtzInfo.fromJson(Map<String, dynamic> j) => PtzInfo(
+    supported: j['supported'] as bool? ?? false,
+    presets: [
+      for (final p in (j['presets'] as List? ?? const []))
+        PtzPreset.fromJson((p as Map).cast<String, dynamic>()),
+    ],
+  );
+}
+
 /// A period when a camera reported motion, tampering or an active input.
 class Alarm {
   const Alarm({

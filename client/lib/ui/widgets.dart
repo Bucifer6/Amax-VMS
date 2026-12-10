@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import 'theme.dart';
@@ -27,6 +28,7 @@ class VmsActions {
     this.recordings,
     this.addCamera,
     this.removeCamera,
+    this.ptz,
   });
 
   /// Null shows a placeholder instead of video, as in tests.
@@ -38,6 +40,10 @@ class VmsActions {
 
   /// Removes a camera; offered to admins only.
   final Future<void> Function(Camera camera)? removeCamera;
+
+  /// Moves cameras that can pan, tilt or zoom; offered to operators and
+  /// admins.
+  final PtzSource? ptz;
 }
 
 /// A state shown as a coloured icon with its name, never colour alone.
