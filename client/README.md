@@ -6,10 +6,11 @@ What it does so far:
 
 - Logs in to an Amax VMS server with a username and password.
 - Trusts the server's own certificate only after you compare its fingerprint with the `TLS certificate` line the server prints at start, then refuses any other certificate for that server.
-- Has three pages, on a side rail in wide windows and a bottom bar on phones:
+- Has four pages, on a side rail in wide windows and a bottom bar on phones:
   - **Live**: in a wide window, a searchable camera list beside a grid of tiles. Drag a camera onto a tile, or select a tile and then a camera. Pick 1×1, 2×2, 3×3 or 4×4 tiles, and keep several named views; the app remembers them per server. On a phone, every camera shows as a card. Tiles show live video over WebRTC (the small stream in 3×3 and 4×4, the best stream in larger tiles), with the camera's name, state and a tile menu.
   - **Focus**: every camera as a cell of a honeycomb, coloured and labelled by what needs attention: alarm, motion, offline or online. In a wide window, pointing at a cell previews its live video beside the honeycomb; selecting it keeps the preview there with its alarms.
   - **Alarms**: tampering and input alarms wait here until an operator or admin acknowledges them; motion shows on the cameras without needing it. The history lists every alarm, filtered by kind, with a button that plays the recording from just before it started.
+  - **Maps**: site floor plans with each camera as a marker, coloured by its state, with a cone for its direction. Tap a marker to preview its live video or open its recordings. Admins create maps, upload a PNG or JPEG plan, place cameras, set their direction, and draw lines, areas and labels in a choice of colours.
 - Tapping a camera card, or Open in a tile menu or preview, shows the camera full size with its alarms. Admins can remove a camera there, and add cameras from the Live page.
 - Plays recordings: pick a day, then tap the timeline to play from any moment. Zoom it to 24 hours, 6 hours or 1 hour. Recorded time is shaded, with alarms and motion marked in a lane underneath. Operators and admins can **Set start** and **Set end** at the playhead and **Export clip** to an MP4 file; the app shows the file's SHA-256, which the server also keeps in its audit log. On phones the clip is saved in the app's documents folder.
 - Light and dark themes, or follow the system, from the account menu.

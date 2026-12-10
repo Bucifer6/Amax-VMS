@@ -152,32 +152,15 @@ class _MapsPageState extends State<MapsPage> {
   void _snack(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
-  Future<String?> _askName(String title, String action, [String initial = '']) {
-    final ctl = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: ctl,
-          autofocus: true,
-          style: const TextStyle(fontSize: 16),
-          decoration: const InputDecoration(labelText: 'Name'),
-          onSubmitted: (v) => Navigator.pop(context, v),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, ctl.text),
-            child: Text(action),
-          ),
-        ],
-      ),
-    ).whenComplete(ctl.dispose);
-  }
+  Future<String?> _askName(
+    String title,
+    String action, [
+    String initial = '',
+  ]) => showDialog<String>(
+    context: context,
+    builder: (context) =>
+        _NameDialog(title: title, action: action, initial: initial),
+  );
 
   Future<void> _create() async {
     final name = (await _askName('New map', 'Create map'))?.trim();
@@ -1028,4 +1011,51 @@ class MapPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(MapPainter old) => true;
+}
+
+/// Asks for a name. Owns its text controller, so it is disposed only once
+/// the dialog has left the screen.
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({
+    required this.title,
+    required this.action,
+    required this.initial,
+  });
+
+  final String title, action, initial;
+
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _ctl = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _ctl,
+      autofocus: true,
+      style: const TextStyle(fontSize: 16),
+      decoration: const InputDecoration(labelText: 'Name'),
+      onSubmitted: (v) => Navigator.pop(context, v),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _ctl.text),
+        child: Text(widget.action),
+      ),
+    ],
+  );
 }
