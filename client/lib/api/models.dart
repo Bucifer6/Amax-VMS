@@ -162,6 +162,13 @@ class StreamPath {
   final int height;
   final String encoding;
 
+  /// Whether WebRTC live video can play it on every client: H.264, or an
+  /// unknown encoding (assumed H.264).
+  bool get playsLive {
+    final e = encoding.toUpperCase().replaceAll('.', '');
+    return e.isEmpty || e == 'H264' || e == 'AVC';
+  }
+
   factory StreamPath.fromJson(Map<String, dynamic> j) => StreamPath(
     cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
     role: j['role'] as String? ?? '',
@@ -193,8 +200,31 @@ class MediaInfo {
   /// The stream for a small tile: the camera's smallest, else its only one.
   StreamPath? tileStream(int cameraId) => _pick(cameraId, ['lo', 'hi']);
 
-  /// The stream for a full-screen view: the camera's best.
+  /// The camera's best stream, which recordings and exports use.
   StreamPath? fullStream(int cameraId) => _pick(cameraId, ['hi', 'lo']);
+
+  /// The best stream live video can play: "hi", unless it is H.265 or
+  /// another codec WebRTC can't decode everywhere, then the server's "web"
+  /// H.264 copy, then "lo".
+  StreamPath? liveFull(int cameraId) {
+    final hi = _pick(cameraId, ['hi']);
+    if (hi != null && hi.playsLive) return hi;
+    final alt = _pick(cameraId, ['web', 'lo']);
+    if (alt != null && alt.playsLive) return alt;
+    return hi ?? alt;
+  }
+
+  /// Adaptive Stream: the stream for live video [physicalWidth] device
+  /// pixels wide. The small stream while it is sharp enough (up to 25%
+  /// upscaling), otherwise [liveFull].
+  StreamPath? liveFor(int cameraId, double physicalWidth) {
+    final lo = _pick(cameraId, ['lo']);
+    final best = liveFull(cameraId);
+    if (lo == null || best == null || best.role == 'lo') return best ?? lo;
+    if (!lo.playsLive) return best;
+    if (lo.width <= 0 || physicalWidth <= lo.width * 1.25) return lo;
+    return best;
+  }
 
   StreamPath? _pick(int cameraId, List<String> roles) {
     for (final r in roles) {
@@ -208,6 +238,8 @@ class MediaInfo {
   factory MediaInfo.fromJson(Map<String, dynamic> j) => MediaInfo(
     available: j['available'] as bool? ?? false,
     webrtcPort: (j['webrtc_port'] as num?)?.toInt() ?? 8889,
+    playbackPort: (j['playback_port'] as num?)?.toInt() ?? 9996,
+    retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         StreamPath.fromJson(s as Map<String, dynamic>),
