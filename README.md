@@ -102,7 +102,9 @@ Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the k
 
 Live view and recording run in [MediaMTX](https://github.com/bluenviron/mediamtx) (MIT licence), which release downloads include beside `amaxvms`. When building from source, put the `mediamtx` binary next to `amaxvms`, on the PATH, or pass `-mediamtx /path/to/mediamtx`.
 
-The server writes MediaMTX's configuration from the camera list, so it never needs editing by hand. For each camera it pulls up to two streams once: the largest as `cam<ID>_hi`, and the smallest as `cam<ID>_lo` when the camera has another. Both are recorded in 10-minute fragmented MP4 files under `data/recordings`, kept for 30 days (`-retention-days`).
+The server writes MediaMTX's configuration from the camera list, so it never needs editing by hand. For each camera it pulls up to two streams once: the largest as `cam<ID>_hi`, and the smallest as `cam<ID>_lo` when the camera has another (Motion JPEG is skipped when there is anything else). Both are recorded in 10-minute fragmented MP4 files under `data/recordings`, kept for 30 days (`-retention-days`). When `hi` is H.265, which WebRTC live video can't play on every device, the best other H.264 stream is also offered as `cam<ID>_web`: pulled only while someone watches it, and not recorded.
+
+**Adaptive Stream**: the app shows `lo` in tiles small enough for it to look sharp, and switches a tile to `hi` (or `web`) when it is enlarged.
 
 Every media listener uses the server's TLS certificate, and nobody can publish streams into it. MediaMTX asks the server about every viewer, so log in to it with **your username and your session token as the password** (or `Authorization: Bearer <token>`). Then:
 

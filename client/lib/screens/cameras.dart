@@ -254,6 +254,7 @@ class CameraPage extends StatelessWidget {
       builder: (context, _) {
         final tile = board.tile(cameraId);
         final stream = board.media.fullStream(cameraId);
+        final live = board.media.liveFull(cameraId);
         final waiting = board.unacknowledged
             .where((a) => a.cameraId == cameraId)
             .toList();
@@ -315,21 +316,21 @@ class CameraPage extends StatelessWidget {
                               ),
                       ),
                     Expanded(
-                      child: stream == null || actions.video == null
+                      child: live == null || actions.video == null
                           ? const _Dark(
                               'Video is not available: the server has no '
                               'media service running, or this camera has no '
                               'streams.',
                             )
-                          : actions.video!(context, stream, true),
+                          : actions.video!(context, live, true),
                     ),
                     if (user.canAcknowledge && actions.ptz != null)
                       PtzPanel(source: actions.ptz!, cameraId: cameraId),
-                    if (stream != null)
+                    if (live != null)
                       Padding(
                         padding: const EdgeInsets.all(8),
                         child: Text(
-                          '${stream.encoding} ${stream.width}x${stream.height}',
+                          _streamLabel(live, stream),
                           style: const TextStyle(
                             color: Colors.white70,
                             fontSize: 12,
@@ -434,6 +435,14 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       FilledButton(onPressed: _save, child: const Text('Save camera')),
     ],
   );
+}
+
+/// "H264 2048x1536", or both streams when live video uses a different one
+/// from the recording (an H.265 camera's H.264 copy, say).
+String _streamLabel(StreamPath live, StreamPath? recorded) {
+  String d(StreamPath s) => '${s.encoding} ${s.width}x${s.height}';
+  if (recorded == null || recorded.path == live.path) return d(live);
+  return 'Live ${d(live)}, recording ${d(recorded)}';
 }
 
 class _AlarmBanner extends StatelessWidget {

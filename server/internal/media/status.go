@@ -103,6 +103,9 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		if n, _ := fmt.Sscanf(it.Name, "cam%d_%s", &id, &role); n != 2 {
 			continue
 		}
+		if role == "web" {
+			continue // pulled only while watched, so its state says nothing
+		}
 		since := it.OnlineTime
 		if since == nil {
 			since = it.ReadyTime

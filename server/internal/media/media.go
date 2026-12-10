@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,7 +63,7 @@ func (s *Settings) defaults() {
 // StreamPath is a camera stream as clients see it.
 type StreamPath struct {
 	CameraID int64  `json:"camera_id"`
-	Role     string `json:"role"` // "hi" (best quality) or "lo" (smallest)
+	Role     string `json:"role"` // "hi" (best quality), "lo" (smallest) or "web" (best H.264 when hi is not)
 	Path     string `json:"path"`
 	Width    int    `json:"width"`
 	Height   int    `json:"height"`
@@ -74,20 +75,58 @@ func PathName(cameraID int64, role string) string {
 	return fmt.Sprintf("cam%d_%s", cameraID, role)
 }
 
-// SelectStreams picks the streams to pull for a camera: the largest as "hi"
-// and, when the camera has another, the smallest as "lo". Adaptive Stream
-// serves "lo" to small tiles and "hi" when a tile is enlarged.
+// Roles are the stream roles a camera can have, in the order they are
+// listed. "web" is pulled only while someone watches it, and not recorded.
+var Roles = []string{"hi", "lo", "web"}
+
+// IsH264 says whether a stream's encoding plays in every client's live view.
+func IsH264(encoding string) bool {
+	e := strings.ToUpper(strings.ReplaceAll(encoding, ".", ""))
+	return e == "H264" || e == "AVC"
+}
+
+func isJPEG(encoding string) bool {
+	return strings.Contains(strings.ToUpper(encoding), "JPEG")
+}
+
+// SelectStreams picks the streams to pull for a camera, for Adaptive
+// Stream: the largest as "hi" and, when the camera has another, the
+// smallest as "lo". Clients show "lo" in small tiles and "hi" when a tile
+// is large enough to need it. Motion JPEG is skipped when the camera has
+// anything else. When "hi" is not H.264 (say H.265, which live video can't
+// play on every device) the best other H.264 stream becomes "web", for
+// large live views; recordings keep "hi".
 func SelectStreams(c store.Camera) map[string]store.Stream {
 	if len(c.Streams) == 0 {
 		return nil
 	}
-	sorted := append([]store.Stream(nil), c.Streams...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return sorted[i].Width*sorted[i].Height > sorted[j].Width*sorted[j].Height
-	})
+	var sorted []store.Stream
+	for _, st := range c.Streams {
+		if !isJPEG(st.Encoding) {
+			sorted = append(sorted, st)
+		}
+	}
+	if len(sorted) == 0 {
+		sorted = append(sorted, c.Streams...)
+	}
+	area := func(st store.Stream) int { return st.Width * st.Height }
+	sort.SliceStable(sorted, func(i, j int) bool { return area(sorted[i]) > area(sorted[j]) })
 	out := map[string]store.Stream{"hi": sorted[0]}
-	if last := sorted[len(sorted)-1]; len(sorted) > 1 && last.Width*last.Height < sorted[0].Width*sorted[0].Height {
+	last := sorted[len(sorted)-1]
+	hasLo := len(sorted) > 1 && area(last) < area(sorted[0])
+	if hasLo {
 		out["lo"] = last
+	}
+	if e := sorted[0].Encoding; e != "" && !IsH264(e) {
+		for i, st := range sorted[1:] {
+			if hasLo && i == len(sorted)-2 {
+				break // that is "lo", which clients use anyway
+			}
+			if IsH264(st.Encoding) {
+				out["web"] = st
+				break
+			}
+		}
 	}
 	return out
 }
@@ -97,7 +136,7 @@ func Paths(cams []store.Camera) []StreamPath {
 	var out []StreamPath
 	for _, c := range cams {
 		sel := SelectStreams(c)
-		for _, role := range []string{"hi", "lo"} {
+		for _, role := range Roles {
 			st, ok := sel[role]
 			if !ok {
 				continue
@@ -191,7 +230,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	n := 0
 	for _, c := range cams {
 		sel := SelectStreams(c)
-		for _, role := range []string{"hi", "lo"} {
+		for _, role := range Roles {
 			st, ok := sel[role]
 			if !ok {
 				continue
@@ -202,8 +241,13 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 			}
 			w("  %s:", PathName(c.ID, role))
 			w("    source: %s", q(src))
-			w("    sourceOnDemand: false")
-			w("    record: true")
+			if role == "web" {
+				w("    sourceOnDemand: true")
+				w("    record: false")
+			} else {
+				w("    sourceOnDemand: false")
+				w("    record: true")
+			}
 			n++
 		}
 	}

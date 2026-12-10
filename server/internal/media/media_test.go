@@ -101,3 +101,47 @@ func TestRedact(t *testing.T) {
 		t.Errorf("unexpected redaction: %s", out)
 	}
 }
+
+func TestSelectStreamsForLiveVideo(t *testing.T) {
+	axis := store.Camera{ID: 4, Streams: []store.Stream{
+		{Name: "4K", Encoding: "H265", Width: 3840, Height: 2160, RTSPURL: "rtsp://a/1"},
+		{Name: "1080", Encoding: "H264", Width: 1920, Height: 1080, RTSPURL: "rtsp://a/2"},
+		{Name: "Small", Encoding: "H264", Width: 640, Height: 360, RTSPURL: "rtsp://a/3"},
+	}}
+	sel := SelectStreams(axis)
+	if sel["hi"].Name != "4K" || sel["lo"].Name != "Small" || sel["web"].Name != "1080" {
+		t.Errorf("axis: %+v", sel)
+	}
+	// Only the small stream is H.264: clients use lo, so no web path.
+	two := store.Camera{ID: 5, Streams: []store.Stream{
+		{Name: "4K", Encoding: "H265", Width: 3840, Height: 2160, RTSPURL: "rtsp://b/1"},
+		{Name: "Small", Encoding: "H264", Width: 640, Height: 360, RTSPURL: "rtsp://b/2"},
+	}}
+	if _, ok := SelectStreams(two)["web"]; ok {
+		t.Error("two-stream camera should have no web path")
+	}
+	// Motion JPEG is skipped while there is anything else.
+	avigilon := store.Camera{ID: 6, Streams: []store.Stream{
+		{Name: "MJPEG", Encoding: "JPEG", Width: 2048, Height: 1536, RTSPURL: "rtsp://c/1"},
+		{Name: "Primary", Encoding: "H264", Width: 2048, Height: 1536, RTSPURL: "rtsp://c/2"},
+		{Name: "Secondary", Encoding: "H264", Width: 512, Height: 384, RTSPURL: "rtsp://c/3"},
+	}}
+	sel = SelectStreams(avigilon)
+	if sel["hi"].Name != "Primary" || sel["lo"].Name != "Secondary" || len(sel) != 2 {
+		t.Errorf("avigilon: %+v", sel)
+	}
+
+	cfg, err := RenderConfig(Settings{DataDir: "/d", CertFile: "/c", KeyFile: "/k", AuthURL: "http://x"}, []store.Camera{axis})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(cfg)
+	i := strings.Index(s, "cam4_web:")
+	if i < 0 || !strings.Contains(s[i:], "sourceOnDemand: true\n    record: false") {
+		t.Errorf("web path should be on demand and not recorded:\n%s", s)
+	}
+	paths := Paths([]store.Camera{axis})
+	if len(paths) != 3 || paths[2].Role != "web" || paths[2].Encoding != "H264" {
+		t.Errorf("paths = %+v", paths)
+	}
+}
