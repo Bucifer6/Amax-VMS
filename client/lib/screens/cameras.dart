@@ -171,8 +171,8 @@ class CameraPage extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: Text('Remove ${_name(cam)}?'),
         content: const Text(
-          'The server stops recording this camera. Recordings already made '
-          'stay on the server\'s disk.',
+          'The server stops recording this camera. Its recordings are kept '
+          'until the retention period ends, then deleted.',
         ),
         actions: [
           TextButton(

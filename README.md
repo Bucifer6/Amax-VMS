@@ -103,6 +103,8 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 | Recordings list | `https://<server>:9996/list?path=cam1_hi` |
 | Recorded clip | `https://<server>:9996/get?path=cam1_hi&start=2026-12-10T09:00:00Z&duration=60` |
 
+Recordings are kept for `-retention-days` (30 by default). When a camera is removed, its recordings stay until they reach that age, then the server deletes them.
+
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
 
 ## Events and webhooks

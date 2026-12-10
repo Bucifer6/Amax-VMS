@@ -129,6 +129,8 @@ func serve(args []string) error {
 		}
 		apiServer.Media = mgr
 		go mgr.Run(ctx)
+		// Recordings of removed cameras are deleted once past retention.
+		go mgr.RunSweeper(ctx, time.Hour, db.Cameras)
 
 		// Watch MediaMTX for cameras going on or offline and recording stopping.
 		mon := &media.Monitor{APIURL: fmt.Sprintf("http://127.0.0.1:%d", mgr.Settings().APIPort), Bus: bus}
