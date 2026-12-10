@@ -595,6 +595,7 @@ class UserAccount {
     required this.role,
     this.disabled = false,
     this.twoFactor = false,
+    this.access,
   });
 
   final int id;
@@ -605,13 +606,42 @@ class UserAccount {
   /// Signs in with an authenticator code as well as the password.
   final bool twoFactor;
 
+  /// The cameras the user may see; null means all. Admins see all anyway.
+  final CameraAccess? access;
+
   factory UserAccount.fromJson(Map<String, dynamic> j) => UserAccount(
     id: (j['id'] as num).toInt(),
     username: j['username'] as String? ?? '',
     role: j['role'] as String? ?? 'viewer',
     disabled: j['disabled'] as bool? ?? false,
     twoFactor: j['two_factor'] as bool? ?? false,
+    access: j['camera_access'] is Map<String, dynamic>
+        ? CameraAccess.fromJson(j['camera_access'] as Map<String, dynamic>)
+        : null,
   );
+}
+
+/// Limits a user to some cameras: the ones listed, and every camera in the
+/// listed groups and their subgroups.
+class CameraAccess {
+  const CameraAccess({this.cameras = const [], this.groups = const []});
+
+  final List<int> cameras;
+  final List<String> groups;
+
+  factory CameraAccess.fromJson(Map<String, dynamic> j) => CameraAccess(
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+    groups: [for (final g in (j['groups'] as List? ?? const [])) g as String],
+  );
+
+  Map<String, dynamic> toJson() => {'cameras': cameras, 'groups': groups};
+
+  /// Whether the user may see [c].
+  bool allows(Camera c) =>
+      cameras.contains(c.id) ||
+      groups.any((g) => c.group == g || c.group.startsWith('$g/'));
 }
 
 /// Where the server sends events.

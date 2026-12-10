@@ -76,6 +76,8 @@ Login returns a session `token` (valid 30 days) to send as `Authorization: Beare
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
 
+**Cameras a user sees.** Viewers and operators see every camera unless an admin limits them (Settings, Users, then Choose cameras): pick groups (a group includes its subgroups and cameras added to it later) and single cameras. A limited user's camera list, live and recorded video, alarms, bookmarks, exports, PTZ, site maps and live events only cover their cameras; to them, other cameras don't exist. Admins always see everything. In the API this is `camera_access` on a user: `null` for all cameras, or `{"cameras":[1,2],"groups":["Head office"]}`.
+
 **Two-factor sign-in.** Each user can turn it on in the app (the account menu, then Two-factor sign-in) with any authenticator app, such as Google Authenticator, Microsoft Authenticator, 1Password or Authy. After that, signing in needs the password and the 6-digit code from the app. A code works once. Wrong codes count towards the 5 failed logins. If someone loses their phone, an admin turns it off for them in Settings, Users. The secret is stored encrypted, like camera passwords.
 
 ## API

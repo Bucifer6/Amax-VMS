@@ -9,6 +9,7 @@ import (
 	_ "image/png"  // or PNG
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,20 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 	m, err := s.Store.Map(r.Context(), id)
 	if s.mapErr(w, err, "read map") {
 		return
+	}
+	if p := who(r); !p.allowsAll() && m.Layout != nil {
+		ids, err := s.restriction(r.Context(), p)
+		if err != nil {
+			s.internalError(w, "read map", err)
+			return
+		}
+		kept := []store.MapCamera{}
+		for _, c := range m.Layout.Cameras {
+			if slices.Contains(ids, c.CameraID) {
+				kept = append(kept, c)
+			}
+		}
+		m.Layout.Cameras = kept
 	}
 	writeJSON(w, http.StatusOK, m)
 }

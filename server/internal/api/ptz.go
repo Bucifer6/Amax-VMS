@@ -116,9 +116,8 @@ func (s *Server) ptzCamera(w http.ResponseWriter, r *http.Request) (store.Camera
 	if !ok {
 		return store.Camera{}, false
 	}
-	cam, err := s.Store.Camera(r.Context(), id)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such camera"})
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
 		return store.Camera{}, false
 	}
 	if s.PTZ == nil {
@@ -146,9 +145,8 @@ func (s *Server) ptzInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cam, err := s.Store.Camera(r.Context(), id)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such camera"})
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
 		return
 	}
 	if s.PTZ == nil {

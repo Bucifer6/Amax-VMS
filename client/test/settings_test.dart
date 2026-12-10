@@ -69,10 +69,13 @@ class FakeAdmin implements AdminSource {
     String? password,
     bool? disabled,
     bool twoFactorOff = false,
+    bool setAccess = false,
+    CameraAccess? access,
   }) async {
     calls.add(
       'update $id ${role ?? ''}${password != null ? 'pw' : ''}'
-      '${disabled ?? ''}${twoFactorOff ? '2fa-off' : ''}',
+      '${disabled ?? ''}${twoFactorOff ? '2fa-off' : ''}'
+      '${setAccess ? 'cams ${access?.cameras} ${access?.groups}' : ''}',
     );
     final i = users_.indexWhere((u) => u.id == id);
     final u = users_[i];
@@ -82,6 +85,7 @@ class FakeAdmin implements AdminSource {
       role: role ?? u.role,
       disabled: disabled ?? u.disabled,
       twoFactor: !twoFactorOff && u.twoFactor,
+      access: setAccess ? access : u.access,
     );
     return users_[i];
   }
@@ -303,5 +307,58 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
     await tester.pumpAndSettle();
     expect(got, ('old password', 'new password 1'));
+  });
+
+  testWidgets('admins choose the cameras a user sees', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    Camera cam(int id, String name, String group) => Camera(
+      id: id,
+      name: name,
+      manufacturer: '',
+      model: '',
+      streams: const [],
+      group: group,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: SettingsPage(
+          source: a,
+          me: me,
+          cameras: [
+            cam(1, 'Gate', 'Site A'),
+            cam(2, 'Car park', 'Site A/Car park'),
+            cam(3, 'Yard', 'Site B'),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Users'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('All cameras'), findsWidgets);
+
+    await tester.tap(find.byTooltip('Change guard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose cameras'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cameras guard sees'), findsOneWidget);
+    await tester.tap(find.widgetWithText(SwitchListTile, 'All cameras'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('They see 0 of 3'), findsOneWidget);
+    // Choosing Site A brings in its subgroup too.
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Site A').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('They see 2 of 3'), findsOneWidget);
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Yard'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('They see 3 of 3'), findsOneWidget);
+    await tester.tap(find.text('Save cameras'));
+    await tester.pumpAndSettle();
+    expect(a.calls.last, 'update 2 cams [3] [Site A]');
+    expect(find.textContaining('3 cameras'), findsOneWidget);
   });
 }

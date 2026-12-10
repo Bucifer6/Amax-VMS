@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"net"
 	"net/http"
@@ -27,6 +28,8 @@ type principal struct {
 	TwoFactor bool
 	// Token is the session token, empty for the bootstrap admin token.
 	Token string
+	// Access limits the cameras the user sees; nil means all.
+	Access *store.CameraAccess
 }
 
 type ctxKey struct{}
@@ -51,7 +54,7 @@ func (s *Server) authenticate(ctx context.Context, token string) (principal, boo
 	if err != nil {
 		return principal{}, false
 	}
-	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token}, true
+	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token, Access: u.Access}, true
 }
 
 // require lets a request through only with a valid token whose role is at least min.
@@ -268,9 +271,15 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 		Username string     `json:"username"`
 		Password string     `json:"password"`
 		Role     store.Role `json:"role"`
+		// Access is the cameras the user may see; absent or null means all.
+		Access json.RawMessage `json:"camera_access"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	setAccess, access, err := decodeAccess(req.Access)
+	if !s.userError(w, err) {
 		return
 	}
 	u, err := s.Store.AddUser(r.Context(), req.Username, req.Password, req.Role)
@@ -281,7 +290,12 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	if !s.userError(w, err) {
 		return
 	}
-	s.audit(r, "", "user.add", u.Username+" ("+string(u.Role)+")")
+	if setAccess && access != nil {
+		if u, err = s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{SetAccess: true, Access: access}); !s.userError(w, err) {
+			return
+		}
+	}
+	s.audit(r, "", "user.add", u.Username+" ("+string(u.Role)+")"+accessNote(u.Access))
 	writeJSON(w, http.StatusCreated, u)
 }
 
@@ -297,8 +311,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		// TwoFactor false turns off the user's two-factor sign-in. It can't
 		// be turned on for someone else: they set up their own app.
 		TwoFactor *bool `json:"two_factor"`
+		// Access is the cameras the user may see; null means all.
+		Access json.RawMessage `json:"camera_access"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -306,7 +322,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "users turn on two-factor sign-in themselves"})
 		return
 	}
-	u, err := s.Store.UpdateUser(r.Context(), id, store.UserUpdate{Role: req.Role, Password: req.Password, Disabled: req.Disabled, TwoFactorOff: req.TwoFactor != nil})
+	setAccess, access, err := decodeAccess(req.Access)
+	if !s.userError(w, err) {
+		return
+	}
+	u, err := s.Store.UpdateUser(r.Context(), id, store.UserUpdate{Role: req.Role, Password: req.Password, Disabled: req.Disabled,
+		TwoFactorOff: req.TwoFactor != nil, SetAccess: setAccess, Access: access})
 	if !s.userError(w, err) {
 		return
 	}
@@ -322,6 +343,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TwoFactor != nil {
 		changed = append(changed, "two-factor off")
+	}
+	if setAccess {
+		changed = append(changed, "cameras:"+accessNote(u.Access))
 	}
 	s.audit(r, "", "user.update", u.Username+": "+strings.Join(changed, ", "))
 	writeJSON(w, http.StatusOK, u)
@@ -352,7 +376,7 @@ func (s *Server) userError(w http.ResponseWriter, err error) bool {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
 	case errors.Is(err, store.ErrLastAdmin):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-	case errors.Is(err, store.ErrWeakPassword), errors.Is(err, store.ErrBadRole), errors.Is(err, store.ErrBadUsername):
+	case errors.Is(err, store.ErrWeakPassword), errors.Is(err, store.ErrBadRole), errors.Is(err, store.ErrBadUsername), errors.Is(err, store.ErrBadAccess):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	default:
 		s.internalError(w, "update user", err)
@@ -402,7 +426,7 @@ func (s *Server) MediaAuthHandler() http.Handler {
 			if token == "" {
 				token = req.Password
 			}
-			if p, ok := s.authenticate(r.Context(), token); ok && p.Role.AtLeast(store.RoleViewer) {
+			if p, ok := s.authenticate(r.Context(), token); ok && p.Role.AtLeast(store.RoleViewer) && s.mayWatchPath(r.Context(), p, req.Path) {
 				var exp *time.Time
 				if p.Token != "" {
 					if _, e, err := s.Store.UserForToken(r.Context(), token); err == nil {
@@ -500,4 +524,12 @@ func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action st
 	}
 	s.audit(r, "", action, "")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// accessNote describes a camera access list for the audit log.
+func accessNote(a *store.CameraAccess) string {
+	if a == nil {
+		return ""
+	}
+	return fmt.Sprintf(" %d cameras, groups %q", len(a.Cameras), a.Groups)
 }

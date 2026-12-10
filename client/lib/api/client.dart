@@ -164,6 +164,10 @@ abstract interface class AdminSource {
 
     /// Turns off the user's two-factor sign-in, for a lost phone.
     bool twoFactorOff = false,
+
+    /// When true, sets the user's cameras to [access] (null: all cameras).
+    bool setAccess = false,
+    CameraAccess? access,
   });
   Future<void> deleteUser(int id);
   Future<List<Webhook>> webhooks();
@@ -302,6 +306,8 @@ class ApiClient
     String? password,
     bool? disabled,
     bool twoFactorOff = false,
+    bool setAccess = false,
+    CameraAccess? access,
   }) async => UserAccount.fromJson(
     await _request(
       'PATCH',
@@ -311,6 +317,7 @@ class ApiClient
         'password': ?password,
         'disabled': ?disabled,
         if (twoFactorOff) 'two_factor': false,
+        if (setAccess) 'camera_access': access?.toJson(),
       },
     ) as Map<String, dynamic>,
   );

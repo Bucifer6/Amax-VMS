@@ -61,6 +61,8 @@ func (s *Store) AddBookmark(ctx context.Context, b *Bookmark) error {
 
 // BookmarkFilter narrows a bookmark search. Zero values match everything.
 type BookmarkFilter struct {
+	// Only, when not nil, keeps to these cameras.
+	Only          Restriction
 	CameraID      int64
 	After, Before time.Time // on start time
 	Text          string    // in the note, any case
@@ -83,10 +85,11 @@ func (s *Store) Bookmarks(ctx context.Context, f BookmarkFilter) ([]Bookmark, er
 		after = f.After.UnixMilli()
 	}
 	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(f.Text)) + "%"
+	restrict, only := f.Only.sqlArgs()
 	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, start_at, end_at, note, created_by, created_at FROM bookmarks
-		WHERE (? = 0 OR camera_id = ?) AND start_at >= ? AND start_at < ? AND lower(note) LIKE ? ESCAPE '\'
+		WHERE (? = 0 OR camera_id = ?) AND (? = 0 OR camera_id IN (SELECT value FROM json_each(?))) AND start_at >= ? AND start_at < ? AND lower(note) LIKE ? ESCAPE '\'
 		ORDER BY start_at DESC, id DESC LIMIT ?`,
-		f.CameraID, f.CameraID, after, before, like, limit)
+		f.CameraID, f.CameraID, restrict, only, after, before, like, limit)
 	if err != nil {
 		return nil, err
 	}

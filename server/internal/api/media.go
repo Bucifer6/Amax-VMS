@@ -41,7 +41,7 @@ func (s *Server) mediaInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := s.Media.Settings()
-	paths := media.Paths(cams)
+	paths := media.Paths(visibleCameras(who(r), cams))
 	if paths == nil {
 		paths = []media.StreamPath{}
 	}

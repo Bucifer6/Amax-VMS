@@ -32,10 +32,7 @@ func (s *Server) listCameras(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "list cameras", err)
 		return
 	}
-	if cams == nil {
-		cams = []store.Camera{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"cameras": cams})
+	writeJSON(w, http.StatusOK, map[string]any{"cameras": visibleCameras(who(r), cams)})
 }
 
 func (s *Server) getCamera(w http.ResponseWriter, r *http.Request) {
@@ -43,13 +40,8 @@ func (s *Server) getCamera(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cam, err := s.Store.Camera(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
-		return
-	}
-	if err != nil {
-		s.internalError(w, "get camera", err)
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, cam)

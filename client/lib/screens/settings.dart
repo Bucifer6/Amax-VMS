@@ -7,9 +7,17 @@ import '../ui/widgets.dart';
 
 /// Server settings for admins: users, webhooks and the audit log.
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.source, required this.me});
+  const SettingsPage({
+    super.key,
+    required this.source,
+    required this.me,
+    this.cameras = const [],
+  });
 
   final AdminSource source;
+
+  /// The server's cameras, for choosing which ones a user sees.
+  final List<Camera> cameras;
 
   /// The signed-in admin, who can't remove or disable themselves here.
   final User me;
@@ -32,7 +40,7 @@ class SettingsPage extends StatelessWidget {
       body: TabBarView(
         children: [
           SystemTab(source: source),
-          UsersTab(source: source, me: me),
+          UsersTab(source: source, me: me, cameras: cameras),
           WebhooksTab(source: source),
           AuditTab(source: source),
         ],
@@ -109,10 +117,16 @@ abstract class _Loading<T, W extends StatefulWidget> extends State<W> {
 /// Lists users; admins add them, change roles and passwords, and disable or
 /// remove them.
 class UsersTab extends StatefulWidget {
-  const UsersTab({super.key, required this.source, required this.me});
+  const UsersTab({
+    super.key,
+    required this.source,
+    required this.me,
+    this.cameras = const [],
+  });
 
   final AdminSource source;
   final User me;
+  final List<Camera> cameras;
 
   @override
   State<UsersTab> createState() => _UsersTabState();
@@ -175,6 +189,30 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
         _snack(context, '${u.username} signs in with a password alone now.');
       }
     }
+  }
+
+  Future<void> _cameras(UserAccount u) async {
+    final picked = await showDialog<(CameraAccess?,)>(
+      context: context,
+      builder: (_) => CameraAccessDialog(
+        username: u.username,
+        cameras: widget.cameras,
+        access: u.access,
+      ),
+    );
+    if (picked == null) return;
+    if (await change(
+      () => widget.source.updateUser(u.id, setAccess: true, access: picked.$1),
+    )) {
+      if (mounted) _snack(context, 'Saved the cameras ${u.username} sees.');
+    }
+  }
+
+  String _accessText(UserAccount u) {
+    final a = u.access;
+    if (u.role == 'admin' || a == null) return 'All cameras';
+    final n = widget.cameras.where(a.allows).length;
+    return n == 1 ? '1 camera' : '$n cameras';
   }
 
   Future<void> _remove(UserAccount u) async {
@@ -244,6 +282,7 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                         subtitle: Text(
                           [
                             '${u.role[0].toUpperCase()}${u.role.substring(1)}',
+                            _accessText(u),
                             if (u.twoFactor) 'Two-factor sign-in',
                             if (u.disabled) 'Cannot sign in',
                           ].join(' · '),
@@ -257,6 +296,7 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                 tooltip: 'Change ${u.username}',
                                 onSelected: (v) => switch (v) {
                                   'password' => _password(u),
+                                  'cameras' => _cameras(u),
                                   '2fa-off' => _twoFactorOff(u),
                                   'disable' => change(
                                     () => widget.source.updateUser(
@@ -280,6 +320,11 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                       ),
                                     ),
                                   const PopupMenuDivider(),
+                                  if (u.role != 'admin')
+                                    const PopupMenuItem(
+                                      value: 'cameras',
+                                      child: Text('Choose cameras'),
+                                    ),
                                   const PopupMenuItem(
                                     value: 'password',
                                     child: Text('Set a new password'),
@@ -1088,6 +1133,142 @@ class _SystemTabState extends State<SystemTab> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Picks the cameras a user sees: all of them, or chosen groups and
+/// cameras. It pops a one-item record: (null,) for all cameras.
+class CameraAccessDialog extends StatefulWidget {
+  const CameraAccessDialog({
+    super.key,
+    required this.username,
+    required this.cameras,
+    this.access,
+  });
+
+  final String username;
+  final List<Camera> cameras;
+  final CameraAccess? access;
+
+  @override
+  State<CameraAccessDialog> createState() => _CameraAccessDialogState();
+}
+
+class _CameraAccessDialogState extends State<CameraAccessDialog> {
+  late bool _all = widget.access == null;
+  late final Set<String> _groups = {...?widget.access?.groups};
+  late final Set<int> _cams = {...?widget.access?.cameras};
+
+  /// Every group and parent group the cameras are in, sorted.
+  List<String> get _allGroups {
+    final out = <String>{};
+    for (final c in widget.cameras) {
+      final parts = c.group.split('/');
+      for (var i = 1; i <= parts.length; i++) {
+        final g = parts.take(i).join('/');
+        if (g.isNotEmpty) out.add(g);
+      }
+    }
+    return out.toList()..sort();
+  }
+
+  CameraAccess get _access =>
+      CameraAccess(cameras: _cams.toList()..sort(), groups: _groups.toList());
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cams = [
+      ...widget.cameras,
+    ]..sort((a, b) => '${a.group}/${a.name}'.compareTo('${b.group}/${b.name}'));
+    final byGroup = _access;
+    final count = widget.cameras.where(byGroup.allows).length;
+    return AlertDialog(
+      title: Text('Cameras ${widget.username} sees'),
+      scrollable: true,
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('All cameras'),
+              subtitle: const Text('Including cameras added later'),
+              value: _all,
+              onChanged: (v) => setState(() => _all = v),
+            ),
+            if (!_all) ...[
+              const Divider(),
+              Text(
+                'They see $count of ${widget.cameras.length} cameras. A group '
+                'includes its subgroups and cameras added to it later.',
+                style: theme.textTheme.bodySmall,
+              ),
+              if (_allGroups.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text('Groups', style: theme.textTheme.titleSmall),
+                for (final g in _allGroups)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(g),
+                    value: _groups.contains(g),
+                    onChanged: (v) => setState(
+                      () => v == true ? _groups.add(g) : _groups.remove(g),
+                    ),
+                  ),
+              ],
+              const SizedBox(height: 8),
+              Text('Cameras', style: theme.textTheme.titleSmall),
+              if (cams.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('There are no cameras yet.'),
+                ),
+              for (final c in cams)
+                Builder(
+                  builder: (context) {
+                    // A camera in a chosen group is in by its group.
+                    final inGroup = CameraAccess(groups: _groups.toList())
+                        .allows(c);
+                    return CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: Text(c.name.isEmpty ? 'Camera ${c.id}' : c.name),
+                      subtitle: Text(
+                        [
+                          if (c.group.isNotEmpty) c.group,
+                          if (inGroup) 'in by its group',
+                        ].join(' · '),
+                      ),
+                      value: inGroup || _cams.contains(c.id),
+                      onChanged: inGroup
+                          ? null
+                          : (v) => setState(
+                              () => v == true
+                                  ? _cams.add(c.id)
+                                  : _cams.remove(c.id),
+                            ),
+                    );
+                  },
+                ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, (_all ? null : _access,)),
+          child: const Text('Save cameras'),
+        ),
+      ],
     );
   }
 }

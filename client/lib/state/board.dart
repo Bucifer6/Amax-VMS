@@ -52,6 +52,9 @@ class Board extends ChangeNotifier {
   final Duration retryDelay;
 
   List<Camera> _cameras = const [];
+
+  /// Every camera the user can see, as last loaded.
+  List<Camera> get cameras => _cameras;
   final Map<String, StreamStatus> _status = {};
   bool _mediaAvailable = false;
 

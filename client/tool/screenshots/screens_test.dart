@@ -213,6 +213,8 @@ class _Admin implements AdminSource {
     String? password,
     bool? disabled,
     bool twoFactorOff = false,
+    bool setAccess = false,
+    CameraAccess? access,
   }) => throw UnimplementedError();
   @override
   Future<void> deleteUser(int id) async {}
