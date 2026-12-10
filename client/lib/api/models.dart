@@ -138,3 +138,70 @@ class VmsEvent {
     data: (j['data'] as Map?)?.cast<String, dynamic>() ?? const {},
   );
 }
+
+/// One stream the media server offers, such as "cam1_lo".
+class StreamPath {
+  const StreamPath({
+    required this.cameraId,
+    required this.role,
+    required this.path,
+    required this.width,
+    required this.height,
+    required this.encoding,
+  });
+
+  final int cameraId;
+
+  /// "hi" is the camera's best stream, "lo" its smallest.
+  final String role;
+  final String path;
+  final int width;
+  final int height;
+  final String encoding;
+
+  factory StreamPath.fromJson(Map<String, dynamic> j) => StreamPath(
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    role: j['role'] as String? ?? '',
+    path: j['path'] as String? ?? '',
+    width: (j['width'] as num?)?.toInt() ?? 0,
+    height: (j['height'] as num?)?.toInt() ?? 0,
+    encoding: j['encoding'] as String? ?? '',
+  );
+}
+
+/// Where to watch video, from /api/v1/media.
+class MediaInfo {
+  const MediaInfo({
+    required this.available,
+    this.webrtcPort = 8889,
+    this.streams = const [],
+  });
+
+  final bool available;
+  final int webrtcPort;
+  final List<StreamPath> streams;
+
+  /// The stream for a small tile: the camera's smallest, else its only one.
+  StreamPath? tileStream(int cameraId) => _pick(cameraId, ['lo', 'hi']);
+
+  /// The stream for a full-screen view: the camera's best.
+  StreamPath? fullStream(int cameraId) => _pick(cameraId, ['hi', 'lo']);
+
+  StreamPath? _pick(int cameraId, List<String> roles) {
+    for (final r in roles) {
+      for (final s in streams) {
+        if (s.cameraId == cameraId && s.role == r) return s;
+      }
+    }
+    return null;
+  }
+
+  factory MediaInfo.fromJson(Map<String, dynamic> j) => MediaInfo(
+    available: j['available'] as bool? ?? false,
+    webrtcPort: (j['webrtc_port'] as num?)?.toInt() ?? 8889,
+    streams: [
+      for (final s in (j['streams'] as List? ?? const []))
+        StreamPath.fromJson(s as Map<String, dynamic>),
+    ],
+  );
+}

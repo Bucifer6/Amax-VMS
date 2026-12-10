@@ -54,6 +54,37 @@ class FakeSource implements VmsSource {
   Future<ServerStatus> status() async => st;
 
   @override
+  Future<MediaInfo> mediaInfo() async => const MediaInfo(
+    available: true,
+    streams: [
+      StreamPath(
+        cameraId: 1,
+        role: 'hi',
+        path: 'cam1_hi',
+        width: 2048,
+        height: 1536,
+        encoding: 'H264',
+      ),
+      StreamPath(
+        cameraId: 1,
+        role: 'lo',
+        path: 'cam1_lo',
+        width: 640,
+        height: 480,
+        encoding: 'H264',
+      ),
+      StreamPath(
+        cameraId: 2,
+        role: 'hi',
+        path: 'cam2_hi',
+        width: 3840,
+        height: 2160,
+        encoding: 'H265',
+      ),
+    ],
+  );
+
+  @override
   Stream<VmsEvent> events() => feed.stream;
 }
 
@@ -72,6 +103,11 @@ void main() {
     await board.start();
     expect(board.tiles.map((t) => t.online), [true, false]);
     expect(board.tiles.map((t) => t.recording), [true, false]);
+    // Tiles use the small stream when there is one, full screen the best.
+    expect(board.media.tileStream(1)?.path, 'cam1_lo');
+    expect(board.media.fullStream(1)?.path, 'cam1_hi');
+    expect(board.media.tileStream(2)?.path, 'cam2_hi');
+    expect(board.media.tileStream(3), isNull);
 
     src.feed.add(ev('camera.offline', 1));
     src.feed.add(ev('camera.online', 2));
