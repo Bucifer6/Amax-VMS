@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
@@ -77,18 +79,26 @@ List<SearchHit> mergeHits({
   return hits;
 }
 
-/// Finds bookmarks and alarms across every camera, and plays from them.
+/// What the search page looks through.
+enum SearchMode { events, objects }
+
+/// Finds bookmarks and alarms across every camera, or people and vehicles
+/// the server's analytics saw, and plays from them.
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     required this.board,
     required this.bookmarks,
     required this.actions,
+    this.objects,
   });
 
   final Board board;
   final BookmarkSource bookmarks;
   final VmsActions actions;
+
+  /// The footage search over people and vehicles; null hides it.
+  final ObjectSource? objects;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -100,6 +110,9 @@ class _SearchPageState extends State<SearchPage> {
   SearchPeriod _period = SearchPeriod.week;
   bool _withBookmarks = true, _withAlarms = true;
   List<SearchHit>? _hits;
+  SearchMode _mode = SearchMode.events;
+  ObjectResults? _found;
+  final _pictures = <int, Future<Uint8List>>{};
   String? _error;
   bool _busy = false;
   int _run = 0;
@@ -125,6 +138,29 @@ class _SearchPageState extends State<SearchPage> {
       _error = null;
     });
     final after = DateTime.now().subtract(_period.span);
+    final objects = widget.objects;
+    if (_mode == SearchMode.objects && objects != null) {
+      try {
+        final found = await objects.objects(
+          query: _query.text.trim(),
+          cameraId: _camera,
+          after: after,
+          limit: 500,
+        );
+        if (!mounted || run != _run) return;
+        setState(() {
+          _found = found;
+          _busy = false;
+        });
+      } catch (e) {
+        if (!mounted || run != _run) return;
+        setState(() {
+          _busy = false;
+          _error = e is ApiException ? e.message : '$e';
+        });
+      }
+      return;
+    }
     try {
       final results = await Future.wait([
         _withBookmarks
@@ -165,9 +201,11 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  void _open(SearchHit h) {
-    final tile = widget.board.tile(h.cameraId);
-    final stream = widget.board.media.fullStream(h.cameraId);
+  void _open(SearchHit h) => _play(h.cameraId, h.at);
+
+  void _play(int cameraId, DateTime at) {
+    final tile = widget.board.tile(cameraId);
+    final stream = widget.board.media.fullStream(cameraId);
     final open = widget.actions.recordings;
     if (tile == null || stream == null || open == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -177,7 +215,127 @@ class _SearchPageState extends State<SearchPage> {
       );
       return;
     }
-    open(context, tile.camera, stream, at: h.at);
+    open(context, tile.camera, stream, at: at);
+  }
+
+  Future<Uint8List> _picture(int id) =>
+      _pictures[id] ??= widget.objects!.objectPicture(id);
+
+  Widget _objectResults(BuildContext context, ObjectResults found) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final list = found.objects;
+    final summary = [
+      list.length == 1 ? '1 result' : '${list.length} results',
+      if (found.understood.isNotEmpty) 'for ${found.understood}',
+    ].join(' ');
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(summary, style: theme.textTheme.labelLarge),
+                if (found.ignored.isNotEmpty)
+                  Text(
+                    'Not understood, so left out: ${found.ignored.join(', ')}',
+                    style: muted,
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (list.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: EmptyState(
+              icon: Icons.search_off,
+              title: 'Nothing found',
+              message:
+                  'No matching people or vehicles in the last '
+                  '${_period.label}. Only cameras with "Look for people and '
+                  'vehicles" turned on are searched.',
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverGrid.builder(
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 200,
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.72,
+              ),
+              itemCount: list.length,
+              itemBuilder: (context, i) {
+                final o = list[i];
+                return Card(
+                  clipBehavior: Clip.antiAlias,
+                  margin: EdgeInsets.zero,
+                  child: InkWell(
+                    onTap: () => _play(
+                      o.cameraId,
+                      o.started.subtract(const Duration(seconds: 5)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: ColoredBox(
+                            color: theme.colorScheme.surfaceContainerHighest,
+                            child: FutureBuilder<Uint8List>(
+                              future: _picture(o.id),
+                              builder: (context, snap) => snap.hasData
+                                  ? Image.memory(
+                                      snap.data!,
+                                      fit: BoxFit.contain,
+                                      gaplessPlayback: true,
+                                      semanticLabel: o.description,
+                                    )
+                                  : Icon(
+                                      o.kind == 'vehicle'
+                                          ? Icons.directions_car
+                                          : Icons.person,
+                                      color: theme.colorScheme.outline,
+                                    ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                o.description,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium,
+                              ),
+                              Text(
+                                '${formatWhen(context, o.started)} · '
+                                '${_name(o.cameraId)}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: muted,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
   }
 
   @override
@@ -197,6 +355,27 @@ class _SearchPageState extends State<SearchPage> {
             runSpacing: 12,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (widget.objects != null)
+                SegmentedButton<SearchMode>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: SearchMode.events,
+                      icon: Icon(Icons.event_note),
+                      label: Text('Events'),
+                    ),
+                    ButtonSegment(
+                      value: SearchMode.objects,
+                      icon: Icon(Icons.person_search),
+                      label: Text('People and vehicles'),
+                    ),
+                  ],
+                  selected: {_mode},
+                  onSelectionChanged: (s) {
+                    _mode = s.first;
+                    _search();
+                  },
+                ),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 420),
                 child: TextField(
@@ -206,7 +385,9 @@ class _SearchPageState extends State<SearchPage> {
                   onSubmitted: (_) => _search(),
                   decoration: InputDecoration(
                     labelText: 'Search',
-                    hintText: 'A note, such as "van", or person, motion',
+                    hintText: _mode == SearchMode.objects
+                        ? 'Such as "red car" or "person with a backpack"'
+                        : 'A note, such as "van", or person, motion',
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: IconButton(
                       tooltip: 'Search now',
@@ -251,22 +432,24 @@ class _SearchPageState extends State<SearchPage> {
                   _search();
                 },
               ),
-              FilterChip(
-                label: const Text('Bookmarks'),
-                selected: _withBookmarks,
-                onSelected: (v) {
-                  _withBookmarks = v;
-                  _search();
-                },
-              ),
-              FilterChip(
-                label: const Text('Alarms'),
-                selected: _withAlarms,
-                onSelected: (v) {
-                  _withAlarms = v;
-                  _search();
-                },
-              ),
+              if (_mode == SearchMode.events) ...[
+                FilterChip(
+                  label: const Text('Bookmarks'),
+                  selected: _withBookmarks,
+                  onSelected: (v) {
+                    _withBookmarks = v;
+                    _search();
+                  },
+                ),
+                FilterChip(
+                  label: const Text('Alarms'),
+                  selected: _withAlarms,
+                  onSelected: (v) {
+                    _withAlarms = v;
+                    _search();
+                  },
+                ),
+              ],
             ],
           ),
         ),
@@ -285,6 +468,10 @@ class _SearchPageState extends State<SearchPage> {
                     child: const Text('Try again'),
                   ),
                 )
+              : _mode == SearchMode.objects
+              ? (_found == null
+                    ? const SizedBox.shrink()
+                    : _objectResults(context, _found!))
               : hits == null
               ? const SizedBox.shrink()
               : hits.isEmpty

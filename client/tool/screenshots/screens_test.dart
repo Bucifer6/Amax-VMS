@@ -353,6 +353,68 @@ class _Admin implements AdminSource {
   }
 }
 
+class _Objects implements ObjectSource {
+  SeenObject _o(
+    int id,
+    int cam,
+    String kind,
+    String cls,
+    int minutesAgo, {
+    String colour = '',
+    String upper = '',
+    String lower = '',
+    List<String> carrying = const [],
+  }) => SeenObject(
+    id: id,
+    cameraId: cam,
+    kind: kind,
+    objectClass: cls,
+    started: _now.subtract(Duration(minutes: minutesAgo)),
+    ended: _now.subtract(Duration(minutes: minutesAgo - 1)),
+    colour: colour,
+    upper: upper,
+    lower: lower,
+    carrying: carrying,
+  );
+
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+  }) async {
+    final all = [
+      _o(1, 2, 'vehicle', 'car', 12, colour: 'red'),
+      _o(
+        2,
+        1,
+        'person',
+        'person',
+        26,
+        upper: 'blue',
+        lower: 'black',
+        carrying: const ['backpack'],
+      ),
+      _o(3, 5, 'vehicle', 'truck', 37, colour: 'white'),
+      _o(4, 2, 'vehicle', 'car', 58, colour: 'grey'),
+      _o(5, 3, 'person', 'person', 95, upper: 'red', lower: 'blue'),
+      _o(6, 2, 'vehicle', 'car', 140, colour: 'blue'),
+    ];
+    final car = query.contains('car');
+    return ObjectResults(
+      objects: [
+        for (final o in all)
+          if (!car || o.objectClass == 'car') o,
+      ],
+      understood: car ? 'cars' : 'people and vehicles',
+    );
+  }
+
+  @override
+  Future<Uint8List> objectPicture(int id) async => _file('obj$id.jpg');
+}
+
 class _Bookmarks implements BookmarkSource {
   final list = [
     Bookmark(
@@ -452,7 +514,11 @@ VmsActions _actions() => VmsActions(
 Future<void> _precache(WidgetTester tester) async {
   await tester.runAsync(() async {
     final ctx = tester.element(find.byType(Scaffold).first);
-    for (final b in [..._scenes.values, _file('plan.png')]) {
+    for (final b in [
+      ..._scenes.values,
+      _file('plan.png'),
+      for (var i = 1; i <= 6; i++) _file('obj$i.jpg'),
+    ]) {
       await precacheImage(MemoryImage(b), ctx);
     }
   });
@@ -500,6 +566,7 @@ void main() {
           actions: _actions(),
           maps: _Maps(),
           bookmarks: _Bookmarks(),
+          objects: _Objects(),
           admin: _Admin(),
           doors: _Doors(),
           onChangePassword: (_, _) async {},
@@ -537,6 +604,17 @@ void main() {
         );
         await tester.pumpAndSettle();
         await _shot(tester, 'desktop-${page.toLowerCase()}-${b.name}');
+        if (page == 'Search') {
+          await tester.tap(find.text('People and vehicles'));
+          await tester.pumpAndSettle();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pumpAndSettle();
+          await _shot(tester, 'desktop-search-objects-${b.name}');
+          await tester.tap(find.text('Events'));
+          await tester.pumpAndSettle();
+        }
       }
     });
   }

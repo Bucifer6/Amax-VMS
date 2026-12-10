@@ -67,14 +67,16 @@ func (o *objects) inZones(box [4]float64) bool {
 	return false
 }
 
-func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, cam int64) []change {
+// feed looks for objects in a picture and returns the alarm changes and
+// everything the detector found.
+func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, cam int64) ([]change, []Detection) {
 	found, err := o.det.Detect(ctx, img)
 	if err != nil {
 		if !o.failed {
 			log.Warn("analytics: object detection failed", "camera", cam, "err", err)
 			o.failed = true
 		}
-		return nil
+		return nil, nil
 	}
 	o.failed = false
 	seen := map[string]bool{}
@@ -99,5 +101,5 @@ func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, c
 			}
 		}
 	}
-	return out
+	return out, found
 }

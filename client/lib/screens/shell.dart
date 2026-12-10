@@ -29,6 +29,7 @@ class HomeShell extends StatefulWidget {
     this.actions = const VmsActions(),
     this.maps,
     this.bookmarks,
+    this.objects,
     this.admin,
     this.onChangePassword,
     this.twoFactor,
@@ -57,6 +58,9 @@ class HomeShell extends StatefulWidget {
 
   /// Bookmarks; null hides the Search page.
   final BookmarkSource? bookmarks;
+
+  /// The footage search over people and vehicles; null hides it.
+  final ObjectSource? objects;
 
   final Board board;
   final Views views;
@@ -226,6 +230,7 @@ class _HomeShellState extends State<HomeShell> {
       _Page.search => SearchPage(
         board: board,
         bookmarks: widget.bookmarks!,
+        objects: widget.objects,
         actions: widget.actions,
       ),
       _Page.doors => DoorsPage(

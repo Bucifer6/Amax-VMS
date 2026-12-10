@@ -1306,3 +1306,84 @@ class Door {
         : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),
   );
 }
+
+/// A person or vehicle the server's analytics followed through a camera's
+/// view, for searching footage.
+class SeenObject {
+  const SeenObject({
+    required this.id,
+    required this.cameraId,
+    required this.kind,
+    required this.started,
+    required this.ended,
+    this.objectClass = '',
+    this.colour = '',
+    this.upper = '',
+    this.lower = '',
+    this.carrying = const [],
+  });
+
+  final int id, cameraId;
+
+  /// person or vehicle.
+  final String kind;
+
+  /// The detector's class: person, car, truck, bus, motorcycle or bicycle.
+  final String objectClass;
+  final DateTime started, ended;
+  final String colour, upper, lower;
+  final List<String> carrying;
+
+  /// What it was, in words, such as "Red car" or "Person, blue top,
+  /// backpack".
+  String get description {
+    final what = switch (objectClass) {
+      'truck' => 'van or truck',
+      'motorcycle' => 'motorbike',
+      'person' || '' => kind,
+      _ => objectClass,
+    };
+    final parts = <String>[
+      colour.isEmpty ? what : '$colour $what',
+      if (upper.isNotEmpty) '$upper top',
+      if (lower.isNotEmpty) '$lower bottoms',
+      ...carrying,
+    ];
+    final s = parts.join(', ');
+    return s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+  }
+
+  factory SeenObject.fromJson(Map<String, dynamic> j) => SeenObject(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    kind: j['kind'] as String? ?? '',
+    objectClass: j['class'] as String? ?? '',
+    started:
+        DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    ended:
+        DateTime.tryParse(j['ended_at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    colour: j['colour'] as String? ?? '',
+    upper: j['upper'] as String? ?? '',
+    lower: j['lower'] as String? ?? '',
+    carrying: [for (final c in (j['carrying'] as List? ?? const [])) '$c'],
+  );
+}
+
+/// The answer to a footage search.
+class ObjectResults {
+  const ObjectResults({
+    this.objects = const [],
+    this.understood = '',
+    this.ignored = const [],
+  });
+
+  final List<SeenObject> objects;
+
+  /// What the server searched for, in words, such as "red cars".
+  final String understood;
+
+  /// Words the server did not understand.
+  final List<String> ignored;
+}

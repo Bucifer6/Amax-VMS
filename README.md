@@ -270,6 +270,25 @@ server before cameras are added. On a 4-core test machine: about 23
 pictures a second with ONNX Runtime on the CPU, about 2.6 with the built-in
 engine.
 
+### Searching footage for people and vehicles
+
+While it looks for people and vehicles, the server follows each one
+through the camera's view. When it leaves, the server saves a small
+picture of it at its clearest, with its colours (a vehicle's body, a
+person's top and bottoms) and anything a person was seen carrying
+(backpack, handbag, suitcase, umbrella). In the app, **Search > People and
+vehicles** finds them in plain words, such as `red car`, `white van`,
+`person with a backpack` or `man in a blue jacket and black jeans`, and
+plays the recording from just before each one was seen. Words the search
+does not know are listed as left out. Only cameras with **Look for people
+and vehicles** on are searched, and the entries are kept as long as the
+alarm history.
+
+| Endpoint | Role | Description |
+|---|---|---|
+| `GET /api/v1/objects?q=red+car&camera=1&after=...&before=...&limit=200` | viewer | People and vehicles seen, newest first, with `understood` (what was searched for, in words) and `ignored` (words left out) |
+| `GET /api/v1/objects/{id}/picture` | viewer | The object's picture (JPEG) |
+
 `GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
 
 ## Access control

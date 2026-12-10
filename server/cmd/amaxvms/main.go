@@ -153,6 +153,11 @@ func serve(ctx context.Context, args []string) error {
 			log.Info("object detection on", "engine", det.Engine)
 		}
 	}
+	engine.Found = func(ctx context.Context, o store.Object) {
+		if err := db.AddObject(ctx, &o); err != nil && ctx.Err() == nil {
+			log.Warn("cannot save a seen object for search", "camera", o.CameraID, "err", err)
+		}
+	}
 	go engine.Run(ctx)
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
@@ -337,6 +342,11 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 			log.Warn("cannot prune alarm history", "err", err)
 		} else if n > 0 {
 			log.Info("pruned old alarm history", "alarms", n)
+		}
+		if n, err := db.PruneObjects(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune the footage search index", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old footage search entries", "objects", n)
 		}
 		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
 			log.Warn("cannot prune door events", "err", err)
