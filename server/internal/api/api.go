@@ -44,6 +44,13 @@ type Server struct {
 	PlaybackClient *http.Client
 	// PTZ moves cameras; nil means no camera can move.
 	PTZ PTZController
+	// Started is when the server started, for the system page.
+	Started time.Time
+	// MinFree is the free disk space the storage guard keeps; 0 picks it
+	// from the disk size.
+	MinFree uint64
+
+	usage usageCache
 
 	limiter    loginLimiter
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
@@ -112,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PATCH /api/v1/users/{id}", s.require(admin, s.updateUser))
 	mux.Handle("DELETE /api/v1/users/{id}", s.require(admin, s.deleteUser))
 	mux.Handle("GET /api/v1/audit", s.require(admin, s.auditLog))
+	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
 	return securityHeaders(mux)
 }
 
