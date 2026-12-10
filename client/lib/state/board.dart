@@ -161,7 +161,7 @@ class Board extends ChangeNotifier {
         );
       error = null;
     } catch (e) {
-      error = e.toString();
+      error = errorText(e);
     }
     await _loadAlarms();
     loading = false;

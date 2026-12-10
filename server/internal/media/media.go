@@ -208,6 +208,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	w("rtspServerCert: %s", q(cert))
 	w("rtmp: false")
 	w("srt: false")
+	w("moq: false")
 	w("")
 	w("hls: true")
 	w("hlsAddress: %s", q(fmt.Sprintf(":%d", set.HLSPort)))
@@ -275,7 +276,15 @@ type Manager struct {
 
 	mu      sync.Mutex
 	written []byte
+	// wroteAt is when the file was last replaced; again re-writes it once
+	// MediaMTX will notice, after a change it would have ignored.
+	wroteAt time.Time
+	again   *time.Timer
 }
+
+// reloadGap is how long MediaMTX ignores changes to its file after
+// reloading it (one second in v1.22, plus a margin).
+var reloadGap = 1500 * time.Millisecond
 
 // NewManager prepares the media and recordings folders.
 func NewManager(set Settings, log *slog.Logger) (*Manager, error) {
@@ -320,6 +329,19 @@ func (m *Manager) Sync(cams []store.Camera) error {
 	if bytes.Equal(cfg, m.written) {
 		return nil
 	}
+	if err := m.write(cfg); err != nil {
+		return err
+	}
+	m.written = cfg
+	m.log.Info("media configuration updated", "streams", len(Paths(cams)))
+	return nil
+}
+
+// write replaces the file. MediaMTX ignores changes that come within a
+// second of its last reload, so cameras added in quick succession would
+// stay off until the next change; a change that soon is written again
+// once the gap has passed. Call with m.mu held.
+func (m *Manager) write(cfg []byte) error {
 	tmp := m.ConfigPath() + ".tmp"
 	if err := os.WriteFile(tmp, cfg, 0o600); err != nil {
 		return err
@@ -327,8 +349,28 @@ func (m *Manager) Sync(cams []store.Camera) error {
 	if err := os.Rename(tmp, m.ConfigPath()); err != nil {
 		return err
 	}
-	m.written = cfg
-	m.log.Info("media configuration updated", "streams", len(Paths(cams)))
+	now := time.Now()
+	soon := !m.wroteAt.IsZero() && now.Sub(m.wroteAt) < reloadGap
+	m.wroteAt = now
+	if m.again != nil {
+		m.again.Stop()
+		m.again = nil
+	}
+	if soon {
+		var t *time.Timer
+		t = time.AfterFunc(reloadGap, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.again != t {
+				return // a later write took over
+			}
+			m.again = nil
+			if err := m.write(m.written); err != nil {
+				m.log.Error("cannot rewrite media configuration", "err", err)
+			}
+		})
+		m.again = t
+	}
 	return nil
 }
 

@@ -103,3 +103,41 @@ func pointEvent(t *testing.T, sub <-chan events.Event, typ string) events.Event 
 		}
 	}
 }
+
+func TestPointsFollowCameraAccess(t *testing.T) {
+	s := newCameraAPI(t)
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	a := store.Camera{Name: "a", DeviceURL: "http://10.0.0.1/onvif/device_service", Group: "Site A"}
+	b := store.Camera{Name: "b", DeviceURL: "http://10.0.0.2/onvif/device_service", Group: "Site B"}
+	s.Store.AddCamera(ctx, &a)
+	s.Store.AddCamera(ctx, &b)
+	_, body := doAs(t, ts, token, "POST", "/api/v1/integrations", map[string]any{"type": "http", "name": "BMS", "enabled": true, "config": map[string]any{"kind": "smoke"}})
+	var in store.Integration
+	json.Unmarshal(body, &in)
+	for _, p := range []string{"pa", "pb", "none"} {
+		doAs(t, ts, in.Token, "POST", "/api/v1/points/events", map[string]any{"point": p, "state": "on"})
+	}
+	_, body = doAs(t, ts, token, "GET", "/api/v1/points", nil)
+	var pts []store.Point
+	json.Unmarshal(body, &pts)
+	for _, p := range pts {
+		var cams []int64
+		switch p.Key {
+		case "pa":
+			cams = []int64{a.ID}
+		case "pb":
+			cams = []int64{b.ID}
+		}
+		doAs(t, ts, token, "PUT", "/api/v1/points/"+itoa(p.ID), map[string]any{"name": p.Key, "kind": "smoke", "cameras": cams})
+	}
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "guard", "password": "viewer password 1", "role": "viewer",
+		"camera_access": map[string]any{"groups": []string{"Site A"}}})
+	_, body = doAs(t, ts, loginAs(t, ts, "guard", "viewer password 1"), "GET", "/api/v1/points", nil)
+	pts = nil
+	json.Unmarshal(body, &pts)
+	if len(pts) != 1 || pts[0].Key != "pa" {
+		t.Errorf("guard sees points %s, want only pa", body)
+	}
+}

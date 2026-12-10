@@ -67,12 +67,30 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
+	// The session is checked again now and then, so a user who signs out,
+	// is disabled or deleted, or changes password stops getting events,
+	// and a change to their role or cameras takes effect.
+	recheck := time.NewTicker(streamRecheck)
+	defer recheck.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
+		case <-recheck.C:
+			if p.Token == "" {
+				continue // the admin token does not expire
+			}
+			np, ok := s.authenticate(r.Context(), p.Token)
+			if !ok {
+				return
+			}
+			p, admin = np, np.Role.AtLeast(store.RoleAdmin)
+			if ids, err := s.restriction(r.Context(), p); err == nil {
+				allowed = ids
+			}
+			continue
 		case e, ok := <-ch:
 			if !ok {
 				return
@@ -96,7 +114,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 				if e.CameraID != 0 && !now && !(was && e.Type == events.CameraRemoved) {
 					continue
 				}
-				if e.Type == DoorEventType && !anyAllowed(allowed, e.Data["cameras"]) {
+				if (e.Type == DoorEventType || e.Type == PointChanged) && !anyAllowed(allowed, e.Data["cameras"]) {
 					continue
 				}
 			}
@@ -106,6 +124,9 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 }
+
+// streamRecheck is how often an event stream checks its session again.
+var streamRecheck = 10 * time.Second
 
 // RulePopup is a rule asking open apps to show a camera (rules.Popup).
 const RulePopup = "rule.popup"

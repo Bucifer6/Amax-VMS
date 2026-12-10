@@ -22,6 +22,26 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// Words for an error, for people: the server's own message, or a plain
+/// explanation of a network failure instead of Dart's exception text.
+String errorText(Object e) {
+  if (e is ApiException) return e.message;
+  if (e is TimeoutException) {
+    return 'The server did not answer in time. Check the connection and try again.';
+  }
+  if (e is HandshakeException || e is TlsException) {
+    return 'The secure connection to the server failed.';
+  }
+  if (e is SocketException) {
+    return 'Cannot reach the server. Check the address and the network.';
+  }
+  if (e is HttpException) return 'The connection to the server was cut off.';
+  if (e is FormatException) {
+    return 'The server sent an answer this app cannot read.';
+  }
+  return e.toString();
+}
+
 /// The password was right, and the user signs in with a code from an
 /// authenticator app too. Also thrown when that code was wrong.
 class TwoFactorRequired extends ApiException {

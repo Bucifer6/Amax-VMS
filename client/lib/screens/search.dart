@@ -71,7 +71,7 @@ List<SearchHit> mergeHits({
           at: a.started,
           title:
               '${alarmKindLabel(a.kind)}'
-              '${a.source.isEmpty ? '' : ' (${a.source})'}',
+              '${alarmSourceLabel(a.source).isEmpty ? '' : ' (${alarmSourceLabel(a.source)})'}',
           detail: cameraName(a.cameraId),
           alarm: a,
         ),
@@ -179,7 +179,7 @@ class _SearchPageState extends State<SearchPage> {
         if (!mounted || run != _run) return;
         setState(() {
           _busy = false;
-          _error = e is ApiException ? e.message : '$e';
+          _error = errorText(e);
         });
       }
       return;
@@ -219,7 +219,7 @@ class _SearchPageState extends State<SearchPage> {
       if (!mounted || run != _run) return;
       setState(() {
         _busy = false;
-        _error = e is ApiException ? e.message : '$e';
+        _error = errorText(e);
       });
     }
   }
@@ -300,9 +300,8 @@ class _SearchPageState extends State<SearchPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e is ApiException ? e.message : '$e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(errorText(e))));
     }
   }
 
@@ -332,9 +331,8 @@ class _SearchPageState extends State<SearchPage> {
       _search();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e is ApiException ? e.message : '$e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(errorText(e))));
     }
   }
 

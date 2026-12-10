@@ -48,7 +48,7 @@ func TestRenderConfig(t *testing.T) {
 		`cam1_lo:`, `cam2_hi:`,
 		`rtspEncryption: "strict"`, `webrtcEncryption: true`, `hlsEncryption: true`, `playbackEncryption: true`,
 		`recordDeleteAfter: 0s`, `"/var/amax/recordings/%path/%Y-%m-%d_%H-%M-%S-%f"`,
-		`apiAddress: "127.0.0.1:9997"`, `rtmp: false`, `srt: false`,
+		`apiAddress: "127.0.0.1:9997"`, `rtmp: false`, `srt: false`, `moq: false`,
 		`authMethod: http`, `authHTTPAddress: "http://127.0.0.1:7444/media-auth"`,
 	} {
 		if !strings.Contains(s, want) {
@@ -181,5 +181,42 @@ func TestRenderConfigICEServers(t *testing.T) {
 	cfg, _ = RenderConfig(set, nil)
 	if !strings.Contains(string(cfg), "webrtcICEServers2:\n  - url: \"stun:relay.example.com:3478\"\n") {
 		t.Errorf("config:\n%s", cfg)
+	}
+}
+
+func TestSyncRewritesChangesMediaMTXWouldMiss(t *testing.T) {
+	old := reloadGap
+	reloadGap = 100 * time.Millisecond
+	t.Cleanup(func() { reloadGap = old })
+	m, err := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cam := func(id int64) store.Camera {
+		return store.Camera{ID: id, Username: "u", Password: "p", Streams: []store.Stream{{Name: "Main", Width: 1920, Height: 1080, RTSPURL: "rtsp://10.0.0.1/a"}}}
+	}
+	if err := m.Sync([]store.Camera{cam(1)}); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(m.ConfigPath())
+	first := info.ModTime()
+	// A second camera straight after: written now, and again after the gap.
+	if err := m.Sync([]store.Camera{cam(1), cam(2)}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	info, _ = os.Stat(m.ConfigPath())
+	second := info.ModTime()
+	if !second.After(first) && !second.Equal(first) {
+		t.Fatal("not written")
+	}
+	time.Sleep(300 * time.Millisecond)
+	info, _ = os.Stat(m.ConfigPath())
+	if !info.ModTime().After(second) {
+		t.Error("a change right after another was not written again after the reload gap")
+	}
+	b, _ := os.ReadFile(m.ConfigPath())
+	if !strings.Contains(string(b), "cam2_") {
+		t.Error("second camera missing")
 	}
 }

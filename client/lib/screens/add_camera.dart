@@ -81,7 +81,7 @@ class _AddCameraPageState extends State<AddCameraPage> {
       if (mounted) setState(() => _found = found);
     } catch (e) {
       if (mounted) setState(() => _found = const []);
-      _snack('Scan failed: $e');
+      _snack('Scan failed: ${errorText(e)}');
     }
     if (mounted) setState(() => _scanning = false);
   }
@@ -117,7 +117,7 @@ class _AddCameraPageState extends State<AddCameraPage> {
     } on ApiException catch (e) {
       _error = e.message;
     } catch (e) {
-      _error = 'Could not add the camera: $e';
+      _error = 'Could not add the camera: ${errorText(e)}';
     }
     if (mounted) setState(() => _adding = false);
   }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 )
 
@@ -33,7 +34,27 @@ func (m *model) run(input *tensor) (map[string]*tensor, error) {
 	for _, o := range m.outputs {
 		keep[o] = true
 	}
+	// One picture at a time: each run already uses every CPU, and only
+	// one picture's working memory is in use at once.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	silu := m.siluPairs(lastUse, keep)
+	skip := map[int]bool{}
 	for i, n := range m.nodes {
+		if skip[i] {
+			continue
+		}
+		if j, ok := silu[i]; ok {
+			// x * sigmoid(x) in one pass over x, which nothing else reads.
+			x := vals[n.inputs[0]]
+			if x != nil {
+				siluInPlace(x.f)
+				vals[m.nodes[j].outputs[0]] = x
+				delete(vals, n.inputs[0])
+				skip[j] = true
+				continue
+			}
+		}
 		in := make([]*tensor, len(n.inputs))
 		for j, name := range n.inputs {
 			if name == "" {
@@ -69,9 +90,11 @@ func apply(n node, in []*tensor) (*tensor, error) {
 		return conv(n, in)
 	case "Sigmoid":
 		out := &tensor{shape: in[0].shape, f: make([]float32, len(in[0].f))}
-		for i, v := range in[0].f {
-			out.f[i] = float32(1 / (1 + math.Exp(-float64(v))))
-		}
+		chunks(len(out.f), func(lo, hi int) {
+			for i, v := range in[0].f[lo:hi] {
+				out.f[lo+i] = 1 / (1 + expf(-v))
+			}
+		})
 		return out, nil
 	case "Mul", "Add":
 		return elementwise(n.op, in[0], in[1])
@@ -89,6 +112,79 @@ func apply(n node, in []*tensor) (*tensor, error) {
 		return transpose(in[0], n.attrs["perm"].ints)
 	}
 	return nil, fmt.Errorf("unsupported operator")
+}
+
+// siluPairs finds each Sigmoid whose only use is a Mul with its own input
+// (x * sigmoid(x), the SiLU the model uses after most layers) where no
+// other node reads x: those run as one pass, in place.
+func (m *model) siluPairs(lastUse map[string]int, keep map[string]bool) map[int]int {
+	out := map[int]int{}
+	for i, n := range m.nodes {
+		if n.op != "Sigmoid" || len(n.inputs) != 1 || len(n.outputs) != 1 {
+			continue
+		}
+		x, sig := n.inputs[0], n.outputs[0]
+		if _, isInit := m.inits[x]; isInit || keep[x] || keep[sig] || slices.Contains(m.inputs, x) {
+			continue
+		}
+		j, ok := lastUse[sig]
+		if !ok || j <= i || lastUse[x] != j {
+			continue
+		}
+		mul := m.nodes[j]
+		if mul.op != "Mul" || len(mul.inputs) != 2 || !(mul.inputs[0] == x && mul.inputs[1] == sig || mul.inputs[0] == sig && mul.inputs[1] == x) {
+			continue
+		}
+		other := false
+		for _, between := range m.nodes[i+1 : j] {
+			if slices.Contains(between.inputs, x) || slices.Contains(between.inputs, sig) {
+				other = true
+				break
+			}
+		}
+		if !other {
+			out[i] = j
+		}
+	}
+	return out
+}
+
+func siluInPlace(f []float32) {
+	chunks(len(f), func(lo, hi int) {
+		for i, v := range f[lo:hi] {
+			f[lo+i] = v / (1 + expf(-v))
+		}
+	})
+}
+
+// expf is e^x in float32, accurate to about one part in ten million,
+// several times quicker than math.Exp for the millions of values a picture
+// takes.
+func expf(x float32) float32 {
+	switch {
+	case x > 88:
+		return float32(math.Inf(1))
+	case x < -87:
+		return 0
+	case x != x:
+		return x
+	}
+	const (
+		log2e = 1.44269504088896341
+		ln2hi = 0.693359375
+		ln2lo = -2.12194440e-4
+	)
+	n := float32(math.Floor(float64(x*log2e + 0.5)))
+	r := x - n*ln2hi - n*ln2lo
+	p := 1 + r*(1+r*(1.0/2+r*(1.0/6+r*(1.0/24+r*(1.0/120+r*(1.0/720))))))
+	return p * math.Float32frombits(uint32(int32(n)+127)<<23)
+}
+
+// chunks runs f over [0, n) in pieces on all CPUs.
+func chunks(n int, f func(lo, hi int)) {
+	const size = 16384
+	parts := (n + size - 1) / size
+	parallel(parts, func(p int) { f(p*size, min((p+1)*size, n)) })
 }
 
 // parallel runs f(i) for i in [0, n) on all CPUs.
@@ -232,25 +328,65 @@ func conv(n node, in []*tensor) (*tensor, error) {
 			})
 		}
 		wg := w.f[g*mpg*K : (g+1)*mpg*K]
-		parallel(mpg, func(mi int) {
-			m := g*mpg + mi
-			dst := out.f[m*plane : (m+1)*plane]
-			if bias != nil {
-				b := bias[m]
-				for i := range dst {
-					dst[i] = b
-				}
-			}
-			wr := wg[mi*K : (mi+1)*K]
-			for k, wv := range wr {
-				if wv == 0 {
-					continue
-				}
-				axpy(dst, col[k*plane:(k+1)*plane], wv)
-			}
-		})
+		gemm(out.f[g*mpg*plane:(g+1)*mpg*plane], wg, col, bias, g*mpg, mpg, K, plane)
 	}
 	return out, nil
+}
+
+// gemm sets dst[m] = bias[m0+m] + sum over k of w[m,k] * col[k], for mn
+// rows of length plane. It works on four rows and a short stretch of the
+// plane at a time, so each column value is read once for four rows and
+// the rows being added to stay in the fastest cache: the pictures are too
+// big for the cache, which made one row at a time wait on memory.
+func gemm(dst, w, col, bias []float32, m0, mn, K, plane int) {
+	const tile = 512
+	tiles := (plane + tile - 1) / tile
+	blocks := (mn + 3) / 4
+	parallel(blocks*tiles, func(job int) {
+		mb, t := job/tiles, job%tiles
+		p0 := t * tile
+		p1 := min(p0+tile, plane)
+		rows := min(4, mn-mb*4)
+		var d [4][]float32
+		var wr [4][]float32
+		for r := range rows {
+			m := mb*4 + r
+			d[r] = dst[m*plane+p0 : m*plane+p1]
+			wr[r] = w[m*K : (m+1)*K]
+			b := float32(0)
+			if bias != nil {
+				b = bias[m0+m]
+			}
+			for i := range d[r] {
+				d[r][i] = b
+			}
+		}
+		if rows < 4 {
+			for r := range rows {
+				for k, wv := range wr[r] {
+					if wv != 0 {
+						axpy(d[r], col[k*plane+p0:k*plane+p1], wv)
+					}
+				}
+			}
+			return
+		}
+		d0, d1, d2, d3 := d[0], d[1][:len(d[0])], d[2][:len(d[0])], d[3][:len(d[0])]
+		for k := range K {
+			w0, w1, w2, w3 := wr[0][k], wr[1][k], wr[2][k], wr[3][k]
+			if w0 == 0 && w1 == 0 && w2 == 0 && w3 == 0 {
+				continue
+			}
+			x := col[k*plane+p0 : k*plane+p1]
+			x = x[:len(d0)]
+			for i, v := range x {
+				d0[i] += w0 * v
+				d1[i] += w1 * v
+				d2[i] += w2 * v
+				d3[i] += w3 * v
+			}
+		}
+	})
 }
 
 // axpy adds a*x to y.

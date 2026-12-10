@@ -1,6 +1,6 @@
 module github.com/Bucifer6/amax-vms/server
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/ebitengine/purego v0.11.3

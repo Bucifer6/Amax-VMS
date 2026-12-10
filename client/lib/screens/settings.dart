@@ -64,7 +64,15 @@ class SettingsPage extends StatelessWidget {
   );
 }
 
-String _message(Object e) => e is ApiException ? e.message : e.toString();
+/// How long the free disk lasts, in words: "less than a day", "about
+/// 1 day", "about 12 days".
+String diskDaysText(double days) {
+  if (days < 1) return 'less than a day';
+  final n = days.round();
+  return n == 1 ? 'about 1 day' : 'about $n days';
+}
+
+String _message(Object e) => errorText(e);
 
 void _snack(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -1206,8 +1214,9 @@ class _SystemTabState extends State<SystemTab> {
                       if (info.minFree > 0)
                         'at least ${formatBytes(info.minFree)} is kept free',
                       if (days != null)
-                        'at the current rate the disk holds about '
-                            '${days.round()} days',
+                        'at the current rate the disk holds '
+                            '${diskDaysText(days)}'
+                            '${info.retentionDays > 0 && days < info.retentionDays ? ', so the oldest are deleted before ${info.retentionDays} days' : ''}',
                     ]
                     .join(', ')
                     .replaceFirstMapped(

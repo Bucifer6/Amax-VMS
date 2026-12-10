@@ -257,3 +257,6 @@ func thumbnail(img image.Image, r image.Rectangle, size int) []byte {
 	}
 	return buf.Bytes()
 }
+
+// idle reports whether no object is being followed; a nil tracker is idle.
+func (t *tracker) idle() bool { return t == nil || len(t.tracks) == 0 }

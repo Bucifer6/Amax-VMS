@@ -602,4 +602,10 @@ void main() {
     expect(a.points_.single.cameras, [4]);
     expect(find.text('Kitchen smoke (Z3)'), findsOneWidget);
   });
+
+  test('disk time is said in words, never "about 0 days"', () {
+    expect(diskDaysText(0.4), 'less than a day');
+    expect(diskDaysText(1.2), 'about 1 day');
+    expect(diskDaysText(12.4), 'about 12 days');
+  });
 }

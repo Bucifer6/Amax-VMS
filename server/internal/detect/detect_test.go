@@ -281,3 +281,17 @@ func TestSiteModelFile(t *testing.T) {
 		t.Logf("engine %s found %+v", m.Engine, dets)
 	}
 }
+
+func BenchmarkModel(b *testing.B) {
+	y, err := NewYOLOX(nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	in := patternInput()
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := y.m.run(in); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

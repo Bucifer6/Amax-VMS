@@ -63,7 +63,7 @@ class _VerifyExportDialogState extends State<VerifyExportDialog> {
       if (mounted) setState(() => _matches = m);
     } catch (e) {
       if (mounted) {
-        setState(() => _error = e is ApiException ? e.message : e.toString());
+        setState(() => _error = errorText(e));
       }
     } finally {
       if (mounted) setState(() => _busy = false);

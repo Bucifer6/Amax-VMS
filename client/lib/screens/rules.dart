@@ -6,7 +6,7 @@ import '../ui/theme.dart';
 import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
 
-String _message(Object e) => e is ApiException ? e.message : e.toString();
+String _message(Object e) => errorText(e);
 
 void _snack(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));

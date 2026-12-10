@@ -66,7 +66,7 @@ class _PtzPanelState extends State<PtzPanel> {
     if (!mounted) return;
     _timer?.cancel();
     _timer = null;
-    setState(() => _error = e is ApiException ? e.message : e.toString());
+    setState(() => _error = errorText(e));
   }
 
   void _send(double pan, double tilt, double zoom) {
