@@ -42,7 +42,15 @@ jobs:
           out = s.run(None, {s.get_inputs()[0].name: np.zeros((1, 3, 416, 416), np.float32)})[0]
           print(out.shape)
           assert out.shape == (1, 3549, 5 + len(info["classes"])), out.shape
+          import onnx
+          print("operations:", sorted({n.op_type for n in onnx.load_from_string(z.read("detector.onnx")).graph.node}))
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sample-detector
+          path: amaxvms-detector.zip
+          if-no-files-found: ignore
       - name: Install it in the server
         working-directory: server
         run: |
@@ -50,7 +58,3 @@ jobs:
           AMAXVMS_SITE_MODEL="$GITHUB_WORKSPACE/amaxvms-detector.zip" \
           AMAXVMS_ONNXRUNTIME="$RUNNER_TEMP/onnxruntime-linux-x64-1.23.2/lib/libonnxruntime.so" \
             go test -v -run TestSiteModelFile ./internal/detect
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sample-detector
-          path: amaxvms-detector.zip

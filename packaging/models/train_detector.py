@@ -213,6 +213,50 @@ def export(model, path):
         torch.onnx.export(model.cpu(), x, path, dynamo=False, **kw)
     except TypeError:  # PyTorch before 2.5
         torch.onnx.export(model.cpu(), x, path, **kw)
+    tidy(path, x.numpy())
+
+
+# The operations the server's built-in engine runs. ONNX Runtime runs any.
+BUILT_IN = {"Conv", "Sigmoid", "Mul", "Add", "Concat", "Slice", "MaxPool", "Resize", "Reshape", "Transpose"}
+
+
+def tidy(path, x):
+    """Works out the parts of the model that never change (shapes, Constant
+    nodes) once, so servers without ONNX Runtime can run it too."""
+    import onnx
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        ort = None
+    if ort is not None:
+        so = ort.SessionOptions()
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        so.optimized_model_filepath = path + ".basic"
+        before = ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
+        want = before.run(None, {"images": x})[0]
+        try:
+            onnx.checker.check_model(path + ".basic")
+            got = ort.InferenceSession(path + ".basic", providers=["CPUExecutionProvider"]).run(None, {"images": x})[0]
+            if np.allclose(want, got, atol=1e-4):
+                os.replace(path + ".basic", path)
+        except Exception as e:  # keep the model as exported
+            print("could not simplify the model: %s" % e)
+    m = onnx.load(path)
+    nodes = []
+    for n in m.graph.node:
+        if n.op_type == "Constant" and len(n.attribute) == 1 and n.attribute[0].name == "value":
+            t = onnx.TensorProto()
+            t.CopyFrom(n.attribute[0].t)
+            t.name = n.output[0]
+            m.graph.initializer.append(t)
+        else:
+            nodes.append(n)
+    del m.graph.node[:]
+    m.graph.node.extend(nodes)
+    onnx.save(m, path)
+    other = sorted({n.op_type for n in m.graph.node} - BUILT_IN)
+    if other:
+        print("note: the model uses %s, so the server needs ONNX Runtime to run it" % ", ".join(other))
 
 
 def main():
