@@ -220,7 +220,8 @@ When:
 - a door event from an access control system (access granted or denied, door forced or held open, ...), for any door or chosen doors;
 - a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
 - someone fails to sign in;
-- the disk fills up and the oldest recordings are deleted early.
+- the disk fills up and the oldest recordings are deleted early;
+- something [taught to the footage search](#searching-footage-for-people-and-vehicles) is seen, such as a hi-vis vest or a forklift, for anything taught or chosen classes (event `object.class`). It comes a few seconds after the person or vehicle leaves the camera's view, once the search model has looked at its picture, and a bookmark from it starts just before it came into view.
 
 Only while: each condition names a detector or zone and the state it must be in, such as "only while the intruder alarm set point is active". All conditions must hold.
 
@@ -322,8 +323,7 @@ picture in the background. The name then works in searches like any other
 word (`person in a hi-vis vest on the loading bay camera`), the pictures it
 matches show it under their description, and **Taught** lists each class
 with how many pictures match it. More examples, including some of what it
-isn't, make it more accurate. Taught classes are not yet available as rule
-conditions.
+isn't, make it more accurate. A [rule](#rules) can start when one is seen.
 
 ![Teaching the search a new class](docs/screenshots/desktop-search-teach-dark.png)
 

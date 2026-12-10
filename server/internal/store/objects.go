@@ -200,7 +200,7 @@ func (s *Store) PruneObjects(ctx context.Context, before time.Time) (int64, erro
 // ObjectsToEmbed returns objects whose pictures the search model has not
 // looked at yet, newest first, so recent footage is searchable soonest.
 func (s *Store) ObjectsToEmbed(ctx context.Context, limit int) ([]Object, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, picture FROM objects WHERE embedding IS NULL ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, kind, started_at, ended_at, picture FROM objects WHERE embedding IS NULL ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -208,9 +208,11 @@ func (s *Store) ObjectsToEmbed(ctx context.Context, limit int) ([]Object, error)
 	var out []Object
 	for rows.Next() {
 		var o Object
-		if err := rows.Scan(&o.ID, &o.Kind, &o.Picture); err != nil {
+		var started, ended int64
+		if err := rows.Scan(&o.ID, &o.CameraID, &o.Kind, &started, &ended, &o.Picture); err != nil {
 			return nil, err
 		}
+		o.Started, o.Ended = time.UnixMilli(started).UTC(), time.UnixMilli(ended).UTC()
 		out = append(out, o)
 	}
 	return out, rows.Err()

@@ -414,3 +414,30 @@ func TestSMTP(t *testing.T) {
 		t.Errorf("no STARTTLS: %v", err)
 	}
 }
+
+func TestTaughtClass(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Loading bay"}, 2: {ID: 2, Name: "Office"}},
+		rules: []store.Rule{{ID: 1, Name: "Vests", Enabled: true,
+			When:    store.RuleTrigger{Event: store.RuleObjectClass, Kinds: []string{"hi-vis vest"}, Cameras: []int64{1}},
+			Actions: []store.RuleAction{{Type: store.ActionBookmark}}}},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	seenAt := time.Now().Add(-time.Minute).UTC()
+	send := func(cam int64, class string) {
+		ev := events.New(store.RuleObjectClass, cam, map[string]any{"kind": class, "class_id": int64(3), "object_id": int64(9)})
+		ev.At = seenAt
+		e.Handle(context.Background(), ev)
+		e.Wait()
+	}
+	send(2, "hi-vis vest") // another camera
+	send(1, "forklift")    // another class
+	send(1, "hi-vis vest")
+	if len(st.bookmarks) != 1 {
+		t.Fatalf("bookmarks = %+v", st.bookmarks)
+	}
+	b := st.bookmarks[0]
+	if b.CameraID != 1 || !b.Start.Equal(seenAt.Add(-10*time.Second)) || !strings.Contains(b.Note, "Hi-vis vest seen on Loading bay") {
+		t.Errorf("bookmark = %+v", b)
+	}
+}

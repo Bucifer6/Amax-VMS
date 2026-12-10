@@ -1064,6 +1064,7 @@ const ruleEvents = {
   'point.normal': 'A detector or zone goes back to normal',
   'security.login_failed': 'Someone fails to sign in',
   'storage.pruned': 'The disk fills up',
+  'object.class': 'Someone or something taught to the search is seen',
 };
 
 /// A condition that must hold for a rule to run: a point in a state.
@@ -1137,8 +1138,12 @@ class Rule {
   bool get isDoor => event == 'door.event';
   bool get isPoint => event.startsWith('point.');
 
+  /// A person or vehicle matching a class taught in Search; [kinds] are
+  /// the classes' names.
+  bool get isTaught => event == 'object.class';
+
   /// Whether [kinds] means something for the event.
-  bool get hasKinds => isAlarm || isDoor || isPoint;
+  bool get hasKinds => isAlarm || isDoor || isPoint || isTaught;
 
   /// Whether the event can come from cameras, so the camera filter counts.
   bool get hasCameras =>

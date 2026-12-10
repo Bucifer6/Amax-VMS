@@ -32,6 +32,8 @@ String describeRule(
     when =
         '${r.event == 'alarm.started' ? 'Starts' : 'Ends'}: '
         '${r.kinds.map(alarmKindLabel).join(', ')}';
+  } else if (r.kinds.isNotEmpty && r.isTaught) {
+    when = 'Seen: ${r.kinds.join(', ')}';
   } else if (r.kinds.isNotEmpty && (r.isDoor || r.isPoint)) {
     when = '$when: ${r.kinds.map(_kindLabel).join(', ')}';
   }
@@ -51,7 +53,9 @@ String describeRule(
   if (!r.hasCameras) {
     // Sign-in and disk events have no camera.
   } else if (r.cameras.isEmpty && r.groups.isEmpty) {
-    if (r.isAlarm || r.event.startsWith('camera.')) parts.add('any camera');
+    if (r.isAlarm || r.isTaught || r.event.startsWith('camera.')) {
+      parts.add('any camera');
+    }
   } else {
     final names = [
       ...r.groups,
@@ -107,6 +111,7 @@ class _RulesTabState extends State<RulesTab> {
   MailSettings? _mail;
   List<Point> _points = const [];
   List<Door> _doors = const [];
+  List<String> _classes = const [];
   String? _error;
 
   @override
@@ -131,12 +136,21 @@ class _RulesTabState extends State<RulesTab> {
           doors = await (src as DoorSource).doors();
         } catch (_) {}
       }
+      var classes = _classes;
+      if (src is ObjectSource) {
+        try {
+          classes = [
+            for (final c in await (src as ObjectSource).classes()) c.name,
+          ];
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           _rules = rules;
           _mail = mail;
           _points = points;
           _doors = doors;
+          _classes = classes;
           _error = null;
         });
       }
@@ -153,6 +167,7 @@ class _RulesTabState extends State<RulesTab> {
         cameras: widget.cameras,
         points: _points,
         doors: _doors,
+        classes: _classes,
         ptz: widget.ptz,
         rule: rule,
         mailReady: _mail?.configured ?? false,
@@ -352,10 +367,14 @@ class RuleDialog extends StatefulWidget {
     required this.cameras,
     this.points = const [],
     this.doors = const [],
+    this.classes = const [],
     this.ptz,
     this.rule,
     this.mailReady = true,
   });
+
+  /// The names of the classes taught in Search, for taught-class rules.
+  final List<String> classes;
 
   final AdminSource source;
   final List<Camera> cameras;
@@ -523,6 +542,8 @@ class _RuleDialogState extends State<RuleDialog> {
       if (probe.isDoor) ...doorEventLabels,
       if (probe.isPoint)
         for (final e in pointKinds.entries) e.key: e.value.$1,
+      if (probe.isTaught)
+        for (final c in {...widget.classes, ..._kinds}) c: c,
     };
     final cams = [...widget.cameras]..sort((a, b) => a.name.compareTo(b.name));
     final points = [...widget.points]..sort((a, b) => a.name.compareTo(b.name));
@@ -562,13 +583,27 @@ class _RuleDialogState extends State<RuleDialog> {
                 _event = v;
               }),
             ),
+            if (probe.isTaught && kindChoices.isEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Nothing has been taught yet. In Search > People and '
+                'vehicles, an admin can teach it something new, such as '
+                '"hi-vis vest", from example pictures. Rules start a few '
+                'seconds after it leaves the camera\'s view.',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
             if (kindChoices.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
                 _kinds.isEmpty
                     ? (isAlarm
                           ? 'Any kind of alarm or detection. Pick kinds to narrow it.'
+                          : probe.isTaught
+                          ? 'Anything taught. Pick some to narrow it.'
                           : 'Any kind. Pick kinds to narrow it.')
+                    : probe.isTaught
+                    ? 'Only these:'
                     : 'Only these kinds:',
                 style: theme.textTheme.bodySmall,
               ),

@@ -142,7 +142,7 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 		}
 		point = toInt(ev.Data["point_id"])
 		cams = toInts(ev.Data["cameras"])
-	case store.RuleLoginFailed, store.RuleDiskFull:
+	case store.RuleLoginFailed, store.RuleDiskFull, store.RuleObjectClass:
 	default:
 		return
 	}
@@ -322,6 +322,12 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 		return fmt.Sprintf("Failed sign-in as %q from %s", str("username"), str("ip"))
 	case store.RuleDiskFull:
 		return "Disk full: oldest recordings deleted early"
+	case store.RuleObjectClass:
+		what := kind
+		if what != "" {
+			what = strings.ToUpper(what[:1]) + what[1:]
+		}
+		return fmt.Sprintf("%s seen on %s", what, name)
 	}
 	if name == "" {
 		return ev.Type
