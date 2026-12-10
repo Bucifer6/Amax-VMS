@@ -89,6 +89,7 @@ class _HomeShellState extends State<HomeShell> {
     return VmsActions(
       video: source.video,
       reviewPlayer: source.reviewPlayer,
+      recordedSpans: source.recordedSpans,
       ptz: source.ptz,
       editCamera: source.editCamera,
       removeCamera: source.removeCamera,

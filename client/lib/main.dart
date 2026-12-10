@@ -117,6 +117,8 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       ),
     );
     return VmsActions(
+      recordedSpans: (stream, from, to) =>
+          client.recordings(board.media.playbackPort, stream.path, from, to),
       reviewPlayer: (camera, stream, at, onPosition) =>
           player(camera, stream, at, embedded: true, onPosition: onPosition),
       addCamera: (context) async {

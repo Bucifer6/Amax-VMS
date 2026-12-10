@@ -436,6 +436,10 @@ final _scenes = {
 };
 
 VmsActions _actions() => VmsActions(
+  recordedSpans: (stream, from, to) async => [
+    for (final hour in [0, 4, 8, 13, 18])
+      RecordingSpan(from.add(Duration(hours: hour)), const Duration(hours: 3)),
+  ],
   video: (context, stream, full) => Image.memory(
     _scenes[stream.cameraId]!,
     fit: BoxFit.cover,

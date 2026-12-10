@@ -209,6 +209,48 @@ void main() {
     },
   );
 
+  testWidgets(
+    'live history opens recorded footage and survives board rebuilds',
+    (tester) async {
+      setSize(tester, const Size(1400, 900));
+      final (board, views, _) = await setUpBoard();
+      var loads = 0;
+      DateTime? requested;
+      await tester.pumpWidget(
+        app(
+          board,
+          views,
+          viewer,
+          actions: VmsActions(
+            recordedSpans: (stream, from, to) async {
+              loads++;
+              return [RecordingSpan(from, to.difference(from))];
+            },
+            reviewPlayer: (camera, stream, at, report) {
+              requested = at;
+              return const Text('Archive playback');
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final timeline = find.bySemanticsLabel(RegExp('Recordings timeline'));
+      expect(timeline, findsOneWidget);
+      await board.refresh();
+      await tester.pumpAndSettle();
+      // Refreshing the board can briefly replace the workspace while loading.
+      final afterRefresh = loads;
+      views.selectCell(0);
+      await tester.pumpAndSettle();
+      expect(loads, afterRefresh);
+      await tester.tap(timeline);
+      await tester.pumpAndSettle();
+      expect(find.text('Archive playback'), findsOneWidget);
+      expect(requested, isNotNull);
+      board.dispose();
+    },
+  );
+
   testWidgets('desktop: drag a camera onto a tile', (tester) async {
     setSize(tester, const Size(1400, 900));
     final (board, views, _) = await setUpBoard();

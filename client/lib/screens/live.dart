@@ -8,6 +8,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'cameras.dart';
 import 'event_dock.dart';
+import 'recording_strip.dart';
 
 /// Live video. In a wide window: a camera list beside a grid of tiles that
 /// the user arranges into saved views. On a phone: every camera as a card.
@@ -49,6 +50,7 @@ class _LivePageState extends State<LivePage> {
   bool _showCameras = true;
   bool? _showEvents;
   bool _mobileEvents = false;
+  bool _showTimeline = true;
   DateTime? _position;
 
   @override
@@ -192,7 +194,11 @@ class _LivePageState extends State<LivePage> {
                         ),
                 ),
                 const Divider(height: 1),
-                if (review == null) _selectionBar(context, events),
+                if (review == null) ...[
+                  _selectionBar(context, events),
+                  if (_showTimeline && widget.actions.recordedSpans != null)
+                    _timeline(),
+                ],
               ],
             ),
           ),
@@ -271,6 +277,20 @@ class _LivePageState extends State<LivePage> {
     );
   }
 
+  Widget _timeline() {
+    final views = widget.views;
+    final id = views.current.cells[views.selectedCell];
+    final stream = id == null ? null : widget.board.media.fullStream(id);
+    if (id == null || stream == null) return const SizedBox.shrink();
+    return RecordingStrip(
+      key: ValueKey(stream.path),
+      stream: stream,
+      load: widget.actions.recordedSpans!,
+      alarms: widget.board.alarms.where((a) => a.cameraId == id).toList(),
+      onSeek: (time) => widget.openReview?.call(id, time),
+    );
+  }
+
   Widget _selectionBar(BuildContext context, bool events) {
     final views = widget.views;
     final cell = views.selectedCell;
@@ -318,6 +338,14 @@ class _LivePageState extends State<LivePage> {
                         tile.camera.id,
                         DateTime.now().subtract(const Duration(seconds: 30)),
                       ),
+              ),
+            if (widget.actions.recordedSpans != null)
+              IconButton(
+                tooltip: _showTimeline
+                    ? 'Hide recording timeline'
+                    : 'Show recording timeline',
+                icon: const Icon(Icons.timeline),
+                onPressed: () => setState(() => _showTimeline = !_showTimeline),
               ),
             _eventToggle(events),
             if (recordings != null)

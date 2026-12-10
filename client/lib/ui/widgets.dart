@@ -27,6 +27,7 @@ class VmsActions {
     this.video,
     this.recordings,
     this.reviewPlayer,
+    this.recordedSpans,
     this.addCamera,
     this.removeCamera,
     this.editCamera,
@@ -35,6 +36,12 @@ class VmsActions {
 
   /// Null shows a placeholder instead of video, as in tests.
   final VideoBuilder? video;
+  final Future<List<RecordingSpan>> Function(
+    StreamPath stream,
+    DateTime from,
+    DateTime to,
+  )?
+  recordedSpans;
   final RecordingsOpener? recordings;
   final Widget Function(
     Camera camera,
