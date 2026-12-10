@@ -10,6 +10,7 @@ import 'alarms.dart';
 import 'focus.dart';
 import 'live.dart';
 import 'maps.dart';
+import 'search.dart';
 import 'settings.dart';
 
 /// The app once logged in: Live video, the Focus overview and Alarms, with
@@ -24,6 +25,7 @@ class HomeShell extends StatefulWidget {
     required this.theme,
     this.actions = const VmsActions(),
     this.maps,
+    this.bookmarks,
     this.admin,
     this.onChangePassword,
   });
@@ -38,6 +40,9 @@ class HomeShell extends StatefulWidget {
   /// Site maps; null hides the Maps page.
   final MapSource? maps;
 
+  /// Bookmarks; null hides the Search page.
+  final BookmarkSource? bookmarks;
+
   final Board board;
   final Views views;
   final User user;
@@ -49,10 +54,40 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
-  int _page = 0;
+enum _Page {
+  live('Live', Icons.grid_view_outlined, Icons.grid_view),
+  focus('Focus', Icons.hexagon_outlined, Icons.hexagon),
+  alarms('Alarms', Icons.notifications_outlined, Icons.notifications),
+  search('Search', Icons.manage_search_outlined, Icons.manage_search),
+  maps('Maps', Icons.map_outlined, Icons.map);
 
-  static const _titles = ['Live', 'Focus', 'Alarms', 'Maps'];
+  const _Page(this.title, this.icon, this.selectedIcon);
+  final String title;
+  final IconData icon, selectedIcon;
+}
+
+class _HomeShellState extends State<HomeShell> {
+  _Page _current = _Page.live;
+
+  List<_Page> get _pages => [
+    _Page.live,
+    _Page.focus,
+    _Page.alarms,
+    if (widget.bookmarks != null) _Page.search,
+    if (widget.maps != null) _Page.maps,
+  ];
+
+  void _go(_Page p) => setState(() => _current = p);
+
+  Widget _icon(_Page p, bool selected, String? badge) {
+    final icon = Icon(selected ? p.selectedIcon : p.icon);
+    if (p != _Page.alarms) return icon;
+    return Badge(
+      isLabelVisible: badge != null,
+      label: Text(badge ?? ''),
+      child: icon,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -64,10 +99,13 @@ class _HomeShellState extends State<HomeShell> {
           final wide = box.maxWidth >= 900;
           final waiting = widget.board.unacknowledged.length;
           final badge = waiting == 0 ? null : '$waiting';
+          final pages = _pages;
+          if (!pages.contains(_current)) _current = _Page.live;
+          final index = pages.indexOf(_current);
           final body = _body(wide);
           return Scaffold(
             appBar: AppBar(
-              title: Text(_titles[_page]),
+              title: Text(_current.title),
               actions: _barActions(context, waiting, rail),
             ),
             body: rail
@@ -75,37 +113,14 @@ class _HomeShellState extends State<HomeShell> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       NavigationRail(
-                        selectedIndex: _page,
-                        onDestinationSelected: (i) => setState(() => _page = i),
+                        selectedIndex: index,
+                        onDestinationSelected: (i) => _go(pages[i]),
                         destinations: [
-                          const NavigationRailDestination(
-                            icon: Icon(Icons.grid_view_outlined),
-                            selectedIcon: Icon(Icons.grid_view),
-                            label: Text('Live'),
-                          ),
-                          const NavigationRailDestination(
-                            icon: Icon(Icons.hexagon_outlined),
-                            selectedIcon: Icon(Icons.hexagon),
-                            label: Text('Focus'),
-                          ),
-                          NavigationRailDestination(
-                            icon: Badge(
-                              isLabelVisible: badge != null,
-                              label: Text(badge ?? ''),
-                              child: const Icon(Icons.notifications_outlined),
-                            ),
-                            selectedIcon: Badge(
-                              isLabelVisible: badge != null,
-                              label: Text(badge ?? ''),
-                              child: const Icon(Icons.notifications),
-                            ),
-                            label: const Text('Alarms'),
-                          ),
-                          if (widget.maps != null)
-                            const NavigationRailDestination(
-                              icon: Icon(Icons.map_outlined),
-                              selectedIcon: Icon(Icons.map),
-                              label: Text('Maps'),
+                          for (final p in pages)
+                            NavigationRailDestination(
+                              icon: _icon(p, false, badge),
+                              selectedIcon: _icon(p, true, badge),
+                              label: Text(p.title),
                             ),
                         ],
                       ),
@@ -117,37 +132,19 @@ class _HomeShellState extends State<HomeShell> {
             bottomNavigationBar: rail
                 ? null
                 : NavigationBar(
-                    selectedIndex: _page,
-                    onDestinationSelected: (i) => setState(() => _page = i),
+                    selectedIndex: index,
+                    onDestinationSelected: (i) => _go(pages[i]),
                     destinations: [
-                      const NavigationDestination(
-                        icon: Icon(Icons.grid_view_outlined),
-                        selectedIcon: Icon(Icons.grid_view),
-                        label: 'Live',
-                      ),
-                      const NavigationDestination(
-                        icon: Icon(Icons.hexagon_outlined),
-                        selectedIcon: Icon(Icons.hexagon),
-                        label: 'Focus',
-                      ),
-                      NavigationDestination(
-                        icon: Badge(
-                          isLabelVisible: badge != null,
-                          label: Text(badge ?? ''),
-                          child: const Icon(Icons.notifications_outlined),
-                        ),
-                        label: 'Alarms',
-                      ),
-                      if (widget.maps != null)
-                        const NavigationDestination(
-                          icon: Icon(Icons.map_outlined),
-                          selectedIcon: Icon(Icons.map),
-                          label: 'Maps',
+                      for (final p in pages)
+                        NavigationDestination(
+                          icon: _icon(p, false, badge),
+                          selectedIcon: _icon(p, true, badge),
+                          label: p.title,
                         ),
                     ],
                   ),
             floatingActionButton:
-                _page == 0 &&
+                _current == _Page.live &&
                     !wide &&
                     widget.user.isAdmin &&
                     widget.actions.addCamera != null
@@ -177,7 +174,8 @@ class _HomeShellState extends State<HomeShell> {
         ),
       );
     }
-    if (_page < 2 && board.tiles.isEmpty) {
+    if ((_current == _Page.live || _current == _Page.focus) &&
+        board.tiles.isEmpty) {
       return EmptyState(
         icon: Icons.videocam_outlined,
         title: 'No cameras yet',
@@ -188,8 +186,8 @@ class _HomeShellState extends State<HomeShell> {
                   'soon as they are added.',
       );
     }
-    return switch (_page) {
-      0 => LivePage(
+    return switch (_current) {
+      _Page.live => LivePage(
         onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
         board: board,
         views: widget.views,
@@ -197,14 +195,23 @@ class _HomeShellState extends State<HomeShell> {
         actions: widget.actions,
         wide: wide,
       ),
-      1 => FocusPage(
+      _Page.focus => FocusPage(
         board: board,
         user: widget.user,
         actions: widget.actions,
         wide: wide,
       ),
-      2 => AlarmsPage(board: board, user: widget.user, actions: widget.actions),
-      _ => MapsPage(
+      _Page.alarms => AlarmsPage(
+        board: board,
+        user: widget.user,
+        actions: widget.actions,
+      ),
+      _Page.search => SearchPage(
+        board: board,
+        bookmarks: widget.bookmarks!,
+        actions: widget.actions,
+      ),
+      _Page.maps => MapsPage(
         board: board,
         user: widget.user,
         source: widget.maps!,
@@ -240,18 +247,18 @@ class _HomeShellState extends State<HomeShell> {
     final colors = StateColors.read(context);
     final live = widget.board.live;
     return [
-      if (waiting > 0 && _page != 2 && !roomy)
+      if (waiting > 0 && _current != _Page.alarms && !roomy)
         IconButton(
           tooltip: '$waiting to acknowledge',
-          onPressed: () => setState(() => _page = 2),
+          onPressed: () => _go(_Page.alarms),
           icon: Badge(
             label: Text('$waiting'),
             child: Icon(Icons.notification_important, color: colors.alarm),
           ),
         ),
-      if (waiting > 0 && _page != 2 && roomy)
+      if (waiting > 0 && _current != _Page.alarms && roomy)
         TextButton.icon(
-          onPressed: () => setState(() => _page = 2),
+          onPressed: () => _go(_Page.alarms),
           icon: Icon(Icons.notification_important, color: colors.alarm),
           label: Text(
             waiting == 1

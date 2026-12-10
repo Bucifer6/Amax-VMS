@@ -177,6 +177,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 onLogout: _logout,
                 actions: _actions(),
                 maps: _client,
+                bookmarks: _client,
                 admin: _client,
                 onChangePassword: _client!.changePassword,
               ),
