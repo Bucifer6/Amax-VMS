@@ -62,6 +62,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `POST /api/v1/auth/login` | none | Log in: `{"username", "password"}` |
 | `POST /api/v1/auth/logout` | viewer | End this session |
 | `GET /api/v1/me` | viewer | Who am I |
+| `POST /api/v1/me/password` `{"current", "new"}` | viewer | Change your own password. Ends your other sessions and returns a new `token` |
 | `GET /api/v1/cameras` | viewer | Lists cameras and their streams |
 | `GET /api/v1/cameras/{id}` | viewer | One camera |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |

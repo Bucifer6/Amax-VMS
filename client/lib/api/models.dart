@@ -518,3 +518,74 @@ class SiteMap {
     );
   }
 }
+
+/// A user account, as admins see it.
+class UserAccount {
+  const UserAccount({
+    required this.id,
+    required this.username,
+    required this.role,
+    this.disabled = false,
+  });
+
+  final int id;
+  final String username;
+  final String role;
+  final bool disabled;
+
+  factory UserAccount.fromJson(Map<String, dynamic> j) => UserAccount(
+    id: (j['id'] as num).toInt(),
+    username: j['username'] as String? ?? '',
+    role: j['role'] as String? ?? 'viewer',
+    disabled: j['disabled'] as bool? ?? false,
+  );
+}
+
+/// Where the server sends events.
+class Webhook {
+  const Webhook({
+    required this.id,
+    required this.url,
+    required this.events,
+    required this.enabled,
+    this.secret = '',
+  });
+
+  final int id;
+  final String url;
+  final List<String> events;
+  final bool enabled;
+
+  /// The signing secret, only in the answer to creating the webhook.
+  final String secret;
+
+  factory Webhook.fromJson(Map<String, dynamic> j) => Webhook(
+    id: (j['id'] as num).toInt(),
+    url: j['url'] as String? ?? '',
+    events: [for (final e in (j['events'] as List? ?? const [])) e as String],
+    enabled: j['enabled'] as bool? ?? true,
+    secret: j['secret'] as String? ?? '',
+  );
+}
+
+/// One line of the audit log: who did what, when, from where.
+class AuditEntry {
+  const AuditEntry({
+    required this.at,
+    required this.actor,
+    required this.action,
+    this.target = '',
+    this.ip = '',
+  });
+
+  final DateTime at;
+  final String actor, action, target, ip;
+
+  factory AuditEntry.fromJson(Map<String, dynamic> j) => AuditEntry(
+    at: DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ?? DateTime(0),
+    actor: j['actor'] as String? ?? '',
+    action: j['action'] as String? ?? '',
+    target: j['target'] as String? ?? '',
+    ip: j['ip'] as String? ?? '',
+  );
+}

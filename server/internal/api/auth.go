@@ -182,6 +182,55 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"username": p.Name, "role": p.Role})
 }
 
+// changePassword lets any user change their own password. It checks the
+// current one, ends every session the user had (on all devices), and
+// returns a new session token so this device stays signed in.
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	p := who(r)
+	if p.Token == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no password to change"})
+		return
+	}
+	ip := clientIP(r)
+	if s.limiter.blocked(ip, time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+		return
+	}
+	var req struct {
+		Current string `json:"current"`
+		New     string `json:"new"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if len(req.New) < 10 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrWeakPassword.Error()})
+		return
+	}
+	_, u, _, err := s.Store.Login(r.Context(), p.Name, req.Current)
+	if errors.Is(err, store.ErrBadLogin) {
+		s.limiter.failed(ip, time.Now())
+		s.audit(r, "", "password.change_failed", "")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your current password is wrong"})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "change password", err)
+		return
+	}
+	if _, err := s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{Password: &req.New}); !s.userError(w, err) {
+		return
+	}
+	token, u, exp, err := s.Store.Login(r.Context(), p.Name, req.New)
+	if err != nil {
+		s.internalError(w, "change password", err)
+		return
+	}
+	s.audit(r, "", "password.change", "")
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
+}
+
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.Store.Users(r.Context())
 	if err != nil {

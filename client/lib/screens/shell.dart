@@ -10,6 +10,7 @@ import 'alarms.dart';
 import 'focus.dart';
 import 'live.dart';
 import 'maps.dart';
+import 'settings.dart';
 
 /// The app once logged in: Live video, the Focus overview and Alarms, with
 /// a side rail on wide screens and a bottom bar on phones.
@@ -23,7 +24,16 @@ class HomeShell extends StatefulWidget {
     required this.theme,
     this.actions = const VmsActions(),
     this.maps,
+    this.admin,
+    this.onChangePassword,
   });
+
+  /// Server settings; offered to admins when set.
+  final AdminSource? admin;
+
+  /// Changes the user's own password: (current, new).
+  final Future<void> Function(String current, String newPassword)?
+  onChangePassword;
 
   /// Site maps; null hides the Maps page.
   final MapSource? maps;
@@ -203,6 +213,29 @@ class _HomeShellState extends State<HomeShell> {
     };
   }
 
+  Future<void> _changePassword(BuildContext context) async {
+    final got = await showDialog<(String, String)>(
+      context: context,
+      builder: (_) => const ChangePasswordDialog(),
+    );
+    if (got == null || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await widget.onChangePassword!(got.$1, got.$2);
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Password changed.')),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Password not changed: ${e is ApiException ? e.message : e}',
+          ),
+        ),
+      );
+    }
+  }
+
   List<Widget> _barActions(BuildContext context, int waiting, bool roomy) {
     final colors = StateColors.read(context);
     final live = widget.board.live;
@@ -249,6 +282,13 @@ class _HomeShellState extends State<HomeShell> {
           icon: const Icon(Icons.account_circle),
           onSelected: (v) => switch (v) {
             'logout' => widget.onLogout(),
+            'password' => _changePassword(context),
+            'settings' => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    SettingsPage(source: widget.admin!, me: widget.user),
+              ),
+            ),
             'system' => widget.theme.set(ThemeMode.system),
             'light' => widget.theme.set(ThemeMode.light),
             'dark' => widget.theme.set(ThemeMode.dark),
@@ -271,6 +311,16 @@ class _HomeShellState extends State<HomeShell> {
                 child: Text(label),
               ),
             const PopupMenuDivider(),
+            if (widget.user.isAdmin && widget.admin != null)
+              const PopupMenuItem(
+                value: 'settings',
+                child: Text('Server settings'),
+              ),
+            if (widget.onChangePassword != null)
+              const PopupMenuItem(
+                value: 'password',
+                child: Text('Change my password'),
+              ),
             const PopupMenuItem(value: 'logout', child: Text('Log out')),
           ],
         ),

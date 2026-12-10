@@ -13,7 +13,8 @@ What it does so far:
   - **Maps**: site floor plans with each camera as a marker, coloured by its state, with a cone for its direction. Tap a marker to preview its live video or open its recordings. Admins create maps, upload a PNG or JPEG plan, place cameras, set their direction, and draw lines, areas and labels in a choice of colours.
 - Tapping a camera card, or Open in a tile menu or preview, shows the camera full size with its alarms. Operators and admins get pan, tilt and zoom buttons there for cameras that can move: hold a button to keep moving, or tap for a short step, and pick a speed or a preset. Admins can rename a camera, move it to a group, or remove it there, and add cameras from the Live page.
 - Plays recordings: pick a day, then tap the timeline to play from any moment. Zoom it to 24 hours, 6 hours or 1 hour. Recorded time is shaded, with alarms and motion marked in a lane underneath. Operators and admins can **Set start** and **Set end** at the playhead and **Export clip** to an MP4 file; the app shows the file's SHA-256, which the server also keeps in its audit log. On phones the clip is saved in the app's documents folder.
-- Light and dark themes, or follow the system, from the account menu.
+- Light and dark themes, or follow the system, from the account menu. Everyone can change their own password there.
+- Admins open **Server settings** from the account menu to add users and set their roles, passwords and sign-in, to add, pause, test and remove webhooks (the signing secret is shown once), and to read and filter the audit log.
 
 Not yet: maps and drawings, PTZ control. Those come next.
 
