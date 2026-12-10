@@ -73,6 +73,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
+| `GET /api/v1/alarms?camera=1&before=...&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
@@ -103,6 +104,8 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 | Recordings list | `https://<server>:9996/list?path=cam1_hi` |
 | Recorded clip | `https://<server>:9996/get?path=cam1_hi&start=2026-12-10T09:00:00Z&duration=60` |
 
+The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection and digital inputs need to be turned on in the camera itself. Alarm history is kept as long as recordings.
+
 Recordings are kept for `-retention-days` (30 by default). When a camera is removed, its recordings stay until they reach that age, then the server deletes them.
 
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
@@ -114,6 +117,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | `camera.added`, `camera.removed` | A camera is added or removed |
 | `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
+| `alarm.started`, `alarm.ended` | A camera reported motion, tampering or an input change. `data.kind` is `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
 | `webhook.test` | The test button was pressed |

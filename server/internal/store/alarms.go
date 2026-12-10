@@ -1,0 +1,130 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+// Alarm is a period when a camera reported motion, tampering or an active input.
+type Alarm struct {
+	ID       int64      `json:"id"`
+	CameraID int64      `json:"camera_id"`
+	Kind     string     `json:"kind"`
+	Source   string     `json:"source,omitempty"`
+	Started  time.Time  `json:"started_at"`
+	Ended    *time.Time `json:"ended_at,omitempty"`
+}
+
+const alarmsSchema = `
+CREATE TABLE IF NOT EXISTS alarms (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	camera_id  INTEGER NOT NULL,
+	kind       TEXT NOT NULL,
+	source     TEXT NOT NULL DEFAULT '',
+	started_at INTEGER NOT NULL,
+	ended_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS alarms_started ON alarms (started_at);
+CREATE INDEX IF NOT EXISTS alarms_open ON alarms (camera_id, kind, source) WHERE ended_at IS NULL;
+`
+
+// StartAlarm records that an alarm began, unless the same one is already open.
+// It returns the alarm, and false when it was already open.
+func (s *Store) StartAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (Alarm, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Alarm{}, false, err
+	}
+	defer tx.Rollback()
+	var open int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM alarms WHERE camera_id = ? AND kind = ? AND source = ? AND ended_at IS NULL`,
+		cameraID, kind, source).Scan(&open)
+	if err == nil {
+		return Alarm{ID: open, CameraID: cameraID, Kind: kind, Source: source}, false, nil
+	}
+	if err != sql.ErrNoRows {
+		return Alarm{}, false, err
+	}
+	at = at.UTC().Truncate(time.Millisecond)
+	res, err := tx.ExecContext(ctx, `INSERT INTO alarms (camera_id, kind, source, started_at) VALUES (?, ?, ?, ?)`,
+		cameraID, kind, source, at.UnixMilli())
+	if err != nil {
+		return Alarm{}, false, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Alarm{}, false, err
+	}
+	return Alarm{ID: id, CameraID: cameraID, Kind: kind, Source: source, Started: at}, true, tx.Commit()
+}
+
+// EndAlarm closes the open alarm, if there is one, and returns it.
+func (s *Store) EndAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (Alarm, bool, error) {
+	var a Alarm
+	var started int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, started_at FROM alarms WHERE camera_id = ? AND kind = ? AND source = ? AND ended_at IS NULL`,
+		cameraID, kind, source).Scan(&a.ID, &started)
+	if err == sql.ErrNoRows {
+		return Alarm{}, false, nil
+	}
+	if err != nil {
+		return Alarm{}, false, err
+	}
+	at = at.UTC().Truncate(time.Millisecond)
+	if at.UnixMilli() < started {
+		at = time.UnixMilli(started).UTC()
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE alarms SET ended_at = ? WHERE id = ?`, at.UnixMilli(), a.ID); err != nil {
+		return Alarm{}, false, err
+	}
+	a.CameraID, a.Kind, a.Source, a.Started, a.Ended = cameraID, kind, source, time.UnixMilli(started).UTC(), &at
+	return a, true, nil
+}
+
+// CloseOpenAlarms ends every open alarm at the given time. The server
+// calls it at start, since it can't know what happened while it was down.
+func (s *Store) CloseOpenAlarms(ctx context.Context, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE alarms SET ended_at = MAX(started_at, ?) WHERE ended_at IS NULL`, at.UTC().UnixMilli())
+	return err
+}
+
+// Alarms lists alarms that started before 'before', newest first.
+// cameraID 0 means every camera.
+func (s *Store) Alarms(ctx context.Context, cameraID int64, before time.Time, limit int) ([]Alarm, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, kind, source, started_at, ended_at FROM alarms
+		WHERE (? = 0 OR camera_id = ?) AND started_at < ? ORDER BY started_at DESC, id DESC LIMIT ?`,
+		cameraID, cameraID, before.UTC().UnixMilli(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Alarm{}
+	for rows.Next() {
+		var a Alarm
+		var started int64
+		var ended sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended); err != nil {
+			return nil, err
+		}
+		a.Started = time.UnixMilli(started).UTC()
+		if ended.Valid {
+			e := time.UnixMilli(ended.Int64).UTC()
+			a.Ended = &e
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// PruneAlarms deletes alarms that started before 'before'.
+func (s *Store) PruneAlarms(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM alarms WHERE started_at < ?`, before.UTC().UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

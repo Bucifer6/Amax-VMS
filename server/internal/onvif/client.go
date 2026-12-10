@@ -27,6 +27,7 @@ type Client struct {
 	HTTP      *http.Client
 
 	mediaURL  string
+	eventsURL string
 	clockSkew time.Duration // camera clock minus our clock
 	now       func() time.Time
 }
@@ -112,6 +113,9 @@ func (c *Client) Connect(ctx context.Context) error {
 					Media struct {
 						XAddr string `xml:"XAddr"`
 					} `xml:"Media"`
+					Events struct {
+						XAddr string `xml:"XAddr"`
+					} `xml:"Events"`
 				} `xml:"Capabilities"`
 			} `xml:"GetCapabilitiesResponse"`
 		} `xml:"Body"`
@@ -120,6 +124,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		return err
 	}
 	c.mediaURL = c.sameHost(strings.TrimSpace(caps.Body.Resp.Caps.Media.XAddr))
+	c.eventsURL = c.sameHost(strings.TrimSpace(caps.Body.Resp.Caps.Events.XAddr))
 	if c.mediaURL == "" {
 		return fmt.Errorf("camera did not report a media service")
 	}
@@ -248,14 +253,23 @@ func (c *Client) streamURI(ctx context.Context, token string) (string, error) {
 }
 
 func (c *Client) call(ctx context.Context, endpoint string, auth bool, body string, out any) error {
-	var header string
+	return c.callWith(ctx, c.HTTP, endpoint, auth, "", body, out)
+}
+
+// callWith sends a SOAP request with extra header elements (such as
+// WS-Addressing) using the given HTTP client.
+func (c *Client) callWith(ctx context.Context, hc *http.Client, endpoint string, auth bool, extraHeader, body string, out any) error {
+	header := extraHeader
 	if auth && c.Username != "" {
-		header = c.securityHeader()
+		header = c.securityHeader() + header
 	}
 	env := `<?xml version="1.0" encoding="UTF-8"?>` +
 		`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" ` +
 		`xmlns:tds="http://www.onvif.org/ver10/device/wsdl" ` +
 		`xmlns:trt="http://www.onvif.org/ver10/media/wsdl" ` +
+		`xmlns:tev="http://www.onvif.org/ver10/events/wsdl" ` +
+		`xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" ` +
+		`xmlns:wsa="http://www.w3.org/2005/08/addressing" ` +
 		`xmlns:tt="http://www.onvif.org/ver10/schema">` +
 		`<s:Header>` + header + `</s:Header><s:Body>` + body + `</s:Body></s:Envelope>`
 
@@ -264,7 +278,7 @@ func (c *Client) call(ctx context.Context, endpoint string, auth bool, body stri
 		return err
 	}
 	req.Header.Set("Content-Type", `application/soap+xml; charset=utf-8`)
-	res, err := c.HTTP.Do(req)
+	res, err := hc.Do(req)
 	if err != nil {
 		return err
 	}

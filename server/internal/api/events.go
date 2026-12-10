@@ -65,7 +65,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop:
+		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended":
 		return true
 	}
 	return false
@@ -180,4 +180,35 @@ func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bo
 		return false
 	}
 	return true
+}
+
+// listAlarms returns alarm history, newest first. Query: camera (id),
+// before (RFC 3339, for paging), limit (up to 1000, default 200).
+func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var cam int64
+	if v := q.Get("camera"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera"})
+			return
+		}
+		cam = n
+	}
+	before := time.Now().Add(time.Minute)
+	if v := q.Get("before"); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "before must be an RFC 3339 time"})
+			return
+		}
+		before = t
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	list, err := s.Store.Alarms(r.Context(), cam, before, limit)
+	if err != nil {
+		s.internalError(w, "list alarms", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"alarms": list})
 }

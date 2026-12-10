@@ -23,6 +23,7 @@ type fakeCamera struct {
 	skew     time.Duration
 	srv      *httptest.Server
 	authSeen int
+	pulls    int
 }
 
 var (
@@ -79,7 +80,22 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.Contains(body, "GetCapabilities"):
 		// The camera reports an internal address; the client must keep using the one it reached.
-		reply(`<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Media><tt:XAddr>http://10.99.99.99/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities></tds:GetCapabilitiesResponse>`)
+		reply(`<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Events><tt:XAddr>http://10.99.99.99/onvif/event_service</tt:XAddr></tt:Events><tt:Media><tt:XAddr>http://10.99.99.99/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities></tds:GetCapabilitiesResponse>`)
+	case strings.Contains(body, "CreatePullPointSubscription"):
+		if !strings.HasSuffix(r.URL.Path, "/event_service") {
+			f.t.Errorf("subscription sent to %s", r.URL.Path)
+		}
+		reply(`<tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsa5="http://www.w3.org/2005/08/addressing"><tev:SubscriptionReference><wsa5:Address>http://10.99.99.99/onvif/pullpoint/7</wsa5:Address><wsa5:ReferenceParameters><dom:SubscriptionId xmlns:dom="urn:example">7</dom:SubscriptionId></wsa5:ReferenceParameters></tev:SubscriptionReference></tev:CreatePullPointSubscriptionResponse>`)
+	case strings.Contains(body, "PullMessages"):
+		f.pulls++
+		if r.URL.Path != "/onvif/pullpoint/7" || !strings.Contains(body, "/onvif/pullpoint/7</wsa:To>") || !strings.Contains(body, "<dom:SubscriptionId") {
+			f.t.Errorf("pull sent to %s without the subscription headers: %s", r.URL.Path, body)
+		}
+		at := time.Now().UTC().Add(f.skew).Format(time.RFC3339)
+		reply(`<tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"><wsnt:NotificationMessage><wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:VideoSource/MotionAlarm</wsnt:Topic><wsnt:Message><tt:Message UtcTime="` + at + `" PropertyOperation="Changed"><tt:Source><tt:SimpleItem Name="Source" Value="VideoSource_1"/></tt:Source><tt:Data><tt:SimpleItem Name="State" Value="true"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>` +
+			`<wsnt:NotificationMessage><wsnt:Topic>tns1:Device/Trigger/Relay</wsnt:Topic><wsnt:Message><tt:Message UtcTime="` + at + `" PropertyOperation="Changed"><tt:Data><tt:SimpleItem Name="LogicalState" Value="active"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage></tev:PullMessagesResponse>`)
+	case strings.Contains(body, "wsnt:Renew"), strings.Contains(body, "wsnt:Unsubscribe"):
+		reply(`<wsnt:RenewResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"/>`)
 	case strings.Contains(body, "GetDeviceInformation"):
 		reply(`<tds:GetDeviceInformationResponse><tds:Manufacturer>AXIS</tds:Manufacturer><tds:Model>P3268-LVE</tds:Model><tds:FirmwareVersion>11.11.73</tds:FirmwareVersion><tds:SerialNumber>B8A44F000001</tds:SerialNumber><tds:HardwareId>9C1</tds:HardwareId></tds:GetDeviceInformationResponse>`)
 	case strings.Contains(body, "GetProfiles"):
