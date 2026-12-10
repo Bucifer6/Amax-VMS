@@ -306,9 +306,13 @@ class MediaInfo {
     this.playbackPort = 9996,
     this.retentionDays = 0,
     this.streams = const [],
+    this.objectDetection = false,
   });
 
   final bool available;
+
+  /// Whether the server can look for people and vehicles itself.
+  final bool objectDetection;
   final int webrtcPort;
   final int playbackPort;
 
@@ -359,6 +363,7 @@ class MediaInfo {
     webrtcPort: (j['webrtc_port'] as num?)?.toInt() ?? 8889,
     playbackPort: (j['playback_port'] as num?)?.toInt() ?? 9996,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
+    objectDetection: j['object_detection'] as bool? ?? false,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         StreamPath.fromJson(s as Map<String, dynamic>),

@@ -212,3 +212,52 @@ func TestEngineReportsMotionAndObjects(t *testing.T) {
 		t.Errorf("%d jobs still running", n)
 	}
 }
+
+func TestObjectsWithoutMotionEvents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	frame := 0
+	frames := func(context.Context, store.Camera) (Grab, error) {
+		return func(context.Context) (image.Image, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			frame++
+			if frame > 2 && frame < 8 {
+				return scene(160, 40*frame, 150, 40, 120), nil
+			}
+			return scene(160, 0, 0, 0, 0), nil
+		}, nil
+	}
+	det := &fakeDetector{next: [][]Detection{{{Kind: "vehicle", Score: 0.8, Box: [4]float64{0.1, 0.1, 0.4, 0.5}}}}}
+	var emu sync.Mutex
+	kinds := map[string]int{}
+	e := &Engine{
+		Store:    &fakeStore{cams: []store.Camera{{ID: 1, Analytics: &store.Analytics{Objects: true}}}},
+		Frames:   frames,
+		Detector: det,
+		Emit: func(_ context.Context, _ int64, a onvif.Alarm) {
+			emu.Lock()
+			kinds[a.Kind]++
+			emu.Unlock()
+		},
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Interval: 5 * time.Millisecond,
+	}
+	go e.Run(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		emu.Lock()
+		done := kinds["vehicle"] >= 2
+		emu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	emu.Lock()
+	defer emu.Unlock()
+	if kinds["vehicle"] != 2 || kinds["motion"] != 0 {
+		t.Errorf("events %v; want a vehicle on and off and no motion", kinds)
+	}
+}

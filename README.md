@@ -226,6 +226,15 @@ source `server`, so it shows on tiles, in Alarms and Search, counts for
 "keep only events", and can start rules. It is pure Go, with nothing extra
 to install.
 
+**Look for people and vehicles** (shown when the server has its model)
+checks moving things with a built-in YOLOX-nano detector (Apache 2.0, see
+`server/internal/detect/THIRD_PARTY.md`), run by the server's own Go code:
+nothing to install, no GPU. It only runs while there is motion, and a
+person or vehicle standing in a zone is a `person` or `vehicle` alarm with
+source `server`. One check takes about 0.3 to 0.5 s on four cores, so it
+suits a few busy cameras at once rather than every camera all the time.
+Turn it off with `-detect-objects=false`.
+
 `GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
 
 ## Access control

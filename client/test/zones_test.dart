@@ -91,6 +91,55 @@ void main() {
     ]);
   });
 
+  testWidgets('people and vehicles can be on without motion events', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    CameraEdit? result;
+    Future<void> open({required bool offered}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => result = await showDialog<CameraEdit>(
+                context: context,
+                builder: (_) => EditCameraDialog(
+                  name: 'Gate',
+                  group: '',
+                  groups: const [],
+                  objectDetection: offered,
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    await open(offered: false);
+    expect(find.text('Look for people and vehicles'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    await open(offered: true);
+    await tester.scrollUntilVisible(
+      find.text('Look for people and vehicles'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('Look for people and vehicles'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save camera'));
+    await tester.pumpAndSettle();
+    expect(result!.analytics!.objects, isTrue);
+    expect(result!.analytics!.motion, isFalse);
+  });
+
   test('analytics round-trip through JSON', () {
     final a = Analytics.fromJson({
       'motion': true,

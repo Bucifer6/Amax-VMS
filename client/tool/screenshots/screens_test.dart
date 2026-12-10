@@ -677,6 +677,61 @@ void main() {
     await _shot(tester, 'analytics-zones-dark');
   });
 
+  testWidgets('camera analytics settings', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const EditCameraDialog(
+                    name: 'Reception',
+                    group: 'Head office',
+                    groups: ['Head office'],
+                    defaultRetentionDays: 30,
+                    objectDetection: true,
+                    analytics: Analytics(
+                      motion: true,
+                      sensitivity: 6,
+                      objects: true,
+                      zones: [
+                        Zone(
+                          name: 'Zone 1',
+                          points: [
+                            Offset(0, 0.5),
+                            Offset(1, 0.5),
+                            Offset(1, 1),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Change zones'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'camera-analytics-dark');
+  });
+
   testWidgets('camera recording schedule', (tester) async {
     tester.view.physicalSize = const Size(1000, 1100);
     tester.view.devicePixelRatio = 1;

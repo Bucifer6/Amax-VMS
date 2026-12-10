@@ -244,6 +244,7 @@ class CameraPage extends StatelessWidget {
         keepAllDays: tile.camera.keepAllDays,
         recordSchedule: tile.camera.recordSchedule,
         analytics: tile.camera.analytics,
+        objectDetection: board.media.objectDetection,
         picture: actions.snapshot == null
             ? null
             : () => actions.snapshot!(tile.camera),
@@ -374,8 +375,12 @@ class EditCameraDialog extends StatefulWidget {
     this.recordSchedule,
     this.analytics,
     this.picture,
+    this.objectDetection = false,
     this.defaultRetentionDays = 0,
   });
+
+  /// Offers looking for people and vehicles, when the server can.
+  final bool objectDetection;
 
   /// Records only in this window; null records all the time.
   final RuleSchedule? recordSchedule;
@@ -414,6 +419,7 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       widget.recordSchedule ??
       const RuleSchedule(days: [1, 2, 3, 4, 5], from: '18:00', to: '07:00');
   late bool _motion = widget.analytics?.motion ?? false;
+  late bool _objects = widget.analytics?.objects ?? false;
   late int _sensitivity = widget.analytics?.sensitivity ?? 5;
   late List<Zone> _zones = widget.analytics?.zones ?? const [];
   String? _error;
@@ -453,12 +459,12 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       retentionDays: _days,
       keepAllDays: _keepAll,
       recordSchedule: _recording && _scheduled ? _schedule : null,
-      analytics: _motion
+      analytics: _motion || _objects
           ? Analytics(
-              motion: true,
+              motion: _motion,
               sensitivity: _sensitivity,
               zones: _zones,
-              objects: widget.analytics?.objects ?? false,
+              objects: _objects,
             )
           : null,
     ));
@@ -603,7 +609,18 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             value: _motion,
             onChanged: (v) => setState(() => _motion = v),
           ),
-          if (_motion) ...[
+          if (widget.objectDetection || _objects)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Look for people and vehicles'),
+              subtitle: const Text(
+                'The server checks moving things with its own model and '
+                'reports a person or vehicle event',
+              ),
+              value: _objects,
+              onChanged: (v) => setState(() => _objects = v),
+            ),
+          if (_motion || _objects) ...[
             Row(
               children: [
                 const Text('Sensitivity'),
