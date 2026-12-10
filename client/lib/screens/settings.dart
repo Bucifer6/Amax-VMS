@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../ui/widgets.dart';
+import 'rules.dart';
 
 /// Server settings for admins: users, webhooks and the audit log.
 class SettingsPage extends StatelessWidget {
@@ -12,6 +13,7 @@ class SettingsPage extends StatelessWidget {
     required this.source,
     required this.me,
     this.cameras = const [],
+    this.ptz,
   });
 
   final AdminSource source;
@@ -19,12 +21,15 @@ class SettingsPage extends StatelessWidget {
   /// The server's cameras, for choosing which ones a user sees.
   final List<Camera> cameras;
 
+  /// Lists PTZ presets for rules; null means presets are typed.
+  final PtzSource? ptz;
+
   /// The signed-in admin, who can't remove or disable themselves here.
   final User me;
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-    length: 4,
+    length: 5,
     child: Scaffold(
       appBar: AppBar(
         title: const Text('Server settings'),
@@ -32,6 +37,7 @@ class SettingsPage extends StatelessWidget {
           tabs: [
             Tab(icon: Icon(Icons.monitor_heart_outlined), text: 'System'),
             Tab(icon: Icon(Icons.people_outline), text: 'Users'),
+            Tab(icon: Icon(Icons.rule), text: 'Rules'),
             Tab(icon: Icon(Icons.webhook), text: 'Webhooks'),
             Tab(icon: Icon(Icons.receipt_long_outlined), text: 'Audit log'),
           ],
@@ -41,6 +47,7 @@ class SettingsPage extends StatelessWidget {
         children: [
           SystemTab(source: source),
           UsersTab(source: source, me: me, cameras: cameras),
+          RulesTab(source: source, cameras: cameras, ptz: ptz),
           WebhooksTab(source: source),
           AuditTab(source: source),
         ],

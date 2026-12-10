@@ -324,6 +324,9 @@ class _HomeShellState extends State<HomeShell> {
                   source: widget.admin!,
                   me: widget.user,
                   cameras: widget.board.cameras,
+                  ptz: widget.admin is PtzSource
+                      ? widget.admin! as PtzSource
+                      : null,
                 ),
               ),
             ),

@@ -194,6 +194,21 @@ A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all.
 
 Receivers should recompute the signature, compare it in constant time and reject timestamps more than 5 minutes old. Webhook secrets are stored encrypted, like camera passwords.
 
+## Rules
+
+Admins set rules in the app (Settings, Rules). A rule says **when** (an alarm or detection starts or ends, or a camera goes offline or comes back), optionally **which kinds** (person, vehicle, motion, ...), **which cameras** (cameras or groups), and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**:
+
+- turn a PTZ camera to a preset (the camera that raised it, or another one);
+- add a bookmark, so it is easy to find in Search;
+- send an email;
+- call a URL (GET or POST), for an I/O box, a siren or another system.
+
+A rule runs at most once per camera in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
+
+**Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
+
+API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
+
 ## Releasing
 
 To publish a release, change `VERSION` (for example to `0.4.0`) in a pull request and merge it. The `auto-release` workflow tags the merge commit `v0.4.0` and builds the server archives (with MediaMTX) and the client apps into a GitHub release. A version that already has a tag is skipped. Publishing a release by hand in GitHub (new `v*` tag) still works too.

@@ -91,6 +91,19 @@ class FakeAdmin implements AdminSource {
   }
 
   @override
+  Future<List<Rule>> rules() async => const [];
+  @override
+  Future<Rule> saveRule(Rule rule) async => rule;
+  @override
+  Future<void> deleteRule(int id) async {}
+  @override
+  Future<MailSettings> mail() async => const MailSettings();
+  @override
+  Future<MailSettings> setMail(MailSettings m, {String password = ''}) async =>
+      m;
+  @override
+  Future<String?> testMail(String to) async => null;
+  @override
   Future<void> deleteUser(int id) async =>
       users_.removeWhere((u) => u.id == id);
 
