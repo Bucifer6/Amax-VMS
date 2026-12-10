@@ -1,0 +1,851 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api/client.dart';
+import '../api/models.dart';
+import '../ui/widgets.dart';
+
+/// Server settings for admins: users, webhooks and the audit log.
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.source, required this.me});
+
+  final AdminSource source;
+
+  /// The signed-in admin, who can't remove or disable themselves here.
+  final User me;
+
+  @override
+  Widget build(BuildContext context) => DefaultTabController(
+    length: 3,
+    child: Scaffold(
+      appBar: AppBar(
+        title: const Text('Server settings'),
+        bottom: const TabBar(
+          tabs: [
+            Tab(icon: Icon(Icons.people_outline), text: 'Users'),
+            Tab(icon: Icon(Icons.webhook), text: 'Webhooks'),
+            Tab(icon: Icon(Icons.receipt_long_outlined), text: 'Audit log'),
+          ],
+        ),
+      ),
+      body: TabBarView(
+        children: [
+          UsersTab(source: source, me: me),
+          WebhooksTab(source: source),
+          AuditTab(source: source),
+        ],
+      ),
+    ),
+  );
+}
+
+String _message(Object e) => e is ApiException ? e.message : e.toString();
+
+void _snack(BuildContext context, String text) =>
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+const _roles = {
+  'viewer': 'Viewer: watches live video and recordings',
+  'operator': 'Operator: also acknowledges alarms, exports clips, moves PTZ',
+  'admin': 'Admin: also manages cameras, users, maps and settings',
+};
+
+/// A list that loads from the server, with a retry on failure.
+abstract class _Loading<T, W extends StatefulWidget> extends State<W> {
+  List<T>? items;
+  String? error;
+
+  Future<List<T>> fetch();
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final got = await fetch();
+      if (mounted) {
+        setState(() {
+          items = got;
+          error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = _message(e));
+    }
+  }
+
+  /// The loading spinner or error, or null once loaded.
+  Widget? status(String what) {
+    if (error != null && items == null) {
+      return EmptyState(
+        icon: Icons.cloud_off,
+        title: 'Cannot load $what',
+        message: error,
+        action: OutlinedButton(onPressed: load, child: const Text('Try again')),
+      );
+    }
+    if (items == null) return const Center(child: CircularProgressIndicator());
+    return null;
+  }
+
+  /// Runs a change, then reloads; shows what went wrong if it fails.
+  Future<bool> change(Future<void> Function() f) async {
+    try {
+      await f();
+      await load();
+      return true;
+    } catch (e) {
+      if (mounted) _snack(context, _message(e));
+      return false;
+    }
+  }
+}
+
+/// Lists users; admins add them, change roles and passwords, and disable or
+/// remove them.
+class UsersTab extends StatefulWidget {
+  const UsersTab({super.key, required this.source, required this.me});
+
+  final AdminSource source;
+  final User me;
+
+  @override
+  State<UsersTab> createState() => _UsersTabState();
+}
+
+class _UsersTabState extends _Loading<UserAccount, UsersTab> {
+  @override
+  Future<List<UserAccount>> fetch() => widget.source.users();
+
+  Future<void> _add() async {
+    final made = await showDialog<(String, String, String)>(
+      context: context,
+      builder: (_) => const _UserDialog(),
+    );
+    if (made == null) return;
+    if (await change(() => widget.source.addUser(made.$1, made.$2, made.$3))) {
+      if (mounted) _snack(context, 'Added ${made.$1}.');
+    }
+  }
+
+  Future<void> _password(UserAccount u) async {
+    final pw = await showDialog<String>(
+      context: context,
+      builder: (_) => _NewPasswordDialog(username: u.username),
+    );
+    if (pw == null) return;
+    if (await change(() => widget.source.updateUser(u.id, password: pw))) {
+      if (mounted) {
+        _snack(context, '${u.username} has a new password and is signed out.');
+      }
+    }
+  }
+
+  Future<void> _remove(UserAccount u) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove ${u.username}?'),
+        content: const Text(
+          'They are signed out and can no longer sign in. The audit log keeps '
+          'what they did.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep user'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove user'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await change(() => widget.source.deleteUser(u.id));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wait = status('users');
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.icon(
+              onPressed: _add,
+              icon: const Icon(Icons.person_add_alt),
+              label: const Text('Add user'),
+            ),
+          ),
+        ),
+        Expanded(
+          child:
+              wait ??
+              RefreshIndicator(
+                onRefresh: load,
+                child: ListView(
+                  children: [
+                    for (final u in items!)
+                      ListTile(
+                        minTileHeight: 56,
+                        leading: Icon(
+                          u.disabled ? Icons.person_off_outlined : Icons.person,
+                        ),
+                        title: Text(
+                          u.username == widget.me.username
+                              ? '${u.username} (you)'
+                              : u.username,
+                        ),
+                        subtitle: Text(
+                          [
+                            '${u.role[0].toUpperCase()}${u.role.substring(1)}',
+                            if (u.disabled) 'Cannot sign in',
+                          ].join(' · '),
+                          style: u.disabled
+                              ? TextStyle(color: theme.colorScheme.error)
+                              : null,
+                        ),
+                        trailing: u.username == widget.me.username
+                            ? null
+                            : PopupMenuButton<String>(
+                                tooltip: 'Change ${u.username}',
+                                onSelected: (v) => switch (v) {
+                                  'password' => _password(u),
+                                  'disable' => change(
+                                    () => widget.source.updateUser(
+                                      u.id,
+                                      disabled: !u.disabled,
+                                    ),
+                                  ),
+                                  'remove' => _remove(u),
+                                  _ => change(
+                                    () =>
+                                        widget.source.updateUser(u.id, role: v),
+                                  ),
+                                },
+                                itemBuilder: (_) => [
+                                  for (final r in _roles.keys)
+                                    CheckedPopupMenuItem(
+                                      value: r,
+                                      checked: u.role == r,
+                                      child: Text(
+                                        'Make ${r[0].toUpperCase()}${r.substring(1)}',
+                                      ),
+                                    ),
+                                  const PopupMenuDivider(),
+                                  const PopupMenuItem(
+                                    value: 'password',
+                                    child: Text('Set a new password'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'disable',
+                                    child: Text(
+                                      u.disabled
+                                          ? 'Allow sign-in'
+                                          : 'Stop sign-in',
+                                    ),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'remove',
+                                    child: Text('Remove user'),
+                                  ),
+                                ],
+                              ),
+                      ),
+                  ],
+                ),
+              ),
+        ),
+      ],
+    );
+  }
+}
+
+class _UserDialog extends StatefulWidget {
+  const _UserDialog();
+
+  @override
+  State<_UserDialog> createState() => _UserDialogState();
+}
+
+class _UserDialogState extends State<_UserDialog> {
+  final _name = TextEditingController();
+  final _pw = TextEditingController();
+  String _role = 'viewer';
+  String? _nameError, _pwError;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _pw.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final name = _name.text.trim();
+    setState(() {
+      _nameError = name.isEmpty ? 'Give a username.' : null;
+      _pwError = _pw.text.length < 10 ? 'At least 10 characters.' : null;
+    });
+    if (_nameError == null && _pwError == null) {
+      Navigator.pop(context, (name, _pw.text, _role));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Add user'),
+    content: SizedBox(
+      width: 420,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _name,
+              autofocus: true,
+              style: const TextStyle(fontSize: 16),
+              decoration: InputDecoration(
+                labelText: 'Username',
+                errorText: _nameError,
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _pw,
+              obscureText: true,
+              style: const TextStyle(fontSize: 16),
+              decoration: InputDecoration(
+                labelText: 'Password',
+                helperText: 'At least 10 characters. Tell them separately.',
+                errorText: _pwError,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text('Role', style: Theme.of(context).textTheme.labelLarge),
+            RadioGroup<String>(
+              groupValue: _role,
+              onChanged: (v) => setState(() => _role = v ?? _role),
+              child: Column(
+                children: [
+                  for (final e in _roles.entries)
+                    RadioListTile<String>(
+                      value: e.key,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(e.value),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _save, child: const Text('Add user')),
+    ],
+  );
+}
+
+class _NewPasswordDialog extends StatefulWidget {
+  const _NewPasswordDialog({required this.username});
+
+  final String username;
+
+  @override
+  State<_NewPasswordDialog> createState() => _NewPasswordDialogState();
+}
+
+class _NewPasswordDialogState extends State<_NewPasswordDialog> {
+  final _pw = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _pw.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('New password for ${widget.username}'),
+    content: TextField(
+      controller: _pw,
+      autofocus: true,
+      obscureText: true,
+      style: const TextStyle(fontSize: 16),
+      decoration: InputDecoration(
+        labelText: 'New password',
+        helperText: 'They are signed out everywhere.',
+        errorText: _error,
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_pw.text.length < 10) {
+            setState(() => _error = 'At least 10 characters.');
+          } else {
+            Navigator.pop(context, _pw.text);
+          }
+        },
+        child: const Text('Set password'),
+      ),
+    ],
+  );
+}
+
+/// Event families a webhook can choose, with what each covers.
+const webhookFamilies = {
+  '*': 'Everything',
+  'alarm.*': 'Alarms: started, ended, acknowledged',
+  'camera.*': 'Cameras: online, offline, added, changed, removed',
+  'recording.*': 'Recording started or stopped',
+  'security.*': 'Failed and blocked logins',
+  'map.*': 'Site maps changed',
+  'bookmark.*': 'Bookmarks added or removed',
+};
+
+/// Lists webhooks; admins add, pause, test and remove them.
+class WebhooksTab extends StatefulWidget {
+  const WebhooksTab({super.key, required this.source});
+
+  final AdminSource source;
+
+  @override
+  State<WebhooksTab> createState() => _WebhooksTabState();
+}
+
+class _WebhooksTabState extends _Loading<Webhook, WebhooksTab> {
+  @override
+  Future<List<Webhook>> fetch() => widget.source.webhooks();
+
+  Future<void> _add() async {
+    final made = await showDialog<(String, List<String>)>(
+      context: context,
+      builder: (_) => const _WebhookDialog(),
+    );
+    if (made == null) return;
+    Webhook? hook;
+    if (!await change(
+      () async => hook = await widget.source.addWebhook(made.$1, made.$2),
+    )) {
+      return;
+    }
+    if (!mounted || hook == null || hook!.secret.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Webhook added'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Every delivery is signed with this secret. Copy it to the '
+              'receiving system now: it is not shown again.',
+            ),
+            const SizedBox(height: 16),
+            SelectableText(
+              hook!.secret,
+              style: const TextStyle(fontFamily: 'monospace'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: hook!.secret));
+              _snack(context, 'Secret copied.');
+            },
+            icon: const Icon(Icons.copy),
+            label: const Text('Copy secret'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _test(Webhook h) async {
+    _snack(context, 'Sending a test event to ${h.url}...');
+    final err = await widget.source.testWebhook(h.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    _snack(context, err == null ? 'Delivered.' : 'Not delivered: $err');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wait = status('webhooks');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.icon(
+              onPressed: _add,
+              icon: const Icon(Icons.add_link),
+              label: const Text('Add webhook'),
+            ),
+          ),
+        ),
+        Expanded(
+          child:
+              wait ??
+              (items!.isEmpty
+                  ? const EmptyState(
+                      icon: Icons.webhook,
+                      title: 'No webhooks',
+                      message:
+                          'A webhook sends events, such as alarms, to another '
+                          'system as they happen.',
+                    )
+                  : ListView(
+                      children: [
+                        for (final h in items!)
+                          ListTile(
+                            minTileHeight: 56,
+                            title: Text(
+                              h.url,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              [
+                                h.events.join(', '),
+                                if (!h.enabled) 'Paused',
+                              ].join(' · '),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Switch(
+                                  value: h.enabled,
+                                  onChanged: (v) => change(
+                                    () => widget.source.setWebhookEnabled(
+                                      h.id,
+                                      v,
+                                    ),
+                                  ),
+                                ),
+                                PopupMenuButton<String>(
+                                  tooltip: 'More for this webhook',
+                                  onSelected: (v) => v == 'test'
+                                      ? _test(h)
+                                      : change(
+                                          () =>
+                                              widget.source.deleteWebhook(h.id),
+                                        ),
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'test',
+                                      child: Text('Send a test event'),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'remove',
+                                      child: Text('Remove webhook'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    )),
+        ),
+      ],
+    );
+  }
+}
+
+class _WebhookDialog extends StatefulWidget {
+  const _WebhookDialog();
+
+  @override
+  State<_WebhookDialog> createState() => _WebhookDialogState();
+}
+
+class _WebhookDialogState extends State<_WebhookDialog> {
+  final _url = TextEditingController();
+  final _chosen = <String>{'alarm.*'};
+  String? _error;
+
+  @override
+  void dispose() {
+    _url.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final url = _url.text.trim();
+    final u = Uri.tryParse(url);
+    if (u == null ||
+        !(u.isScheme('https') || u.isScheme('http')) ||
+        u.host.isEmpty) {
+      setState(() => _error = 'Give a full address starting with https://');
+      return;
+    }
+    if (_chosen.isEmpty) {
+      setState(() => _error = 'Choose at least one kind of event.');
+      return;
+    }
+    Navigator.pop(context, (
+      url,
+      _chosen.contains('*') ? ['*'] : _chosen.toList(),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Add webhook'),
+    content: SizedBox(
+      width: 460,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _url,
+              autofocus: true,
+              keyboardType: TextInputType.url,
+              style: const TextStyle(fontSize: 16),
+              decoration: InputDecoration(
+                labelText: 'Address',
+                hintText: 'https://example.com/hooks/vms',
+                errorText: _error,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text('Send', style: Theme.of(context).textTheme.labelLarge),
+            for (final e in webhookFamilies.entries)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _chosen.contains(e.key),
+                onChanged: (v) => setState(
+                  () => v == true ? _chosen.add(e.key) : _chosen.remove(e.key),
+                ),
+                title: Text(e.value),
+              ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _save, child: const Text('Add webhook')),
+    ],
+  );
+}
+
+/// The newest audit log entries, with a filter.
+class AuditTab extends StatefulWidget {
+  const AuditTab({super.key, required this.source});
+
+  final AdminSource source;
+
+  @override
+  State<AuditTab> createState() => _AuditTabState();
+}
+
+class _AuditTabState extends _Loading<AuditEntry, AuditTab> {
+  final _filter = TextEditingController();
+
+  @override
+  Future<List<AuditEntry>> fetch() => widget.source.auditLog(limit: 500);
+
+  @override
+  void dispose() {
+    _filter.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wait = status('the audit log');
+    final q = _filter.text.trim().toLowerCase();
+    final shown = items
+        ?.where(
+          (e) =>
+              q.isEmpty ||
+              [
+                e.actor,
+                e.action,
+                e.target,
+                e.ip,
+              ].any((s) => s.toLowerCase().contains(q)),
+        )
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _filter,
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(fontSize: 16),
+                  decoration: const InputDecoration(
+                    labelText: 'Filter',
+                    hintText: 'User, action or camera',
+                    prefixIcon: Icon(Icons.filter_list),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                tooltip: 'Load newest',
+                onPressed: load,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child:
+              wait ??
+              (shown!.isEmpty
+                  ? const EmptyState(
+                      icon: Icons.receipt_long_outlined,
+                      title: 'Nothing matches',
+                    )
+                  : ListView.builder(
+                      itemCount: shown.length,
+                      itemBuilder: (context, i) {
+                        final e = shown[i];
+                        return ListTile(
+                          dense: false,
+                          title: Text(
+                            '${e.actor.isEmpty ? 'system' : e.actor}: ${e.action}'
+                            '${e.target.isEmpty ? '' : ', ${e.target}'}',
+                          ),
+                          subtitle: Text(
+                            '${formatWhen(context, e.at)}'
+                            '${e.ip.isEmpty ? '' : ' from ${e.ip}'}',
+                          ),
+                        );
+                      },
+                    )),
+        ),
+      ],
+    );
+  }
+}
+
+/// Asks for the current password and a new one, twice. Returns
+/// (current, new).
+class ChangePasswordDialog extends StatefulWidget {
+  const ChangePasswordDialog({super.key});
+
+  @override
+  State<ChangePasswordDialog> createState() => _ChangePasswordDialogState();
+}
+
+class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
+  final _current = TextEditingController();
+  final _new = TextEditingController();
+  final _again = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _current.dispose();
+    _new.dispose();
+    _again.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    String? err;
+    if (_current.text.isEmpty) {
+      err = 'Give your current password.';
+    } else if (_new.text.length < 10) {
+      err = 'The new password needs at least 10 characters.';
+    } else if (_new.text != _again.text) {
+      err = 'The new passwords are not the same.';
+    }
+    if (err != null) {
+      setState(() => _error = err);
+      return;
+    }
+    Navigator.pop(context, (_current.text, _new.text));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget field(TextEditingController c, String label, {bool first = false}) =>
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: TextField(
+            controller: c,
+            autofocus: first,
+            obscureText: true,
+            style: const TextStyle(fontSize: 16),
+            decoration: InputDecoration(labelText: label),
+          ),
+        );
+    return AlertDialog(
+      title: const Text('Change your password'),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            field(_current, 'Current password', first: true),
+            field(_new, 'New password (at least 10 characters)'),
+            field(_again, 'New password again'),
+            const Text('Your other devices will be signed out.'),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('Change password')),
+      ],
+    );
+  }
+}

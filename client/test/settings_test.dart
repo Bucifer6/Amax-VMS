@@ -1,0 +1,214 @@
+import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/settings.dart';
+import 'package:amax_vms/ui/theme.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class FakeAdmin implements AdminSource {
+  final users_ = <UserAccount>[
+    const UserAccount(id: 1, username: 'john', role: 'admin'),
+    const UserAccount(id: 2, username: 'guard', role: 'viewer'),
+  ];
+  final hooks = <Webhook>[];
+  final calls = <String>[];
+
+  @override
+  Future<List<UserAccount>> users() async => List.of(users_);
+
+  @override
+  Future<UserAccount> addUser(String u, String p, String r) async {
+    calls.add('add $u $r');
+    final a = UserAccount(id: users_.length + 1, username: u, role: r);
+    users_.add(a);
+    return a;
+  }
+
+  @override
+  Future<UserAccount> updateUser(
+    int id, {
+    String? role,
+    String? password,
+    bool? disabled,
+  }) async {
+    calls.add(
+      'update $id ${role ?? ''}${password != null ? 'pw' : ''}'
+      '${disabled ?? ''}',
+    );
+    final i = users_.indexWhere((u) => u.id == id);
+    final u = users_[i];
+    users_[i] = UserAccount(
+      id: id,
+      username: u.username,
+      role: role ?? u.role,
+      disabled: disabled ?? u.disabled,
+    );
+    return users_[i];
+  }
+
+  @override
+  Future<void> deleteUser(int id) async =>
+      users_.removeWhere((u) => u.id == id);
+
+  @override
+  Future<List<Webhook>> webhooks() async => List.of(hooks);
+
+  @override
+  Future<Webhook> addWebhook(String url, List<String> events) async {
+    calls.add('hook $url ${events.join(',')}');
+    hooks.add(Webhook(id: 1, url: url, events: events, enabled: true));
+    return Webhook(
+      id: 1,
+      url: url,
+      events: events,
+      enabled: true,
+      secret: 's3cret',
+    );
+  }
+
+  @override
+  Future<Webhook> setWebhookEnabled(int id, bool enabled) async => hooks.first;
+
+  @override
+  Future<void> deleteWebhook(int id) async => hooks.clear();
+
+  @override
+  Future<String?> testWebhook(int id) async => 'connection refused';
+
+  @override
+  Future<List<AuditEntry>> auditLog({int limit = 200}) async => [
+    AuditEntry(
+      at: DateTime(2026, 12, 10, 9),
+      actor: 'john',
+      action: 'camera.add',
+      target: 'camera 1 Gate',
+    ),
+    AuditEntry(at: DateTime(2026, 12, 10, 8), actor: 'guard', action: 'login'),
+  ];
+}
+
+const me = User(id: 1, username: 'john', role: 'admin');
+
+Widget app(FakeAdmin a) => MaterialApp(
+  theme: buildTheme(Brightness.light),
+  home: SettingsPage(source: a, me: me),
+);
+
+void main() {
+  testWidgets('admins add users and change roles', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    expect(find.text('john (you)'), findsOneWidget);
+    expect(find.byTooltip('Change john'), findsNothing);
+
+    await tester.tap(find.text('Add user').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Username'), 'ops1');
+    await tester.enterText(find.widgetWithText(TextField, 'Password'), 'short');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add user').last);
+    await tester.pumpAndSettle();
+    expect(find.text('At least 10 characters.'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Password'),
+      'long enough pw',
+    );
+    await tester.tap(find.textContaining('Operator:'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add user').last);
+    await tester.pumpAndSettle();
+    expect(a.calls, ['add ops1 operator']);
+    expect(find.text('ops1'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Change guard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Make Operator'));
+    await tester.pumpAndSettle();
+    expect(a.calls.last, 'update 2 operator');
+  });
+
+  testWidgets('webhooks show their secret once and report tests', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Webhooks'));
+    await tester.pumpAndSettle();
+    expect(find.text('No webhooks'), findsOneWidget);
+
+    await tester.tap(find.text('Add webhook').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Address'),
+      'ftp://x',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Add webhook').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('starting with https://'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Address'),
+      'https://hooks.example/vms',
+    );
+    await tester.tap(find.textContaining('Cameras:'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add webhook').last);
+    await tester.pumpAndSettle();
+    expect(a.calls.single, 'hook https://hooks.example/vms alarm.*,camera.*');
+    expect(find.text('s3cret'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('More for this webhook'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send a test event'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not delivered: connection refused'), findsOneWidget);
+  });
+
+  testWidgets('audit log filters', (tester) async {
+    await tester.pumpWidget(app(FakeAdmin()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Audit log'));
+    await tester.pumpAndSettle();
+    expect(find.text('john: camera.add, camera 1 Gate'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Filter'), 'guard');
+    await tester.pump();
+    expect(find.text('john: camera.add, camera 1 Gate'), findsNothing);
+    expect(find.text('guard: login'), findsOneWidget);
+  });
+
+  testWidgets('change password checks the new one twice', (tester) async {
+    (String, String)? got;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => got = await showDialog<(String, String)>(
+              context: context,
+              builder: (_) => const ChangePasswordDialog(),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'old password');
+    await tester.enterText(fields.at(1), 'new password 1');
+    await tester.enterText(fields.at(2), 'new password 2');
+    await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
+    await tester.pumpAndSettle();
+    expect(find.text('The new passwords are not the same.'), findsOneWidget);
+    await tester.enterText(fields.at(2), 'new password 1');
+    await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
+    await tester.pumpAndSettle();
+    expect(got, ('old password', 'new password 1'));
+  });
+}

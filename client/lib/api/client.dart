@@ -134,9 +134,31 @@ abstract interface class PtzSource {
   Future<void> ptzPreset(int cameraId, String token);
 }
 
+/// Server settings for admins: users, webhooks and the audit log.
+abstract interface class AdminSource {
+  Future<List<UserAccount>> users();
+  Future<UserAccount> addUser(String username, String password, String role);
+  Future<UserAccount> updateUser(
+    int id, {
+    String? role,
+    String? password,
+    bool? disabled,
+  });
+  Future<void> deleteUser(int id);
+  Future<List<Webhook>> webhooks();
+  Future<Webhook> addWebhook(String url, List<String> events);
+  Future<Webhook> setWebhookEnabled(int id, bool enabled);
+  Future<void> deleteWebhook(int id);
+
+  /// Sends a test event now; returns null if it was delivered, else why not.
+  Future<String?> testWebhook(int id);
+  Future<List<AuditEntry>> auditLog({int limit = 200});
+}
+
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
 /// whose fingerprint was pinned.
-class ApiClient implements VmsSource, MapSource, PtzSource, BookmarkSource {
+class ApiClient
+    implements VmsSource, MapSource, PtzSource, BookmarkSource, AdminSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -204,6 +226,108 @@ class ApiClient implements VmsSource, MapSource, PtzSource, BookmarkSource {
     final user = User.fromJson(j['user'] as Map<String, dynamic>);
     this.username = user.username;
     return user;
+  }
+
+  /// Changes the user's own password. Every other session of theirs ends;
+  /// this client gets a new token and stays signed in.
+  Future<void> changePassword(String current, String newPassword) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/me/password',
+      body: {'current': current, 'new': newPassword},
+    );
+    token = j['token'] as String;
+  }
+
+  @override
+  Future<List<UserAccount>> users() async {
+    final j = await _request('GET', '/api/v1/users');
+    return [
+      for (final u in (j['users'] as List? ?? const []))
+        UserAccount.fromJson(u as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<UserAccount> addUser(
+    String username,
+    String password,
+    String role,
+  ) async => UserAccount.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/users',
+      body: {'username': username, 'password': password, 'role': role},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<UserAccount> updateUser(
+    int id, {
+    String? role,
+    String? password,
+    bool? disabled,
+  }) async => UserAccount.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/users/$id',
+      body: {'role': ?role, 'password': ?password, 'disabled': ?disabled},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteUser(int id) => _request('DELETE', '/api/v1/users/$id');
+
+  @override
+  Future<List<Webhook>> webhooks() async {
+    final j = await _request('GET', '/api/v1/webhooks');
+    return [
+      for (final w in (j['webhooks'] as List? ?? const []))
+        Webhook.fromJson(w as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<Webhook> addWebhook(String url, List<String> events) async =>
+      Webhook.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/webhooks',
+          body: {'url': url, 'events': events},
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Webhook> setWebhookEnabled(int id, bool enabled) async =>
+      Webhook.fromJson(
+        await _request(
+          'PATCH',
+          '/api/v1/webhooks/$id',
+          body: {'enabled': enabled},
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<void> deleteWebhook(int id) =>
+      _request('DELETE', '/api/v1/webhooks/$id');
+
+  @override
+  Future<String?> testWebhook(int id) async {
+    try {
+      await _request('POST', '/api/v1/webhooks/$id/test');
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    }
+  }
+
+  @override
+  Future<List<AuditEntry>> auditLog({int limit = 200}) async {
+    final j = await _request('GET', '/api/v1/audit?limit=$limit');
+    return [
+      for (final e in (j['entries'] as List? ?? const []))
+        AuditEntry.fromJson(e as Map<String, dynamic>),
+    ];
   }
 
   Future<void> logout() async {
