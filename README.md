@@ -4,6 +4,18 @@ An internal video management system for Amax sites: ONVIF camera discovery, reco
 
 The design is in the spec: https://claude.ai/artifact/5nyjZkDVwnKZCTWS58XJyS
 
+## Screenshots
+
+Made with sample data and still pictures in place of video (`client/tool/screenshots`).
+
+| Live | Focus |
+| --- | --- |
+| ![Live page, dark theme](docs/screenshots/desktop-live-dark.png) | ![Focus page](docs/screenshots/desktop-focus-light.png) |
+| **Maps** | **Alarms** |
+| ![Site map](docs/screenshots/desktop-maps-light.png) | ![Alarm history](docs/screenshots/desktop-alarms-light.png) |
+| **Phone** | **Server settings** |
+| ![Phone, dark theme](docs/screenshots/phone-live-dark.png) | ![Users](docs/screenshots/settings-users-light.png) |
+
 ## Layout
 
 | Folder | What it is |
