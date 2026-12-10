@@ -1137,6 +1137,8 @@ class _SystemTabState extends State<SystemTab> {
                   ),
                 ),
             ],
+            const SizedBox(height: 24),
+            RemoteAccessSection(source: widget.source),
           ],
         ),
       ),
@@ -1278,4 +1280,260 @@ class _CameraAccessDialogState extends State<CameraAccessDialog> {
       ],
     );
   }
+}
+
+/// Remote access through a relay: the server keeps an outbound link to it,
+/// so people reach the site from anywhere without opening ports.
+class RemoteAccessSection extends StatefulWidget {
+  const RemoteAccessSection({super.key, required this.source});
+
+  final AdminSource source;
+
+  @override
+  State<RemoteAccessSection> createState() => _RemoteAccessSectionState();
+}
+
+class _RemoteAccessSectionState extends State<RemoteAccessSection> {
+  RemoteAccess? _remote;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await widget.source.remote();
+      if (mounted) {
+        setState(() {
+          _remote = r;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = _message(e));
+    }
+  }
+
+  Future<void> _edit() async {
+    final r = await showDialog<RemoteAccess>(
+      context: context,
+      builder: (_) => _RemoteDialog(source: widget.source, current: _remote!),
+    );
+    if (r != null && mounted) {
+      setState(() => _remote = r);
+      // The link takes a moment to come up.
+      Future.delayed(const Duration(seconds: 3), () {
+        if (mounted) _load();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final r = _remote;
+    final children = <Widget>[
+      Text('Remote access', style: theme.textTheme.titleMedium),
+      const SizedBox(height: 4),
+      Text(
+        'Watch from anywhere without opening ports: the server connects out '
+        'to a relay, and video is end-to-end encrypted. Sign-in and '
+        'two-factor still apply.',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      const SizedBox(height: 8),
+    ];
+    if (r == null) {
+      children.add(
+        _error == null
+            ? const LinearProgressIndicator()
+            : Row(
+                children: [
+                  Expanded(child: Text('Could not load it: $_error')),
+                  OutlinedButton(
+                    onPressed: _load,
+                    child: const Text('Try again'),
+                  ),
+                ],
+              ),
+      );
+    } else {
+      final (icon, title, subtitle) = !r.enabled
+          ? (
+              Icons.cloud_off_outlined,
+              'Off',
+              'Only reachable on the site network',
+            )
+          : r.online
+          ? (
+              Icons.cloud_done_outlined,
+              'Reachable from anywhere',
+              'Through ${r.address}',
+            )
+          : (
+              Icons.cloud_sync_outlined,
+              'Not connected to the relay yet',
+              r.error.isEmpty ? 'Trying ${r.address}' : r.error,
+            );
+      children.add(
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          trailing: IconButton(
+            tooltip: 'Check remote access',
+            onPressed: _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ),
+      );
+      if (r.enabled && r.appAddress.isNotEmpty) {
+        children.add(
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.link),
+            title: SelectableText(r.appAddress),
+            subtitle: const Text('Type this as the server address in the app'),
+            trailing: TextButton.icon(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: r.appAddress));
+                _snack(context, 'Remote address copied');
+              },
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy'),
+            ),
+          ),
+        );
+      }
+      children.add(
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _edit,
+            icon: const Icon(Icons.settings_remote_outlined),
+            label: Text(
+              r.enabled ? 'Change remote access' : 'Set up remote access',
+            ),
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+}
+
+class _RemoteDialog extends StatefulWidget {
+  const _RemoteDialog({required this.source, required this.current});
+
+  final AdminSource source;
+  final RemoteAccess current;
+
+  @override
+  State<_RemoteDialog> createState() => _RemoteDialogState();
+}
+
+class _RemoteDialogState extends State<_RemoteDialog> {
+  late final _address = TextEditingController(text: widget.current.address);
+  final _key = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _address.dispose();
+    _key.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save({bool off = false}) async {
+    final address = off ? '' : _address.text.trim();
+    if (!off && address.isEmpty) {
+      setState(() => _error = 'Enter the relay address');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final r = await widget.source.setRemote(
+        address,
+        joinKey: off ? '' : _key.text.trim(),
+        clearJoinKey: off,
+      );
+      if (mounted) Navigator.pop(context, r);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = _message(e);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Remote access'),
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _address,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Relay address',
+              hintText: 'relay.example.com',
+              helperText: 'The relay server, with :port if it is not 443',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _key,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: 'Join key',
+              helperText: widget.current.joinKeySet
+                  ? 'Leave empty to keep the saved key'
+                  : 'From the relay\'s owner; empty if the relay is open',
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      if (widget.current.enabled)
+        TextButton(
+          onPressed: _saving ? null : () => _save(off: true),
+          child: const Text('Turn off'),
+        ),
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _save,
+        child: const Text('Save'),
+      ),
+    ],
+  );
 }

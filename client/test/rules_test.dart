@@ -53,6 +53,16 @@ class FakeRules implements AdminSource, PtzSource {
   }
 
   @override
+  Future<RemoteAccess> remote() async => const RemoteAccess();
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  }) async => const RemoteAccess();
+
+  @override
   Future<String?> testMail(String to) async {
     tests.add(to);
     return to.startsWith('bad') ? '550 no such user' : null;

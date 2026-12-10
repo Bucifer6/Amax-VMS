@@ -272,6 +272,35 @@ the cameras that watch it.
 Live clients and webhooks get a `door.event` for each event. Users limited
 to some cameras only see the doors of those cameras.
 
+## Remote access
+
+Sites can be reached from anywhere without port forwarding, a VPN or
+Tailscale. The server keeps a few outbound connections open to a small relay
+(`amaxrelay`); an app connects to the relay, which joins the two. TLS runs
+end to end inside that pipe, so the relay never sees the video or passwords:
+the app checks that the server's certificate matches the site ID in the
+address, and normal sign-in and two-factor still apply. Live video tries a
+direct peer-to-peer WebRTC path first (the relay answers STUN on UDP 3478 so
+both sides learn their public addresses).
+
+Run a relay on any small cloud server with ports 443/tcp and 3478/udp open:
+
+```
+amaxrelay new-key > /etc/amaxrelay/key
+amaxrelay -domain relay.example.com -join-key-file /etc/amaxrelay/key
+```
+
+`-domain` gets a Let's Encrypt certificate by itself; `-cert`/`-key` use your
+own instead. Without a join key, any server could use the relay, so `-open`
+must be passed to allow that.
+
+On the site, an admin opens Server settings → System → Set up remote access
+and enters the relay address and join key (or `PUT /api/v1/remote` with
+`{"address": "relay.example.com", "join_key": "..."}`). The page shows the
+remote address, such as `relay.example.com/5bdfc49c5df696a24cf8`, which people
+type in the app instead of the server's local address. The site ID is the
+first 20 hex digits of the SHA-256 of the server's certificate.
+
 ## Releasing
 
 To publish a release, change `VERSION` (for example to `0.4.0`) in a pull request and merge it. The `auto-release` workflow tags the merge commit `v0.4.0` and builds the server archives (with MediaMTX) and the client apps into a GitHub release. A version that already has a tag is skipped. Publishing a release by hand in GitHub (new `v*` tag) still works too.

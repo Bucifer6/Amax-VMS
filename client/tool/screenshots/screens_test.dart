@@ -273,6 +273,23 @@ class _Admin implements AdminSource {
   Future<MailSettings> setMail(MailSettings m, {String password = ''}) async =>
       m;
   @override
+  Future<RemoteAccess> remote() async => RemoteAccess(
+    address: 'relay.amaxvms.example',
+    joinKeySet: true,
+    siteId: '5bdfc49c5df696a24cf8',
+    appAddress: 'relay.amaxvms.example/5bdfc49c5df696a24cf8',
+    waiting: 3,
+    connectedAt: DateTime(2026, 12, 10, 19, 9),
+  );
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  }) async => remote();
+
+  @override
   Future<String?> testMail(String to) async => null;
   @override
   Future<void> deleteUser(int id) async {}

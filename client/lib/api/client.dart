@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'models.dart';
+import 'relay.dart';
+
+export 'relay.dart' show RelayAddress, RelayTunnel;
 import 'sse.dart';
 
 /// The server answered with an error.
@@ -232,6 +235,17 @@ abstract interface class AdminSource {
 
   /// Sends a test email; returns null when it went, or what went wrong.
   Future<String?> testMail(String to);
+
+  /// Remote access through a relay.
+  Future<RemoteAccess> remote();
+
+  /// Sets the relay; an empty [address] turns remote access off, and an
+  /// empty [joinKey] keeps the saved key unless [clearJoinKey].
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  });
   Future<List<Webhook>> webhooks();
   Future<Webhook> addWebhook(String url, List<String> events);
   Future<Webhook> setWebhookEnabled(int id, bool enabled);
@@ -257,18 +271,23 @@ class ApiClient
         ExportSource,
         AdminSource,
         TwoFactorSource {
-  ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
+  ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
     _http.badCertificateCallback = (cert, host, port) {
       final fp = certificateFingerprint(cert);
       if (fp == pinnedFingerprint) return true;
+      // Through a relay, the address itself names the server's certificate.
+      if (tunnel?.address.matches(fp) ?? false) return true;
       _lastRejected = fp;
       return false;
     };
   }
 
   final Uri base;
+
+  /// The relay the server is reached through, or null on its own network.
+  final RelayTunnel? tunnel;
 
   /// The trusted certificate's fingerprint, or null before the first connection.
   String? pinnedFingerprint;
@@ -309,8 +328,24 @@ class ApiClient
       return json;
     } on HandshakeException {
       final fp = _lastRejected;
+      if (fp != null && tunnel != null) {
+        throw const ApiException(
+          0,
+          'The server behind this relay address is not the one it names. '
+          'Check the address.',
+        );
+      }
       if (fp != null) {
         throw UntrustedCertificate(fp, changed: pinnedFingerprint != null);
+      }
+      rethrow;
+    } on IOException {
+      final why = tunnel?.lastError;
+      if (why != null) {
+        throw ApiException(
+          0,
+          'Cannot reach the server through the relay: $why',
+        );
       }
       rethrow;
     }
@@ -489,6 +524,28 @@ class ApiClient
           },
         ) as Map<String, dynamic>,
       );
+
+  @override
+  Future<RemoteAccess> remote() async => RemoteAccess.fromJson(
+    await _request('GET', '/api/v1/remote') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  }) async => RemoteAccess.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/remote',
+      body: {
+        'address': address,
+        'join_key': joinKey,
+        'clear_join_key': clearJoinKey,
+      },
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<String?> testMail(String to) async {
@@ -1002,8 +1059,17 @@ class ApiClient
   );
 
   @override
-  Future<MediaInfo> mediaInfo() async =>
-      MediaInfo.fromJson(await _request('GET', '/api/v1/media'));
+  Future<MediaInfo> mediaInfo() async {
+    final m = MediaInfo.fromJson(await _request('GET', '/api/v1/media'));
+    final t = tunnel;
+    // Through a relay, the media ports are local ports of the tunnel.
+    return t == null
+        ? m
+        : m.withPorts(
+            webrtcPort: t.port('webrtc'),
+            playbackPort: t.port('playback'),
+          );
+  }
 
   /// Sends a WebRTC offer to the media server's WHEP endpoint for [path]
   /// and returns its answer. The media server uses the same certificate as
@@ -1115,7 +1181,10 @@ class ApiClient
   String _mediaAuth() =>
       'Basic ${base64Encode(utf8.encode('${username ?? ''}:${token ?? ''}'))}';
 
-  void close() => _http.close(force: true);
+  void close() {
+    _http.close(force: true);
+    tunnel?.close();
+  }
 }
 
 class _DigestSink implements Sink<Digest> {

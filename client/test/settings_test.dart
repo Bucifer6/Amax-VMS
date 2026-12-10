@@ -101,6 +101,30 @@ class FakeAdmin implements AdminSource {
   @override
   Future<MailSettings> setMail(MailSettings m, {String password = ''}) async =>
       m;
+  var remote_ = const RemoteAccess();
+  String? remoteKey;
+
+  @override
+  Future<RemoteAccess> remote() async => remote_;
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  }) async {
+    remoteKey = joinKey;
+    return remote_ = address.isEmpty
+        ? const RemoteAccess(siteId: '0123456789abcdef0123')
+        : RemoteAccess(
+            address: address,
+            siteId: '0123456789abcdef0123',
+            appAddress: '$address/0123456789abcdef0123',
+            joinKeySet: joinKey.isNotEmpty,
+            waiting: 3,
+          );
+  }
+
   @override
   Future<String?> testMail(String to) async => null;
   @override
@@ -373,5 +397,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(a.calls.last, 'update 2 cams [3] [Site A]');
     expect(find.textContaining('3 cameras'), findsOneWidget);
+  });
+
+  testWidgets('admins turn on remote access and copy the app address', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    expect(find.text('Off'), findsOneWidget);
+
+    await tester.tap(find.text('Set up remote access'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter the relay address'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Relay address'),
+      'relay.example.com',
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Join key'), 'k1');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(a.remoteKey, 'k1');
+    expect(find.text('Reachable from anywhere'), findsOneWidget);
+    expect(find.text('relay.example.com/0123456789abcdef0123'), findsOneWidget);
+
+    await tester.tap(find.text('Change remote access'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Turn off'));
+    await tester.pumpAndSettle();
+    expect(find.text('Off'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
   });
 }

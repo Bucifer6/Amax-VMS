@@ -307,9 +307,14 @@ class MediaInfo {
     this.retentionDays = 0,
     this.streams = const [],
     this.objectDetection = false,
+    this.iceServers = const [],
   });
 
   final bool available;
+
+  /// STUN servers, such as stun:relay.example.com:3478, that help live
+  /// video go peer to peer from outside the site.
+  final List<String> iceServers;
 
   /// Whether the server can look for people and vehicles itself.
   final bool objectDetection;
@@ -349,6 +354,18 @@ class MediaInfo {
     return best;
   }
 
+  /// The same, with the media ports changed, as through a relay.
+  MediaInfo withPorts({required int webrtcPort, required int playbackPort}) =>
+      MediaInfo(
+        available: available,
+        webrtcPort: webrtcPort,
+        playbackPort: playbackPort,
+        retentionDays: retentionDays,
+        streams: streams,
+        objectDetection: objectDetection,
+        iceServers: iceServers,
+      );
+
   StreamPath? _pick(int cameraId, List<String> roles) {
     for (final r in roles) {
       for (final s in streams) {
@@ -364,6 +381,9 @@ class MediaInfo {
     playbackPort: (j['playback_port'] as num?)?.toInt() ?? 9996,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     objectDetection: j['object_detection'] as bool? ?? false,
+    iceServers: [
+      for (final u in (j['ice_servers'] as List? ?? const [])) u as String,
+    ],
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         StreamPath.fromJson(s as Map<String, dynamic>),
@@ -1265,4 +1285,47 @@ class Door {
         ? null
         : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),
   );
+}
+
+/// How the server is reached from outside the site through a relay.
+class RemoteAccess {
+  const RemoteAccess({
+    this.address = '',
+    this.joinKeySet = false,
+    this.siteId = '',
+    this.appAddress = '',
+    this.waiting = 0,
+    this.connectedAt,
+    this.error = '',
+  });
+
+  /// The relay, as host or host:port; empty when remote access is off.
+  final String address;
+  final bool joinKeySet;
+  final String siteId;
+
+  /// What people type in the app to connect from anywhere.
+  final String appAddress;
+
+  /// Links open and ready at the relay; more than 0 means it is reachable.
+  final int waiting;
+  final DateTime? connectedAt;
+  final String error;
+
+  bool get enabled => address.isNotEmpty;
+  bool get online => enabled && waiting > 0;
+
+  factory RemoteAccess.fromJson(Map<String, dynamic> j) {
+    final s = j['status'] as Map<String, dynamic>? ?? const {};
+    final at = s['connected_at'] as String?;
+    return RemoteAccess(
+      address: j['address'] as String? ?? '',
+      joinKeySet: j['join_key_set'] as bool? ?? false,
+      siteId: j['site_id'] as String? ?? '',
+      appAddress: j['app_address'] as String? ?? '',
+      waiting: (s['waiting'] as num?)?.toInt() ?? 0,
+      connectedAt: at == null ? null : DateTime.tryParse(at)?.toLocal(),
+      error: s['error'] as String? ?? '',
+    );
+  }
 }
