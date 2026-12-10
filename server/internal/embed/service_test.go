@@ -13,6 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
 func TestFetch(t *testing.T) {
@@ -57,5 +61,29 @@ func TestFetch(t *testing.T) {
 	}
 	if err := (&Service{}).Download(); err == nil {
 		t.Error("download without ONNX Runtime")
+	}
+}
+
+func TestAnnounce(t *testing.T) {
+	bus := &events.Bus{}
+	ch, stop := bus.Subscribe(8)
+	defer stop()
+	s := &Service{Bus: bus, classes: []store.Class{{ID: 3, Name: "hi-vis vest"}}}
+	started := time.Now().Add(-time.Minute)
+	s.announce(store.Object{ID: 9, CameraID: 2, Kind: "person", Started: started, Ended: time.Now()}, []int64{3})
+	// Ones indexed long after they left start no rules.
+	s.announce(store.Object{ID: 1, CameraID: 2, Kind: "person", Ended: time.Now().Add(-time.Hour)}, []int64{3})
+	select {
+	case ev := <-ch:
+		if ev.Type != store.RuleObjectClass || ev.CameraID != 2 || ev.Data["kind"] != "hi-vis vest" || ev.Data["object_id"] != int64(9) || !ev.At.Equal(started) {
+			t.Fatalf("event %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no event")
+	}
+	select {
+	case ev := <-ch:
+		t.Fatalf("stale object announced: %+v", ev)
+	case <-time.After(50 * time.Millisecond):
 	}
 }

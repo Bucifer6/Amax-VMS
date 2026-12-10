@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/rules.dart';
@@ -5,8 +7,33 @@ import 'package:amax_vms/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-class FakeRules implements AdminSource, PtzSource, DoorSource {
+class FakeRules implements AdminSource, PtzSource, DoorSource, ObjectSource {
   final rules_ = <Rule>[];
+
+  @override
+  Future<List<TaughtClass>> classes() async => const [
+    TaughtClass(id: 1, name: 'hi-vis vest'),
+    TaughtClass(id: 2, name: 'forklift'),
+  ];
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  }) async => const ObjectResults();
+  @override
+  Future<Uint8List> objectPicture(int id) => throw UnimplementedError();
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) => throw UnimplementedError();
+  @override
+  Future<void> deleteClass(int id) async {}
   var mail_ = const MailSettings();
   final saved = <Map<String, dynamic>>[];
   String? mailPassword;
@@ -469,6 +496,39 @@ void main() {
     expect(j['when']['event'], 'security.login_failed');
     expect(j['when']['doors'], <int>[]);
     expect(j['actions'][0]['chat'], 'slack');
+  });
+
+  testWidgets('a rule starts when a taught class is seen', (tester) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Vests');
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text('Someone or something taught to the search is seen').last,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Anything taught. Pick some to narrow it.'), findsOne);
+    await tester.tap(find.widgetWithText(FilterChip, 'hi-vis vest'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SwitchListTile, 'Any camera'), findsOne);
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Post to Teams, Slack or other chat'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Webhook address'),
+      'https://example.webhook.office.com/x',
+    );
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final j = f.saved.last;
+    expect(j['when']['event'], 'object.class');
+    expect(j['when']['kinds'], ['hi-vis vest']);
+    expect(find.textContaining('Seen: hi-vis vest · any camera'), findsOne);
   });
 
   testWidgets('the server error shows in the rule dialog', (tester) async {

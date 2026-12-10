@@ -14,7 +14,7 @@ on:
         required: true
   push:
     branches-ignore: [main]
-    paths: [".github/workflows/ai-models.yml", "packaging/models/**"]
+    paths: [".github/workflows/ai-models.yml", "packaging/models/export_siglip2.py"]
 
 permissions:
   contents: write

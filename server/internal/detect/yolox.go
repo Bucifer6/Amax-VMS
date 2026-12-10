@@ -58,27 +58,67 @@ type YOLOX struct {
 	ses  *ort.Session // ONNX Runtime, much faster, when available
 	mu   sync.Mutex   // the built-in interpreter's runs take turns
 	slot chan struct{}
+
+	// names are the model's classes; report the ones Detect returns,
+	// and kindOf the person or vehicle kind of each. custom marks a site
+	// model trained on the site's own pictures.
+	names  []string
+	report map[int]bool
+	kindOf map[int]string
+	custom bool
 }
 
 // NewYOLOX loads the built-in model, run by ONNX Runtime when rt is not
 // nil and by the built-in interpreter otherwise.
 func NewYOLOX(rt *ort.Runtime) (*YOLOX, error) {
+	y, err := load(rt, yoloxNano)
+	if err != nil {
+		return nil, err
+	}
+	y.names, y.report, y.kindOf = cocoNames, reported, kinds
+	return y, nil
+}
+
+// NewSiteModel loads a YOLOX model trained on the site's own pictures
+// (see packaging/models/train_detector.py), whose classes are names, in
+// order. Everything it finds is reported, as Custom detections.
+func NewSiteModel(rt *ort.Runtime, onnx []byte, names []string) (*YOLOX, error) {
+	if len(names) == 0 {
+		return nil, fmt.Errorf("detect: the model has no classes")
+	}
+	y, err := load(rt, onnx)
+	if err != nil {
+		return nil, err
+	}
+	y.names, y.report, y.kindOf, y.custom = names, map[int]bool{}, map[int]string{}, true
+	for i := range names {
+		y.report[i] = true
+	}
+	// A quick run checks the model's output fits its classes.
+	blank := image.NewGray(image.Rect(0, 0, 64, 64))
+	if _, err := y.Detect(context.Background(), blank); err != nil {
+		return nil, err
+	}
+	return y, nil
+}
+
+func load(rt *ort.Runtime, onnx []byte) (*YOLOX, error) {
 	if rt != nil {
-		s, err := rt.NewSession(yoloxNano)
+		s, err := rt.NewSession(onnx)
 		if err == nil {
 			// Each run uses several threads; two at once keeps the CPU busy
 			// without cameras queueing behind one another.
 			return &YOLOX{ses: s, Engine: "onnxruntime " + rt.Version + " (" + rt.Device + ")", slot: make(chan struct{}, 2)}, nil
 		}
 		// Fall back to the built-in interpreter, saying why.
-		y, berr := NewYOLOX(nil)
+		y, berr := load(nil, onnx)
 		if berr != nil {
-			return nil, berr
+			return nil, fmt.Errorf("%w (and the built-in engine: %v)", err, berr)
 		}
 		y.Engine = "built-in (onnxruntime failed: " + err.Error() + ")"
 		return y, nil
 	}
-	m, err := parseModel(yoloxNano)
+	m, err := parseModel(onnx)
 	if err != nil {
 		return nil, err
 	}
@@ -134,15 +174,15 @@ func (y *YOLOX) Detect(ctx context.Context, img image.Image) ([]analytics.Detect
 	if err != nil {
 		return nil, err
 	}
-	if raw == nil || len(raw.shape) != 3 || raw.shape[2] != 85 {
-		return nil, fmt.Errorf("detect: unexpected output")
+	if raw == nil || len(raw.shape) != 3 || raw.shape[2] != 5+len(y.names) {
+		return nil, fmt.Errorf("detect: the model's output does not fit its %d classes", len(y.names))
 	}
 	minScore := y.MinScore
 	if minScore == 0 {
 		minScore = 0.45
 	}
 	b := img.Bounds()
-	return decode(raw.f, raw.shape[1], scale, float64(b.Dx()), float64(b.Dy()), minScore), nil
+	return y.decode(raw.f, raw.shape[1], scale, float64(b.Dx()), float64(b.Dy()), minScore), nil
 }
 
 // letterbox scales the picture to fit 416x416 at the top left, pads the
@@ -190,8 +230,10 @@ func ycbcrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
 }
 
 // decode turns the model's raw rows into boxes on the original picture:
-// each row is x, y, w, h on a grid cell, objectness, then 80 class scores.
-func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analytics.Detection {
+// each row is x, y, w, h on a grid cell, objectness, then a score for
+// each class.
+func (y *YOLOX) decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analytics.Detection {
+	width := 5 + len(y.names)
 	type cand struct {
 		cls   int
 		score float64
@@ -206,14 +248,14 @@ func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analyt
 				if row >= rows {
 					break
 				}
-				r := f[row*85 : (row+1)*85]
+				r := f[row*width : (row+1)*width]
 				row++
 				obj := float64(r[4])
 				if obj < minScore {
 					continue
 				}
 				best, bestScore := -1, 0.0
-				for cls := range reported {
+				for cls := range y.report {
 					if s := obj * float64(r[5+cls]); s > bestScore {
 						best, bestScore = cls, s
 					}
@@ -247,7 +289,7 @@ func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analyt
 		}
 		kept = append(kept, c)
 		clampf := func(v, hi float64) float64 { return math.Max(0, math.Min(1, v/hi)) }
-		out = append(out, analytics.Detection{Kind: kinds[c.cls], Class: cocoNames[c.cls], Score: c.score, Box: [4]float64{
+		out = append(out, analytics.Detection{Kind: y.kindOf[c.cls], Class: y.names[c.cls], Custom: y.custom, Score: c.score, Box: [4]float64{
 			clampf(c.box[0], imgW), clampf(c.box[1], imgH), clampf(c.box[2], imgW), clampf(c.box[3], imgH),
 		}})
 		if len(out) == 100 {
@@ -267,3 +309,7 @@ func iou(a, b [4]float64) float64 {
 	}
 	return inter / union
 }
+
+// BuiltInModel is the built-in YOLOX-nano model, for tests that need a
+// real model file.
+func BuiltInModel() []byte { return yoloxNano }

@@ -20,6 +20,8 @@ type objects struct {
 	zones  []store.Zone
 	on     map[string]bool
 	misses map[string]int
+	// custom are the kinds a site model has raised, in the order seen.
+	custom []string
 	// Hold is how many frames without a kind end it; default 3.
 	hold   int
 	failed bool
@@ -42,12 +44,16 @@ func (o *objects) active() []string {
 		return nil
 	}
 	var out []string
-	for _, k := range objectKinds {
+	for _, k := range o.kinds() {
 		if o.on[k] {
 			out = append(out, k)
 		}
 	}
 	return out
+}
+
+func (o *objects) kinds() []string {
+	return append(slices.Clip(objectKinds), o.custom...)
 }
 
 func (o *objects) anyActive() bool { return len(o.active()) > 0 }
@@ -81,12 +87,20 @@ func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, c
 	o.failed = false
 	seen := map[string]bool{}
 	for _, d := range found {
-		if slices.Contains(objectKinds, d.Kind) && o.inZones(d.Box) {
-			seen[d.Kind] = true
+		kind := d.Kind
+		if d.Custom {
+			// What a site model finds raises alarms of its own kind.
+			kind = d.Class
+			if !slices.Contains(o.custom, kind) && !slices.Contains(objectKinds, kind) {
+				o.custom = append(o.custom, kind)
+			}
+		}
+		if slices.Contains(o.kinds(), kind) && o.inZones(d.Box) {
+			seen[kind] = true
 		}
 	}
 	var out []change
-	for _, k := range objectKinds {
+	for _, k := range o.kinds() {
 		switch {
 		case seen[k]:
 			o.misses[k] = 0
