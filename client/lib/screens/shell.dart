@@ -73,6 +73,36 @@ enum _Page {
 
 class _HomeShellState extends State<HomeShell> {
   _Page _current = _Page.live;
+  ({int id, DateTime? at, int serial})? _review;
+  int _serial = 0;
+
+  void _openReview(int id, DateTime? at) {
+    setState(() {
+      _current = _Page.live;
+      _review = (id: id, at: at, serial: ++_serial);
+    });
+  }
+
+  VmsActions _desktopActions() {
+    final source = widget.actions;
+    if (source.reviewPlayer == null) return source;
+    return VmsActions(
+      video: source.video,
+      reviewPlayer: source.reviewPlayer,
+      ptz: source.ptz,
+      editCamera: source.editCamera,
+      removeCamera: source.removeCamera,
+      addCamera: source.addCamera,
+      recordings: (context, camera, stream, {at}) {
+        if (ModalRoute.of(context)?.isFirst == false &&
+            source.recordings != null) {
+          source.recordings!(context, camera, stream, at: at);
+        } else {
+          _openReview(camera.id, at?.subtract(const Duration(seconds: 10)));
+        }
+      },
+    );
+  }
 
   List<_Page> get _pages => [
     _Page.live,
@@ -111,38 +141,29 @@ class _HomeShellState extends State<HomeShell> {
           return Scaffold(
             appBar: AppBar(
               centerTitle: false,
+              toolbarHeight: wide ? 48 : null,
               title: wide
                   ? Row(
                       children: [
-                        const Icon(Icons.grid_view),
-                        const SizedBox(width: 8),
-                        Text(
+                        const Icon(Icons.view_quilt, size: 22),
+                        const SizedBox(width: 9),
+                        const Text(
                           'Amax VMS',
-                          style: Theme.of(context).textTheme.titleMedium,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                for (final page in pages)
-                                  Padding(
-                                    padding: const EdgeInsets.only(right: 4),
-                                    child: ChoiceChip(
-                                      avatar: _icon(
-                                        page,
-                                        page == _current,
-                                        badge,
-                                      ),
-                                      showCheckmark: false,
-                                      label: Text(page.title),
-                                      selected: page == _current,
-                                      onSelected: (_) => _go(page),
-                                    ),
-                                  ),
-                              ],
-                            ),
+                        const SizedBox(width: 12),
+                        const Icon(Icons.chevron_right, size: 16),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            _current == _Page.live
+                                ? 'Monitoring desk'
+                                : _current.title,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleSmall,
                           ),
                         ),
                       ],
@@ -150,7 +171,7 @@ class _HomeShellState extends State<HomeShell> {
                   : Text(_current.title),
               actions: _barActions(context, waiting, box.maxWidth >= 1280),
             ),
-            body: rail && !wide
+            body: rail
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -235,36 +256,41 @@ class _HomeShellState extends State<HomeShell> {
                   'soon as they are added.',
       );
     }
+    final actions = wide ? _desktopActions() : widget.actions;
     return switch (_current) {
       _Page.live => LivePage(
+        review: wide ? _review : null,
+        openReview: _openReview,
+        openAlarms: () => _go(_Page.alarms),
+        returnLive: () => setState(() => _review = null),
         onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
         board: board,
         views: widget.views,
         user: widget.user,
-        actions: widget.actions,
+        actions: actions,
         wide: wide,
       ),
       _Page.focus => FocusPage(
         board: board,
         user: widget.user,
-        actions: widget.actions,
+        actions: actions,
         wide: wide,
       ),
       _Page.alarms => AlarmsPage(
         board: board,
         user: widget.user,
-        actions: widget.actions,
+        actions: actions,
       ),
       _Page.search => SearchPage(
         board: board,
         bookmarks: widget.bookmarks!,
-        actions: widget.actions,
+        actions: actions,
       ),
       _Page.maps => MapsPage(
         board: board,
         user: widget.user,
         source: widget.maps!,
-        actions: widget.actions,
+        actions: actions,
       ),
     };
   }

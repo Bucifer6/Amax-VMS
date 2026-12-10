@@ -106,7 +106,7 @@ void main() {
         actions: VmsActions(video: videoActions().video, addCamera: (_) {}),
       ),
     );
-    expect(find.widgetWithText(ChoiceChip, 'Live'), findsOneWidget);
+    expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.text('Add camera'), findsOneWidget);
     // The starter view shows camera 1 in a single tile, at best quality.
     expect(find.text('tile:cam1_hi'), findsOneWidget);
@@ -166,6 +166,48 @@ void main() {
     );
     board.dispose();
   });
+
+  testWidgets(
+    'review an event, follow another camera at the playhead, and restore the wall',
+    (tester) async {
+      setSize(tester, const Size(1600, 1000));
+      final time = DateTime(2026, 10, 5, 12);
+      final (board, views, _) = await setUpBoard(
+        alarms: [Alarm(id: 12, cameraId: 1, kind: 'tamper', started: time)],
+      );
+      final wall = views.encode();
+      DateTime? requested;
+      ValueChanged<DateTime>? report;
+      await tester.pumpWidget(
+        app(
+          board,
+          views,
+          viewer,
+          actions: VmsActions(
+            reviewPlayer: (camera, stream, at, onPosition) {
+              requested = at;
+              report = onPosition;
+              return Text('Review camera ${camera.id}');
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('Tampering'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review camera 1'), findsOneWidget);
+      expect(requested, time.subtract(const Duration(seconds: 10)));
+      report!(time.add(const Duration(seconds: 15)));
+      await tester.tap(find.widgetWithText(ListTile, 'Yard'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review camera 2'), findsOneWidget);
+      expect(requested, time.add(const Duration(seconds: 15)));
+      await tester.tap(find.text('Return to live'));
+      await tester.pumpAndSettle();
+      expect(views.encode(), wall);
+      expect(find.text('Review camera 2'), findsNothing);
+      board.dispose();
+    },
+  );
 
   testWidgets('desktop: drag a camera onto a tile', (tester) async {
     setSize(tester, const Size(1400, 900));

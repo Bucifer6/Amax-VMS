@@ -26,6 +26,7 @@ class VmsActions {
   const VmsActions({
     this.video,
     this.recordings,
+    this.reviewPlayer,
     this.addCamera,
     this.removeCamera,
     this.editCamera,
@@ -35,6 +36,13 @@ class VmsActions {
   /// Null shows a placeholder instead of video, as in tests.
   final VideoBuilder? video;
   final RecordingsOpener? recordings;
+  final Widget Function(
+    Camera camera,
+    StreamPath stream,
+    DateTime? at,
+    ValueChanged<DateTime> onPosition,
+  )?
+  reviewPlayer;
 
   /// Opens the add-camera page; offered to admins only.
   final void Function(BuildContext context)? addCamera;
@@ -182,36 +190,50 @@ class VideoTile extends StatelessWidget {
               Positioned(
                 left: 0,
                 right: 0,
-                top: 0,
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0xB3000000), Color(0x00000000)],
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 4, 0, 16),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            tile.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelLarge
-                                ?.copyWith(color: Colors.white),
+                bottom: 0,
+                child: ColoredBox(
+                  color: const Color(0xDC101A21),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final compact = box.maxWidth < 240;
+                      return Row(
+                        children: [
+                          const SizedBox(width: 6),
+                          if (tile.recording)
+                            Tooltip(
+                              message: 'Recording',
+                              child: Icon(
+                                Icons.fiber_manual_record,
+                                size: 9,
+                                color: StateColors.dark.recording,
+                              ),
+                            ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              tile.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(color: Colors.white),
+                            ),
                           ),
-                        ),
-                        if (tile.recording) ...[
-                          const RecordingMark(onVideo: true),
-                          const SizedBox(width: 8),
+                          if (a != Attention.normal)
+                            if (compact)
+                              Tooltip(
+                                message: attentionLabel(a),
+                                child: Icon(
+                                  attentionIcon(a),
+                                  size: 14,
+                                  color: StateColors.dark.of(a),
+                                ),
+                              )
+                            else
+                              _OverlayState(tile),
+                          ?menu,
                         ],
-                        if (a != Attention.normal) _OverlayState(tile),
-                        ?menu,
-                      ],
-                    ),
+                      );
+                    },
                   ),
                 ),
               ),

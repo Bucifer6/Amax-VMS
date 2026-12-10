@@ -523,6 +523,11 @@ void main() {
         views: nine(),
       );
       await _shot(tester, 'desktop-live-${b.name}');
+      await tester.tap(find.byTooltip('View options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Spotlight layout · 1 + 3'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-spotlight-${b.name}');
       for (final page in ['Focus', 'Alarms', 'Search', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();

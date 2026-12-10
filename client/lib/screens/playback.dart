@@ -26,6 +26,8 @@ class PlaybackPage extends StatefulWidget {
     required this.stream,
     required this.title,
     this.startAt,
+    this.embedded = false,
+    this.onPosition,
     this.loadAlarms,
     this.canExport = false,
     this.bookmarks,
@@ -46,6 +48,8 @@ class PlaybackPage extends StatefulWidget {
   final MediaInfo media;
   final StreamPath stream;
   final String title;
+  final bool embedded;
+  final ValueChanged<DateTime>? onPosition;
 
   /// Where to start playing, such as an alarm; null plays the latest.
   final DateTime? startAt;
@@ -88,7 +92,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
   void initState() {
     super.initState();
     _subs.add(
-      _player.stream.position.listen((p) => setState(() => _position = p)),
+      _player.stream.position.listen((p) {
+        if (!mounted) return;
+        setState(() => _position = p);
+        final now = _now;
+        if (now != null) widget.onPosition?.call(now);
+      }),
     );
     _subs.add(
       _player.stream.playing.listen((p) => setState(() => _playing = p)),
@@ -160,7 +169,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       _seek = null;
       if (seek != null && spans.isNotEmpty) {
         // A little before the moment asked for, to see what led up to it.
-        _play(seek.subtract(const Duration(seconds: 10)));
+        _play(
+          widget.embedded ? seek : seek.subtract(const Duration(seconds: 10)),
+        );
       } else if (spans.isNotEmpty) {
         // Start at the most recent recording of the day, a minute before its end.
         final last = spans.last;
@@ -465,7 +476,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final loc = MaterialLocalizations.of(context);
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(title: Text('${widget.title}: recordings')),
+      appBar: widget.embedded
+          ? null
+          : AppBar(title: Text('${widget.title}: recordings')),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
