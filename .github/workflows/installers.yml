@@ -20,7 +20,9 @@ permissions:
 env:
   TAG: ${{ inputs.tag || format('pr{0}', github.event.pull_request.number) }}
   # MediaMTX version bundled with each release. Update deliberately.
-  MEDIAMTX_VERSION: latest
+  # Pinned: the server writes MediaMTX settings that must match this version
+  # (a newer one can add listeners, such as MoQ in v1.22, or refuse settings).
+  MEDIAMTX_VERSION: v1.22.1
 
 jobs:
   server:

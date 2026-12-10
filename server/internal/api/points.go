@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,6 +161,18 @@ func (s *Server) listPoints(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internalError(w, "list points", err)
 		return
+	}
+	// Like doors, a user limited to some cameras sees the points linked
+	// to at least one of them.
+	visible, err := s.visibleSet(r.Context(), who(r))
+	if err != nil {
+		s.internalError(w, "list points", err)
+		return
+	}
+	if visible != nil {
+		list = slices.DeleteFunc(list, func(pt store.Point) bool {
+			return !slices.ContainsFunc(pt.Cameras, func(id int64) bool { return visible[id] })
+		})
 	}
 	writeJSON(w, http.StatusOK, list)
 }

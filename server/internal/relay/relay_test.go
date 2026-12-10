@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -183,5 +184,19 @@ func TestAddressAndOpen(t *testing.T) {
 	}
 	if a := tcpAddr("[2001:db8::1]:5"); a.String() != "[2001:db8::1]:5" {
 		t.Errorf("v6 = %v", a)
+	}
+}
+
+func TestRelayForgetsUnknownSites(t *testing.T) {
+	r := &Relay{Wait: 20 * time.Millisecond}
+	for i := 0; i < 50; i++ {
+		if _, err := r.take(context.Background(), fmt.Sprintf("%020x", i)); err == nil {
+			t.Fatal("took a connection from a site that never connected")
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.sites) != 0 {
+		t.Errorf("%d site records kept for sites that never connected", len(r.sites))
 	}
 }

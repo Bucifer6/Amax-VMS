@@ -26,7 +26,9 @@ concurrency:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
   # MediaMTX version bundled with each release. Update deliberately.
-  MEDIAMTX_VERSION: latest
+  # Pinned: the server writes MediaMTX settings that must match this version
+  # (a newer one can add listeners, such as MoQ in v1.22, or refuse settings).
+  MEDIAMTX_VERSION: v1.22.1
 
 jobs:
   build:

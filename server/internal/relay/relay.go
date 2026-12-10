@@ -71,8 +71,18 @@ type Relay struct {
 }
 
 type site struct {
-	idle  []*idleConn
-	ready chan struct{} // closed and replaced when a connection arrives
+	idle    []*idleConn
+	ready   chan struct{} // closed and replaced when a connection arrives
+	waiting int           // apps waiting in take
+}
+
+// forget drops a site's record once nothing uses it, so apps asking for
+// sites that never connect can't fill the relay's memory. Call with r.mu
+// held.
+func (r *Relay) forget(id string) {
+	if s := r.sites[id]; s != nil && len(s.idle) == 0 && s.waiting == 0 {
+		delete(r.sites, id)
+	}
 }
 
 type idleConn struct {
@@ -207,6 +217,7 @@ func (r *Relay) remove(id string, ic *idleConn) {
 			break
 		}
 	}
+	r.forget(id)
 }
 
 // site returns a site's record, making it. Call with r.mu held.
@@ -226,6 +237,17 @@ func (r *Relay) site(id string) *site {
 func (r *Relay) take(ctx context.Context, id string) (*idleConn, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.wait())
 	defer cancel()
+	r.mu.Lock()
+	r.site(id).waiting++
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if s := r.sites[id]; s != nil {
+			s.waiting--
+		}
+		r.forget(id)
+		r.mu.Unlock()
+	}()
 	for {
 		r.mu.Lock()
 		s := r.site(id)
