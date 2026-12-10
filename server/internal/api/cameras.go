@@ -87,6 +87,7 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		Group         *string `json:"group"`
 		RecordingOff  *bool   `json:"recording_off"`
 		RetentionDays *int    `json:"retention_days"`
+		KeepAllDays   *int    `json:"keep_all_days"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -103,6 +104,7 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	cam, err := s.Store.UpdateCamera(r.Context(), id, store.CameraUpdate{
 		Name: req.Name, Group: req.Group, RecordingOff: req.RecordingOff, RetentionDays: req.RetentionDays,
+		KeepAllDays: req.KeepAllDays,
 	})
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -119,10 +121,11 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		// MediaMTX starts or stops recording when its configuration changes.
 		s.syncMedia(r.Context())
 	}
-	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, recording off %t, retention %d days",
-		cam.ID, cam.Name, cam.Group, cam.RecordingOff, cam.RetentionDays))
+	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, recording off %t, retention %d days, keep all %d days",
+		cam.ID, cam.Name, cam.Group, cam.RecordingOff, cam.RetentionDays, cam.KeepAllDays))
 	s.publish(events.CameraChanged, cam.ID, map[string]any{
 		"name": cam.Name, "group": cam.Group, "recording_off": cam.RecordingOff, "retention_days": cam.RetentionDays,
+		"keep_all_days": cam.KeepAllDays,
 	})
 	writeJSON(w, http.StatusOK, cam)
 }

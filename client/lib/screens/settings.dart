@@ -146,6 +146,37 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
     }
   }
 
+  Future<void> _twoFactorOff(UserAccount u) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Turn off two-factor sign-in for ${u.username}?'),
+        content: const Text(
+          'Do this when they have lost their phone. They then sign in with '
+          'their password alone until they set it up again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Turn it off'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    if (await change(
+      () => widget.source.updateUser(u.id, twoFactorOff: true),
+    )) {
+      if (mounted) {
+        _snack(context, '${u.username} signs in with a password alone now.');
+      }
+    }
+  }
+
   Future<void> _remove(UserAccount u) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -213,6 +244,7 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                         subtitle: Text(
                           [
                             '${u.role[0].toUpperCase()}${u.role.substring(1)}',
+                            if (u.twoFactor) 'Two-factor sign-in',
                             if (u.disabled) 'Cannot sign in',
                           ].join(' · '),
                           style: u.disabled
@@ -225,6 +257,7 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                 tooltip: 'Change ${u.username}',
                                 onSelected: (v) => switch (v) {
                                   'password' => _password(u),
+                                  '2fa-off' => _twoFactorOff(u),
                                   'disable' => change(
                                     () => widget.source.updateUser(
                                       u.id,
@@ -251,6 +284,13 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                     value: 'password',
                                     child: Text('Set a new password'),
                                   ),
+                                  if (u.twoFactor)
+                                    const PopupMenuItem(
+                                      value: '2fa-off',
+                                      child: Text(
+                                        'Turn off two-factor sign-in',
+                                      ),
+                                    ),
                                   PopupMenuItem(
                                     value: 'disable',
                                     child: Text(

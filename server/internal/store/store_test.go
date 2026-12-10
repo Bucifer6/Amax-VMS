@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCameraRoundTrip(t *testing.T) {
@@ -157,5 +158,29 @@ func TestCameraRecordingSettings(t *testing.T) {
 		if _, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{RetentionDays: &bad}); !errors.Is(err, ErrBadRetention) {
 			t.Errorf("%d days: %v", bad, err)
 		}
+		if _, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{KeepAllDays: &bad}); !errors.Is(err, ErrBadRetention) {
+			t.Errorf("keep all %d days: %v", bad, err)
+		}
+	}
+	keep := 2
+	if got, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{KeepAllDays: &keep}); err != nil || got.KeepAllDays != 2 || got.RetentionDays != 7 {
+		t.Fatalf("keep all = %+v, %v", got, err)
+	}
+
+	// The stretches alarms cover, padded; one still going runs to now.
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	st.StartAlarm(ctx, c.ID, "person", "Gate", t0)
+	st.EndAlarm(ctx, c.ID, "person", "Gate", t0.Add(time.Second))
+	st.StartAlarm(ctx, c.ID, "motion", "", t0.Add(time.Minute))
+	ranges, err := st.AlarmRanges(ctx)
+	if err != nil || len(ranges[c.ID]) != 2 {
+		t.Fatalf("ranges = %v, %v", ranges, err)
+	}
+	r0 := ranges[c.ID][0]
+	if !r0[0].Equal(t0.Add(-EventPadding)) || !r0[1].Equal(t0.Add(time.Second+EventPadding)) {
+		t.Errorf("ended alarm range %v", r0)
+	}
+	if r1 := ranges[c.ID][1]; time.Since(r1[1]) > 0 {
+		t.Errorf("open alarm should run past now: %v", r1)
 	}
 }

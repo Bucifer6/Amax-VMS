@@ -57,6 +57,7 @@ typedef CameraEdit = ({
   String group,
   bool recordingOff,
   int retentionDays,
+  int keepAllDays,
 });
 
 /// A state shown as a coloured icon with its name, never colour alone.

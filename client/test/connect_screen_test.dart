@@ -13,12 +13,20 @@ class FakeClient extends ApiClient {
       '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
   @override
-  Future<User> login(String username, String password) async {
+  Future<User> login(String username, String password, {String? code}) async {
     if (pinnedFingerprint != fp) {
       throw const UntrustedCertificate(fp, changed: false);
     }
     if (password != 'right') {
       throw const ApiException(401, 'wrong username or password');
+    }
+    if (username == 'guard' && code != '123456') {
+      throw TwoFactorRequired(
+        401,
+        code == null
+            ? 'enter the code from your authenticator app'
+            : 'that code is wrong or has expired',
+      );
     }
     return User(id: 1, username: username, role: 'admin');
   }
@@ -81,6 +89,43 @@ void main() {
     await settle(tester);
     expect(loggedIn, isNull);
     expect(find.textContaining('not trusted'), findsOneWidget);
+  });
+
+  testWidgets('an account with two-factor sign-in asks for the code', (
+    tester,
+  ) async {
+    User? loggedIn;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConnectScreen(
+          saved: const SavedServer(
+            address: '10.0.0.2',
+            fingerprint: FakeClient.fp,
+          ),
+          clientFactory: (base, fp) => FakeClient(base, pinnedFingerprint: fp),
+          onConnected: (_, u) => loggedIn = u,
+        ),
+      ),
+    );
+    await tester.enterText(find.byKey(const Key('username')), 'guard');
+    await tester.enterText(find.byKey(const Key('password')), 'right');
+    await tester.tap(find.text('Log in'));
+    await settle(tester);
+    expect(loggedIn, isNull);
+    expect(find.byKey(const Key('code')), findsOneWidget);
+    expect(find.byKey(const Key('error')), findsNothing);
+
+    await tester.enterText(find.byKey(const Key('code')), '000000');
+    await tester.tap(find.text('Log in'));
+    await settle(tester);
+    expect(find.text('that code is wrong or has expired'), findsOneWidget);
+    expect(loggedIn, isNull);
+
+    await tester.enterText(find.byKey(const Key('password')), 'right');
+    await tester.enterText(find.byKey(const Key('code')), '123 456');
+    await tester.tap(find.text('Log in'));
+    await settle(tester);
+    expect(loggedIn?.username, 'guard');
   });
 }
 

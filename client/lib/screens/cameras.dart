@@ -237,6 +237,7 @@ class CameraPage extends StatelessWidget {
         groups: groupPaths(board.tiles),
         recordingOff: tile.camera.recordingOff,
         retentionDays: tile.camera.retentionDays,
+        keepAllDays: tile.camera.keepAllDays,
         defaultRetentionDays: board.media.retentionDays,
       ),
     );
@@ -360,6 +361,7 @@ class EditCameraDialog extends StatefulWidget {
     required this.groups,
     this.recordingOff = false,
     this.retentionDays = 0,
+    this.keepAllDays = 0,
     this.defaultRetentionDays = 0,
   });
 
@@ -369,6 +371,9 @@ class EditCameraDialog extends StatefulWidget {
   /// The camera's own retention; 0 uses [defaultRetentionDays], the
   /// server's.
   final int retentionDays, defaultRetentionDays;
+
+  /// Days all video is kept before only events are; 0 keeps all of it.
+  final int keepAllDays;
 
   /// Groups already in use, offered as the user types.
   final List<String> groups;
@@ -382,9 +387,11 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
   late String _group = widget.group;
   late bool _recording = !widget.recordingOff;
   late int _days = widget.retentionDays;
+  late int _keepAll = widget.keepAllDays;
   String? _error;
 
   static const _choices = [1, 3, 7, 14, 30, 60, 90, 180, 365];
+  static const _keepAllChoices = [1, 2, 3, 7, 14, 30];
 
   @override
   void dispose() {
@@ -408,12 +415,15 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       group: group,
       recordingOff: !_recording,
       retentionDays: _days,
+      keepAllDays: _keepAll,
     ));
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Camera settings'),
+    // Scrolls on short screens, such as a phone on its side.
+    scrollable: true,
     content: SizedBox(
       width: 400,
       child: Column(
@@ -483,6 +493,34 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
                 DropdownMenuItem(value: d, child: Text(_daysText(d))),
             ],
             onChanged: (v) => setState(() => _days = v ?? 0),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<int>(
+            key: const Key('keep-all'),
+            initialValue: _keepAll,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Keep all video',
+              helperText:
+                  'After this, only the minutes around alarms, motion, '
+                  'detections and bookmarks are kept, which saves disk space',
+              helperMaxLines: 3,
+            ),
+            items: [
+              const DropdownMenuItem(
+                value: 0,
+                child: Text('For the whole time'),
+              ),
+              for (final d in {
+                ..._keepAllChoices,
+                if (_keepAll > 0) _keepAll,
+              }.toList()..sort())
+                DropdownMenuItem(
+                  value: d,
+                  child: Text('For ${_daysText(d)}, then only events'),
+                ),
+            ],
+            onChanged: (v) => setState(() => _keepAll = v ?? 0),
           ),
         ],
       ),

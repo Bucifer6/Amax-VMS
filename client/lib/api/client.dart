@@ -19,6 +19,24 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// The password was right, and the user signs in with a code from an
+/// authenticator app too. Also thrown when that code was wrong.
+class TwoFactorRequired extends ApiException {
+  const TwoFactorRequired(super.statusCode, super.message);
+}
+
+/// A new authenticator secret, from [TwoFactorSource.setupTwoFactor].
+typedef TwoFactorSetup = ({String secret, String uri});
+
+/// The signed-in user's own two-factor sign-in.
+abstract interface class TwoFactorSource {
+  /// Starts setting up, after checking the password. Nothing changes
+  /// until [enableTwoFactor] confirms a code.
+  Future<TwoFactorSetup> setupTwoFactor(String password);
+  Future<void> enableTwoFactor(String code);
+  Future<void> disableTwoFactor(String code);
+}
+
 /// The server's certificate isn't the one the user trusted. The server makes
 /// its own certificate, so on first connection the user compares
 /// [fingerprint] with the "TLS certificate" line the server logs at start.
@@ -143,6 +161,9 @@ abstract interface class AdminSource {
     String? role,
     String? password,
     bool? disabled,
+
+    /// Turns off the user's two-factor sign-in, for a lost phone.
+    bool twoFactorOff = false,
   });
   Future<void> deleteUser(int id);
   Future<List<Webhook>> webhooks();
@@ -161,7 +182,13 @@ abstract interface class AdminSource {
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
 /// whose fingerprint was pinned.
 class ApiClient
-    implements VmsSource, MapSource, PtzSource, BookmarkSource, AdminSource {
+    implements
+        VmsSource,
+        MapSource,
+        PtzSource,
+        BookmarkSource,
+        AdminSource,
+        TwoFactorSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -206,6 +233,9 @@ class ApiClient
         final msg = json is Map && json['error'] is String
             ? json['error'] as String
             : 'The server answered ${res.statusCode}.';
+        if (json is Map && json['two_factor_required'] == true) {
+          throw TwoFactorRequired(res.statusCode, msg);
+        }
         throw ApiException(res.statusCode, msg);
       }
       return json;
@@ -218,12 +248,13 @@ class ApiClient
     }
   }
 
-  /// Logs in and keeps the session token for later calls.
-  Future<User> login(String username, String password) async {
+  /// Logs in and keeps the session token for later calls. Throws
+  /// [TwoFactorRequired] when the user also needs an authenticator [code].
+  Future<User> login(String username, String password, {String? code}) async {
     final j = await _request(
       'POST',
       '/api/v1/auth/login',
-      body: {'username': username, 'password': password},
+      body: {'username': username, 'password': password, 'code': ?code},
     );
     token = j['token'] as String;
     final user = User.fromJson(j['user'] as Map<String, dynamic>);
@@ -270,13 +301,37 @@ class ApiClient
     String? role,
     String? password,
     bool? disabled,
+    bool twoFactorOff = false,
   }) async => UserAccount.fromJson(
     await _request(
       'PATCH',
       '/api/v1/users/$id',
-      body: {'role': ?role, 'password': ?password, 'disabled': ?disabled},
+      body: {
+        'role': ?role,
+        'password': ?password,
+        'disabled': ?disabled,
+        if (twoFactorOff) 'two_factor': false,
+      },
     ) as Map<String, dynamic>,
   );
+
+  @override
+  Future<TwoFactorSetup> setupTwoFactor(String password) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/me/two-factor/setup',
+      body: {'password': password},
+    );
+    return (secret: j['secret'] as String, uri: j['uri'] as String);
+  }
+
+  @override
+  Future<void> enableTwoFactor(String code) =>
+      _request('POST', '/api/v1/me/two-factor/enable', body: {'code': code});
+
+  @override
+  Future<void> disableTwoFactor(String code) =>
+      _request('POST', '/api/v1/me/two-factor/disable', body: {'code': code});
 
   @override
   Future<void> deleteUser(int id) => _request('DELETE', '/api/v1/users/$id');
@@ -629,6 +684,7 @@ class ApiClient
     String? group,
     bool? recordingOff,
     int? retentionDays,
+    int? keepAllDays,
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -638,6 +694,7 @@ class ApiClient
         'group': ?group,
         'recording_off': ?recordingOff,
         'retention_days': ?retentionDays,
+        'keep_all_days': ?keepAllDays,
       },
     ) as Map<String, dynamic>,
   );

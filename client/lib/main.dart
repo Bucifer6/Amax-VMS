@@ -117,6 +117,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           group: e.group,
           recordingOff: e.recordingOff,
           retentionDays: e.retentionDays,
+          keepAllDays: e.keepAllDays,
         );
         await board.refresh();
       },
@@ -180,6 +181,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 bookmarks: _client,
                 admin: _client,
                 onChangePassword: _client!.changePassword,
+                twoFactor: _client,
               ),
       ),
     );

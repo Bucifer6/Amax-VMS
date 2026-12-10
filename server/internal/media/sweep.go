@@ -14,7 +14,8 @@ import (
 
 // The server, not MediaMTX, deletes old recordings, so that one place
 // applies every rule: each camera's own retention, the server's default
-// for removed cameras, and bookmarks, which keep the recording they mark
+// for removed cameras, cameras that keep only the recording around their
+// events after a while, and bookmarks, which keep the recording they mark
 // until they are removed.
 
 var (
@@ -31,6 +32,11 @@ type Retention struct {
 	CameraDays map[int64]int
 	// Protected holds the stretches bookmarks cover, by camera ID.
 	Protected map[int64][][2]time.Time
+	// KeepAllDays holds, by camera ID, how many days all video is kept for
+	// cameras that then keep only the recording around their Events.
+	KeepAllDays map[int64]int
+	// Events holds the stretches alarms cover, by camera ID.
+	Events map[int64][][2]time.Time
 }
 
 func (r Retention) days(cam int64) int {
@@ -43,10 +49,29 @@ func (r Retention) days(cam int64) int {
 // protected reports whether a camera's recording from start to end
 // overlaps a bookmark.
 func (r Retention) protected(cam int64, start, end time.Time) bool {
-	for _, p := range r.Protected[cam] {
+	return overlaps(r.Protected[cam], start, end)
+}
+
+func overlaps(ranges [][2]time.Time, start, end time.Time) bool {
+	for _, p := range ranges {
 		if start.Before(p[1]) && end.After(p[0]) {
 			return true
 		}
+	}
+	return false
+}
+
+// expired reports whether a segment of a camera's recording is past what
+// the rules keep.
+func (r Retention) expired(cam int64, start, end, now time.Time) bool {
+	if r.protected(cam, start, end) {
+		return false
+	}
+	if days := r.days(cam); days > 0 && end.Before(now.Add(-time.Duration(days)*24*time.Hour)) {
+		return true
+	}
+	if keep := r.KeepAllDays[cam]; keep > 0 && end.Before(now.Add(-time.Duration(keep)*24*time.Hour)) {
+		return !overlaps(r.Events[cam], start, end)
 	}
 	return false
 }
@@ -59,8 +84,9 @@ func pathCamera(path string) int64 {
 }
 
 // ApplyRetention deletes recording segments under dir that ended longer
-// ago than their camera's retention, unless a bookmark covers them, and
-// removes folders left empty. Only folders and files named the way the
+// ago than their camera's retention, and, for cameras that keep only
+// their events after KeepAllDays, older segments with no event in them.
+// A bookmark keeps what it covers. Folders left empty are removed. Only folders and files named the way the
 // server names them are touched. The segment being recorded is never old
 // enough to go, since MediaMTX writes to it every second. It returns how many files it deleted.
 func ApplyRetention(dir string, r Retention, now time.Time) (int, error) {
@@ -78,11 +104,9 @@ func ApplyRetention(dir string, r Retention, now time.Time) (int, error) {
 			continue
 		}
 		cam := pathCamera(e.Name())
-		days := r.days(cam)
-		if days <= 0 {
+		if r.days(cam) <= 0 && r.KeepAllDays[cam] <= 0 {
 			continue
 		}
-		cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
 		sub := filepath.Join(dir, e.Name())
 		files, err := os.ReadDir(sub)
 		if err != nil {
@@ -99,7 +123,7 @@ func ApplyRetention(dir string, r Retention, now time.Time) (int, error) {
 			}
 			// A segment's last change is when it ended.
 			end := info.ModTime()
-			if !end.Before(cutoff) || r.protected(cam, start, end) {
+			if !r.expired(cam, start, end, now) {
 				left++
 				continue
 			}

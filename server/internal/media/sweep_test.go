@@ -82,3 +82,56 @@ func TestPathCamera(t *testing.T) {
 		t.Error("pathCamera")
 	}
 }
+
+func TestApplyRetentionEventsOnly(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	write := func(at time.Time) string {
+		p := filepath.Join(dir, "cam5_hi", at.Format("2006-01-02_15-04-05")+"-000000.mp4")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		end := at.Add(10 * time.Minute)
+		if err := os.Chtimes(p, end, end); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	day := func(n float64) time.Time { return now.Add(-time.Duration(n * 24 * float64(time.Hour))) }
+
+	// Camera 5 keeps everything for 2 days, then only its events, for 30.
+	recentQuiet := write(day(1))
+	oldQuiet := write(day(3))
+	oldEvent := write(day(4))
+	oldMarked := write(day(5))
+	tooOld := write(day(40)) // an event, but past retention
+	r := Retention{
+		DefaultDays: 30,
+		KeepAllDays: map[int64]int{5: 2},
+		Events: map[int64][][2]time.Time{5: {
+			{day(4).Add(3 * time.Minute), day(4).Add(4 * time.Minute)},
+			{day(40).Add(time.Minute), day(40).Add(2 * time.Minute)},
+		}},
+		Protected: map[int64][][2]time.Time{5: {{day(5).Add(time.Minute), day(5).Add(time.Minute)}}},
+	}
+	if _, err := ApplyRetention(dir, r, now); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{recentQuiet: true, oldQuiet: false, oldEvent: true, oldMarked: true, tooOld: false} {
+		if _, err := os.Stat(p); (err == nil) != want {
+			t.Errorf("%s kept = %v, want %v", filepath.Base(p), err == nil, want)
+		}
+	}
+
+	// Keeping events only works with unlimited retention too.
+	quiet := write(day(10))
+	if _, err := ApplyRetention(dir, Retention{KeepAllDays: map[int64]int{5: 2}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(quiet); err == nil {
+		t.Error("quiet segment kept with no retention limit")
+	}
+}

@@ -2,13 +2,21 @@
 library;
 
 class User {
-  const User({required this.id, required this.username, required this.role});
+  const User({
+    required this.id,
+    required this.username,
+    required this.role,
+    this.twoFactor = false,
+  });
 
   final int id;
   final String username;
 
   /// viewer, operator or admin.
   final String role;
+
+  /// Signing in needs a code from an authenticator app too.
+  final bool twoFactor;
 
   bool get isAdmin => role == 'admin';
 
@@ -19,6 +27,14 @@ class User {
     id: (j['id'] as num?)?.toInt() ?? 0,
     username: j['username'] as String? ?? '',
     role: j['role'] as String? ?? 'viewer',
+    twoFactor: j['two_factor'] as bool? ?? false,
+  );
+
+  User copyWith({bool? twoFactor}) => User(
+    id: id,
+    username: username,
+    role: role,
+    twoFactor: twoFactor ?? this.twoFactor,
   );
 }
 
@@ -59,6 +75,7 @@ class Camera {
     this.group = '',
     this.recordingOff = false,
     this.retentionDays = 0,
+    this.keepAllDays = 0,
   });
 
   final int id;
@@ -77,6 +94,10 @@ class Camera {
   /// How many days its recordings are kept; 0 uses the server's default.
   final int retentionDays;
 
+  /// When more than 0, all video is kept this many days; after that only
+  /// the recording around events and bookmarks.
+  final int keepAllDays;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
@@ -85,6 +106,7 @@ class Camera {
     group: j['group'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
+    keepAllDays: (j['keep_all_days'] as num?)?.toInt() ?? 0,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),
@@ -572,6 +594,7 @@ class UserAccount {
     required this.username,
     required this.role,
     this.disabled = false,
+    this.twoFactor = false,
   });
 
   final int id;
@@ -579,11 +602,15 @@ class UserAccount {
   final String role;
   final bool disabled;
 
+  /// Signs in with an authenticator code as well as the password.
+  final bool twoFactor;
+
   factory UserAccount.fromJson(Map<String, dynamic> j) => UserAccount(
     id: (j['id'] as num).toInt(),
     username: j['username'] as String? ?? '',
     role: j['role'] as String? ?? 'viewer',
     disabled: j['disabled'] as bool? ?? false,
+    twoFactor: j['two_factor'] as bool? ?? false,
   );
 }
 

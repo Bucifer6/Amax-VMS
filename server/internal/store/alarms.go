@@ -181,3 +181,32 @@ func (s *Store) PruneAlarms(ctx context.Context, before time.Time) (int64, error
 	}
 	return res.RowsAffected()
 }
+
+// EventPadding is how much recording around an alarm counts as part of
+// it, so the moments before and after are kept with it.
+const EventPadding = time.Minute
+
+// AlarmRanges returns, by camera ID, the stretches alarms cover, padded by
+// EventPadding; an alarm still going runs to now.
+func (s *Store) AlarmRanges(ctx context.Context) (map[int64][][2]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT camera_id, started_at, ended_at FROM alarms`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][][2]time.Time{}
+	now := time.Now()
+	for rows.Next() {
+		var cam, started int64
+		var ended sql.NullInt64
+		if err := rows.Scan(&cam, &started, &ended); err != nil {
+			return nil, err
+		}
+		end := now
+		if ended.Valid {
+			end = time.UnixMilli(ended.Int64)
+		}
+		out[cam] = append(out[cam], [2]time.Time{time.UnixMilli(started).Add(-EventPadding), end.Add(EventPadding)})
+	}
+	return out, rows.Err()
+}

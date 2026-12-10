@@ -41,7 +41,12 @@ class FakeAdmin implements AdminSource {
 
   final users_ = <UserAccount>[
     const UserAccount(id: 1, username: 'john', role: 'admin'),
-    const UserAccount(id: 2, username: 'guard', role: 'viewer'),
+    const UserAccount(
+      id: 2,
+      username: 'guard',
+      role: 'viewer',
+      twoFactor: true,
+    ),
   ];
   final hooks = <Webhook>[];
   final calls = <String>[];
@@ -63,10 +68,11 @@ class FakeAdmin implements AdminSource {
     String? role,
     String? password,
     bool? disabled,
+    bool twoFactorOff = false,
   }) async {
     calls.add(
       'update $id ${role ?? ''}${password != null ? 'pw' : ''}'
-      '${disabled ?? ''}',
+      '${disabled ?? ''}${twoFactorOff ? '2fa-off' : ''}',
     );
     final i = users_.indexWhere((u) => u.id == id);
     final u = users_[i];
@@ -75,6 +81,7 @@ class FakeAdmin implements AdminSource {
       username: u.username,
       role: role ?? u.role,
       disabled: disabled ?? u.disabled,
+      twoFactor: !twoFactorOff && u.twoFactor,
     );
     return users_[i];
   }
@@ -202,6 +209,17 @@ void main() {
     await tester.tap(find.text('Make Operator'));
     await tester.pumpAndSettle();
     expect(a.calls.last, 'update 2 operator');
+
+    // Someone who lost their phone.
+    expect(find.textContaining('Two-factor sign-in'), findsOneWidget);
+    await tester.tap(find.byTooltip('Change guard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Turn off two-factor sign-in'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Turn it off'));
+    await tester.pumpAndSettle();
+    expect(a.calls.last, 'update 2 2fa-off');
+    expect(find.textContaining('Two-factor sign-in'), findsNothing);
   });
 
   testWidgets('webhooks show their secret once and report tests', (
