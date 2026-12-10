@@ -399,6 +399,41 @@ class Alarm {
   );
 }
 
+/// A moment, or a stretch, of a camera's recording marked with a note.
+class Bookmark {
+  const Bookmark({
+    required this.id,
+    required this.cameraId,
+    required this.start,
+    required this.note,
+    this.end,
+    this.by = '',
+  });
+
+  final int id;
+  final int cameraId;
+  final DateTime start;
+
+  /// Null for a single moment.
+  final DateTime? end;
+  final String note;
+
+  /// Who added it.
+  final String by;
+
+  static DateTime? _time(Object? v) =>
+      v is String ? DateTime.tryParse(v)?.toLocal() : null;
+
+  factory Bookmark.fromJson(Map<String, dynamic> j) => Bookmark(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    start: _time(j['start']) ?? DateTime.now(),
+    end: _time(j['end']),
+    note: j['note'] as String? ?? '',
+    by: j['by'] as String? ?? '',
+  );
+}
+
 /// A camera placed on a map, pointing [angle] degrees clockwise from up.
 /// Positions are fractions of the plan's width and height.
 class MapCamera {

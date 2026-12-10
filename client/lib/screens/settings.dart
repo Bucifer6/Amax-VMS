@@ -424,6 +424,7 @@ const webhookFamilies = {
   'recording.*': 'Recording started or stopped',
   'security.*': 'Failed and blocked logins',
   'map.*': 'Site maps changed',
+  'bookmark.*': 'Bookmarks added or removed',
 };
 
 /// Lists webhooks; admins add, pause, test and remove them.

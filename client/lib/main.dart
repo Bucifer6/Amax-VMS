@@ -123,6 +123,9 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
             title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
             startAt: at,
             canExport: _user!.canAcknowledge,
+            bookmarks: client,
+            userName: _user!.username,
+            isAdmin: _user!.isAdmin,
             loadAlarms: (from, to) => client.alarms(
               cameraId: camera.id,
               after: from,

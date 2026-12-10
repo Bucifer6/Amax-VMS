@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
+import '../ui/bookmarks.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../video/playback_proxy.dart';
@@ -26,7 +27,16 @@ class PlaybackPage extends StatefulWidget {
     this.startAt,
     this.loadAlarms,
     this.canExport = false,
+    this.bookmarks,
+    this.userName = '',
+    this.isAdmin = false,
   });
+
+  /// Bookmarks on this camera's recordings; null hides them. Operators
+  /// (who can export) can add them, and remove their own; admins any.
+  final BookmarkSource? bookmarks;
+  final String userName;
+  final bool isAdmin;
 
   /// Operators and admins can save clips.
   final bool canExport;
@@ -57,6 +67,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   late DateTime? _seek = widget.startAt;
   List<RecordingSpan> _spans = const [];
   List<Alarm> _alarms = const [];
+  List<Bookmark> _bookmarks = const [];
   TimelineZoom _zoom = TimelineZoom.day;
 
   /// The clip to export, set from the playhead.
@@ -126,10 +137,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
       } catch (_) {
         // Markers are a help; recordings still play without them.
       }
+      var marks = const <Bookmark>[];
+      try {
+        marks =
+            await widget.bookmarks?.bookmarks(
+              cameraId: widget.stream.cameraId,
+              after: from,
+              before: to,
+              limit: 1000,
+            ) ??
+            const [];
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _spans = spans;
         _alarms = alarms;
+        _bookmarks = marks;
         _loading = false;
       });
       final seek = _seek;
@@ -335,6 +358,79 @@ class _PlaybackPageState extends State<PlaybackPage> {
     );
   }
 
+  Future<void> _reloadBookmarks() async {
+    final src = widget.bookmarks;
+    if (src == null) return;
+    final (from, to) = dayBounds(_day);
+    try {
+      final marks = await src.bookmarks(
+        cameraId: widget.stream.cameraId,
+        after: from,
+        before: to,
+        limit: 1000,
+      );
+      if (mounted) setState(() => _bookmarks = marks);
+    } catch (_) {}
+  }
+
+  /// Bookmarks the marked clip if both ends are set, else the playhead.
+  Future<void> _addBookmark(DateTime now) async {
+    final src = widget.bookmarks!;
+    final a = _markIn, b = _markOut;
+    final (start, end) = a != null && b != null ? (a, b) : (now, null);
+    final note = await showDialog<String>(
+      context: context,
+      builder: (_) => BookmarkNoteDialog(when: bookmarkWhen(start, end)),
+    );
+    if (note == null || !mounted) return;
+    try {
+      await src.addBookmark(widget.stream.cameraId, start, note, end: end);
+      _snack('Bookmark saved.');
+      await _reloadBookmarks();
+    } on ApiException catch (e) {
+      _snack('Could not save the bookmark: ${e.message}');
+    } catch (e) {
+      _snack('Could not save the bookmark: $e');
+    }
+  }
+
+  bool _canRemove(Bookmark b) =>
+      widget.isAdmin || (widget.canExport && b.by == widget.userName);
+
+  Future<void> _showBookmarks() async {
+    final picked = await showModalBottomSheet<Bookmark>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setSheet) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.6,
+          ),
+          child: BookmarkList(
+            bookmarks: _bookmarks,
+            onOpen: (b) => Navigator.pop(context, b),
+            canRemove: _canRemove,
+            onRemove: (b) async {
+              if (!await confirmRemoveBookmark(context, b)) return;
+              try {
+                await widget.bookmarks!.deleteBookmark(b.id);
+              } on ApiException catch (e) {
+                _snack('Could not remove the bookmark: ${e.message}');
+                return;
+              }
+              await _reloadBookmarks();
+              setSheet(() {});
+            },
+          ),
+        ),
+      ),
+    );
+    if (picked != null) {
+      _play(picked.start.subtract(const Duration(seconds: 5)));
+    }
+  }
+
   void _snack(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
@@ -449,6 +545,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     day: _day,
                     spans: _spans,
                     alarms: _alarms,
+                    bookmarks: _bookmarks,
                     playhead: now,
                     zoom: _zoom,
                     selection: (_markIn, _markOut),
@@ -479,6 +576,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
                               color: StateColors.read(context).motion,
                               label: 'Motion',
                             ),
+                            if (widget.bookmarks != null) ...[
+                              const SizedBox(width: 16),
+                              _Key(
+                                color: Theme.of(context).colorScheme.tertiary,
+                                label: 'Bookmark',
+                                icon: Icons.bookmark,
+                              ),
+                            ],
                           ],
                         ),
                         SegmentedButton<TimelineZoom>(
@@ -494,6 +599,32 @@ class _PlaybackPageState extends State<PlaybackPage> {
                       ],
                     ),
                   ),
+                  if (widget.bookmarks != null) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (widget.canExport)
+                          OutlinedButton.icon(
+                            onPressed: now == null
+                                ? null
+                                : () => _addBookmark(now),
+                            icon: const Icon(Icons.bookmark_add_outlined),
+                            label: Text(
+                              _markIn != null && _markOut != null
+                                  ? 'Bookmark the clip'
+                                  : 'Add bookmark',
+                            ),
+                          ),
+                        TextButton.icon(
+                          onPressed: _showBookmarks,
+                          icon: const Icon(Icons.bookmarks_outlined),
+                          label: Text('Bookmarks (${_bookmarks.length})'),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (widget.canExport) ...[
                     const SizedBox(height: 8),
                     _exportBar(context, now),
@@ -509,23 +640,29 @@ class _PlaybackPageState extends State<PlaybackPage> {
 }
 
 class _Key extends StatelessWidget {
-  const _Key({required this.color, required this.label});
+  const _Key({required this.color, required this.label, this.icon});
 
   final Color color;
   final String label;
+
+  /// Drawn instead of a square, for markers that have a shape.
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Container(
-        width: 12,
-        height: 12,
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(2),
+      if (icon != null)
+        Icon(icon, size: 14, color: color)
+      else
+        Container(
+          width: 12,
+          height: 12,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(2),
+          ),
         ),
-      ),
       const SizedBox(width: 4),
       Text(label, style: Theme.of(context).textTheme.labelSmall),
     ],
@@ -559,6 +696,7 @@ class DayTimeline extends StatelessWidget {
     required this.spans,
     required this.onPick,
     this.alarms = const [],
+    this.bookmarks = const [],
     this.playhead,
     this.zoom = TimelineZoom.day,
     this.selection = (null, null),
@@ -570,6 +708,7 @@ class DayTimeline extends StatelessWidget {
   final DateTime day;
   final List<RecordingSpan> spans;
   final List<Alarm> alarms;
+  final List<Bookmark> bookmarks;
   final DateTime? playhead;
   final TimelineZoom zoom;
   final ValueChanged<DateTime> onPick;
@@ -599,14 +738,16 @@ class DayTimeline extends StatelessWidget {
           child: Semantics(
             label:
                 'Recordings timeline. ${spans.length} recorded periods, '
-                '${alarms.length} alarms.',
+                '${alarms.length} alarms, ${bookmarks.length} bookmarks.',
             child: CustomPaint(
-              size: Size(box.maxWidth, 46),
+              size: Size(box.maxWidth, 54),
               painter: _TimelinePainter(
                 start: start,
                 end: end,
                 spans: spans,
                 alarms: alarms,
+                bookmarks: bookmarks,
+                bookmark: scheme.tertiary,
                 selection: selection,
                 playhead: playhead,
                 labelEvery: zoom.labelEvery,
@@ -631,6 +772,8 @@ class _TimelinePainter extends CustomPainter {
     required this.end,
     required this.spans,
     required this.alarms,
+    required this.bookmarks,
+    required this.bookmark,
     required this.selection,
     required this.playhead,
     required this.labelEvery,
@@ -645,6 +788,8 @@ class _TimelinePainter extends CustomPainter {
   final DateTime start, end;
   final List<RecordingSpan> spans;
   final List<Alarm> alarms;
+  final List<Bookmark> bookmarks;
+  final Color bookmark;
   final (DateTime?, DateTime?) selection;
   final DateTime? playhead;
   final Duration labelEvery;
@@ -652,7 +797,8 @@ class _TimelinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const barTop = 4.0, barHeight = 16.0;
+    // Bookmark flags sit above the bar.
+    const barTop = 12.0, barHeight = 16.0;
     const laneTop = barTop + barHeight + 2, laneHeight = 6.0;
     final bar = RRect.fromRectAndRadius(
       Rect.fromLTWH(0, barTop, size.width, barHeight),
@@ -692,6 +838,27 @@ class _TimelinePainter extends CustomPainter {
           paint,
         );
       }
+    }
+    // Bookmarks: a flag pointing down at the start, and a line along a
+    // range, so they differ from alarms by shape as well as colour.
+    final flag = Paint()..color = bookmark;
+    for (final b in bookmarks) {
+      if (b.start.isBefore(start) || !b.start.isBefore(end)) continue;
+      final x = dayFraction(start, end, b.start) * size.width;
+      final e = b.end;
+      if (e != null) {
+        final x1 =
+            dayFraction(start, end, e.isBefore(end) ? e : end) * size.width;
+        canvas.drawRect(Rect.fromLTRB(x, 7, x1 < x + 2 ? x + 2 : x1, 10), flag);
+      }
+      canvas.drawPath(
+        Path()
+          ..moveTo(x - 5, 0)
+          ..lineTo(x + 5, 0)
+          ..lineTo(x, 10)
+          ..close(),
+        flag,
+      );
     }
     // Time labels.
     for (final t in timelineLabels(start, end, labelEvery)) {
@@ -741,6 +908,7 @@ class _TimelinePainter extends CustomPainter {
   bool shouldRepaint(_TimelinePainter old) =>
       old.spans != spans ||
       old.alarms != alarms ||
+      old.bookmarks != bookmarks ||
       old.playhead != playhead ||
       old.start != start ||
       old.end != end ||
