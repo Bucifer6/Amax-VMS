@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -96,6 +97,8 @@ func (s *Store) CloseOpenAlarms(ctx context.Context, at time.Time) error {
 
 // AlarmFilter picks which alarms Alarms lists. CameraID 0 means every camera.
 type AlarmFilter struct {
+	// Only, when not nil, keeps to these cameras.
+	Only     Restriction
 	CameraID int64
 	// After and Before bound the start time; zero After means no bound.
 	After, Before time.Time
@@ -114,10 +117,12 @@ func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
 	if !f.After.IsZero() {
 		after = f.After.UTC().UnixMilli()
 	}
+	restrict, only := f.Only.sqlArgs()
 	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by FROM alarms
-		WHERE (? = 0 OR camera_id = ?) AND started_at < ? AND started_at >= ? AND (? = 0 OR acked_at IS NULL)
+		WHERE (? = 0 OR camera_id = ?) AND (? = 0 OR camera_id IN (SELECT value FROM json_each(?)))
+		AND started_at < ? AND started_at >= ? AND (? = 0 OR acked_at IS NULL)
 		ORDER BY started_at DESC, id DESC LIMIT ?`,
-		f.CameraID, f.CameraID, f.Before.UTC().UnixMilli(), after, f.Unacked, limit)
+		f.CameraID, f.CameraID, restrict, only, f.Before.UTC().UnixMilli(), after, f.Unacked, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -209,4 +214,14 @@ func (s *Store) AlarmRanges(ctx context.Context) (map[int64][][2]time.Time, erro
 		out[cam] = append(out[cam], [2]time.Time{time.UnixMilli(started).Add(-EventPadding), end.Add(EventPadding)})
 	}
 	return out, rows.Err()
+}
+
+// AlarmCamera returns the camera an alarm belongs to, or ErrNotFound.
+func (s *Store) AlarmCamera(ctx context.Context, id int64) (int64, error) {
+	var cam int64
+	err := s.db.QueryRowContext(ctx, `SELECT camera_id FROM alarms WHERE id = ?`, id).Scan(&cam)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return cam, err
 }

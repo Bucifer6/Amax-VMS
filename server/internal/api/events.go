@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -29,9 +30,18 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Only events for everyone go to viewers; security events are for admins.
-	admin := who(r).Role.AtLeast(store.RoleAdmin)
+	p := who(r)
+	admin := p.Role.AtLeast(store.RoleAdmin)
 	ch, stop := s.Bus.Subscribe(64)
 	defer stop()
+	// A user limited to some cameras gets only their events. The list is
+	// read again when cameras are added, changed or removed, since a
+	// camera moved into a group can change who sees it.
+	allowed, err := s.restriction(r.Context(), p)
+	if err != nil {
+		s.internalError(w, "event stream", err)
+		return
+	}
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -55,6 +65,23 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			if !admin && !forViewers(e.Type) {
 				continue
 			}
+			if allowed != nil {
+				// A camera leaving the user's list is told as removed.
+				was := slices.Contains(allowed, e.CameraID)
+				switch e.Type {
+				case events.CameraAdded, events.CameraChanged, events.CameraRemoved:
+					if ids, err := s.restriction(r.Context(), p); err == nil {
+						allowed = ids
+					}
+				}
+				now := slices.Contains(allowed, e.CameraID)
+				if e.Type == events.CameraChanged && was && !now {
+					e = events.New(events.CameraRemoved, e.CameraID, nil)
+				}
+				if e.CameraID != 0 && !now && !(was && e.Type == events.CameraRemoved) {
+					continue
+				}
+			}
 			b, _ := json.Marshal(e)
 			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", e.ID, e.Type, b)
 		}
@@ -73,12 +100,27 @@ func forViewers(typ string) bool {
 }
 
 // status returns each stream's live state, as last seen in MediaMTX.
-func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if s.Monitor == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"available": false, "streams": []any{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": true, "streams": s.Monitor.Status()})
+	streams := s.Monitor.Status()
+	if p := who(r); !p.allowsAll() {
+		ids, err := s.restriction(r.Context(), p)
+		if err != nil {
+			s.internalError(w, "stream status", err)
+			return
+		}
+		kept := streams[:0]
+		for _, st := range streams {
+			if slices.Contains(ids, st.CameraID) {
+				kept = append(kept, st)
+			}
+		}
+		streams = kept
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"available": true, "streams": streams})
 }
 
 func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
@@ -207,6 +249,11 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	var err error
+	if f.Only, err = s.restriction(r.Context(), who(r)); err != nil {
+		s.internalError(w, "list alarms", err)
+		return
+	}
 	list, err := s.Store.Alarms(r.Context(), f)
 	if err != nil {
 		s.internalError(w, "list alarms", err)
@@ -223,6 +270,20 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := who(r).Name
+	if p := who(r); !p.allowsAll() {
+		camID, err := s.Store.AlarmCamera(r.Context(), id)
+		if err == nil {
+			_, err = s.camera(r.Context(), p, camID)
+		}
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errNoCamera) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
+			return
+		}
+		if err != nil {
+			s.internalError(w, "acknowledge alarm", err)
+			return
+		}
+	}
 	a, ok, err := s.Store.AckAlarm(r.Context(), id, user, time.Now())
 	if err != nil {
 		s.internalError(w, "acknowledge alarm", err)

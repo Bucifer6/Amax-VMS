@@ -76,6 +76,8 @@ Login returns a session `token` (valid 30 days) to send as `Authorization: Beare
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
 
+**Cameras a user sees.** Viewers and operators see every camera unless an admin limits them (Settings, Users, then Choose cameras): pick groups (a group includes its subgroups and cameras added to it later) and single cameras. A limited user's camera list, live and recorded video, alarms, bookmarks, exports, PTZ, site maps and live events only cover their cameras; to them, other cameras don't exist. Admins always see everything. In the API this is `camera_access` on a user: `null` for all cameras, or `{"cameras":[1,2],"groups":["Head office"]}`.
+
 **Two-factor sign-in.** Each user can turn it on in the app (the account menu, then Two-factor sign-in) with any authenticator app, such as Google Authenticator, Microsoft Authenticator, 1Password or Authy. After that, signing in needs the password and the 6-digit code from the app. A code works once. Wrong codes count towards the 5 failed logins. If someone loses their phone, an admin turns it off for them in Settings, Users. The secret is stored encrypted, like camera passwords.
 
 ## API
@@ -97,7 +99,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
 | `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door", "group": "Head office/Car park"}` (name and group optional). The server reads its model and streams over ONVIF |
-| `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}`, `{"retention_days": 7}` and `{"keep_all_days": 2}` (keep all video 2 days, then only the minutes around alarms, motion, detections and bookmarks) |
+| `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}`, `{"retention_days": 7}` `{"keep_all_days": 2}` (keep all video 2 days, then only the minutes around alarms, motion, detections and bookmarks) and `{"record_schedule": {"days": [1,2,3,4,5], "from": "18:00", "to": "07:00"}}` (record only then; `null` for always) |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
 | `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}` |
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled`; `{"two_factor": false}` turns off a user's two-factor sign-in (for a lost phone) |
@@ -154,7 +156,7 @@ The server subscribes to every camera's ONVIF events (PullPoint), so motion dete
 
 Camera analytics come in as detections. The server reads the ONVIF rule engine events (area intrusion `FieldDetector`, line crossing `LineDetector`, loitering, `ObjectDetection` with its classes) and the vendors' own, such as AXIS Object Analytics scenarios. When the camera says what it saw, the kind is `person` or `vehicle`; otherwise it is `object`, named after the camera's rule or scenario. A detection with no start and end, such as a line being crossed, is recorded as a moment. Detections, like motion, need no acknowledgement. Set up the rules (and, for AXIS Object Analytics, one scenario per class, such as "Humans in area") in the camera's own web page.
 
-Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. The server, not MediaMTX, deletes old recordings, every 15 minutes:
+Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. A camera can also record **only at set times**: days of the week and a window such as 18:00 to 07:00 (in the server's time zone; a window past midnight counts from the day it starts). Outside it the camera doesn't record but live video still works; the server checks schedules every 20 seconds and MediaMTX starts or stops recording without dropping the live stream. The server, not MediaMTX, deletes old recordings, every 15 minutes:
 
 - each camera's recordings go once they are older than its retention;
 - a removed camera's recordings stay until they reach the default age;
@@ -191,6 +193,21 @@ A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all.
 | `X-AmaxVMS-Signature` | `sha256=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook's secret |
 
 Receivers should recompute the signature, compare it in constant time and reject timestamps more than 5 minutes old. Webhook secrets are stored encrypted, like camera passwords.
+
+## Rules
+
+Admins set rules in the app (Settings, Rules). A rule says **when** (an alarm or detection starts or ends, or a camera goes offline or comes back), optionally **which kinds** (person, vehicle, motion, ...), **which cameras** (cameras or groups), and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**:
+
+- turn a PTZ camera to a preset (the camera that raised it, or another one);
+- add a bookmark, so it is easy to find in Search;
+- send an email;
+- call a URL (GET or POST), for an I/O box, a siren or another system.
+
+A rule runs at most once per camera in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
+
+**Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
+
+API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
 
 ## Releasing
 

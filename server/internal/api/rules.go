@@ -1,0 +1,148 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/mail"
+	"strings"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+// Mailer sends an email; it is rules.SMTP in production.
+type Mailer func(ctx context.Context, m store.MailSettings, to []string, subject, body string) error
+
+func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.Rules(r.Context())
+	if err != nil {
+		s.internalError(w, "list rules", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": list})
+}
+
+func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
+	var rule store.Rule
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&rule); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	rule.ID = 0
+	status, action := http.StatusCreated, "rule.add"
+	if r.PathValue("id") != "" {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		rule.ID, status, action = id, http.StatusOK, "rule.update"
+	}
+	err := s.Store.SaveRule(r.Context(), &rule)
+	switch {
+	case errors.Is(err, store.ErrBadRule):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimPrefix(err.Error(), store.ErrBadRule.Error()+": ")})
+		return
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
+		return
+	case err != nil:
+		s.internalError(w, "save rule", err)
+		return
+	}
+	s.audit(r, "", action, fmt.Sprintf("rule %d %q enabled=%v", rule.ID, rule.Name, rule.Enabled))
+	writeJSON(w, status, rule)
+}
+
+func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	rule, err := s.Store.Rule(r.Context(), id)
+	if err == nil {
+		err = s.Store.DeleteRule(r.Context(), id)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "delete rule", err)
+		return
+	}
+	s.audit(r, "", "rule.delete", fmt.Sprintf("rule %d %q", id, rule.Name))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getMail(w http.ResponseWriter, r *http.Request) {
+	m, err := s.Store.Mail(r.Context())
+	if err != nil {
+		s.internalError(w, "read email settings", err)
+		return
+	}
+	m.Password = ""
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) putMail(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		store.MailSettings
+		// ClearPassword removes the saved password; an empty password
+		// otherwise keeps it.
+		ClearPassword bool `json:"clear_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	m, err := s.Store.SetMail(r.Context(), req.MailSettings, req.ClearPassword)
+	if errors.Is(err, store.ErrBadMail) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "save email settings", err)
+		return
+	}
+	s.audit(r, "", "mail.update", m.Host)
+	m.Password = ""
+	writeJSON(w, http.StatusOK, m)
+}
+
+// testMail sends a test email with the saved settings and says how it went.
+func (s *Server) testMail(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		To string `json:"to"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	to, err := mail.ParseAddress(strings.TrimSpace(req.To))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "that is not an email address"})
+		return
+	}
+	m, err := s.Store.Mail(r.Context())
+	if err != nil {
+		s.internalError(w, "read email settings", err)
+		return
+	}
+	if !m.Configured() || s.Mail == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "set up the email server first"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	err = s.Mail(ctx, m, []string{to.Address}, "[Amax VMS] Test email",
+		"This is a test from Amax VMS. Rules can send email through this server.\n")
+	s.audit(r, "", "mail.test", to.Address)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

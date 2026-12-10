@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,9 @@ type User struct {
 	// TwoFactor is true when signing in also needs a code from an
 	// authenticator app.
 	TwoFactor bool `json:"two_factor"`
+	// Access lists the cameras the user may see; null means all. It has
+	// no effect on admins.
+	Access *CameraAccess `json:"camera_access"`
 }
 
 // AuditEntry records who did what.
@@ -156,7 +160,7 @@ func (s *Store) AddUser(ctx context.Context, username, password string, role Rol
 
 // Users lists every user.
 func (s *Store) Users(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users ORDER BY username`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '', camera_access FROM users ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +178,7 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 
 // UserByID returns one user.
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users WHERE id = ?`, id))
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '', camera_access FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -187,9 +191,11 @@ func scanUser(row scanner) (User, error) {
 	var u User
 	var role string
 	var disabled, created int64
-	if err := row.Scan(&u.ID, &u.Username, &role, &disabled, &created, &u.TwoFactor); err != nil {
+	var access string
+	if err := row.Scan(&u.ID, &u.Username, &role, &disabled, &created, &u.TwoFactor, &access); err != nil {
 		return User{}, err
 	}
+	u.Access = decodeAccess(access)
 	u.Role, u.Disabled, u.CreatedAt = Role(role), disabled != 0, time.Unix(created, 0).UTC()
 	return u, nil
 }
@@ -202,6 +208,9 @@ type UserUpdate struct {
 	// TwoFactorOff turns off the user's two-factor sign-in, for one who
 	// lost their phone.
 	TwoFactorOff bool
+	// SetAccess changes the user's cameras to Access (nil: all cameras).
+	SetAccess bool
+	Access    *CameraAccess
 }
 
 // UpdateUser changes a user's role, password or disabled flag. Changing the
@@ -212,7 +221,7 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, up UserUpdate) (User, 
 		return User{}, err
 	}
 	defer tx.Rollback()
-	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users WHERE id = ?`, id))
+	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '', camera_access FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -256,6 +265,24 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, up UserUpdate) (User, 
 		cur.Disabled = *up.Disabled
 		endSessions = endSessions || *up.Disabled
 	}
+	if up.SetAccess {
+		a := up.Access
+		if a != nil {
+			c := CameraAccess{Cameras: slices.Clone(a.Cameras), Groups: slices.Clone(a.Groups)}
+			if err := c.clean(); err != nil {
+				return User{}, err
+			}
+			a = &c
+		}
+		enc, err := encodeAccess(a)
+		if err != nil {
+			return User{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET camera_access = ? WHERE id = ?`, enc, id); err != nil {
+			return User{}, err
+		}
+		cur.Access = a
+	}
 	if up.TwoFactorOff {
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret = '', totp_pending = '', totp_last = 0 WHERE id = ?`, id); err != nil {
 			return User{}, err
@@ -277,7 +304,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users WHERE id = ?`, id))
+	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '', camera_access FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}

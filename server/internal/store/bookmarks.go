@@ -21,6 +21,9 @@ type Bookmark struct {
 
 // ErrBadBookmark means a bookmark had no note, a note that is too long, or
 // an end before its start.
+// MaxBookmarkNote is the longest a bookmark note may be, in characters.
+const MaxBookmarkNote = 500
+
 var ErrBadBookmark = errors.New("a bookmark needs a note of up to 500 characters, and its end must be after its start")
 
 const bookmarksSchema = `
@@ -39,7 +42,7 @@ CREATE INDEX IF NOT EXISTS bookmarks_start ON bookmarks (start_at);
 // AddBookmark saves a bookmark, filling in its ID and CreatedAt.
 func (s *Store) AddBookmark(ctx context.Context, b *Bookmark) error {
 	b.Note = strings.TrimSpace(b.Note)
-	if b.Note == "" || len([]rune(b.Note)) > 500 || (b.End != nil && !b.End.After(b.Start)) {
+	if b.Note == "" || len([]rune(b.Note)) > MaxBookmarkNote || (b.End != nil && !b.End.After(b.Start)) {
 		return ErrBadBookmark
 	}
 	b.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
@@ -61,6 +64,8 @@ func (s *Store) AddBookmark(ctx context.Context, b *Bookmark) error {
 
 // BookmarkFilter narrows a bookmark search. Zero values match everything.
 type BookmarkFilter struct {
+	// Only, when not nil, keeps to these cameras.
+	Only          Restriction
 	CameraID      int64
 	After, Before time.Time // on start time
 	Text          string    // in the note, any case
@@ -83,10 +88,11 @@ func (s *Store) Bookmarks(ctx context.Context, f BookmarkFilter) ([]Bookmark, er
 		after = f.After.UnixMilli()
 	}
 	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(f.Text)) + "%"
+	restrict, only := f.Only.sqlArgs()
 	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, start_at, end_at, note, created_by, created_at FROM bookmarks
-		WHERE (? = 0 OR camera_id = ?) AND start_at >= ? AND start_at < ? AND lower(note) LIKE ? ESCAPE '\'
+		WHERE (? = 0 OR camera_id = ?) AND (? = 0 OR camera_id IN (SELECT value FROM json_each(?))) AND start_at >= ? AND start_at < ? AND lower(note) LIKE ? ESCAPE '\'
 		ORDER BY start_at DESC, id DESC LIMIT ?`,
-		f.CameraID, f.CameraID, after, before, like, limit)
+		f.CameraID, f.CameraID, restrict, only, after, before, like, limit)
 	if err != nil {
 		return nil, err
 	}

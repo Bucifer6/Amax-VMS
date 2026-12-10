@@ -9,10 +9,12 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,9 +58,12 @@ type Camera struct {
 	// KeepAllDays, when more than 0, keeps all of the camera's video only
 	// that many days; after that only the recording around its events
 	// (alarms, detections, motion) and bookmarks is kept.
-	KeepAllDays int       `json:"keep_all_days"`
-	Streams     []Stream  `json:"streams"`
-	CreatedAt   time.Time `json:"created_at"`
+	KeepAllDays int `json:"keep_all_days"`
+	// RecordSchedule limits recording to a weekly window; nil means
+	// always (unless RecordingOff).
+	RecordSchedule *RuleSchedule `json:"record_schedule"`
+	Streams        []Stream      `json:"streams"`
+	CreatedAt      time.Time     `json:"created_at"`
 }
 
 // Store is the database handle.
@@ -117,7 +122,7 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema); err != nil {
+	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
@@ -127,11 +132,14 @@ func Open(dataDir string) (*Store, error) {
 		{"cameras", "recording_off", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "retention_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "keep_all_days", "INTEGER NOT NULL DEFAULT 0"},
+		{"cameras", "record_schedule", "TEXT NOT NULL DEFAULT ''"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
 		{"users", "totp_pending", "TEXT NOT NULL DEFAULT ''"},
 		{"users", "totp_last", "INTEGER NOT NULL DEFAULT 0"},
+		// Cameras a user may see, as JSON; empty means all.
+		{"users", "camera_access", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2]); err != nil {
 			db.Close()
@@ -202,6 +210,9 @@ type CameraUpdate struct {
 	RecordingOff  *bool
 	RetentionDays *int
 	KeepAllDays   *int
+	// SetSchedule changes RecordSchedule to Schedule (nil: always).
+	SetSchedule bool
+	Schedule    *RuleSchedule
 }
 
 // MaxRetentionDays is the longest a camera's recordings can be kept.
@@ -232,10 +243,24 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 	if u.KeepAllDays != nil && (*u.KeepAllDays < 0 || *u.KeepAllDays > MaxRetentionDays) {
 		return Camera{}, ErrBadRetention
 	}
+	var schedule *string
+	if u.SetSchedule {
+		enc := ""
+		if u.Schedule != nil {
+			sc := *u.Schedule
+			sc.Days = slices.Clone(sc.Days)
+			if err := sc.Validate(); err != nil {
+				return Camera{}, err
+			}
+			b, _ := json.Marshal(sc)
+			enc = string(b)
+		}
+		schedule = &enc
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET name = COALESCE(?, name), grp = COALESCE(?, grp),
 		recording_off = COALESCE(?, recording_off), retention_days = COALESCE(?, retention_days),
-		keep_all_days = COALESCE(?, keep_all_days) WHERE id = ?`,
-		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, id)
+		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule) WHERE id = ?`,
+		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, schedule, id)
 	if err != nil {
 		return Camera{}, err
 	}
@@ -319,7 +344,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, created_at
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, created_at
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -327,9 +352,9 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 	var cams []Camera
 	for rows.Next() {
 		var c Camera
-		var enc string
+		var enc, schedule string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -338,6 +363,12 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 			return nil, fmt.Errorf("camera %d: %w", c.ID, err)
 		}
 		c.CreatedAt = time.Unix(created, 0).UTC()
+		if schedule != "" {
+			c.RecordSchedule = &RuleSchedule{}
+			if json.Unmarshal([]byte(schedule), c.RecordSchedule) != nil {
+				c.RecordSchedule = nil // unreadable: record rather than lose video
+			}
+		}
 		cams = append(cams, c)
 	}
 	rows.Close()
@@ -412,4 +443,10 @@ func loadOrCreateKey(path string) ([]byte, error) {
 		return nil, err
 	}
 	return key, os.WriteFile(path, key, 0o600)
+}
+
+// RecordingAt reports whether the camera should be recording at t, by its
+// on/off switch and schedule. t's location is the schedule's time zone.
+func (c Camera) RecordingAt(t time.Time) bool {
+	return !c.RecordingOff && c.RecordSchedule.Contains(t)
 }

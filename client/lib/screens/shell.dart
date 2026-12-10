@@ -320,8 +320,14 @@ class _HomeShellState extends State<HomeShell> {
             'two-factor' => _twoFactor(context),
             'settings' => Navigator.of(context).push(
               MaterialPageRoute<void>(
-                builder: (_) =>
-                    SettingsPage(source: widget.admin!, me: widget.user),
+                builder: (_) => SettingsPage(
+                  source: widget.admin!,
+                  me: widget.user,
+                  cameras: widget.board.cameras,
+                  ptz: widget.admin is PtzSource
+                      ? widget.admin! as PtzSource
+                      : null,
+                ),
               ),
             ),
             'system' => widget.theme.set(ThemeMode.system),

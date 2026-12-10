@@ -248,7 +248,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 				w("    record: false")
 			} else {
 				w("    sourceOnDemand: false")
-				w("    record: %t", !c.RecordingOff)
+				w("    record: %t", c.RecordingAt(clock()))
 			}
 			n++
 		}
@@ -385,4 +385,31 @@ func FindBinary(explicit string) (string, error) {
 		return p, nil
 	}
 	return "", errors.New("mediamtx not found next to amaxvms or on PATH")
+}
+
+// clock gives the time recording schedules are checked against; tests
+// replace it.
+var clock = time.Now
+
+// RunSchedule keeps the configuration in step with cameras' recording
+// schedules, checking every interval until ctx ends. Sync writes only when
+// something changed, and MediaMTX starts or stops recording a path without
+// dropping its live stream.
+func (m *Manager) RunSchedule(ctx context.Context, every time.Duration, cameras func(context.Context) ([]store.Camera, error)) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			cams, err := cameras(ctx)
+			if err == nil {
+				err = m.Sync(cams)
+			}
+			if err != nil {
+				m.log.Warn("cannot apply recording schedules", "err", err)
+			}
+		}
+	}
 }

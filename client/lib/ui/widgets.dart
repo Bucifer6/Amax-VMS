@@ -58,6 +58,9 @@ typedef CameraEdit = ({
   bool recordingOff,
   int retentionDays,
   int keepAllDays,
+
+  /// Records only in this window; null records all the time.
+  RuleSchedule? recordSchedule,
 });
 
 /// A state shown as a coloured icon with its name, never colour alone.

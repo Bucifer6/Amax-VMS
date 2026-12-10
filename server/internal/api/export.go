@@ -52,9 +52,8 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "stream must be hi or lo"})
 		return
 	}
-	cam, err := s.Store.Camera(r.Context(), id)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such camera"})
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
 		return
 	}
 	base, client, err := s.playback()

@@ -42,6 +42,10 @@ func (s *Server) listBookmarks(w http.ResponseWriter, r *http.Request) {
 	}
 	f.Text = q.Get("q")
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	if f.Only, err = s.restriction(r.Context(), who(r)); err != nil {
+		s.internalError(w, "list bookmarks", err)
+		return
+	}
 	list, err := s.Store.Bookmarks(r.Context(), f)
 	if err != nil {
 		s.internalError(w, "list bookmarks", err)
@@ -71,13 +75,8 @@ func (s *Server) addBookmark(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a bookmark cannot start in the future"})
 		return
 	}
-	cam, err := s.Store.Camera(r.Context(), req.CameraID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
-		return
-	}
-	if err != nil {
-		s.internalError(w, "read camera", err)
+	cam, ok := s.cameraOr404(w, r, req.CameraID)
+	if !ok {
 		return
 	}
 	b := store.Bookmark{CameraID: cam.ID, Start: req.Start, End: req.End, Note: req.Note, By: who(r).Name}
@@ -110,6 +109,10 @@ func (s *Server) deleteBookmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := who(r)
+	if _, err := s.camera(r.Context(), p, b.CameraID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "bookmark not found"})
+		return
+	}
 	if p.Role != store.RoleAdmin && p.Name != b.By {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only an admin can remove someone else's bookmark"})
 		return

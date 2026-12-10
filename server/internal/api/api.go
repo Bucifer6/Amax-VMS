@@ -44,6 +44,8 @@ type Server struct {
 	PlaybackClient *http.Client
 	// PTZ moves cameras; nil means no camera can move.
 	PTZ PTZController
+	// Mail sends email for the test button; nil means email is off.
+	Mail Mailer
 	// Started is when the server started, for the system page.
 	Started time.Time
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
@@ -123,6 +125,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/users/{id}", s.require(admin, s.deleteUser))
 	mux.Handle("GET /api/v1/audit", s.require(admin, s.auditLog))
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
+	mux.Handle("GET /api/v1/rules", s.require(admin, s.listRules))
+	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
+	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))
+	mux.Handle("DELETE /api/v1/rules/{id}", s.require(admin, s.deleteRule))
+	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))
+	mux.Handle("PUT /api/v1/mail", s.require(admin, s.putMail))
+	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
 	return securityHeaders(mux)
 }
 

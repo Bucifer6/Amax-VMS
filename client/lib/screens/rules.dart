@@ -1,0 +1,1044 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../api/client.dart';
+import '../api/models.dart';
+import '../ui/theme.dart';
+import '../ui/schedule_editor.dart';
+import '../ui/widgets.dart';
+
+String _message(Object e) => e is ApiException ? e.message : e.toString();
+
+void _snack(BuildContext context, String text) =>
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+const _cooldowns = {
+  0: 'Every time',
+  60: 'At most once a minute',
+  300: 'At most once in 5 minutes',
+  900: 'At most once in 15 minutes',
+  3600: 'At most once an hour',
+};
+
+/// Describes when a rule runs, in a line.
+String describeRule(Rule r, List<Camera> cameras) {
+  final parts = <String>[];
+  var when = ruleEvents[r.event] ?? r.event;
+  if (r.isAlarm && r.kinds.isNotEmpty) {
+    when =
+        '${r.event == 'alarm.started' ? 'Starts' : 'Ends'}: '
+        '${r.kinds.map(alarmKindLabel).join(', ')}';
+  }
+  parts.add(when);
+  if (r.cameras.isEmpty && r.groups.isEmpty) {
+    parts.add('any camera');
+  } else {
+    final names = [
+      ...r.groups,
+      for (final id in r.cameras)
+        cameras.where((c) => c.id == id).map((c) => c.name).firstOrNull ??
+            'Camera $id',
+    ];
+    parts.add(names.join(', '));
+  }
+  final s = r.schedule;
+  if (s != null) parts.add(describeSchedule(s));
+  return parts.join(' · ');
+}
+
+/// Lists the server's rules; admins add, change, turn off and remove them,
+/// and set up the email server rules send through.
+class RulesTab extends StatefulWidget {
+  const RulesTab({
+    super.key,
+    required this.source,
+    this.cameras = const [],
+    this.ptz,
+  });
+
+  final AdminSource source;
+  final List<Camera> cameras;
+
+  /// Lists a camera's presets for PTZ actions; null means type the preset.
+  final PtzSource? ptz;
+
+  @override
+  State<RulesTab> createState() => _RulesTabState();
+}
+
+class _RulesTabState extends State<RulesTab> {
+  List<Rule>? _rules;
+  MailSettings? _mail;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final rules = await widget.source.rules();
+      final mail = await widget.source.mail();
+      if (mounted) {
+        setState(() {
+          _rules = rules;
+          _mail = mail;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = _message(e));
+    }
+  }
+
+  Future<void> _edit([Rule? rule]) async {
+    final saved = await showDialog<Rule>(
+      context: context,
+      builder: (_) => RuleDialog(
+        source: widget.source,
+        cameras: widget.cameras,
+        ptz: widget.ptz,
+        rule: rule,
+        mailReady: _mail?.configured ?? false,
+      ),
+    );
+    if (saved == null) return;
+    await _load();
+    if (mounted) _snack(context, 'Saved “${saved.name}”.');
+  }
+
+  Future<void> _toggle(Rule r, bool on) async {
+    try {
+      await widget.source.saveRule(r.copyWith(enabled: on));
+      await _load();
+    } catch (e) {
+      if (mounted) _snack(context, _message(e));
+    }
+  }
+
+  Future<void> _remove(Rule r) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove “${r.name}”?'),
+        content: const Text('It stops at once. This cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep rule'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove rule'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.source.deleteRule(r.id);
+      await _load();
+    } catch (e) {
+      if (mounted) _snack(context, _message(e));
+    }
+  }
+
+  Future<void> _emailServer() async {
+    final saved = await showDialog<MailSettings>(
+      context: context,
+      builder: (_) => MailDialog(
+        source: widget.source,
+        mail: _mail ?? const MailSettings(),
+      ),
+    );
+    if (saved != null && mounted) setState(() => _mail = saved);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (_error != null && _rules == null) {
+      return EmptyState(
+        icon: Icons.cloud_off,
+        title: 'Cannot load rules',
+        message: _error,
+        action: OutlinedButton(
+          onPressed: _load,
+          child: const Text('Try again'),
+        ),
+      );
+    }
+    final rules = _rules;
+    if (rules == null) return const Center(child: CircularProgressIndicator());
+    final mail = _mail ?? const MailSettings();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.icon(
+                onPressed: () => _edit(),
+                icon: const Icon(Icons.add),
+                label: const Text('Add rule'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _emailServer,
+                icon: const Icon(Icons.mail_outline),
+                label: Text(
+                  mail.configured
+                      ? 'Email server: ${mail.host}'
+                      : 'Set up email',
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: rules.isEmpty
+              ? const EmptyState(
+                  icon: Icons.rule,
+                  title: 'No rules yet',
+                  message:
+                      'A rule does something when an event happens: for '
+                      'example, when a person is seen at night, turn the PTZ '
+                      'camera to the gate and email the guard.',
+                )
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView(
+                    children: [
+                      for (final r in rules)
+                        ListTile(
+                          minTileHeight: 64,
+                          leading: Icon(
+                            r.enabled ? Icons.bolt : Icons.bolt_outlined,
+                          ),
+                          title: Text(r.name),
+                          subtitle: Text(
+                            [
+                              describeRule(r, widget.cameras),
+                              'Then: ${r.actions.map((a) => _actionShort(a.type)).join(', ')}',
+                              if (!r.enabled) 'Off',
+                            ].join('\n'),
+                            style: r.enabled
+                                ? null
+                                : TextStyle(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                          ),
+                          isThreeLine: true,
+                          onTap: () => _edit(r),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Switch(
+                                value: r.enabled,
+                                onChanged: (v) => _toggle(r, v),
+                              ),
+                              PopupMenuButton<String>(
+                                tooltip: 'More for ${r.name}',
+                                onSelected: (v) =>
+                                    v == 'edit' ? _edit(r) : _remove(r),
+                                itemBuilder: (_) => const [
+                                  PopupMenuItem(
+                                    value: 'edit',
+                                    child: Text('Change rule'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'remove',
+                                    child: Text('Remove rule'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+String _actionShort(String type) => switch (type) {
+  'ptz_preset' => 'turn PTZ camera',
+  'bookmark' => 'bookmark',
+  'email' => 'email',
+  'http' => 'call URL',
+  _ => type,
+};
+
+/// Adds or changes a rule. It pops the saved rule.
+class RuleDialog extends StatefulWidget {
+  const RuleDialog({
+    super.key,
+    required this.source,
+    required this.cameras,
+    this.ptz,
+    this.rule,
+    this.mailReady = true,
+  });
+
+  final AdminSource source;
+  final List<Camera> cameras;
+  final PtzSource? ptz;
+  final Rule? rule;
+
+  /// False shows a note that emails need the email server set up.
+  final bool mailReady;
+
+  @override
+  State<RuleDialog> createState() => _RuleDialogState();
+}
+
+/// An action being edited, with its text fields.
+class _ActionDraft {
+  _ActionDraft(RuleAction a)
+    : type = a.type,
+      cameraId = a.cameraId,
+      preset = TextEditingController(text: a.preset),
+      note = TextEditingController(text: a.note),
+      to = TextEditingController(text: a.to.join(', ')),
+      method = a.method,
+      url = TextEditingController(text: a.url);
+
+  final String type;
+  int cameraId;
+  String method;
+  final TextEditingController preset, note, to, url;
+
+  RuleAction get action => RuleAction(
+    type: type,
+    cameraId: cameraId,
+    preset: preset.text.trim(),
+    note: note.text.trim(),
+    to: [
+      for (final t in to.text.split(RegExp(r'[,;\s]+')))
+        if (t.trim().isNotEmpty) t.trim(),
+    ],
+    method: method,
+    url: url.text.trim(),
+  );
+
+  void dispose() {
+    preset.dispose();
+    note.dispose();
+    to.dispose();
+    url.dispose();
+  }
+}
+
+class _RuleDialogState extends State<RuleDialog> {
+  late final _name = TextEditingController(text: widget.rule?.name ?? '');
+  late String _event = widget.rule?.event ?? 'alarm.started';
+  late final Set<String> _kinds = {...?widget.rule?.kinds};
+  late final Set<int> _cams = {...?widget.rule?.cameras};
+  late final Set<String> _groups = {...?widget.rule?.groups};
+  late bool _anyCamera =
+      widget.rule == null ||
+      (widget.rule!.cameras.isEmpty && widget.rule!.groups.isEmpty);
+  late bool _scheduled = widget.rule?.schedule != null;
+  late RuleSchedule _schedule = widget.rule?.schedule ?? const RuleSchedule();
+  late int _cooldown = widget.rule?.cooldown ?? 60;
+  late final List<_ActionDraft> _actions = [
+    for (final a in widget.rule?.actions ?? const <RuleAction>[])
+      _ActionDraft(a),
+  ];
+  String? _nameError, _error;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    for (final a in _actions) {
+      a.dispose();
+    }
+    super.dispose();
+  }
+
+  List<String> get _allGroups {
+    final out = <String>{};
+    for (final c in widget.cameras) {
+      final parts = c.group.split('/');
+      for (var i = 1; i <= parts.length; i++) {
+        final g = parts.take(i).join('/');
+        if (g.isNotEmpty) out.add(g);
+      }
+    }
+    return out.toList()..sort();
+  }
+
+  Future<void> _save() async {
+    if (_name.text.trim().isEmpty) {
+      setState(() => _nameError = 'Give the rule a name.');
+      return;
+    }
+    if (_actions.isEmpty) {
+      setState(() => _error = 'Add at least one thing for the rule to do.');
+      return;
+    }
+    final rule = Rule(
+      id: widget.rule?.id ?? 0,
+      name: _name.text.trim(),
+      enabled: widget.rule?.enabled ?? true,
+      event: _event,
+      kinds: _kinds.toList()..sort(),
+      cameras: _anyCamera ? const [] : (_cams.toList()..sort()),
+      groups: _anyCamera ? const [] : (_groups.toList()..sort()),
+      schedule: _scheduled ? _schedule : null,
+      actions: [for (final a in _actions) a.action],
+      cooldown: _cooldown,
+    );
+    setState(() {
+      _saving = true;
+      _nameError = null;
+      _error = null;
+    });
+    try {
+      final saved = await widget.source.saveRule(rule);
+      if (mounted) Navigator.pop(context, saved);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = _message(e);
+        });
+      }
+    }
+  }
+
+  Widget _section(String title) => Padding(
+    padding: const EdgeInsets.only(top: 16, bottom: 4),
+    child: Text(title, style: Theme.of(context).textTheme.titleSmall),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isAlarm = _event.startsWith('alarm.');
+    final cams = [...widget.cameras]..sort((a, b) => a.name.compareTo(b.name));
+    return AlertDialog(
+      title: Text(widget.rule == null ? 'Add rule' : 'Change rule'),
+      scrollable: true,
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _name,
+              decoration: InputDecoration(
+                labelText: 'Name',
+                hintText: 'Person in the car park at night',
+                errorText: _nameError,
+              ),
+            ),
+            _section('When'),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: _event,
+              decoration: const InputDecoration(labelText: 'Event'),
+              items: [
+                for (final e in ruleEvents.entries)
+                  DropdownMenuItem(value: e.key, child: Text(e.value)),
+              ],
+              onChanged: (v) => setState(() => _event = v!),
+            ),
+            if (isAlarm) ...[
+              const SizedBox(height: 8),
+              Text(
+                _kinds.isEmpty
+                    ? 'Any kind of alarm or detection. Pick kinds to narrow it.'
+                    : 'Only these kinds:',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final k in alarmKinds)
+                    FilterChip(
+                      label: Text(alarmKindLabel(k)),
+                      selected: _kinds.contains(k),
+                      onSelected: (v) =>
+                          setState(() => v ? _kinds.add(k) : _kinds.remove(k)),
+                    ),
+                ],
+              ),
+            ],
+            _section('Cameras'),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Any camera'),
+              value: _anyCamera,
+              onChanged: (v) => setState(() => _anyCamera = v),
+            ),
+            if (!_anyCamera) ...[
+              if (_allGroups.isNotEmpty) ...[
+                Text('Groups', style: theme.textTheme.bodySmall),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final g in _allGroups)
+                      FilterChip(
+                        label: Text(g),
+                        selected: _groups.contains(g),
+                        onSelected: (v) => setState(
+                          () => v ? _groups.add(g) : _groups.remove(g),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ],
+              Text('Cameras', style: theme.textTheme.bodySmall),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final c in cams)
+                    FilterChip(
+                      label: Text(c.name.isEmpty ? 'Camera ${c.id}' : c.name),
+                      selected: _cams.contains(c.id),
+                      onSelected: (v) => setState(
+                        () => v ? _cams.add(c.id) : _cams.remove(c.id),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            _section('Times'),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Only at some times'),
+              value: _scheduled,
+              onChanged: (v) => setState(() => _scheduled = v),
+            ),
+            if (_scheduled)
+              ScheduleEditor(
+                schedule: _schedule,
+                onChanged: (v) => setState(() => _schedule = v),
+              ),
+            const SizedBox(height: 20),
+            DropdownButtonFormField<int>(
+              isExpanded: true,
+              initialValue: _cooldowns.containsKey(_cooldown) ? _cooldown : 60,
+              decoration: const InputDecoration(
+                labelText: 'How often, for each camera',
+              ),
+              items: [
+                for (final e in _cooldowns.entries)
+                  DropdownMenuItem(value: e.key, child: Text(e.value)),
+              ],
+              onChanged: (v) => setState(() => _cooldown = v!),
+            ),
+            _section('Then'),
+            for (final (i, a) in _actions.indexed)
+              _ActionCard(
+                key: ObjectKey(a),
+                draft: a,
+                cameras: cams,
+                ptz: widget.ptz,
+                mailReady: widget.mailReady,
+                onChanged: () => setState(() {}),
+                onRemove: () => setState(() => _actions.removeAt(i).dispose()),
+              ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: PopupMenuButton<String>(
+                tooltip: 'Add an action',
+                onSelected: (t) => setState(
+                  () => _actions.add(_ActionDraft(RuleAction(type: t))),
+                ),
+                itemBuilder: (_) => [
+                  for (final e in ruleActions.entries)
+                    PopupMenuItem(value: e.key, child: Text(e.value)),
+                ],
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.add),
+                      SizedBox(width: 8),
+                      Text('Add an action'),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: const Text('Save rule'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ActionCard extends StatefulWidget {
+  const _ActionCard({
+    super.key,
+    required this.draft,
+    required this.cameras,
+    required this.onChanged,
+    required this.onRemove,
+    this.ptz,
+    this.mailReady = true,
+  });
+
+  final _ActionDraft draft;
+  final List<Camera> cameras;
+  final PtzSource? ptz;
+  final bool mailReady;
+  final VoidCallback onChanged, onRemove;
+
+  @override
+  State<_ActionCard> createState() => _ActionCardState();
+}
+
+class _ActionCardState extends State<_ActionCard> {
+  Future<PtzInfo>? _presets;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPresets();
+  }
+
+  void _loadPresets() {
+    final d = widget.draft;
+    _presets = d.type == 'ptz_preset' && d.cameraId != 0 && widget.ptz != null
+        ? widget.ptz!.ptzInfo(d.cameraId)
+        : null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.draft;
+    final theme = Theme.of(context);
+    final fields = <Widget>[];
+    switch (d.type) {
+      case 'ptz_preset':
+        fields.addAll([
+          DropdownButtonFormField<int>(
+            isExpanded: true,
+            initialValue: d.cameraId,
+            decoration: const InputDecoration(labelText: 'Camera to turn'),
+            items: [
+              const DropdownMenuItem(
+                value: 0,
+                child: Text('The camera that raised it'),
+              ),
+              for (final c in widget.cameras)
+                DropdownMenuItem(
+                  value: c.id,
+                  child: Text(c.name.isEmpty ? 'Camera ${c.id}' : c.name),
+                ),
+            ],
+            onChanged: (v) => setState(() {
+              d.cameraId = v!;
+              _loadPresets();
+              widget.onChanged();
+            }),
+          ),
+          const SizedBox(height: 8),
+          FutureBuilder<PtzInfo>(
+            future: _presets,
+            builder: (context, snap) {
+              final presets = snap.data?.presets ?? const <PtzPreset>[];
+              if (presets.isNotEmpty) {
+                final known = presets.any((p) => p.token == d.preset.text);
+                return DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: known ? d.preset.text : null,
+                  decoration: const InputDecoration(labelText: 'Preset'),
+                  items: [
+                    for (final p in presets)
+                      DropdownMenuItem(
+                        value: p.token,
+                        child: Text(p.name.isEmpty ? p.token : p.name),
+                      ),
+                  ],
+                  onChanged: (v) => setState(() => d.preset.text = v ?? ''),
+                );
+              }
+              return TextField(
+                controller: d.preset,
+                decoration: InputDecoration(
+                  labelText: 'Preset',
+                  helperText: snap.connectionState == ConnectionState.waiting
+                      ? 'Loading the camera’s presets…'
+                      : 'The preset’s number or token, as the camera names it',
+                ),
+              );
+            },
+          ),
+        ]);
+      case 'bookmark':
+        fields.add(
+          TextField(
+            controller: d.note,
+            decoration: const InputDecoration(
+              labelText: 'Note (optional)',
+              helperText: 'Empty uses what happened, such as “Person on Gate”',
+            ),
+          ),
+        );
+      case 'email':
+        fields.addAll([
+          TextField(
+            controller: d.to,
+            keyboardType: TextInputType.emailAddress,
+            decoration: const InputDecoration(
+              labelText: 'Send to',
+              helperText: 'Email addresses, separated by commas',
+            ),
+          ),
+          if (!widget.mailReady)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                'Set up email (on the Rules tab) before this can send.',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ),
+        ]);
+      case 'http':
+        fields.addAll([
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            initialValue: d.method,
+            decoration: const InputDecoration(labelText: 'Method'),
+            items: const [
+              DropdownMenuItem(value: 'POST', child: Text('POST')),
+              DropdownMenuItem(value: 'GET', child: Text('GET')),
+            ],
+            onChanged: (v) => setState(() => d.method = v!),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: d.url,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'URL',
+              hintText: 'http://10.0.0.20/siren/on',
+              helperText: 'For an I/O box, siren or another system',
+            ),
+          ),
+        ]);
+    }
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 4, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    ruleActions[d.type] ?? d.type,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Remove this action',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: widget.onRemove,
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: fields,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Sets up the email server rules send through, and sends a test. It pops
+/// the saved settings.
+class MailDialog extends StatefulWidget {
+  const MailDialog({super.key, required this.source, required this.mail});
+
+  final AdminSource source;
+  final MailSettings mail;
+
+  @override
+  State<MailDialog> createState() => _MailDialogState();
+}
+
+class _MailDialogState extends State<MailDialog> {
+  late final _host = TextEditingController(text: widget.mail.host);
+  late final _port = TextEditingController(text: '${widget.mail.port}');
+  late String _security = widget.mail.security;
+  late final _user = TextEditingController(text: widget.mail.username);
+  final _pw = TextEditingController();
+  late final _from = TextEditingController(text: widget.mail.from);
+  final _testTo = TextEditingController();
+  MailSettings? _saved;
+  String? _error, _testResult;
+  bool _busy = false, _testOk = false;
+
+  @override
+  void dispose() {
+    for (final c in [_host, _port, _user, _pw, _from, _testTo]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<bool> _save() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final saved = await widget.source.setMail(
+        MailSettings(
+          host: _host.text.trim(),
+          port: int.tryParse(_port.text.trim()) ?? 0,
+          security: _security,
+          username: _user.text.trim(),
+          from: _from.text.trim(),
+        ),
+        password: _pw.text,
+      );
+      setState(() {
+        _saved = saved;
+        _busy = false;
+      });
+      return true;
+    } catch (e) {
+      setState(() {
+        _busy = false;
+        _error = _message(e);
+      });
+      return false;
+    }
+  }
+
+  Future<void> _test() async {
+    if (!await _save()) return;
+    setState(() {
+      _busy = true;
+      _testResult = null;
+    });
+    try {
+      final err = await widget.source.testMail(_testTo.text.trim());
+      setState(() {
+        _testOk = err == null;
+        _testResult = err == null
+            ? 'Sent. Check the inbox (and the spam folder).'
+            : 'It did not go: $err';
+      });
+    } catch (e) {
+      setState(() {
+        _testOk = false;
+        _testResult = _message(e);
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = StateColors.read(context);
+    final hasPw = (_saved ?? widget.mail).passwordSet;
+    return AlertDialog(
+      title: const Text('Email server'),
+      scrollable: true,
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Rules send email through this server, such as your Microsoft '
+              '365 or Google Workspace account, or a relay on your network.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _host,
+              decoration: const InputDecoration(
+                labelText: 'Server',
+                hintText: 'smtp.office365.com',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: _security,
+                    decoration: const InputDecoration(labelText: 'Security'),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'starttls',
+                        child: Text('STARTTLS (port 587)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'tls',
+                        child: Text('TLS (port 465)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'none',
+                        child: Text('None (trusted relay)'),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() {
+                      _security = v!;
+                      _port.text = switch (v) {
+                        'tls' => '465',
+                        'none' => '25',
+                        _ => '587',
+                      };
+                    }),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _port,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Port'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _user,
+              decoration: const InputDecoration(
+                labelText: 'User name (optional)',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _pw,
+              obscureText: true,
+              decoration: InputDecoration(
+                labelText: 'Password',
+                helperText: hasPw ? 'Saved. Leave empty to keep it.' : null,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _from,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'From address',
+                hintText: 'Amax VMS <vms@example.com>',
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+            const Divider(height: 32),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _testTo,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Send a test to',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton(
+                  onPressed: _busy ? null : _test,
+                  child: const Text('Save and send test'),
+                ),
+              ],
+            ),
+            if (_testResult != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      _testOk ? Icons.check_circle : Icons.error,
+                      size: 20,
+                      color: _testOk ? colors.normal : theme.colorScheme.error,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(_testResult!)),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, _saved),
+          child: Text(_saved == null ? 'Cancel' : 'Close'),
+        ),
+        FilledButton(
+          onPressed: _busy
+              ? null
+              : () async {
+                  if (await _save() && context.mounted) {
+                    Navigator.pop(context, _saved);
+                  }
+                },
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}

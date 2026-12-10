@@ -76,6 +76,7 @@ class Camera {
     this.recordingOff = false,
     this.retentionDays = 0,
     this.keepAllDays = 0,
+    this.recordSchedule,
   });
 
   final int id;
@@ -98,6 +99,9 @@ class Camera {
   /// the recording around events and bookmarks.
   final int keepAllDays;
 
+  /// When set, the camera records only in this weekly window.
+  final RuleSchedule? recordSchedule;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
@@ -107,6 +111,11 @@ class Camera {
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     keepAllDays: (j['keep_all_days'] as num?)?.toInt() ?? 0,
+    recordSchedule: j['record_schedule'] is Map
+        ? RuleSchedule.fromJson(
+            (j['record_schedule'] as Map).cast<String, dynamic>(),
+          )
+        : null,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),
@@ -595,6 +604,7 @@ class UserAccount {
     required this.role,
     this.disabled = false,
     this.twoFactor = false,
+    this.access,
   });
 
   final int id;
@@ -605,13 +615,42 @@ class UserAccount {
   /// Signs in with an authenticator code as well as the password.
   final bool twoFactor;
 
+  /// The cameras the user may see; null means all. Admins see all anyway.
+  final CameraAccess? access;
+
   factory UserAccount.fromJson(Map<String, dynamic> j) => UserAccount(
     id: (j['id'] as num).toInt(),
     username: j['username'] as String? ?? '',
     role: j['role'] as String? ?? 'viewer',
     disabled: j['disabled'] as bool? ?? false,
     twoFactor: j['two_factor'] as bool? ?? false,
+    access: j['camera_access'] is Map<String, dynamic>
+        ? CameraAccess.fromJson(j['camera_access'] as Map<String, dynamic>)
+        : null,
   );
+}
+
+/// Limits a user to some cameras: the ones listed, and every camera in the
+/// listed groups and their subgroups.
+class CameraAccess {
+  const CameraAccess({this.cameras = const [], this.groups = const []});
+
+  final List<int> cameras;
+  final List<String> groups;
+
+  factory CameraAccess.fromJson(Map<String, dynamic> j) => CameraAccess(
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+    groups: [for (final g in (j['groups'] as List? ?? const [])) g as String],
+  );
+
+  Map<String, dynamic> toJson() => {'cameras': cameras, 'groups': groups};
+
+  /// Whether the user may see [c].
+  bool allows(Camera c) =>
+      cameras.contains(c.id) ||
+      groups.any((g) => c.group == g || c.group.startsWith('$g/'));
 }
 
 /// Where the server sends events.
@@ -758,3 +797,210 @@ bool isActivityKind(String kind) => activityKinds.contains(kind);
 
 /// Every alarm kind the server sends, in the order filters show them.
 const alarmKinds = ['person', 'vehicle', 'object', 'motion', 'tamper', 'input'];
+
+/// Events a rule can start on, with how the app names them.
+const ruleEvents = {
+  'alarm.started': 'An alarm or detection starts',
+  'alarm.ended': 'An alarm or detection ends',
+  'camera.offline': 'A camera goes offline',
+  'camera.online': 'A camera comes back online',
+};
+
+/// Does something when an event happens.
+class Rule {
+  const Rule({
+    this.id = 0,
+    required this.name,
+    this.enabled = true,
+    required this.event,
+    this.kinds = const [],
+    this.cameras = const [],
+    this.groups = const [],
+    this.schedule,
+    this.actions = const [],
+    this.cooldown = 60,
+  });
+
+  final int id;
+  final String name;
+  final bool enabled;
+
+  /// One of [ruleEvents]' keys.
+  final String event;
+
+  /// Alarm kinds that count; empty means any.
+  final List<String> kinds;
+
+  /// Cameras and groups that count; both empty means any camera.
+  final List<int> cameras;
+  final List<String> groups;
+
+  /// When the rule works; null means always.
+  final RuleSchedule? schedule;
+  final List<RuleAction> actions;
+
+  /// Least seconds between two runs for one camera.
+  final int cooldown;
+
+  bool get isAlarm => event.startsWith('alarm.');
+
+  Rule copyWith({bool? enabled}) => Rule(
+    id: id,
+    name: name,
+    enabled: enabled ?? this.enabled,
+    event: event,
+    kinds: kinds,
+    cameras: cameras,
+    groups: groups,
+    schedule: schedule,
+    actions: actions,
+    cooldown: cooldown,
+  );
+
+  factory Rule.fromJson(Map<String, dynamic> j) {
+    final when = (j['when'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return Rule(
+      id: (j['id'] as num?)?.toInt() ?? 0,
+      name: j['name'] as String? ?? '',
+      enabled: j['enabled'] as bool? ?? false,
+      event: when['event'] as String? ?? 'alarm.started',
+      kinds: [
+        for (final k in (when['kinds'] as List? ?? const [])) k as String,
+      ],
+      cameras: [
+        for (final c in (when['cameras'] as List? ?? const []))
+          (c as num).toInt(),
+      ],
+      groups: [
+        for (final g in (when['groups'] as List? ?? const [])) g as String,
+      ],
+      schedule: when['schedule'] is Map
+          ? RuleSchedule.fromJson(
+              (when['schedule'] as Map).cast<String, dynamic>(),
+            )
+          : null,
+      actions: [
+        for (final a in (j['actions'] as List? ?? const []))
+          RuleAction.fromJson((a as Map).cast<String, dynamic>()),
+      ],
+      cooldown: (j['cooldown'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'enabled': enabled,
+    'cooldown': cooldown,
+    'when': {
+      'event': event,
+      'kinds': isAlarm ? kinds : const <String>[],
+      'cameras': cameras,
+      'groups': groups,
+      'schedule': schedule?.toJson(),
+    },
+    'actions': [for (final a in actions) a.toJson()],
+  };
+}
+
+/// A weekly window in the server's time zone; To before From runs past
+/// midnight.
+class RuleSchedule {
+  const RuleSchedule({
+    this.days = const [],
+    this.from = '18:00',
+    this.to = '06:00',
+  });
+
+  /// 0 Sunday to 6 Saturday; empty means every day.
+  final List<int> days;
+  final String from, to;
+
+  factory RuleSchedule.fromJson(Map<String, dynamic> j) => RuleSchedule(
+    days: [
+      for (final d in (j['days'] as List? ?? const [])) (d as num).toInt(),
+    ],
+    from: j['from'] as String? ?? '00:00',
+    to: j['to'] as String? ?? '00:00',
+  );
+
+  Map<String, dynamic> toJson() => {'days': days, 'from': from, 'to': to};
+}
+
+/// Kinds of rule action, with how the app names them.
+const ruleActions = {
+  'ptz_preset': 'Turn a PTZ camera to a preset',
+  'bookmark': 'Add a bookmark',
+  'email': 'Send an email',
+  'http': 'Call a URL',
+};
+
+/// One thing a rule does.
+class RuleAction {
+  const RuleAction({
+    required this.type,
+    this.cameraId = 0,
+    this.preset = '',
+    this.note = '',
+    this.to = const [],
+    this.method = 'POST',
+    this.url = '',
+  });
+
+  final String type;
+
+  /// The PTZ camera; 0 means the camera that started the rule.
+  final int cameraId;
+  final String preset, note;
+  final List<String> to;
+  final String method, url;
+
+  factory RuleAction.fromJson(Map<String, dynamic> j) => RuleAction(
+    type: j['type'] as String? ?? '',
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    preset: j['preset'] as String? ?? '',
+    note: j['note'] as String? ?? '',
+    to: [for (final t in (j['to'] as List? ?? const [])) t as String],
+    method: j['method'] as String? ?? 'POST',
+    url: j['url'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => switch (type) {
+    'ptz_preset' => {'type': type, 'camera_id': cameraId, 'preset': preset},
+    'bookmark' => {'type': type, 'note': note},
+    'email' => {'type': type, 'to': to},
+    'http' => {'type': type, 'method': method, 'url': url},
+    _ => {'type': type},
+  };
+}
+
+/// The email server rules send through.
+class MailSettings {
+  const MailSettings({
+    this.host = '',
+    this.port = 587,
+    this.security = 'starttls',
+    this.username = '',
+    this.passwordSet = false,
+    this.from = '',
+  });
+
+  final String host;
+  final int port;
+
+  /// starttls, tls or none.
+  final String security;
+  final String username;
+  final bool passwordSet;
+  final String from;
+
+  bool get configured => host.isNotEmpty && from.isNotEmpty;
+
+  factory MailSettings.fromJson(Map<String, dynamic> j) => MailSettings(
+    host: j['host'] as String? ?? '',
+    port: (j['port'] as num?)?.toInt() ?? 587,
+    security: j['security'] as String? ?? 'starttls',
+    username: j['username'] as String? ?? '',
+    passwordSet: j['password_set'] as bool? ?? false,
+    from: j['from'] as String? ?? '',
+  );
+}

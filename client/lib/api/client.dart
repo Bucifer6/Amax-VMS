@@ -164,8 +164,24 @@ abstract interface class AdminSource {
 
     /// Turns off the user's two-factor sign-in, for a lost phone.
     bool twoFactorOff = false,
+
+    /// When true, sets the user's cameras to [access] (null: all cameras).
+    bool setAccess = false,
+    CameraAccess? access,
   });
   Future<void> deleteUser(int id);
+  Future<List<Rule>> rules();
+
+  /// Adds the rule when its id is 0, or replaces it.
+  Future<Rule> saveRule(Rule rule);
+  Future<void> deleteRule(int id);
+  Future<MailSettings> mail();
+
+  /// Saves email settings; an empty [password] keeps the saved one.
+  Future<MailSettings> setMail(MailSettings m, {String password = ''});
+
+  /// Sends a test email; returns null when it went, or what went wrong.
+  Future<String?> testMail(String to);
   Future<List<Webhook>> webhooks();
   Future<Webhook> addWebhook(String url, List<String> events);
   Future<Webhook> setWebhookEnabled(int id, bool enabled);
@@ -296,12 +312,69 @@ class ApiClient
   );
 
   @override
+  Future<List<Rule>> rules() async {
+    final j = await _request('GET', '/api/v1/rules') as Map<String, dynamic>;
+    return [
+      for (final r in (j['rules'] as List? ?? const []))
+        Rule.fromJson(r as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<Rule> saveRule(Rule rule) async => Rule.fromJson(
+    await _request(
+      rule.id == 0 ? 'POST' : 'PUT',
+      rule.id == 0 ? '/api/v1/rules' : '/api/v1/rules/${rule.id}',
+      body: rule.toJson(),
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteRule(int id) => _request('DELETE', '/api/v1/rules/$id');
+
+  @override
+  Future<MailSettings> mail() async => MailSettings.fromJson(
+    await _request('GET', '/api/v1/mail') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<MailSettings> setMail(MailSettings m, {String password = ''}) async =>
+      MailSettings.fromJson(
+        await _request(
+          'PUT',
+          '/api/v1/mail',
+          body: {
+            'host': m.host,
+            'port': m.port,
+            'security': m.security,
+            'username': m.username,
+            'password': password,
+            'from': m.from,
+            // Leaving the user name empty means no sign-in, so no password.
+            'clear_password': m.username.isEmpty,
+          },
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<String?> testMail(String to) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/mail/test',
+      body: {'to': to},
+    ) as Map<String, dynamic>;
+    return j['ok'] == true ? null : (j['error'] as String? ?? 'It did not go');
+  }
+
+  @override
   Future<UserAccount> updateUser(
     int id, {
     String? role,
     String? password,
     bool? disabled,
     bool twoFactorOff = false,
+    bool setAccess = false,
+    CameraAccess? access,
   }) async => UserAccount.fromJson(
     await _request(
       'PATCH',
@@ -311,6 +384,7 @@ class ApiClient
         'password': ?password,
         'disabled': ?disabled,
         if (twoFactorOff) 'two_factor': false,
+        if (setAccess) 'camera_access': access?.toJson(),
       },
     ) as Map<String, dynamic>,
   );
@@ -685,6 +759,10 @@ class ApiClient
     bool? recordingOff,
     int? retentionDays,
     int? keepAllDays,
+
+    /// When true, sets the recording schedule to [schedule] (null: always).
+    bool setSchedule = false,
+    RuleSchedule? schedule,
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -695,6 +773,7 @@ class ApiClient
         'recording_off': ?recordingOff,
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
+        if (setSchedule) 'record_schedule': schedule?.toJson(),
       },
     ) as Map<String, dynamic>,
   );

@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/cameras.dart';
 import 'package:amax_vms/screens/settings.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
@@ -200,7 +201,12 @@ class _Admin implements AdminSource {
     UserAccount(id: 1, username: 'john', role: 'admin'),
     UserAccount(id: 2, username: 'sam', role: 'operator'),
     UserAccount(id: 3, username: 'priya', role: 'operator'),
-    UserAccount(id: 4, username: 'front-desk', role: 'viewer'),
+    UserAccount(
+      id: 4,
+      username: 'front-desk',
+      role: 'viewer',
+      access: CameraAccess(groups: ['Head office/Ground floor'], cameras: [1]),
+    ),
     UserAccount(id: 5, username: 'contractor', role: 'viewer', disabled: true),
   ];
   @override
@@ -213,7 +219,59 @@ class _Admin implements AdminSource {
     String? password,
     bool? disabled,
     bool twoFactorOff = false,
+    bool setAccess = false,
+    CameraAccess? access,
   }) => throw UnimplementedError();
+  @override
+  Future<List<Rule>> rules() async => const [
+    Rule(
+      id: 1,
+      name: 'Person in the car park at night',
+      event: 'alarm.started',
+      kinds: ['person'],
+      groups: ['Head office/Car park'],
+      schedule: RuleSchedule(days: [1, 2, 3, 4, 5], from: '19:00', to: '06:30'),
+      actions: [
+        RuleAction(type: 'ptz_preset', cameraId: 1, preset: '2'),
+        RuleAction(type: 'bookmark'),
+        RuleAction(type: 'email', to: ['security@example.com']),
+      ],
+    ),
+    Rule(
+      id: 2,
+      name: 'Camera offline',
+      event: 'camera.offline',
+      actions: [
+        RuleAction(type: 'email', to: ['it@example.com']),
+      ],
+      cooldown: 900,
+    ),
+    Rule(
+      id: 3,
+      name: 'Loading bay siren',
+      enabled: false,
+      event: 'alarm.started',
+      kinds: ['vehicle'],
+      cameras: [5],
+      actions: [RuleAction(type: 'http', url: 'http://10.0.20.15/siren/on')],
+    ),
+  ];
+  @override
+  Future<Rule> saveRule(Rule rule) async => rule;
+  @override
+  Future<void> deleteRule(int id) async {}
+  @override
+  Future<MailSettings> mail() async => const MailSettings(
+    host: 'smtp.office365.com',
+    username: 'vms@example.com',
+    passwordSet: true,
+    from: 'Amax VMS <vms@example.com>',
+  );
+  @override
+  Future<MailSettings> setMail(MailSettings m, {String password = ''}) async =>
+      m;
+  @override
+  Future<String?> testMail(String to) async => null;
   @override
   Future<void> deleteUser(int id) async {}
   @override
@@ -518,7 +576,11 @@ void main() {
       MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: buildTheme(Brightness.light),
-        home: SettingsPage(source: _Admin(), me: _john),
+        home: SettingsPage(
+          source: _Admin(),
+          me: _john,
+          cameras: await _Source().cameras(),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -526,12 +588,74 @@ void main() {
     await tester.tap(find.text('Users'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-users-light');
+    await tester.tap(find.byTooltip('Change front-desk'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose cameras'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-user-cameras-light');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rules'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-rules-light');
+    await tester.tap(find.text('Person in the car park at night'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-rule-light');
+    await tester.drag(find.text('Only at some times'), const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-rule-actions-light');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Email server'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-email-light');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Webhooks'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-webhooks-light');
     await tester.tap(find.text('Audit log'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-audit-light');
+  });
+
+  testWidgets('camera recording schedule', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const EditCameraDialog(
+                    name: 'Loading bay',
+                    group: 'Warehouse',
+                    groups: ['Warehouse'],
+                    defaultRetentionDays: 30,
+                    retentionDays: 60,
+                    recordSchedule: RuleSchedule(
+                      days: [1, 2, 3, 4, 5, 6],
+                      from: '18:00',
+                      to: '07:00',
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'camera-schedule-dark');
   });
 
   testWidgets('two-factor setup', (tester) async {

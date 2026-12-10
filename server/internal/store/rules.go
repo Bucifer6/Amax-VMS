@@ -1,0 +1,365 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/mail"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Rule events: what can start a rule.
+const (
+	RuleAlarmStarts   = "alarm.started"
+	RuleAlarmEnds     = "alarm.ended"
+	RuleCameraOffline = "camera.offline"
+	RuleCameraOnline  = "camera.online"
+)
+
+// Rule actions.
+const (
+	ActionPTZPreset = "ptz_preset"
+	ActionBookmark  = "bookmark"
+	ActionEmail     = "email"
+	ActionHTTP      = "http"
+)
+
+// Rule does something when an event happens: for example, "when a person
+// is seen on a car park camera at night, turn the PTZ camera to the gate
+// and email the guard".
+type Rule struct {
+	ID      int64        `json:"id"`
+	Name    string       `json:"name"`
+	Enabled bool         `json:"enabled"`
+	When    RuleTrigger  `json:"when"`
+	Actions []RuleAction `json:"actions"`
+	// Cooldown is the least time, in seconds, between two runs of the rule
+	// for one camera, so a busy scene doesn't send a flood of emails.
+	Cooldown int       `json:"cooldown"`
+	Updated  time.Time `json:"updated_at"`
+}
+
+// RuleTrigger says which events start a rule.
+type RuleTrigger struct {
+	// Event is one of the Rule* event constants.
+	Event string `json:"event"`
+	// Kinds limits alarm events to these kinds (motion, person, ...);
+	// empty means any.
+	Kinds []string `json:"kinds"`
+	// Cameras and Groups limit the cameras; both empty means any camera.
+	Cameras []int64  `json:"cameras"`
+	Groups  []string `json:"groups"`
+	// Schedule limits the rule to some times; nil means always.
+	Schedule *RuleSchedule `json:"schedule"`
+}
+
+// RuleSchedule is a weekly time window in the server's time zone. When To
+// is before From the window runs past midnight, and Days names the day it
+// starts on.
+type RuleSchedule struct {
+	// Days of the week, 0 Sunday to 6 Saturday; empty means every day.
+	Days []int `json:"days"`
+	// From and To are "HH:MM"; equal means all day.
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// RuleAction is one thing a rule does. Which fields count depends on Type.
+type RuleAction struct {
+	Type string `json:"type"`
+	// CameraID is the PTZ camera to move; 0 means the camera that started
+	// the rule.
+	CameraID int64 `json:"camera_id,omitempty"`
+	// Preset is the PTZ preset token.
+	Preset string `json:"preset,omitempty"`
+	// Note is the bookmark's note.
+	Note string `json:"note,omitempty"`
+	// To lists email addresses.
+	To []string `json:"to,omitempty"`
+	// Method (GET or POST) and URL call another system, such as an I/O
+	// box or a siren.
+	Method string `json:"method,omitempty"`
+	URL    string `json:"url,omitempty"`
+}
+
+// ErrBadRule is wrapped by every rule validation error.
+var ErrBadRule = errors.New("invalid rule")
+
+func badRule(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", ErrBadRule, fmt.Sprintf(format, a...))
+}
+
+// MaxRuleCooldown is a day.
+const MaxRuleCooldown = 24 * 60 * 60
+
+var hhmm = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+// Validate checks a rule and puts its lists in a fixed form.
+func (r *Rule) Validate() error {
+	r.Name = strings.TrimSpace(r.Name)
+	if r.Name == "" || len([]rune(r.Name)) > 100 {
+		return badRule("a rule needs a name of up to 100 characters")
+	}
+	switch r.When.Event {
+	case RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline:
+	default:
+		return badRule("unknown event %q", r.When.Event)
+	}
+	if r.Cooldown < 0 || r.Cooldown > MaxRuleCooldown {
+		return badRule("cooldown is 0 to %d seconds", MaxRuleCooldown)
+	}
+	for i, k := range r.When.Kinds {
+		r.When.Kinds[i] = strings.ToLower(strings.TrimSpace(k))
+		if r.When.Kinds[i] == "" || len(k) > 50 {
+			return badRule("alarm kinds can't be empty")
+		}
+	}
+	slices.Sort(r.When.Kinds)
+	r.When.Kinds = slices.Compact(r.When.Kinds)
+	acc := CameraAccess{Cameras: r.When.Cameras, Groups: r.When.Groups}
+	if err := acc.clean(); err != nil {
+		return badRule("cameras are ids and groups")
+	}
+	r.When.Cameras, r.When.Groups = acc.Cameras, acc.Groups
+	if r.When.Kinds == nil {
+		r.When.Kinds = []string{}
+	}
+	if sc := r.When.Schedule; sc != nil {
+		if err := sc.Validate(); err != nil {
+			return fmt.Errorf("%w: %s", ErrBadRule, err.Error())
+		}
+	}
+	if len(r.Actions) == 0 || len(r.Actions) > 10 {
+		return badRule("a rule needs 1 to 10 actions")
+	}
+	for i := range r.Actions {
+		if err := r.Actions[i].validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *RuleAction) validate() error {
+	switch a.Type {
+	case ActionPTZPreset:
+		a.Preset = strings.TrimSpace(a.Preset)
+		if a.Preset == "" || len(a.Preset) > 64 || a.CameraID < 0 {
+			return badRule("moving a camera needs a preset")
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Preset: a.Preset}
+	case ActionBookmark:
+		a.Note = strings.TrimSpace(a.Note)
+		if len([]rune(a.Note)) > MaxBookmarkNote {
+			return badRule("a bookmark note is at most %d characters", MaxBookmarkNote)
+		}
+		*a = RuleAction{Type: a.Type, Note: a.Note}
+	case ActionEmail:
+		if len(a.To) == 0 || len(a.To) > 20 {
+			return badRule("an email goes to 1 to 20 addresses")
+		}
+		for i, to := range a.To {
+			addr, err := mail.ParseAddress(strings.TrimSpace(to))
+			if err != nil {
+				return badRule("%q is not an email address", to)
+			}
+			a.To[i] = addr.Address
+		}
+		*a = RuleAction{Type: a.Type, To: a.To}
+	case ActionHTTP:
+		a.Method = strings.ToUpper(strings.TrimSpace(a.Method))
+		if a.Method == "" {
+			a.Method = "POST"
+		}
+		if a.Method != "GET" && a.Method != "POST" {
+			return badRule("a URL is called with GET or POST")
+		}
+		u, err := url.Parse(strings.TrimSpace(a.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(a.URL) > 2000 {
+			return badRule("calling a URL needs an http(s) URL")
+		}
+		*a = RuleAction{Type: a.Type, Method: a.Method, URL: u.String()}
+	default:
+		return badRule("unknown action %q", a.Type)
+	}
+	return nil
+}
+
+// Matches reports whether event typ on camera cam (with alarm kind, empty
+// for other events) starts the rule at time t. It does not check Enabled.
+func (r *Rule) Matches(typ string, cam Camera, kind string, t time.Time) bool {
+	if r.When.Event != typ {
+		return false
+	}
+	if len(r.When.Kinds) > 0 && !slices.Contains(r.When.Kinds, kind) {
+		return false
+	}
+	if len(r.When.Cameras)+len(r.When.Groups) > 0 {
+		acc := CameraAccess{Cameras: r.When.Cameras, Groups: r.When.Groups}
+		if !acc.Allows(cam) {
+			return false
+		}
+	}
+	return r.When.Schedule.Contains(t)
+}
+
+// ErrBadSchedule is returned for a schedule with bad times or days.
+var ErrBadSchedule = errors.New("a schedule has times as HH:MM and days from 0 (Sunday) to 6")
+
+// Validate checks the schedule and sorts its days.
+func (sc *RuleSchedule) Validate() error {
+	if !hhmm.MatchString(sc.From) || !hhmm.MatchString(sc.To) {
+		return ErrBadSchedule
+	}
+	for _, d := range sc.Days {
+		if d < 0 || d > 6 {
+			return ErrBadSchedule
+		}
+	}
+	slices.Sort(sc.Days)
+	sc.Days = slices.Compact(sc.Days)
+	if sc.Days == nil {
+		sc.Days = []int{}
+	}
+	return nil
+}
+
+func minutes(hm string) int {
+	var h, m int
+	fmt.Sscanf(hm, "%d:%d", &h, &m)
+	return h*60 + m
+}
+
+// Contains reports whether t (in its own location) is inside the window;
+// a nil schedule contains every time.
+func (sc *RuleSchedule) Contains(t time.Time) bool {
+	if sc == nil {
+		return true
+	}
+	from, to := minutes(sc.From), minutes(sc.To)
+	now := t.Hour()*60 + t.Minute()
+	day := int(t.Weekday())
+	onDay := func(d int) bool { return len(sc.Days) == 0 || slices.Contains(sc.Days, d) }
+	switch {
+	case from == to:
+		return onDay(day)
+	case from < to:
+		return onDay(day) && now >= from && now < to
+	default: // past midnight
+		if now >= from {
+			return onDay(day)
+		}
+		return now < to && onDay((day+6)%7)
+	}
+}
+
+const rulesSchema = `
+CREATE TABLE IF NOT EXISTS rules (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	name       TEXT NOT NULL,
+	enabled    INTEGER NOT NULL DEFAULT 1,
+	body       TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+`
+
+type ruleBody struct {
+	When     RuleTrigger  `json:"when"`
+	Actions  []RuleAction `json:"actions"`
+	Cooldown int          `json:"cooldown"`
+}
+
+// Rules lists every rule, by name.
+func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, enabled, body, updated_at FROM rules ORDER BY name COLLATE NOCASE, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Rule{}
+	for rows.Next() {
+		r, err := scanRule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Rule returns one rule.
+func (s *Store) Rule(ctx context.Context, id int64) (Rule, error) {
+	r, err := scanRule(s.db.QueryRowContext(ctx, `SELECT id, name, enabled, body, updated_at FROM rules WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Rule{}, ErrNotFound
+	}
+	return r, err
+}
+
+func scanRule(row scanner) (Rule, error) {
+	var r Rule
+	var body string
+	var enabled, updated int64
+	if err := row.Scan(&r.ID, &r.Name, &enabled, &body, &updated); err != nil {
+		return Rule{}, err
+	}
+	var b ruleBody
+	if err := json.Unmarshal([]byte(body), &b); err != nil {
+		return Rule{}, fmt.Errorf("rule %d: %w", r.ID, err)
+	}
+	r.Enabled, r.When, r.Actions, r.Cooldown = enabled != 0, b.When, b.Actions, b.Cooldown
+	r.Updated = time.UnixMilli(updated).UTC()
+	return r, nil
+}
+
+// SaveRule adds a rule (ID 0) or replaces one, after validating it.
+func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	body, err := json.Marshal(ruleBody{When: r.When, Actions: r.Actions, Cooldown: r.Cooldown})
+	if err != nil {
+		return err
+	}
+	r.Updated = time.Now().UTC().Truncate(time.Millisecond)
+	if r.ID == 0 {
+		res, err := s.db.ExecContext(ctx, `INSERT INTO rules (name, enabled, body, updated_at) VALUES (?, ?, ?, ?)`,
+			r.Name, boolInt(r.Enabled), string(body), r.Updated.UnixMilli())
+		if err != nil {
+			return err
+		}
+		r.ID, err = res.LastInsertId()
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE rules SET name = ?, enabled = ?, body = ?, updated_at = ? WHERE id = ?`,
+		r.Name, boolInt(r.Enabled), string(body), r.Updated.UnixMilli(), r.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteRule removes a rule.
+func (s *Store) DeleteRule(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM rules WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
