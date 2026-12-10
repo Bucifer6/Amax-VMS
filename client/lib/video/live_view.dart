@@ -14,7 +14,11 @@ class LiveView extends StatefulWidget {
     required this.port,
     required this.path,
     this.fit = RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+    this.iceServers = const [],
   });
+
+  /// STUN servers for reaching the media server from outside its site.
+  final List<String> iceServers;
 
   final ApiClient client;
   final int port;
@@ -61,7 +65,9 @@ class _LiveViewState extends State<LiveView> {
     if (_disposed) return;
     try {
       final pc = await createPeerConnection({
-        'iceServers': <Map<String, dynamic>>[],
+        'iceServers': <Map<String, dynamic>>[
+          for (final u in widget.iceServers) {'urls': u},
+        ],
         'sdpSemantics': 'unified-plan',
       });
       if (_disposed) {

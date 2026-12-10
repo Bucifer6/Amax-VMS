@@ -30,9 +30,11 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/detect"
 	"github.com/Bucifer6/amax-vms/server/internal/embed"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/integrations"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
+	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 	"github.com/Bucifer6/amax-vms/server/internal/tlsutil"
@@ -167,6 +169,9 @@ func serve(ctx context.Context, args []string) error {
 	go hooks.Run(ctx, bus)
 	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	host, _ := os.Hostname()
+	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
+	links.Start(ctx)
+	apiServer.Integrations = links
 	go (&rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}).Run(ctx)
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
@@ -225,6 +230,31 @@ func serve(ctx context.Context, args []string) error {
 		TLSConfig:         tlsutil.ServerConfig(cert),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	// Remote access: apps outside the site reach the API, and the media
+	// server's ports, through a relay the server connects out to.
+	relayLn := relay.NewListener()
+	remote := &relay.Manager{Cert: cert, API: relayLn, Log: log, Local: func() map[string]string {
+		if apiServer.Media == nil {
+			return nil
+		}
+		set := apiServer.Media.Settings()
+		return map[string]string{
+			"webrtc":   fmt.Sprintf("127.0.0.1:%d", set.WebRTCPort),
+			"hls":      fmt.Sprintf("127.0.0.1:%d", set.HLSPort),
+			"playback": fmt.Sprintf("127.0.0.1:%d", set.PlaybackPort),
+		}
+	}}
+	remote.Start(ctx)
+	apiServer.Remote = remote
+	if err := apiServer.ApplyRemote(ctx); err != nil {
+		log.Error("cannot start remote access", "err", err)
+	}
+	go func() {
+		if err := srv.ServeTLS(relayLn, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("remote access stopped", "err", err)
+		}
+	}()
 
 	go func() {
 		<-ctx.Done()

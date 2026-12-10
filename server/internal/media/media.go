@@ -42,6 +42,9 @@ type Settings struct {
 	AuthURL string
 	// Ports; zero means the default.
 	WebRTCPort, HLSPort, RTSPSPort, PlaybackPort, APIPort int
+	// ICEServers are STUN servers, such as stun:relay.example.com:3478,
+	// that let WebRTC video reach apps outside the site peer to peer.
+	ICEServers []string
 }
 
 func (s *Settings) defaults() {
@@ -217,6 +220,12 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	w("webrtcEncryption: true")
 	w("webrtcServerKey: %s", q(key))
 	w("webrtcServerCert: %s", q(cert))
+	if len(set.ICEServers) > 0 {
+		w("webrtcICEServers2:")
+		for _, u := range set.ICEServers {
+			w("  - url: %s", q(u))
+		}
+	}
 	w("")
 	w("pathDefaults:")
 	w("  rtspTransport: tcp")
@@ -286,17 +295,28 @@ func (m *Manager) ConfigPath() string {
 }
 
 // Settings returns the effective settings, with defaults filled in.
-func (m *Manager) Settings() Settings { return m.set }
+func (m *Manager) Settings() Settings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.set
+}
+
+// SetICEServers changes the STUN servers; call Sync after to apply it.
+func (m *Manager) SetICEServers(urls []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set.ICEServers = urls
+}
 
 // Sync rewrites the configuration for the cameras when it has changed.
 // The file is replaced atomically and MediaMTX reloads it.
 func (m *Manager) Sync(cams []store.Camera) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	cfg, err := RenderConfig(m.set, cams)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if bytes.Equal(cfg, m.written) {
 		return nil
 	}

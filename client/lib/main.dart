@@ -151,6 +151,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         key: ValueKey(stream.path),
         client: client,
         port: board.media.webrtcPort,
+        iceServers: board.media.iceServers,
         path: stream.path,
         fit: full
             ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain

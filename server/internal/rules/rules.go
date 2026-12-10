@@ -4,7 +4,9 @@
 package rules
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,7 +30,16 @@ type Store interface {
 	Camera(ctx context.Context, id int64) (store.Camera, error)
 	AddBookmark(ctx context.Context, b *store.Bookmark) error
 	Mail(ctx context.Context) (store.MailSettings, error)
+	Point(ctx context.Context, id int64) (store.Point, error)
+	StartAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
+	EndAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
 }
+
+// Popup is the event that asks every open app to show a camera.
+const Popup = "rule.popup"
+
+// AlarmKind is the kind of alarm a rule raises.
+const AlarmKind = "rule"
 
 // PTZ turns a camera to a preset.
 type PTZ interface {
@@ -61,7 +72,7 @@ type Engine struct {
 	Location *time.Location
 
 	mu   sync.Mutex
-	last map[[2]int64]time.Time // rule, camera -> last run
+	last map[[3]int64]time.Time // rule, camera, door or point -> last run
 	wg   sync.WaitGroup
 }
 
@@ -99,14 +110,40 @@ func (e *Engine) now() time.Time {
 	return t
 }
 
+// pointChanged is the event integrations send; rules see it as
+// point.active, point.fault or point.normal.
+const pointChanged = "point.changed"
+
 // Handle runs the rules that ev starts. Actions run in the background.
 func (e *Engine) Handle(ctx context.Context, ev events.Event) {
-	switch ev.Type {
-	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleCameraOffline, store.RuleCameraOnline:
-	default:
+	// Events a rule made, such as its own alarm, never start rules, so
+	// rules cannot loop.
+	if _, own := ev.Data["rule_id"]; own {
 		return
 	}
-	if ev.CameraID == 0 {
+	typ := ev.Type
+	var cams []int64
+	if ev.CameraID != 0 {
+		cams = []int64{ev.CameraID}
+	}
+	var door, point int64
+	switch ev.Type {
+	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleCameraOffline, store.RuleCameraOnline:
+	case store.RuleDoor:
+		door = toInt(ev.Data["door_id"])
+		cams = toInts(ev.Data["cameras"])
+	case pointChanged:
+		state, _ := ev.Data["state"].(string)
+		typ = "point." + state
+		switch typ {
+		case store.RulePointActive, store.RulePointFault, store.RulePointNormal:
+		default:
+			return
+		}
+		point = toInt(ev.Data["point_id"])
+		cams = toInts(ev.Data["cameras"])
+	case store.RuleLoginFailed, store.RuleDiskFull:
+	default:
 		return
 	}
 	list, err := e.Store.Rules(ctx)
@@ -114,21 +151,41 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 		e.Log.Error("rules: cannot load rules", "err", err)
 		return
 	}
-	var cam store.Camera
-	loaded := false
+	var loaded []store.Camera
+	loadedOK := false
 	kind, _ := ev.Data["kind"].(string)
 	now := e.now()
 	for _, r := range list {
-		if !r.Enabled || r.When.Event != ev.Type {
+		if !r.Enabled || r.When.Event != typ {
 			continue
 		}
-		if !loaded {
-			if cam, err = e.Store.Camera(ctx, ev.CameraID); err != nil {
-				return // removed meanwhile
+		if !loadedOK {
+			for _, id := range cams {
+				if c, err := e.Store.Camera(ctx, id); err == nil {
+					loaded = append(loaded, c)
+				}
 			}
-			loaded = true
+			loadedOK = true
+			if len(cams) > 0 && len(loaded) == 0 && door == 0 && point == 0 {
+				return // camera removed meanwhile
+			}
 		}
-		if !r.Matches(ev.Type, cam, kind, now) || !e.due(r, cam.ID, now) {
+		// The rule's camera is the first of the event's cameras that it
+		// allows; an event with none has a zero camera.
+		cam, ok := store.Camera{}, false
+		for _, c := range loaded {
+			if r.MatchesSubject(typ, c, kind, door, point, now) {
+				cam, ok = c, true
+				break
+			}
+		}
+		if !ok && r.MatchesSubject(typ, store.Camera{}, kind, door, point, now) {
+			ok = true
+			if len(loaded) > 0 {
+				cam = loaded[0]
+			}
+		}
+		if !ok || !e.holds(ctx, r) || !e.due(r, cam.ID, door+point, now) {
 			continue
 		}
 		e.wg.Add(1)
@@ -139,15 +196,54 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	}
 }
 
-// due reports whether the rule may run for the camera now, and if so
-// records that it did.
-func (e *Engine) due(r store.Rule, camID int64, now time.Time) bool {
+// holds reports whether the rule's conditions are all true.
+func (e *Engine) holds(ctx context.Context, r store.Rule) bool {
+	for _, c := range r.When.Conditions {
+		p, err := e.Store.Point(ctx, c.PointID)
+		if err != nil || p.State != c.State {
+			return false
+		}
+	}
+	return true
+}
+
+func toInt(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	}
+	return 0
+}
+
+func toInts(v any) []int64 {
+	switch l := v.(type) {
+	case []int64:
+		return l
+	case []any:
+		out := make([]int64, 0, len(l))
+		for _, x := range l {
+			if n := toInt(x); n != 0 {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// due reports whether the rule may run for the camera and door or point
+// now, and if so records that it did.
+func (e *Engine) due(r store.Rule, camID, subject int64, now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.last == nil {
-		e.last = map[[2]int64]time.Time{}
+		e.last = map[[3]int64]time.Time{}
 	}
-	k := [2]int64{r.ID, camID}
+	k := [3]int64{r.ID, camID, subject}
 	if last, ok := e.last[k]; ok && now.Sub(last) < time.Duration(r.Cooldown)*time.Second {
 		return false
 	}
@@ -189,20 +285,62 @@ func (e *Engine) run(ctx context.Context, r store.Rule, cam store.Camera, ev eve
 // describe says what happened, for email subjects and bookmark notes.
 func describe(ev events.Event, cam store.Camera, kind string) string {
 	name := cam.Name
-	if name == "" {
+	if name == "" && cam.ID != 0 {
 		name = fmt.Sprintf("Camera %d", cam.ID)
 	}
+	str := func(k string) string { v, _ := ev.Data[k].(string); return v }
 	switch ev.Type {
-	case store.RuleAlarmStarts:
-		return fmt.Sprintf("%s on %s", label(kind), name)
-	case store.RuleAlarmEnds:
-		return fmt.Sprintf("%s ended on %s", label(kind), name)
+	case store.RuleAlarmStarts, store.RuleAlarmEnds:
+		// Alarms from points and doors with no camera say where instead.
+		where, sep := name, "on"
+		if cam.ID == 0 {
+			where, sep = str("source"), "at"
+			if where == "" {
+				where = "the site"
+			}
+		}
+		if ev.Type == store.RuleAlarmEnds {
+			return fmt.Sprintf("%s ended %s %s", label(kind), sep, where)
+		}
+		return fmt.Sprintf("%s %s %s", label(kind), sep, where)
 	case store.RuleCameraOffline:
 		return name + " went offline"
 	case store.RuleCameraOnline:
 		return name + " is back online"
+	case store.RuleDoor:
+		return fmt.Sprintf("%s at %s", doorLabel(kind), str("door"))
+	case pointChanged:
+		p := str("name")
+		switch str("state") {
+		case store.PointActive:
+			return fmt.Sprintf("%s active: %s", label(kind), p)
+		case store.PointFault:
+			return "Fault on " + p
+		}
+		return p + " back to normal"
+	case store.RuleLoginFailed:
+		return fmt.Sprintf("Failed sign-in as %q from %s", str("username"), str("ip"))
+	case store.RuleDiskFull:
+		return "Disk full: oldest recordings deleted early"
+	}
+	if name == "" {
+		return ev.Type
 	}
 	return ev.Type + " on " + name
+}
+
+func doorLabel(kind string) string {
+	switch kind {
+	case store.DoorGranted:
+		return "Access granted"
+	case store.DoorDenied:
+		return "Access denied"
+	case store.DoorForced:
+		return "Door forced open"
+	case store.DoorHeld:
+		return "Door held open"
+	}
+	return "Door " + kind
 }
 
 func label(kind string) string {
@@ -214,7 +352,7 @@ func label(kind string) string {
 	case "object":
 		return "Detection"
 	}
-	return strings.ToUpper(kind[:1]) + kind[1:]
+	return strings.ToUpper(kind[:1]) + strings.ReplaceAll(kind[1:], "_", " ")
 }
 
 func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam store.Camera, ev events.Event, kind string) error {
@@ -225,6 +363,9 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 			return errors.New("PTZ is not available")
 		}
 		target := cam
+		if a.CameraID == 0 && cam.ID == 0 {
+			return errors.New("the event has no camera; pick one in the action")
+		}
 		if a.CameraID != 0 && a.CameraID != cam.ID {
 			var err error
 			if target, err = e.Store.Camera(ctx, a.CameraID); err != nil {
@@ -237,6 +378,9 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 			return errors.New("camera outputs are not available")
 		}
 		target := cam
+		if a.CameraID == 0 && cam.ID == 0 {
+			return errors.New("the event has no camera; pick one in the action")
+		}
 		if a.CameraID != 0 && a.CameraID != cam.ID {
 			var err error
 			if target, err = e.Store.Camera(ctx, a.CameraID); err != nil {
@@ -245,6 +389,9 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		}
 		return e.Relays.Pulse(ctx, target, a.Relay, a.Seconds)
 	case store.ActionBookmark:
+		if cam.ID == 0 {
+			return errors.New("the event has no camera to bookmark")
+		}
 		note := a.Note
 		if note == "" {
 			note = what
@@ -278,8 +425,12 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		if server == "" {
 			server = "Amax VMS"
 		}
-		body := fmt.Sprintf("%s at %s.\n\nRule: %s\nCamera: %s%s\nServer: %s\n\nOpen Amax VMS to watch it live or play it back.\n",
-			what, at.Format("Mon 2 Jan 2006 15:04:05 MST"), r.Name, cam.Name, groupNote(cam), server)
+		camLine := ""
+		if cam.ID != 0 {
+			camLine = "Camera: " + cam.Name + groupNote(cam) + "\n"
+		}
+		body := fmt.Sprintf("%s at %s.\n\nRule: %s\n%sServer: %s\n\nOpen Amax VMS to watch it live or play it back.\n",
+			what, at.Format("Mon 2 Jan 2006 15:04:05 MST"), r.Name, camLine, server)
 		return e.Mail(ctx, m, a.To, "[Amax VMS] "+what, body)
 	case store.ActionHTTP:
 		client := e.HTTP
@@ -301,8 +452,117 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 			return fmt.Errorf("the URL answered %s", res.Status)
 		}
 		return nil
+	case store.ActionAlarm:
+		return e.raise(ctx, a, r, cam, ev, what)
+	case store.ActionPopup:
+		target := a.CameraID
+		if target == 0 {
+			target = cam.ID
+		}
+		if target == 0 {
+			return errors.New("the event has no camera to show")
+		}
+		if e.Bus == nil {
+			return errors.New("no apps to show it on")
+		}
+		note := a.Note
+		if note == "" {
+			note = what
+		}
+		e.Bus.Publish(events.New(Popup, target, map[string]any{"rule_id": r.ID, "name": r.Name, "note": note}))
+		return nil
+	case store.ActionChat:
+		text := what
+		if a.Note != "" {
+			text = a.Note + ": " + what
+		}
+		return e.chat(ctx, a, "[Amax VMS] "+text)
 	}
 	return fmt.Errorf("unknown action %q", a.Type)
+}
+
+// raise records an alarm for operators to acknowledge. Like a door event,
+// it is a moment: it starts and ends at once and stays until acknowledged.
+func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, cam store.Camera, ev events.Event, what string) error {
+	camID := a.CameraID
+	if camID == 0 {
+		camID = cam.ID
+	}
+	source := a.Note
+	if source == "" {
+		source = r.Name + ": " + what
+	}
+	if n := []rune(source); len(n) > 200 {
+		source = string(n[:200])
+	}
+	at := ev.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	al, isNew, err := e.Store.StartAlarm(ctx, camID, AlarmKind, source, at)
+	if err != nil {
+		return err
+	}
+	if isNew && e.Bus != nil {
+		started := events.New("alarm.started", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID})
+		started.At = at
+		e.Bus.Publish(started)
+	}
+	al, ended, err := e.Store.EndAlarm(ctx, camID, AlarmKind, source, at)
+	if err != nil {
+		return err
+	}
+	if ended && e.Bus != nil {
+		end := events.New("alarm.ended", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID, "started_at": al.Started})
+		end.At = at
+		e.Bus.Publish(end)
+	}
+	return nil
+}
+
+// chat posts text to a chat service's incoming webhook.
+func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) error {
+	var payload any
+	switch a.Chat {
+	case "teams":
+		// Teams workflows take an Adaptive Card message.
+		payload = map[string]any{"type": "message", "attachments": []any{map[string]any{
+			"contentType": "application/vnd.microsoft.card.adaptive",
+			"content": map[string]any{
+				"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+				"type":    "AdaptiveCard", "version": "1.4",
+				"body": []any{map[string]any{"type": "TextBlock", "text": text, "wrap": true}},
+			},
+		}}}
+	case "discord":
+		payload = map[string]any{"content": text}
+	default: // slack, google_chat
+		payload = map[string]any{"text": text}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	client := e.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.URL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "amax-vms-rules")
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("the chat answered %s", res.Status)
+	}
+	return nil
 }
 
 func groupNote(cam store.Camera) string {

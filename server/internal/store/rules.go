@@ -20,7 +20,22 @@ const (
 	RuleAlarmEnds     = "alarm.ended"
 	RuleCameraOffline = "camera.offline"
 	RuleCameraOnline  = "camera.online"
+	// RuleDoor is any door event; Kinds picks granted, denied, forced...
+	RuleDoor = "door.event"
+	// RulePointActive, RulePointFault and RulePointNormal follow points
+	// from integrations; Kinds picks point kinds (smoke, pir...).
+	RulePointActive = "point.active"
+	RulePointFault  = "point.fault"
+	RulePointNormal = "point.normal"
+	// RuleLoginFailed is a failed sign-in, and RuleDiskFull old
+	// recordings deleted early because the disk was full.
+	RuleLoginFailed = "security.login_failed"
+	RuleDiskFull    = "storage.pruned"
 )
+
+// RuleEvents lists what can start a rule.
+var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline,
+	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull}
 
 // Rule actions.
 const (
@@ -29,7 +44,18 @@ const (
 	ActionEmail     = "email"
 	ActionHTTP      = "http"
 	ActionRelay     = "relay"
+	// ActionAlarm raises an alarm for operators to acknowledge, with Note.
+	ActionAlarm = "alarm"
+	// ActionPopup shows a camera (CameraID, 0 for the event's) on every
+	// open app, with Note.
+	ActionPopup = "popup"
+	// ActionChat posts a message to a Teams, Slack or Google Chat
+	// incoming webhook (Chat names which, URL is the webhook).
+	ActionChat = "chat"
 )
+
+// ChatServices are the chat systems a rule can post to.
+var ChatServices = []string{"teams", "slack", "google_chat", "discord"}
 
 // Rule does something when an event happens: for example, "when a person
 // is seen on a car park camera at night, turn the PTZ camera to the gate
@@ -58,6 +84,21 @@ type RuleTrigger struct {
 	Groups  []string `json:"groups"`
 	// Schedule limits the rule to some times; nil means always.
 	Schedule *RuleSchedule `json:"schedule"`
+	// Doors and Points limit door and point events to these; empty
+	// means any.
+	Doors  []int64 `json:"doors,omitempty"`
+	Points []int64 `json:"points,omitempty"`
+	// Conditions must all hold when the event happens, such as "only
+	// while the intruder alarm is set" (a point that is active when set).
+	Conditions []RuleCondition `json:"conditions,omitempty"`
+}
+
+// RuleCondition is something that must be true for a rule to run.
+type RuleCondition struct {
+	// Type is "point": PointID must be in State (active, normal, fault).
+	Type    string `json:"type"`
+	PointID int64  `json:"point_id"`
+	State   string `json:"state"`
 }
 
 // RuleSchedule is a weekly time window in the server's time zone. When To
@@ -91,6 +132,9 @@ type RuleAction struct {
 	// for PTZ).
 	Relay   string `json:"relay,omitempty"`
 	Seconds int    `json:"seconds,omitempty"`
+	// Chat is teams, slack, google_chat or discord, with URL the
+	// incoming webhook.
+	Chat string `json:"chat,omitempty"`
 }
 
 // MaxRelaySeconds is the longest an output is switched on: 10 minutes.
@@ -114,10 +158,25 @@ func (r *Rule) Validate() error {
 	if r.Name == "" || len([]rune(r.Name)) > 100 {
 		return badRule("a rule needs a name of up to 100 characters")
 	}
-	switch r.When.Event {
-	case RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline:
-	default:
+	if !slices.Contains(RuleEvents, r.When.Event) {
 		return badRule("unknown event %q", r.When.Event)
+	}
+	if len(r.When.Doors) > 100 || len(r.When.Points) > 100 || len(r.When.Conditions) > 10 {
+		return badRule("too many doors, points or conditions")
+	}
+	slices.Sort(r.When.Doors)
+	r.When.Doors = slices.Compact(r.When.Doors)
+	slices.Sort(r.When.Points)
+	r.When.Points = slices.Compact(r.When.Points)
+	for _, c := range r.When.Conditions {
+		if c.Type != "point" || c.PointID <= 0 {
+			return badRule("a condition needs a point")
+		}
+		switch c.State {
+		case PointActive, PointNormal, PointFault:
+		default:
+			return badRule("a condition's state is active, normal or fault")
+		}
 	}
 	if r.Cooldown < 0 || r.Cooldown > MaxRuleCooldown {
 		return badRule("cooldown is 0 to %d seconds", MaxRuleCooldown)
@@ -205,6 +264,25 @@ func (a *RuleAction) validate() error {
 			return badRule("an output is switched on for 1 to %d seconds", MaxRelaySeconds)
 		}
 		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Relay: a.Relay, Seconds: a.Seconds}
+	case ActionAlarm, ActionPopup:
+		a.Note = strings.TrimSpace(a.Note)
+		if len([]rune(a.Note)) > 200 || a.CameraID < 0 {
+			return badRule("a message is at most 200 characters")
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Note: a.Note}
+	case ActionChat:
+		if !slices.Contains(ChatServices, a.Chat) {
+			return badRule("chat is one of %s", strings.Join(ChatServices, ", "))
+		}
+		u, err := url.Parse(strings.TrimSpace(a.URL))
+		if err != nil || u.Scheme != "https" || u.Host == "" || len(a.URL) > 2000 {
+			return badRule("posting to chat needs the webhook's https address")
+		}
+		a.Note = strings.TrimSpace(a.Note)
+		if len([]rune(a.Note)) > 200 {
+			return badRule("a message is at most 200 characters")
+		}
+		*a = RuleAction{Type: a.Type, Chat: a.Chat, URL: u.String(), Note: a.Note}
 	default:
 		return badRule("unknown action %q", a.Type)
 	}
@@ -212,17 +290,31 @@ func (a *RuleAction) validate() error {
 }
 
 // Matches reports whether event typ on camera cam (with alarm kind, empty
-// for other events) starts the rule at time t. It does not check Enabled.
+// for other events) starts the rule at time t. It does not check Enabled
+// or conditions. A zero cam is an event with no camera: it fails a rule
+// limited to cameras.
 func (r *Rule) Matches(typ string, cam Camera, kind string, t time.Time) bool {
+	return r.MatchesSubject(typ, cam, kind, 0, 0, t)
+}
+
+// MatchesSubject is Matches for door and point events, with the door or
+// point they are about.
+func (r *Rule) MatchesSubject(typ string, cam Camera, kind string, door, point int64, t time.Time) bool {
 	if r.When.Event != typ {
 		return false
 	}
 	if len(r.When.Kinds) > 0 && !slices.Contains(r.When.Kinds, kind) {
 		return false
 	}
+	if len(r.When.Doors) > 0 && !slices.Contains(r.When.Doors, door) {
+		return false
+	}
+	if len(r.When.Points) > 0 && !slices.Contains(r.When.Points, point) {
+		return false
+	}
 	if len(r.When.Cameras)+len(r.When.Groups) > 0 {
 		acc := CameraAccess{Cameras: r.When.Cameras, Groups: r.When.Groups}
-		if !acc.Allows(cam) {
+		if cam.ID == 0 || !acc.Allows(cam) {
 			return false
 		}
 	}

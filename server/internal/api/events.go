@@ -105,11 +105,14 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// RulePopup is a rule asking open apps to show a camera (rules.Popup).
+const RulePopup = "rule.popup"
+
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
 		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, MapChanged,
-		BookmarkAdded, BookmarkRemoved, DoorEventType:
+		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup:
 		return true
 	}
 	return false

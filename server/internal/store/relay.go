@@ -1,0 +1,83 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+// RelaySettings say which relay, if any, lets apps reach this server from
+// outside its site.
+type RelaySettings struct {
+	// Address is the relay's host name; empty turns remote access off.
+	Address string `json:"address"`
+	// JoinKey is the relay's key for servers. It is never sent to clients;
+	// JoinKeySet says whether there is one.
+	JoinKey    string `json:"join_key,omitempty"`
+	JoinKeySet bool   `json:"join_key_set"`
+}
+
+const relayKey = "relay"
+
+// ErrBadRelay is returned for a relay address that is not a host name.
+var ErrBadRelay = errors.New("the relay address must be a host name, such as relay.example.com, optionally with a port")
+
+// Relay returns the relay settings, with the join key.
+func (s *Store) Relay(ctx context.Context) (RelaySettings, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, relayKey).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RelaySettings{}, nil
+	}
+	if err != nil {
+		return RelaySettings{}, err
+	}
+	var r RelaySettings
+	if err := json.Unmarshal([]byte(v), &r); err != nil {
+		return RelaySettings{}, err
+	}
+	if r.JoinKey != "" {
+		if r.JoinKey, err = s.decrypt(r.JoinKey); err != nil {
+			return RelaySettings{}, err
+		}
+		r.JoinKeySet = true
+	}
+	return r, nil
+}
+
+// SetRelay saves the relay settings. An empty join key keeps the old one
+// unless clearKey is set.
+func (s *Store) SetRelay(ctx context.Context, r RelaySettings, clearKey bool) (RelaySettings, error) {
+	r.Address = strings.TrimSpace(r.Address)
+	r.Address = strings.TrimSuffix(strings.TrimPrefix(r.Address, "https://"), "/")
+	if r.Address != "" && (strings.ContainsAny(r.Address, " /@?#") || len(r.Address) > 253) {
+		return RelaySettings{}, ErrBadRelay
+	}
+	r.JoinKey = strings.TrimSpace(r.JoinKey)
+	if r.JoinKey == "" && !clearKey {
+		old, err := s.Relay(ctx)
+		if err != nil {
+			return RelaySettings{}, err
+		}
+		r.JoinKey = old.JoinKey
+	}
+	stored := RelaySettings{Address: r.Address}
+	if r.JoinKey != "" {
+		enc, err := s.encrypt(r.JoinKey)
+		if err != nil {
+			return RelaySettings{}, err
+		}
+		stored.JoinKey = enc
+	}
+	b, err := json.Marshal(stored)
+	if err != nil {
+		return RelaySettings{}, err
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, relayKey, string(b)); err != nil {
+		return RelaySettings{}, err
+	}
+	r.JoinKeySet = r.JoinKey != ""
+	return r, nil
+}

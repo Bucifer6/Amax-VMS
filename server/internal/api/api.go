@@ -60,8 +60,13 @@ type Server struct {
 	PTZ PTZController
 	// Mail sends email for the test button; nil means email is off.
 	Mail Mailer
+	// Remote links the server to a relay for access from outside the
+	// site; nil means remote access is off.
+	Remote RemoteAccess
 	// Relays switches camera outputs; nil means none can be.
 	Relays RelayController
+	// Integrations runs panel, MQTT and other links; nil runs none.
+	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
 	// AI says what runs the AI models, for the system page.
@@ -168,6 +173,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))
 	mux.Handle("DELETE /api/v1/rules/{id}", s.require(admin, s.deleteRule))
+	mux.Handle("GET /api/v1/remote", s.require(admin, s.getRemote))
+	mux.Handle("PUT /api/v1/remote", s.require(admin, s.putRemote))
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))
 	mux.Handle("PUT /api/v1/mail", s.require(admin, s.putMail))
 	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
@@ -183,6 +190,19 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PATCH /api/v1/doors/{id}", s.require(admin, s.updateDoor))
 	mux.Handle("DELETE /api/v1/doors/{id}", s.require(admin, s.deleteDoor))
 	mux.Handle("POST /api/v1/doors/{id}/unlock", s.require(operator, s.unlockDoor))
+
+	mux.Handle("GET /api/v1/integrations", s.require(admin, s.listIntegrations))
+	mux.Handle("GET /api/v1/integrations/presets", s.require(admin, s.integrationPresets))
+	mux.Handle("POST /api/v1/integrations", s.require(admin, s.addIntegration))
+	mux.Handle("POST /api/v1/integrations/test-line", s.require(admin, s.testLine))
+	mux.Handle("PUT /api/v1/integrations/{id}", s.require(admin, s.updateIntegration))
+	mux.Handle("DELETE /api/v1/integrations/{id}", s.require(admin, s.deleteIntegration))
+	mux.Handle("POST /api/v1/integrations/{id}/token", s.require(admin, s.newIntegrationToken))
+	mux.Handle("GET /api/v1/points", s.require(viewer, s.listPoints))
+	mux.Handle("PUT /api/v1/points/{id}", s.require(admin, s.updatePoint))
+	mux.Handle("DELETE /api/v1/points/{id}", s.require(admin, s.deletePoint))
+	// Other systems send point changes here with an HTTP integration's token.
+	mux.HandleFunc("POST /api/v1/points/events", s.inboundPoint)
 	return securityHeaders(mux)
 }
 

@@ -45,6 +45,18 @@ class CameraTile {
 
 /// Keeps the camera list and each camera's state up to date from the
 /// server's status and live events.
+/// A rule asking the app to show a camera, with why.
+class RulePopup {
+  const RulePopup({required this.cameraId, this.rule = '', this.note = ''});
+
+  final int cameraId;
+  final String rule, note;
+
+  /// The line shown with the camera.
+  String get message =>
+      [if (rule.isNotEmpty) rule, if (note.isNotEmpty) note].join(': ');
+}
+
 class Board extends ChangeNotifier {
   Board(this.source, {this.retryDelay = const Duration(seconds: 5)});
 
@@ -71,6 +83,15 @@ class Board extends ChangeNotifier {
 
   /// Goes up with each door event, so the Doors page reloads.
   int doorsVersion = 0;
+
+  /// The latest state of each point that changed since the board started,
+  /// by point id; maps lay these over the points they loaded.
+  final Map<int, Point> pointUpdates = {};
+
+  /// The latest camera a rule asked to show, and a count that goes up with
+  /// each such request so the app can open it.
+  RulePopup? popup;
+  int popupVersion = 0;
 
   /// The latest events, newest first.
   final List<VmsEvent> recent = [];
@@ -229,6 +250,18 @@ class Board extends ChangeNotifier {
         mapsVersion++;
       case 'door.event':
         doorsVersion++;
+      case 'point.changed':
+        final p = Point.fromJson(e.data);
+        if (p.id != 0) pointUpdates[p.id] = p;
+      case 'rule.popup':
+        if (e.cameraId != 0) {
+          popup = RulePopup(
+            cameraId: e.cameraId,
+            rule: e.data['name'] as String? ?? '',
+            note: e.data['note'] as String? ?? '',
+          );
+          popupVersion++;
+        }
     }
     _notify();
   }
