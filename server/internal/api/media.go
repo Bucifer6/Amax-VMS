@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/Bucifer6/amax-vms/server/internal/media"
+	"github.com/Bucifer6/amax-vms/server/internal/relay"
 )
 
 // syncMedia rewrites the media configuration after the camera list changes.
@@ -54,7 +55,21 @@ func (s *Server) mediaInfo(w http.ResponseWriter, r *http.Request) {
 		"playback_port":  set.PlaybackPort,
 		"retention_days": set.RetentionDays,
 		"streams":        paths,
+		// STUN servers for WebRTC, so video can go peer to peer to apps
+		// outside the site.
+		"ice_servers": s.iceServers(r.Context()),
 		// Whether cameras can look for people and vehicles on the server.
 		"object_detection": s.ObjectDetection,
 	})
+}
+
+func (s *Server) iceServers(ctx context.Context) []string {
+	set, err := s.Store.Relay(ctx)
+	if err != nil {
+		return []string{}
+	}
+	if u := relay.ICEServers(set.Address); u != nil {
+		return u
+	}
+	return []string{}
 }
