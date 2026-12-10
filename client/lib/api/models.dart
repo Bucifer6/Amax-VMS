@@ -656,7 +656,7 @@ class MapShape {
     this.color = '#1F5FAD',
   });
 
-  /// line, rect or text (zone is kept for later use).
+  /// line, arrow, rect, circle or text (zone is kept for later use).
   final String type;
 
   /// Fractions of the plan's size, as (x, y).
@@ -684,6 +684,59 @@ class MapShape {
   );
 }
 
+/// An icon on a map: a detector, door, sign or other symbol. Linked to a
+/// point or door, it shows that one's state; tapping it opens its cameras.
+class MapDevice {
+  MapDevice({
+    required this.x,
+    required this.y,
+    required this.icon,
+    this.label = '',
+    this.color = '',
+    this.size = 1,
+    this.pointId = 0,
+    this.doorId = 0,
+    List<int>? cameras,
+  }) : cameras = cameras ?? [];
+
+  double x, y;
+  String icon, label;
+
+  /// #RRGGBB, or empty for the icon's own colour.
+  String color;
+  double size;
+  int pointId, doorId;
+
+  /// Cameras to open; empty uses the linked point's or door's.
+  final List<int> cameras;
+
+  Map<String, Object> toJson() => {
+    'x': x,
+    'y': y,
+    'icon': icon,
+    if (label.isNotEmpty) 'label': label,
+    if (color.isNotEmpty) 'color': color,
+    if (size != 1) 'size': size,
+    if (pointId != 0) 'point_id': pointId,
+    if (doorId != 0) 'door_id': doorId,
+    if (cameras.isNotEmpty) 'cameras': cameras,
+  };
+
+  factory MapDevice.fromJson(Map<String, dynamic> j) => MapDevice(
+    x: (j['x'] as num?)?.toDouble() ?? 0,
+    y: (j['y'] as num?)?.toDouble() ?? 0,
+    icon: j['icon'] as String? ?? 'other',
+    label: j['label'] as String? ?? '',
+    color: j['color'] as String? ?? '',
+    size: (j['size'] as num?)?.toDouble() ?? 1,
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    doorId: (j['door_id'] as num?)?.toInt() ?? 0,
+    cameras: [
+      for (final c in j['cameras'] as List? ?? const []) (c as num).toInt(),
+    ],
+  );
+}
+
 /// A site plan with cameras and drawings on it.
 class SiteMap {
   SiteMap({
@@ -694,8 +747,10 @@ class SiteMap {
     this.hasImage = false,
     List<MapCamera>? cameras,
     List<MapShape>? shapes,
+    List<MapDevice>? devices,
   }) : cameras = cameras ?? [],
-       shapes = shapes ?? [];
+       shapes = shapes ?? [],
+       devices = devices ?? [];
 
   final int id;
   String name;
@@ -703,10 +758,12 @@ class SiteMap {
   final bool hasImage;
   final List<MapCamera> cameras;
   final List<MapShape> shapes;
+  final List<MapDevice> devices;
 
   Map<String, Object> layoutJson() => {
     'cameras': cameras.map((c) => c.toJson()).toList(),
     'shapes': shapes.map((s) => s.toJson()).toList(),
+    'devices': devices.map((d) => d.toJson()).toList(),
   };
 
   /// A deep copy, to edit without changing the shown map until saved.
@@ -734,6 +791,10 @@ class SiteMap {
       shapes: [
         for (final s in (layout['shapes'] as List? ?? const []))
           MapShape.fromJson((s as Map).cast<String, dynamic>()),
+      ],
+      devices: [
+        for (final d in (layout['devices'] as List? ?? const []))
+          MapDevice.fromJson((d as Map).cast<String, dynamic>()),
       ],
     );
   }

@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/cameras.dart';
+import 'package:amax_vms/screens/maps.dart';
 import 'package:amax_vms/screens/settings.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
@@ -151,6 +152,32 @@ class _Source implements VmsSource {
 }
 
 class _Maps implements MapSource {
+  var points_ = <Point>[
+    const Point(
+      id: 1,
+      integrationId: 1,
+      key: 'L1D12',
+      name: 'Kitchen smoke',
+      kind: 'smoke',
+      cameras: [3],
+    ),
+    const Point(
+      id: 2,
+      integrationId: 1,
+      key: 'L1D3',
+      name: 'Reception call point',
+      kind: 'call_point',
+      cameras: [3],
+    ),
+  ];
+  var doors_ = <Door>[];
+
+  @override
+  Future<List<Point>> points() async => points_;
+
+  @override
+  Future<List<Door>> doors() async => doors_;
+
   final plan = SiteMap(
     id: 1,
     name: 'Head office, ground floor',
@@ -178,6 +205,18 @@ class _Maps implements MapSource {
         points: [(0.04, 0.97), (0.96, 0.97)],
         color: '#C62828',
       ),
+      MapShape(
+        type: 'arrow',
+        points: [(0.3, 0.75), (0.3, 0.93)],
+        color: '#2E7D32',
+      ),
+    ],
+    devices: [
+      MapDevice(x: 0.36, y: 0.22, icon: 'smoke', label: 'Kitchen', pointId: 1),
+      MapDevice(x: 0.42, y: 0.36, icon: 'call_point', pointId: 2),
+      MapDevice(x: 0.3, y: 0.7, icon: 'fire_exit', label: 'Fire exit'),
+      MapDevice(x: 0.08, y: 0.3, icon: 'extinguisher'),
+      MapDevice(x: 0.47, y: 0.62, icon: 'assembly', label: 'Assembly point'),
     ],
   );
 
@@ -289,8 +328,55 @@ class _Admin implements AdminSource {
     bool clearJoinKey = false,
   }) async => remote();
 
-  var integrations_ = <Integration>[];
-  var points_ = <Point>[];
+  var integrations_ = <Integration>[
+    Integration(
+      id: 1,
+      type: 'serial',
+      name: 'Main fire panel',
+      address: '192.168.1.50:4001',
+      kind: 'fire',
+      connected: true,
+      since: DateTime(2026, 12, 10, 18),
+    ),
+    const Integration(
+      id: 2,
+      type: 'mqtt',
+      name: 'Building management',
+      address: 'bms.local:1883',
+      topics: ['plant/#'],
+      connected: false,
+      error: 'dial tcp: connection refused',
+    ),
+  ];
+  var points_ = <Point>[
+    const Point(
+      id: 1,
+      integrationId: 1,
+      key: 'L1D12',
+      name: 'Kitchen smoke',
+      kind: 'smoke',
+      cameras: [3],
+      state: 'active',
+      text: 'FIRE L1 D012 KITCHEN SMOKE',
+    ),
+    const Point(
+      id: 2,
+      integrationId: 1,
+      key: 'L1D3',
+      name: 'Reception call point',
+      kind: 'call_point',
+      cameras: [3],
+    ),
+    const Point(
+      id: 3,
+      integrationId: 1,
+      key: 'Z4',
+      name: 'Z4',
+      kind: 'fire',
+      state: 'fault',
+      text: 'FAULT ZONE 4 OPEN CIRCUIT',
+    ),
+  ];
 
   @override
   Future<List<Integration>> integrations() async => integrations_;
@@ -703,6 +789,14 @@ void main() {
     await _shot(tester, 'settings-email-light');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Integrations'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-integrations-light');
+    await tester.tap(find.text('Add integration'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-integration-panel-light');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Webhooks'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-webhooks-light');
@@ -927,6 +1021,43 @@ void main() {
     await tester.tap(find.text('Choose file'));
     await tester.pumpAndSettle();
     await _shot(tester, 'verify-export-dark');
+  });
+  testWidgets('map with an active detector', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final board = Board(_Source());
+    await tester.runAsync(board.refresh);
+    board.pointUpdates[1] = const Point(
+      id: 1,
+      integrationId: 1,
+      key: 'L1D12',
+      name: 'Kitchen smoke',
+      kind: 'smoke',
+      cameras: [3],
+      state: 'active',
+      text: 'FIRE L1 D012 KITCHEN SMOKE',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        // Reduced motion shows the alarm steady, so the picture is stable.
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: MapsPage(board: board, user: _john, source: _Maps()),
+        ),
+      ),
+    );
+    await _precache(tester);
+    await tester.pumpAndSettle();
+    await _shot(tester, 'map-active-detector-dark');
+    await tester.tap(find.bySemanticsLabel('Kitchen, active'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'map-detector-sheet-dark');
   });
 }
 

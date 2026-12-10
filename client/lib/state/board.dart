@@ -72,6 +72,10 @@ class Board extends ChangeNotifier {
   /// Goes up with each door event, so the Doors page reloads.
   int doorsVersion = 0;
 
+  /// The latest state of each point that changed since the board started,
+  /// by point id; maps lay these over the points they loaded.
+  final Map<int, Point> pointUpdates = {};
+
   /// The latest events, newest first.
   final List<VmsEvent> recent = [];
 
@@ -229,6 +233,9 @@ class Board extends ChangeNotifier {
         mapsVersion++;
       case 'door.event':
         doorsVersion++;
+      case 'point.changed':
+        final p = Point.fromJson(e.data);
+        if (p.id != 0) pointUpdates[p.id] = p;
     }
     _notify();
   }

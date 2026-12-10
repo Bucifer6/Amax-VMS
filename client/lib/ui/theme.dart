@@ -118,6 +118,13 @@ String alarmKindLabel(String kind) => switch (kind) {
   _ => pointKinds[kind]?.$1 ?? (kind.isEmpty ? 'Alarm' : kind),
 };
 
+/// Amber for faults (a detector or link that is not working), dark enough
+/// to read on light backgrounds and light enough on dark ones.
+Color faultColor(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+    ? const Color(0xFFFFB74D)
+    : const Color(0xFF9A5B00);
+
 /// What a point from a panel or other system can be: its label and icon.
 const pointKinds = <String, (String, IconData)>{
   'fire': ('Fire', Icons.local_fire_department),

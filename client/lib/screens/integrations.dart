@@ -331,7 +331,7 @@ class _IntegrationsTabState extends State<IntegrationsTab> {
                           color: p.active
                               ? colors.alarm
                               : p.fault
-                              ? colors.motion
+                              ? faultColor(context)
                               : null,
                         ),
                         title: Text(

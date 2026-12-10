@@ -6,13 +6,14 @@ import (
 	"errors"
 	"image"
 	_ "image/jpeg" // plan images may be JPEG
-	_ "image/png"  // or PNG
+	"image/png"
 	"io"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/Bucifer6/amax-vms/server/internal/dxf"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -53,6 +54,9 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		m.Layout.Cameras = kept
+		for i, d := range m.Layout.Devices {
+			m.Layout.Devices[i].Cameras = slices.DeleteFunc(slices.Clone(d.Cameras), func(c int64) bool { return !slices.Contains(ids, c) })
+		}
 	}
 	writeJSON(w, http.StatusOK, m)
 }
@@ -136,7 +140,8 @@ func (s *Server) deleteMap(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// putMapImage takes a PNG or JPEG floor plan as the raw request body.
+// putMapImage takes a PNG or JPEG floor plan, or a DXF drawing, as the raw
+// request body.
 func (s *Server) putMapImage(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -147,9 +152,28 @@ func (s *Server) putMapImage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the image must be at most 15 MB"})
 		return
 	}
+	if dxf.Looks(data) {
+		// A CAD plan: draw it once here and keep the picture.
+		d, err := dxf.Parse(bytes.NewReader(data))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimPrefix(err.Error(), "dxf: ")})
+			return
+		}
+		img, err := d.Render(4000)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimPrefix(err.Error(), "dxf: ")})
+			return
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			s.internalError(w, "draw DXF plan", err)
+			return
+		}
+		data = buf.Bytes()
+	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || (format != "png" && format != "jpeg") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the plan must be a PNG or JPEG image"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the plan must be a PNG or JPEG image, or a DXF drawing"})
 		return
 	}
 	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 20000 || cfg.Height > 20000 {
