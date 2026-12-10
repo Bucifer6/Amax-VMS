@@ -7,6 +7,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
+import '../ui/theme.dart';
 import '../video/playback_proxy.dart';
 
 /// Recorded video for one camera: pick a day, see what was recorded, and
@@ -18,12 +19,21 @@ class PlaybackPage extends StatefulWidget {
     required this.media,
     required this.stream,
     required this.title,
+    this.startAt,
+    this.loadAlarms,
   });
 
   final ApiClient client;
   final MediaInfo media;
   final StreamPath stream;
   final String title;
+
+  /// Where to start playing, such as an alarm; null plays the latest.
+  final DateTime? startAt;
+
+  /// Loads this camera's alarms in a time range, to mark them on the
+  /// timeline; null shows none.
+  final Future<List<Alarm>> Function(DateTime from, DateTime to)? loadAlarms;
 
   @override
   State<PlaybackPage> createState() => _PlaybackPageState();
@@ -35,8 +45,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
   PlaybackProxy? _proxy;
   final _subs = <StreamSubscription<Object?>>[];
 
-  DateTime _day = DateTime.now();
+  late DateTime _day = widget.startAt ?? DateTime.now();
+  late DateTime? _seek = widget.startAt;
   List<RecordingSpan> _spans = const [];
+  List<Alarm> _alarms = const [];
+  TimelineZoom _zoom = TimelineZoom.day;
   bool _loading = true;
   String? _error;
 
@@ -96,13 +109,25 @@ class _PlaybackPageState extends State<PlaybackPage> {
         from,
         to,
       );
+      var alarms = const <Alarm>[];
+      try {
+        alarms = await widget.loadAlarms?.call(from, to) ?? const [];
+      } catch (_) {
+        // Markers are a help; recordings still play without them.
+      }
       if (!mounted) return;
       setState(() {
         _spans = spans;
+        _alarms = alarms;
         _loading = false;
       });
-      // Start at the most recent recording of the day, a minute before its end.
-      if (spans.isNotEmpty) {
+      final seek = _seek;
+      _seek = null;
+      if (seek != null && spans.isNotEmpty) {
+        // A little before the moment asked for, to see what led up to it.
+        _play(seek.subtract(const Duration(seconds: 10)));
+      } else if (spans.isNotEmpty) {
+        // Start at the most recent recording of the day, a minute before its end.
         final last = spans.last;
         final t = last.end.subtract(const Duration(minutes: 1));
         _play(t.isBefore(last.start) ? last.start : t);
@@ -258,8 +283,50 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   DayTimeline(
                     day: _day,
                     spans: _spans,
+                    alarms: _alarms,
                     playhead: now,
+                    zoom: _zoom,
                     onPick: _play,
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      runSpacing: 8,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _Key(
+                              color: Theme.of(context).colorScheme.primary,
+                              label: 'Recorded',
+                            ),
+                            const SizedBox(width: 16),
+                            _Key(
+                              color: StateColors.read(context).alarm,
+                              label: 'Alarm',
+                            ),
+                            const SizedBox(width: 16),
+                            _Key(
+                              color: StateColors.read(context).motion,
+                              label: 'Motion',
+                            ),
+                          ],
+                        ),
+                        SegmentedButton<TimelineZoom>(
+                          showSelectedIcon: false,
+                          segments: [
+                            for (final z in TimelineZoom.values)
+                              ButtonSegment(value: z, label: Text(z.label)),
+                          ],
+                          selected: {_zoom},
+                          onSelectionChanged: (s) =>
+                              setState(() => _zoom = s.first),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -269,6 +336,30 @@ class _PlaybackPageState extends State<PlaybackPage> {
       ),
     );
   }
+}
+
+class _Key extends StatelessWidget {
+  const _Key({required this.color, required this.label});
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 12,
+        height: 12,
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(2),
+        ),
+      ),
+      const SizedBox(width: 4),
+      Text(label, style: Theme.of(context).textTheme.labelSmall),
+    ],
+  );
 }
 
 class _Message extends StatelessWidget {
@@ -297,17 +388,22 @@ class DayTimeline extends StatelessWidget {
     required this.day,
     required this.spans,
     required this.onPick,
+    this.alarms = const [],
     this.playhead,
+    this.zoom = TimelineZoom.day,
   });
 
   final DateTime day;
   final List<RecordingSpan> spans;
+  final List<Alarm> alarms;
   final DateTime? playhead;
+  final TimelineZoom zoom;
   final ValueChanged<DateTime> onPick;
 
   @override
   Widget build(BuildContext context) {
-    final (start, end) = dayBounds(day);
+    final (start, end) = timelineWindow(day, zoom.span, playhead);
+    final colors = StateColors.read(context);
     final scheme = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, box) {
@@ -327,14 +423,20 @@ class DayTimeline extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onTapUp: (d) => pick(d.localPosition.dx),
           child: Semantics(
-            label: 'Recordings timeline. ${spans.length} recorded periods.',
+            label:
+                'Recordings timeline. ${spans.length} recorded periods, '
+                '${alarms.length} alarms.',
             child: CustomPaint(
-              size: Size(box.maxWidth, 44),
+              size: Size(box.maxWidth, 46),
               painter: _TimelinePainter(
                 start: start,
                 end: end,
                 spans: spans,
+                alarms: alarms,
                 playhead: playhead,
+                labelEvery: zoom.labelEvery,
+                alarm: colors.alarm,
+                motion: colors.motion,
                 track: scheme.surfaceContainerHighest,
                 recorded: scheme.primary,
                 head: scheme.error,
@@ -353,7 +455,11 @@ class _TimelinePainter extends CustomPainter {
     required this.start,
     required this.end,
     required this.spans,
+    required this.alarms,
     required this.playhead,
+    required this.labelEvery,
+    required this.alarm,
+    required this.motion,
     required this.track,
     required this.recorded,
     required this.head,
@@ -362,12 +468,15 @@ class _TimelinePainter extends CustomPainter {
 
   final DateTime start, end;
   final List<RecordingSpan> spans;
+  final List<Alarm> alarms;
   final DateTime? playhead;
-  final Color track, recorded, head, text;
+  final Duration labelEvery;
+  final Color track, recorded, head, text, alarm, motion;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const barTop = 4.0, barHeight = 20.0;
+    const barTop = 4.0, barHeight = 16.0;
+    const laneTop = barTop + barHeight + 2, laneHeight = 6.0;
     final bar = RRect.fromRectAndRadius(
       Rect.fromLTWH(0, barTop, size.width, barHeight),
       const Radius.circular(4),
@@ -385,24 +494,50 @@ class _TimelinePainter extends CustomPainter {
       );
     }
     canvas.restore();
-    // Hour labels every 3 hours.
-    for (var h = 0; h <= 24; h += 3) {
-      final x = size.width * h / 24;
+    // Alarms in a lane under the bar: motion first, so alarms that need
+    // attention are drawn on top.
+    for (final kind in const ['motion', 'other']) {
+      final paint = Paint()..color = kind == 'motion' ? motion : alarm;
+      for (final a in alarms) {
+        if ((a.kind == 'motion') != (kind == 'motion')) continue;
+        final from = a.started;
+        final to = a.ended ?? DateTime.now();
+        if (!to.isAfter(start) || !from.isBefore(end)) continue;
+        final x0 = dayFraction(start, end, from) * size.width;
+        final x1 = dayFraction(start, end, to) * size.width;
+        canvas.drawRect(
+          Rect.fromLTRB(
+            x0,
+            laneTop,
+            x1 < x0 + 3 ? x0 + 3 : x1,
+            laneTop + laneHeight,
+          ),
+          paint,
+        );
+      }
+    }
+    // Time labels.
+    for (final t in timelineLabels(start, end, labelEvery)) {
+      final x = dayFraction(start, end, t) * size.width;
+      String two(int n) => '$n'.padLeft(2, '0');
+      final label = labelEvery >= const Duration(hours: 1)
+          ? two(t.hour == 0 && t.isAtSameMomentAs(end) ? 24 : t.hour)
+          : '${two(t.hour)}:${two(t.minute)}';
       final tp = TextPainter(
         text: TextSpan(
-          text: '$h'.padLeft(2, '0'),
+          text: label,
           style: TextStyle(color: text, fontSize: 10),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
       final dx = (x - tp.width / 2).clamp(0.0, size.width - tp.width);
-      tp.paint(canvas, Offset(dx, barTop + barHeight + 3));
+      tp.paint(canvas, Offset(dx, laneTop + laneHeight + 2));
     }
     final p = playhead;
     if (p != null && !p.isBefore(start) && p.isBefore(end)) {
       final x = dayFraction(start, end, p) * size.width;
       canvas.drawRect(
-        Rect.fromLTWH(x - 1, 0, 2, barTop * 2 + barHeight),
+        Rect.fromLTWH(x - 1, 0, 2, laneTop + laneHeight),
         Paint()..color = head,
       );
     }
@@ -410,5 +545,9 @@ class _TimelinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_TimelinePainter old) =>
-      old.spans != spans || old.playhead != playhead || old.start != start;
+      old.spans != spans ||
+      old.alarms != alarms ||
+      old.playhead != playhead ||
+      old.start != start ||
+      old.end != end;
 }

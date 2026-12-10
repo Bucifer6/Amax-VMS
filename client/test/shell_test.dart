@@ -1,0 +1,218 @@
+import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/shell.dart';
+import 'package:amax_vms/state/board.dart';
+import 'package:amax_vms/state/views.dart';
+import 'package:amax_vms/ui/theme.dart';
+import 'package:amax_vms/ui/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'board_test.dart' show FakeSource;
+
+const admin = User(id: 1, username: 'john', role: 'admin');
+const viewer = User(id: 2, username: 'guard', role: 'viewer');
+
+Future<(Board, Views, FakeSource)> setUpBoard({List<Alarm>? alarms}) async {
+  final src = FakeSource()..alarmList = alarms ?? [];
+  final board = Board(src);
+  await board.refresh();
+  return (board, Views.starter([1]), src);
+}
+
+Widget app(
+  Board board,
+  Views views,
+  User user, {
+  VmsActions actions = const VmsActions(),
+}) => MaterialApp(
+  theme: buildTheme(Brightness.light),
+  home: HomeShell(
+    board: board,
+    views: views,
+    user: user,
+    theme: ThemeChoice(),
+    onLogout: () {},
+    actions: actions,
+  ),
+);
+
+VmsActions videoActions({void Function(String)? onRecordings}) => VmsActions(
+  video: (context, stream, full) =>
+      Text('${full ? 'full' : 'tile'}:${stream.path}'),
+  recordings: (context, camera, stream, {at}) =>
+      onRecordings?.call('${stream.path}@${at?.hour}'),
+);
+
+void setSize(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+void main() {
+  testWidgets('phone: cards for every camera; opening one plays the best', (
+    tester,
+  ) async {
+    setSize(tester, const Size(400, 800));
+    final (board, views, _) = await setUpBoard();
+    String? opened;
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        viewer,
+        actions: videoActions(onRecordings: (s) => opened = s),
+      ),
+    );
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.text('tile:cam1_lo'), findsOneWidget);
+    // Camera 2 is offline, so its card shows the offline icon, not video.
+    expect(find.text('tile:cam2_hi'), findsNothing);
+    expect(find.text('Offline'), findsOneWidget);
+    expect(find.text('Add camera'), findsNothing);
+
+    await tester.tap(find.text('Front'));
+    await tester.pumpAndSettle();
+    expect(find.text('full:cam1_hi'), findsOneWidget);
+    expect(find.text('H264 2048x1536'), findsOneWidget);
+    expect(
+      find.byTooltip('More'),
+      findsNothing,
+      reason: 'viewers cannot remove',
+    );
+    await tester.tap(find.text('Recordings'));
+    expect(opened, 'cam1_hi@null');
+    board.dispose();
+  });
+
+  testWidgets('desktop: pick cameras into the view grid and change size', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        admin,
+        actions: VmsActions(video: videoActions().video, addCamera: (_) {}),
+      ),
+    );
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.text('Add camera'), findsOneWidget);
+    // The starter view shows camera 1 in a single tile, at best quality.
+    expect(find.text('tile:cam1_hi'), findsOneWidget);
+
+    await tester.tap(find.text('2×2'));
+    await tester.pumpAndSettle();
+    expect(views.current.cells, [1, null, null, null]);
+    // Selecting a camera in the list fills the selected tile.
+    await tester.tap(find.widgetWithText(ListTile, 'Yard'));
+    await tester.pumpAndSettle();
+    expect(views.current.cells, [1, 2, null, null]);
+
+    // Search narrows the list.
+    await tester.enterText(find.byType(TextField), 'axis');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Yard'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('New view'));
+    await tester.pumpAndSettle();
+    expect(views.views, hasLength(2));
+    expect(find.text('View 2'), findsOneWidget);
+    board.dispose();
+  });
+
+  testWidgets('desktop: drag a camera onto a tile', (tester) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    views.setColumns(2);
+    await tester.pumpWidget(app(board, views, admin));
+    final target = tester.getCenter(find.text('Empty tile').last);
+    final drag = await tester.startGesture(
+      tester.getCenter(find.widgetWithText(ListTile, 'Yard')),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await drag.moveTo(target);
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(views.current.cells.last, 2);
+    board.dispose();
+  });
+
+  testWidgets('focus shows each camera by state; selecting previews it', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard(
+      alarms: [
+        Alarm(id: 5, cameraId: 1, kind: 'tamper', started: DateTime.now()),
+      ],
+    );
+    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
+    await tester.tap(find.text('Focus'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp('Front, Alarm')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Yard, Offline')), findsOneWidget);
+    expect(find.text('Point at a camera to preview it'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel(RegExp('Front, Alarm')));
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for acknowledgement'), findsOneWidget);
+    expect(find.text('tile:cam1_lo'), findsOneWidget);
+    await tester.tap(find.text('Acknowledge'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp('Front, Online')), findsOneWidget);
+    board.dispose();
+  });
+
+  testWidgets('alarms: viewers see them, operators acknowledge and replay', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final started = DateTime.now().subtract(const Duration(minutes: 5));
+    final alarms = [
+      Alarm(
+        id: 5,
+        cameraId: 1,
+        kind: 'input',
+        source: 'DI_1',
+        started: started,
+      ),
+    ];
+    var (board, views, src) = await setUpBoard(alarms: alarms);
+    await tester.pumpWidget(app(board, views, viewer));
+    expect(find.text('1 alarm to acknowledge'), findsOneWidget);
+    await tester.tap(find.text('1 alarm to acknowledge'));
+    await tester.pumpAndSettle();
+    expect(find.text('Input (DI_1) on Front'), findsOneWidget);
+    expect(find.text('Acknowledge'), findsNothing);
+    board.dispose();
+
+    (board, views, src) = await setUpBoard(alarms: alarms);
+    String? replay;
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        const User(id: 3, username: 'op', role: 'operator'),
+        actions: videoActions(onRecordings: (s) => replay = s),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alarms').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Play recording'));
+    expect(replay, 'cam1_hi@${started.hour}');
+    await tester.tap(find.text('Acknowledge'));
+    await tester.pumpAndSettle();
+    expect(src.acked, [5]);
+    expect(find.text('Nothing to acknowledge'), findsOneWidget);
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('acknowledged by john'), findsOneWidget);
+    board.dispose();
+  });
+}

@@ -4,25 +4,30 @@ import 'package:media_kit/media_kit.dart';
 
 import 'api/client.dart';
 import 'api/models.dart';
-import 'screens/cameras.dart';
 import 'screens/add_camera.dart';
 import 'screens/connect.dart';
 import 'screens/playback.dart';
+import 'screens/shell.dart';
 import 'state/board.dart';
 import 'state/saved.dart';
+import 'state/views.dart';
+import 'ui/theme.dart';
+import 'ui/widgets.dart';
 import 'video/live_view.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   final saved = await SavedServer.load();
-  runApp(AmaxVmsApp(saved: saved));
+  final theme = await ThemeChoice.load();
+  runApp(AmaxVmsApp(saved: saved, theme: theme));
 }
 
 class AmaxVmsApp extends StatefulWidget {
-  const AmaxVmsApp({super.key, required this.saved});
+  const AmaxVmsApp({super.key, required this.saved, required this.theme});
 
   final SavedServer saved;
+  final ThemeChoice theme;
 
   @override
   State<AmaxVmsApp> createState() => _AmaxVmsAppState();
@@ -33,23 +38,45 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
   ApiClient? _client;
   User? _user;
   Board? _board;
+  Views? _views;
 
-  void _connected(ApiClient client, User user) {
-    final board = Board(client)..start();
+  Future<void> _connected(ApiClient client, User user) async {
+    final store = ViewStore(client.base.authority);
+    final saved = await store.load();
+    final board = Board(client);
+    await board.start();
+    final ids = {for (final t in board.tiles) t.camera.id};
+    final views =
+        (saved == null ? null : Views.decode(saved, onSave: store.save)) ??
+        Views.starter(ids.toList(), onSave: store.save);
+    views.prune(ids);
+    // Cameras removed later leave the views too.
+    board.addListener(() {
+      if (!board.loading && board.error == null) {
+        views.prune({for (final t in board.tiles) t.camera.id});
+      }
+    });
+    if (!mounted) {
+      board.dispose();
+      return;
+    }
     setState(() {
       _client = client;
       _user = user;
       _board = board;
+      _views = views;
     });
   }
 
   Future<void> _logout() async {
     final client = _client;
     _board?.dispose();
+    _views?.dispose();
     setState(() {
       _client = null;
       _user = null;
       _board = null;
+      _views = null;
     });
     try {
       await client?.logout();
@@ -61,65 +88,81 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     if (mounted) setState(() {});
   }
 
+  VmsActions _actions() {
+    final client = _client!;
+    final board = _board!;
+    return VmsActions(
+      addCamera: (context) async {
+        final added = await Navigator.of(context).push(
+          MaterialPageRoute<Camera>(
+            builder: (_) => AddCameraPage(admin: cameraAdmin(client)),
+          ),
+        );
+        if (added != null) {
+          await board.refresh();
+          final views = _views!;
+          final empty = views.current.cells.indexOf(null);
+          if (empty >= 0) views.place(empty, added.id);
+        }
+      },
+      removeCamera: (camera) async {
+        await client.deleteCamera(camera.id);
+        await board.refresh();
+      },
+      recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlaybackPage(
+            client: client,
+            media: board.media,
+            stream: stream,
+            title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
+            startAt: at,
+            loadAlarms: (from, to) => client.alarms(
+              cameraId: camera.id,
+              after: from,
+              before: to,
+              limit: 1000,
+            ),
+          ),
+        ),
+      ),
+      video: (context, stream, full) => LiveView(
+        key: ValueKey(stream.path),
+        client: client,
+        port: board.media.webrtcPort,
+        path: stream.path,
+        fit: full
+            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Amax VMS',
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1F5FAD),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1F5FAD),
-        brightness: Brightness.dark,
-        useMaterial3: true,
-      ),
-      home: _board == null
-          ? ConnectScreen(
-              key: ValueKey(_saved.address),
-              saved: _saved,
-              onConnected: _connected,
-              onSave: (s) => s.save(),
-            )
-          : CamerasScreen(
-              board: _board!,
-              user: _user!,
-              onLogout: _logout,
-              onAddCamera: (context) async {
-                final added = await Navigator.of(context).push(
-                  MaterialPageRoute<Camera>(
-                    builder: (_) => AddCameraPage(admin: cameraAdmin(_client!)),
-                  ),
-                );
-                if (added != null) _board?.refresh();
-              },
-              onRemoveCamera: (camera) async {
-                await _client!.deleteCamera(camera.id);
-                await _board?.refresh();
-              },
-              onRecordings: (context, camera, stream) =>
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => PlaybackPage(
-                        client: _client!,
-                        media: _board!.media,
-                        stream: stream,
-                        title: camera.name.isEmpty
-                            ? 'Camera ${camera.id}'
-                            : camera.name,
-                      ),
-                    ),
-                  ),
-              videoBuilder: (context, stream, full) => LiveView(
-                key: ValueKey(stream.path),
-                client: _client!,
-                port: _board!.media.webrtcPort,
-                path: stream.path,
-                fit: full
-                    ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                    : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+    return ValueListenableBuilder(
+      valueListenable: widget.theme,
+      builder: (context, mode, _) => MaterialApp(
+        title: 'Amax VMS',
+        theme: buildTheme(Brightness.light),
+        darkTheme: buildTheme(Brightness.dark),
+        themeMode: mode,
+        home: _board == null
+            ? ConnectScreen(
+                key: ValueKey(_saved.address),
+                saved: _saved,
+                onConnected: _connected,
+                onSave: (s) => s.save(),
+              )
+            : HomeShell(
+                board: _board!,
+                views: _views!,
+                user: _user!,
+                theme: widget.theme,
+                onLogout: _logout,
+                actions: _actions(),
               ),
-            ),
+      ),
     );
   }
 }

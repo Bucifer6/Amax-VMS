@@ -63,7 +63,7 @@ func TestWatcherRecordsAndPublishes(t *testing.T) {
 	if !got[1].At.Equal(t0.Add(5 * time.Second)) {
 		t.Fatalf("end event time %v", got[1].At)
 	}
-	list, _ := st.Alarms(ctx, cam.ID, time.Now().Add(time.Hour), 0)
+	list, _ := st.Alarms(ctx, store.AlarmFilter{CameraID: cam.ID, Before: time.Now().Add(time.Hour)})
 	if len(list) != 1 || list[0].Ended == nil || list[0].Ended.Sub(list[0].Started) != 4*time.Second {
 		t.Fatalf("history = %+v", list)
 	}

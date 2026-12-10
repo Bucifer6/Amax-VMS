@@ -53,4 +53,35 @@ void main() {
     expect(s.start, DateTime.utc(2026, 12, 10, 9, 0, 0, 500));
     expect(s.duration, const Duration(seconds: 600, milliseconds: 250));
   });
+
+  test('zoomed windows stay inside the day and centre on the playhead', () {
+    final day = DateTime(2026, 12, 10);
+    expect(timelineWindow(day, const Duration(hours: 24), null), (
+      DateTime(2026, 12, 10),
+      DateTime(2026, 12, 11),
+    ));
+    expect(
+      timelineWindow(day, const Duration(hours: 1), DateTime(2026, 12, 10, 9)),
+      (DateTime(2026, 12, 10, 8, 30), DateTime(2026, 12, 10, 9, 30)),
+    );
+    expect(
+      timelineWindow(
+        day,
+        const Duration(hours: 6),
+        DateTime(2026, 12, 10, 23, 50),
+      ),
+      (DateTime(2026, 12, 10, 18), DateTime(2026, 12, 11)),
+    );
+  });
+
+  test('labels fall on round times', () {
+    final labels = timelineLabels(
+      DateTime(2026, 12, 10, 8, 35),
+      DateTime(2026, 12, 10, 9, 35),
+      const Duration(minutes: 10),
+    );
+    expect(labels.first, DateTime(2026, 12, 10, 8, 40));
+    expect(labels.last, DateTime(2026, 12, 10, 9, 30));
+    expect(labels, hasLength(6));
+  });
 }

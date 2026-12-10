@@ -12,6 +12,9 @@ class User {
 
   bool get isAdmin => role == 'admin';
 
+  /// Operators and admins can acknowledge alarms.
+  bool get canAcknowledge => role == 'operator' || isAdmin;
+
   factory User.fromJson(Map<String, dynamic> j) => User(
     id: (j['id'] as num?)?.toInt() ?? 0,
     username: j['username'] as String? ?? '',
@@ -266,5 +269,66 @@ class DiscoveredDevice {
     name: j['name'] as String? ?? '',
     hardware: j['hardware'] as String? ?? '',
     location: j['location'] as String? ?? '',
+  );
+}
+
+/// A period when a camera reported motion, tampering or an active input.
+class Alarm {
+  const Alarm({
+    required this.id,
+    required this.cameraId,
+    required this.kind,
+    required this.started,
+    this.source = '',
+    this.ended,
+    this.acked,
+    this.ackedBy = '',
+  });
+
+  final int id;
+  final int cameraId;
+
+  /// motion, tamper or input.
+  final String kind;
+
+  /// Which input or detector, when the camera has several.
+  final String source;
+  final DateTime started;
+
+  /// Null while the alarm is still active.
+  final DateTime? ended;
+
+  /// When someone acknowledged it, and who; null if nobody has yet.
+  final DateTime? acked;
+  final String ackedBy;
+
+  bool get active => ended == null;
+
+  /// Motion is shown but needs no acknowledgement; tampering and inputs do.
+  bool get needsAck => kind != 'motion' && acked == null;
+
+  Alarm copyWith({DateTime? ended, DateTime? acked, String? ackedBy}) => Alarm(
+    id: id,
+    cameraId: cameraId,
+    kind: kind,
+    source: source,
+    started: started,
+    ended: ended ?? this.ended,
+    acked: acked ?? this.acked,
+    ackedBy: ackedBy ?? this.ackedBy,
+  );
+
+  static DateTime? _time(Object? v) =>
+      v is String ? DateTime.tryParse(v)?.toLocal() : null;
+
+  factory Alarm.fromJson(Map<String, dynamic> j) => Alarm(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    kind: j['kind'] as String? ?? '',
+    source: j['source'] as String? ?? '',
+    started: _time(j['started_at']) ?? DateTime.now(),
+    ended: _time(j['ended_at']),
+    acked: _time(j['acked_at']),
+    ackedBy: j['acked_by'] as String? ?? '',
   );
 }

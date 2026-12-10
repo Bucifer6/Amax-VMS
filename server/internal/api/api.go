@@ -58,7 +58,6 @@ func ProbeCamera(ctx context.Context, deviceURL, username, password string) (onv
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
 	viewer, operator, admin := store.RoleViewer, store.RoleOperator, store.RoleAdmin
-	_ = operator // operator-only actions (exports, alarms) arrive later
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
@@ -74,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))
+	mux.Handle("POST /api/v1/alarms/{id}/ack", s.require(operator, s.ackAlarm))
 
 	mux.Handle("GET /api/v1/webhooks", s.require(admin, s.listWebhooks))
 	mux.Handle("POST /api/v1/webhooks", s.require(admin, s.addWebhook))
