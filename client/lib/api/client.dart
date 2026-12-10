@@ -215,7 +215,7 @@ class ApiClient implements VmsSource {
     ) as Map<String, dynamic>,
   );
 
-  /// Removes a camera. Recordings already made stay on the server's disk.
+  /// Removes a camera. Its recordings are kept until the retention period ends.
   Future<void> deleteCamera(int id) =>
       _request('DELETE', '/api/v1/cameras/$id');
 
