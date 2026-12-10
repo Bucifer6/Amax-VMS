@@ -8,6 +8,7 @@ import '../ui/theme.dart';
 import '../ui/two_factor.dart';
 import '../ui/widgets.dart';
 import 'alarms.dart';
+import 'doors.dart';
 import 'focus.dart';
 import 'live.dart';
 import 'maps.dart';
@@ -30,7 +31,11 @@ class HomeShell extends StatefulWidget {
     this.admin,
     this.onChangePassword,
     this.twoFactor,
+    this.doors,
   });
+
+  /// Doors of access control systems; null hides the Doors page.
+  final DoorSource? doors;
 
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
@@ -64,6 +69,7 @@ enum _Page {
   focus('Focus', Icons.hexagon_outlined, Icons.hexagon),
   alarms('Alarms', Icons.notifications_outlined, Icons.notifications),
   search('Search', Icons.manage_search_outlined, Icons.manage_search),
+  doors('Doors', Icons.door_front_door_outlined, Icons.door_front_door),
   maps('Maps', Icons.map_outlined, Icons.map);
 
   const _Page(this.title, this.icon, this.selectedIcon);
@@ -79,6 +85,7 @@ class _HomeShellState extends State<HomeShell> {
     _Page.focus,
     _Page.alarms,
     if (widget.bookmarks != null) _Page.search,
+    if (widget.doors != null) _Page.doors,
     if (widget.maps != null) _Page.maps,
   ];
 
@@ -215,6 +222,13 @@ class _HomeShellState extends State<HomeShell> {
         board: board,
         bookmarks: widget.bookmarks!,
         actions: widget.actions,
+      ),
+      _Page.doors => DoorsPage(
+        board: board,
+        user: widget.user,
+        source: widget.doors!,
+        actions: widget.actions,
+        wide: wide,
       ),
       _Page.maps => MapsPage(
         board: board,

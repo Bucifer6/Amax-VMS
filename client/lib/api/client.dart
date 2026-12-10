@@ -152,6 +152,38 @@ abstract interface class PtzSource {
   Future<void> ptzPreset(int cameraId, String token);
 }
 
+/// Doors of access control systems: everyone sees the doors of their
+/// cameras, operators unlock them, admins set them up.
+abstract interface class DoorSource {
+  Future<List<Door>> doors();
+
+  /// Door events before [before], newest first.
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  });
+  Future<DoorEvent> unlockDoor(int id);
+
+  Future<List<AccessSystem>> accessSystems();
+
+  /// Adds a system; the result carries its token, shown once.
+  Future<AccessSystem> addAccessSystem(String name);
+  Future<AccessSystem> newAccessToken(int id);
+  Future<void> deleteAccessSystem(int id);
+
+  /// Changes a door; [unlockUrl] "" removes the unlock address.
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  });
+  Future<void> deleteDoor(int id);
+}
+
 /// Server settings for admins: users, webhooks and the audit log.
 abstract interface class AdminSource {
   Future<List<UserAccount>> users();
@@ -203,6 +235,7 @@ class ApiClient
         MapSource,
         PtzSource,
         BookmarkSource,
+        DoorSource,
         AdminSource,
         TwoFactorSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
@@ -331,6 +364,88 @@ class ApiClient
 
   @override
   Future<void> deleteRule(int id) => _request('DELETE', '/api/v1/rules/$id');
+
+  @override
+  Future<List<Door>> doors() async {
+    final j = await _request('GET', '/api/v1/doors');
+    return [
+      for (final d in (j['doors'] as List? ?? const []))
+        Door.fromJson(d as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  }) async {
+    final q = {
+      if (doorId != null) 'door': '$doorId',
+      if (kinds.isNotEmpty) 'kind': kinds,
+      if (person.isNotEmpty) 'person': person,
+      if (before != null) 'before': before.toUtc().toIso8601String(),
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/doors/events', queryParameters: q).toString(),
+    );
+    return [
+      for (final e in (j['events'] as List? ?? const []))
+        DoorEvent.fromJson(e as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<DoorEvent> unlockDoor(int id) async => DoorEvent.fromJson(
+    await _request('POST', '/api/v1/doors/$id/unlock') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<List<AccessSystem>> accessSystems() async {
+    final j = await _request('GET', '/api/v1/access/systems');
+    return [
+      for (final a in (j['systems'] as List? ?? const []))
+        AccessSystem.fromJson(a as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<AccessSystem> addAccessSystem(String name) async =>
+      AccessSystem.fromJson(
+        await _request('POST', '/api/v1/access/systems', body: {'name': name})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<AccessSystem> newAccessToken(int id) async => AccessSystem.fromJson(
+    await _request('POST', '/api/v1/access/systems/$id/token')
+        as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteAccessSystem(int id) =>
+      _request('DELETE', '/api/v1/access/systems/$id');
+
+  @override
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  }) async => Door.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/doors/$id',
+      body: {'name': ?name, 'cameras': ?cameras, 'unlock_url': ?unlockUrl},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteDoor(int id) => _request('DELETE', '/api/v1/doors/$id');
 
   @override
   Future<MailSettings> mail() async => MailSettings.fromJson(

@@ -46,6 +46,8 @@ type Server struct {
 	PTZ PTZController
 	// Mail sends email for the test button; nil means email is off.
 	Mail Mailer
+	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
+	DoorClient *http.Client
 	// Started is when the server started, for the system page.
 	Started time.Time
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
@@ -132,6 +134,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))
 	mux.Handle("PUT /api/v1/mail", s.require(admin, s.putMail))
 	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
+
+	mux.Handle("GET /api/v1/access/systems", s.require(admin, s.listAccessSystems))
+	mux.Handle("POST /api/v1/access/systems", s.require(admin, s.addAccessSystem))
+	mux.Handle("DELETE /api/v1/access/systems/{id}", s.require(admin, s.deleteAccessSystem))
+	mux.Handle("POST /api/v1/access/systems/{id}/token", s.require(admin, s.newAccessSystemToken))
+	// Access control systems send door events here with their own token.
+	mux.HandleFunc("POST /api/v1/access/events", s.inboundDoorEvent)
+	mux.Handle("GET /api/v1/doors", s.require(viewer, s.listDoors))
+	mux.Handle("GET /api/v1/doors/events", s.require(viewer, s.listDoorEvents))
+	mux.Handle("PATCH /api/v1/doors/{id}", s.require(admin, s.updateDoor))
+	mux.Handle("DELETE /api/v1/doors/{id}", s.require(admin, s.deleteDoor))
+	mux.Handle("POST /api/v1/doors/{id}/unlock", s.require(operator, s.unlockDoor))
 	return securityHeaders(mux)
 }
 

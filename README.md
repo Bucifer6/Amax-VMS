@@ -209,6 +209,37 @@ A rule runs at most once per camera in its cooldown (once a minute by default), 
 
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
 
+## Access control
+
+Access control systems send their door events to the server, so each door
+shows who came and went and every alarm at a door comes with the video of
+the cameras that watch it.
+
+1. In the app, an admin opens **Doors > Access control systems**, adds the
+   system and copies its token (shown once; **New token** replaces it).
+2. The system, or a small bridge script, sends each event:
+
+   ```sh
+   curl -X POST https://vms.example:7443/api/v1/access/events \
+     -H "Authorization: Bearer acs_..." \
+     -d '{"door":"12","door_name":"Front door","event":"granted","person":"Jane Smith","credential":"4411"}'
+   ```
+
+   `event` is one of `granted`, `denied`, `forced`, `held`, `opened`,
+   `closed`. `at` (RFC 3339) is optional; the default is now. A door the
+   server hasn't seen is added at its first event.
+3. The admin links each door to its cameras (**Edit door**). Then `forced`,
+   `held` and `denied` become alarms on those cameras (kinds `door_forced`,
+   `door_held`, `access_denied`), so they show in Alarms and Search, keep
+   their video under "keep only events", and can start rules.
+4. Optional: an **unlock address** the server calls with POST to open the
+   door, from the access control system's own API. Operators then get an
+   **Unlock** button; each unlock is recorded with who did it. The address
+   is stored encrypted and never shown again.
+
+Live clients and webhooks get a `door.event` for each event. Users limited
+to some cameras only see the doors of those cameras.
+
 ## Releasing
 
 To publish a release, change `VERSION` (for example to `0.4.0`) in a pull request and merge it. The `auto-release` workflow tags the merge commit `v0.4.0` and builds the server archives (with MediaMTX) and the client apps into a GitHub release. A version that already has a tag is skipped. Publishing a release by hand in GitHub (new `v*` tag) still works too.

@@ -796,7 +796,17 @@ const activityKinds = {'motion', 'person', 'vehicle', 'object'};
 bool isActivityKind(String kind) => activityKinds.contains(kind);
 
 /// Every alarm kind the server sends, in the order filters show them.
-const alarmKinds = ['person', 'vehicle', 'object', 'motion', 'tamper', 'input'];
+const alarmKinds = [
+  'person',
+  'vehicle',
+  'object',
+  'motion',
+  'tamper',
+  'input',
+  'door_forced',
+  'door_held',
+  'access_denied',
+];
 
 /// Events a rule can start on, with how the app names them.
 const ruleEvents = {
@@ -1002,5 +1012,118 @@ class MailSettings {
     username: j['username'] as String? ?? '',
     passwordSet: j['password_set'] as bool? ?? false,
     from: j['from'] as String? ?? '',
+  );
+}
+
+/// An access control system that sends door events to the server.
+class AccessSystem {
+  const AccessSystem({
+    required this.id,
+    required this.name,
+    this.token = '',
+    this.lastSeen,
+  });
+
+  final int id;
+  final String name;
+
+  /// Only set when the system was just added or given a new token.
+  final String token;
+
+  /// When the system last sent an event.
+  final DateTime? lastSeen;
+
+  factory AccessSystem.fromJson(Map<String, dynamic> j) => AccessSystem(
+    id: (j['id'] as num).toInt(),
+    name: j['name'] as String? ?? '',
+    token: j['token'] as String? ?? '',
+    lastSeen: DateTime.tryParse(j['last_seen'] as String? ?? '')?.toLocal(),
+  );
+}
+
+/// What happened at a door, as the app names it.
+const doorEventLabels = {
+  'granted': 'Access granted',
+  'denied': 'Access denied',
+  'forced': 'Door forced open',
+  'held': 'Door held open',
+  'opened': 'Door opened',
+  'closed': 'Door closed',
+  'unlocked': 'Unlocked from the app',
+};
+
+/// Door events that are alarms.
+const doorAlarmEvents = {'denied', 'forced', 'held'};
+
+String doorEventLabel(String kind) => doorEventLabels[kind] ?? kind;
+
+/// Something that happened at a door.
+class DoorEvent {
+  const DoorEvent({
+    required this.id,
+    required this.doorId,
+    required this.kind,
+    required this.at,
+    this.person = '',
+    this.credential = '',
+  });
+
+  final int id;
+  final int doorId;
+  final String kind;
+  final DateTime at;
+  final String person;
+  final String credential;
+
+  bool get isAlarm => doorAlarmEvents.contains(kind);
+
+  factory DoorEvent.fromJson(Map<String, dynamic> j) => DoorEvent(
+    id: (j['id'] as num).toInt(),
+    doorId: (j['door_id'] as num?)?.toInt() ?? 0,
+    kind: j['kind'] as String? ?? '',
+    at:
+        DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    person: j['person'] as String? ?? '',
+    credential: j['credential'] as String? ?? '',
+  );
+}
+
+/// A door of an access control system, with the cameras that watch it.
+class Door {
+  const Door({
+    required this.id,
+    required this.systemId,
+    required this.externalId,
+    required this.name,
+    this.cameras = const [],
+    this.unlockSet = false,
+    this.last,
+  });
+
+  final int id;
+  final int systemId;
+
+  /// The door's id in the access control system.
+  final String externalId;
+  final String name;
+  final List<int> cameras;
+
+  /// Whether the door can be unlocked from the app.
+  final bool unlockSet;
+  final DoorEvent? last;
+
+  factory Door.fromJson(Map<String, dynamic> j) => Door(
+    id: (j['id'] as num).toInt(),
+    systemId: (j['system_id'] as num?)?.toInt() ?? 0,
+    externalId: j['external_id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+    unlockSet: j['unlock_set'] as bool? ?? false,
+    last: j['last_event'] == null
+        ? null
+        : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),
   );
 }

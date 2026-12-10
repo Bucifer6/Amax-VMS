@@ -499,6 +499,7 @@ void main() {
           maps: _Maps(),
           bookmarks: _Bookmarks(),
           admin: _Admin(),
+          doors: _Doors(),
           onChangePassword: (_, _) async {},
         ),
       ),
@@ -523,7 +524,7 @@ void main() {
         views: nine(),
       );
       await _shot(tester, 'desktop-live-${b.name}');
-      for (final page in ['Focus', 'Alarms', 'Search', 'Maps']) {
+      for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();
         if (page == 'Alarms') await tester.tap(find.text('History'));
@@ -701,4 +702,88 @@ class _TwoFactor implements TwoFactorSource {
   Future<void> enableTwoFactor(String code) async {}
   @override
   Future<void> disableTwoFactor(String code) async {}
+}
+
+class _Doors implements DoorSource {
+  static DoorEvent _e(
+    int id,
+    int door,
+    String kind,
+    int minutes, [
+    String person = '',
+    String card = '',
+  ]) => DoorEvent(
+    id: id,
+    doorId: door,
+    kind: kind,
+    person: person,
+    credential: card,
+    at: _now.subtract(Duration(minutes: minutes)),
+  );
+
+  final events = [
+    _e(9, 3, 'forced', 4),
+    _e(8, 1, 'granted', 11, 'Priya Patel', '30418'),
+    _e(7, 2, 'denied', 18, '', '55102'),
+    _e(6, 1, 'unlocked', 26, 'john'),
+    _e(5, 4, 'held', 41),
+    _e(4, 1, 'granted', 52, 'Tom Evans', '30377'),
+    _e(3, 2, 'granted', 63, 'Priya Patel', '30418'),
+    _e(2, 1, 'granted', 75, 'Sam Okafor', '30102'),
+  ];
+
+  @override
+  Future<List<Door>> doors() async => [
+    for (final (id, name, cams) in [
+      (1, 'Main entrance', [1]),
+      (2, 'Staff door', [2]),
+      (3, 'Loading bay', [5]),
+      (4, 'Server room', [4]),
+    ])
+      Door(
+        id: id,
+        systemId: 1,
+        externalId: '$id',
+        name: name,
+        cameras: cams,
+        unlockSet: id != 4,
+        last: events.firstWhere((e) => e.doorId == id),
+      ),
+  ];
+
+  @override
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  }) async => [
+    for (final e in events)
+      if (doorId == null || e.doorId == doorId) e,
+  ];
+
+  @override
+  Future<DoorEvent> unlockDoor(int id) async => events.first;
+  @override
+  Future<List<AccessSystem>> accessSystems() async => [
+    AccessSystem(id: 1, name: 'Head office ACS', lastSeen: _now),
+  ];
+  @override
+  Future<AccessSystem> addAccessSystem(String name) async =>
+      AccessSystem(id: 2, name: name, token: 'acs_example');
+  @override
+  Future<AccessSystem> newAccessToken(int id) async =>
+      AccessSystem(id: id, name: 'x');
+  @override
+  Future<void> deleteAccessSystem(int id) async {}
+  @override
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  }) async => (await doors()).first;
+  @override
+  Future<void> deleteDoor(int id) async {}
 }

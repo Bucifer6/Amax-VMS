@@ -21,6 +21,19 @@ func (s *Server) publish(typ string, cameraID int64, data map[string]any) {
 	}
 }
 
+// publishAt sends an event that happened at a given time.
+func (s *Server) publishAt(typ string, cameraID int64, at time.Time, data map[string]any) {
+	if s.Bus != nil {
+		e := events.New(typ, cameraID, data)
+		e.At = at.UTC()
+		s.Bus.Publish(e)
+	}
+}
+
+func newEvent(typ string, cameraID int64, data map[string]any) events.Event {
+	return events.New(typ, cameraID, data)
+}
+
 // eventStream sends events to the client as Server-Sent Events until it disconnects.
 // A comment line is sent every 25 seconds so proxies keep the connection open.
 func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +94,9 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 				if e.CameraID != 0 && !now && !(was && e.Type == events.CameraRemoved) {
 					continue
 				}
+				if e.Type == DoorEventType && !anyAllowed(allowed, e.Data["cameras"]) {
+					continue
+				}
 			}
 			b, _ := json.Marshal(e)
 			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", e.ID, e.Type, b)
@@ -93,7 +109,7 @@ func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
 		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, MapChanged,
-		BookmarkAdded, BookmarkRemoved:
+		BookmarkAdded, BookmarkRemoved, DoorEventType:
 		return true
 	}
 	return false
@@ -300,3 +316,14 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 
 // AlarmAcked is the event sent when someone acknowledges an alarm.
 const AlarmAcked = "alarm.acknowledged"
+
+// anyAllowed reports whether any of a door event's cameras is allowed.
+func anyAllowed(allowed []int64, cams any) bool {
+	ids, _ := cams.([]int64)
+	for _, id := range ids {
+		if slices.Contains(allowed, id) {
+			return true
+		}
+	}
+	return false
+}

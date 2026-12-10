@@ -316,6 +316,11 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 		} else if n > 0 {
 			log.Info("pruned old alarm history", "alarms", n)
 		}
+		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune door events", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old door events", "events", n)
+		}
 		select {
 		case <-ctx.Done():
 			return
