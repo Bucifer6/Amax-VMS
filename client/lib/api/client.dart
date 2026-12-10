@@ -421,6 +421,16 @@ class ApiClient implements VmsSource, MapSource, PtzSource {
   Future<void> deleteCamera(int id) =>
       _request('DELETE', '/api/v1/cameras/$id');
 
+  /// Renames a camera or moves it to another group (admins).
+  Future<Camera> updateCamera(int id, {String? name, String? group}) async =>
+      Camera.fromJson(
+        await _request(
+          'PATCH',
+          '/api/v1/cameras/$id',
+          body: {'name': ?name, 'group': ?group},
+        ) as Map<String, dynamic>,
+      );
+
   @override
   Future<PtzInfo> ptzInfo(int cameraId) async => PtzInfo.fromJson(
     await _request('GET', '/api/v1/cameras/$cameraId/ptz')

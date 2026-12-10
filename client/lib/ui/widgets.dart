@@ -28,6 +28,7 @@ class VmsActions {
     this.recordings,
     this.addCamera,
     this.removeCamera,
+    this.editCamera,
     this.ptz,
   });
 
@@ -40,6 +41,10 @@ class VmsActions {
 
   /// Removes a camera; offered to admins only.
   final Future<void> Function(Camera camera)? removeCamera;
+
+  /// Renames a camera or moves it to another group; offered to admins only.
+  final Future<void> Function(Camera camera, String name, String group)?
+  editCamera;
 
   /// Moves cameras that can pan, tilt or zoom; offered to operators and
   /// admins.

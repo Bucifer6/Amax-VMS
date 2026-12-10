@@ -56,6 +56,7 @@ class Camera {
     required this.manufacturer,
     required this.model,
     required this.streams,
+    this.group = '',
   });
 
   final int id;
@@ -64,11 +65,16 @@ class Camera {
   final String model;
   final List<VideoStream> streams;
 
+  /// Where the camera sits in the camera list, as "Site/Area"; empty for
+  /// none.
+  final String group;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
     manufacturer: j['manufacturer'] as String? ?? '',
     model: j['model'] as String? ?? '',
+    group: j['group'] as String? ?? '',
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),

@@ -66,7 +66,8 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/cameras/{id}` | viewer | One camera |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
-| `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door"}`. The server reads its model and streams over ONVIF |
+| `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door", "group": "Head office/Car park"}` (name and group optional). The server reads its model and streams over ONVIF |
+| `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none. A group is names separated by `/` |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
 | `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}` |
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled` |
@@ -126,6 +127,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | Event | When |
 | --- | --- |
 | `camera.added`, `camera.removed` | A camera is added or removed |
+| `camera.changed` | An admin renamed a camera or moved it to another group |
 | `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
 | `alarm.started`, `alarm.ended` | A camera reported motion, tampering or an input change. `data.kind` is `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |

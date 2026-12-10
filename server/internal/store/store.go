@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, no cgo needed
@@ -35,17 +36,20 @@ type Stream struct {
 
 // Camera is a camera added to the system. Password is never sent to API clients.
 type Camera struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	DeviceURL    string    `json:"device_url"`
-	Username     string    `json:"username"`
-	Password     string    `json:"-"`
-	Manufacturer string    `json:"manufacturer"`
-	Model        string    `json:"model"`
-	Firmware     string    `json:"firmware"`
-	Serial       string    `json:"serial"`
-	Streams      []Stream  `json:"streams"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	DeviceURL    string `json:"device_url"`
+	Username     string `json:"username"`
+	Password     string `json:"-"`
+	Manufacturer string `json:"manufacturer"`
+	Model        string `json:"model"`
+	Firmware     string `json:"firmware"`
+	Serial       string `json:"serial"`
+	// Group places the camera in the camera list, as a path such as
+	// "Head office/Car park". Empty means ungrouped.
+	Group     string    `json:"group"`
+	Streams   []Stream  `json:"streams"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // Store is the database handle.
@@ -108,7 +112,98 @@ func Open(dataDir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
+	// Columns added after a release: databases made before have none.
+	if err := addColumn(db, "cameras", "grp", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
 	return &Store{db: db, aead: aead}, nil
+}
+
+// addColumn adds a column to a table unless it is there already.
+func addColumn(db *sql.DB, table, column, decl string) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	return err
+}
+
+// MaxGroup is the longest a camera group path may be.
+const MaxGroup = 200
+
+// ErrBadGroup means a group path had an empty part or was too long.
+// ErrBadName means a camera name was empty or longer than 100 characters.
+var ErrBadName = errors.New("a camera name must be 1 to 100 characters")
+
+var ErrBadGroup = errors.New(`a group is names separated by "/", such as "Head office/Car park", at most 200 characters`)
+
+// CleanGroup trims a group path ("  Site A / Car park " becomes
+// "Site A/Car park"), or returns ErrBadGroup.
+func CleanGroup(g string) (string, error) {
+	g = strings.TrimSpace(g)
+	if g == "" {
+		return "", nil
+	}
+	parts := strings.Split(g, "/")
+	for i, p := range parts {
+		parts[i] = strings.Join(strings.Fields(p), " ")
+		if parts[i] == "" {
+			return "", ErrBadGroup
+		}
+	}
+	g = strings.Join(parts, "/")
+	if len([]rune(g)) > MaxGroup {
+		return "", ErrBadGroup
+	}
+	return g, nil
+}
+
+// CameraUpdate changes a camera's name or group; nil fields stay as they are.
+type CameraUpdate struct {
+	Name  *string
+	Group *string
+}
+
+// UpdateCamera renames or regroups a camera and returns it as saved.
+func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Camera, error) {
+	if u.Name != nil {
+		n := strings.TrimSpace(*u.Name)
+		if n == "" || len([]rune(n)) > 100 {
+			return Camera{}, ErrBadName
+		}
+		u.Name = &n
+	}
+	if u.Group != nil {
+		g, err := CleanGroup(*u.Group)
+		if err != nil {
+			return Camera{}, err
+		}
+		u.Group = &g
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET name = COALESCE(?, name), grp = COALESCE(?, grp) WHERE id = ?`, u.Name, u.Group, id)
+	if err != nil {
+		return Camera{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Camera{}, ErrNotFound
+	}
+	return s.Camera(ctx, id)
 }
 
 // Close closes the database.
@@ -127,9 +222,9 @@ func (s *Store) AddCamera(ctx context.Context, c *Camera) error {
 	defer tx.Rollback()
 	c.CreatedAt = time.Now().UTC().Truncate(time.Second)
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO cameras (name, device_url, username, password_enc, manufacturer, model, firmware, serial, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.Name, c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.CreatedAt.Unix())
+		`INSERT INTO cameras (name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.Name, c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.Group, c.CreatedAt.Unix())
 	if err != nil {
 		return err
 	}
@@ -185,7 +280,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, created_at
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, created_at
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -195,7 +290,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 		var c Camera
 		var enc string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
