@@ -134,3 +134,7 @@ A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all.
 | `X-AmaxVMS-Signature` | `sha256=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook's secret |
 
 Receivers should recompute the signature, compare it in constant time and reject timestamps more than 5 minutes old. Webhook secrets are stored encrypted, like camera passwords.
+
+## Releasing
+
+To publish a release, change `VERSION` (for example to `0.4.0`) in a pull request and merge it. The `auto-release` workflow tags the merge commit `v0.4.0` and builds the server archives (with MediaMTX) and the client apps into a GitHub release. A version that already has a tag is skipped. Publishing a release by hand in GitHub (new `v*` tag) still works too.
