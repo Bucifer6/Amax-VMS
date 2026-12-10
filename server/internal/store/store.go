@@ -118,12 +118,17 @@ func Open(dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
 	// Columns added after a release: databases made before have none.
-	for _, col := range [][2]string{
-		{"grp", "TEXT NOT NULL DEFAULT ''"},
-		{"recording_off", "INTEGER NOT NULL DEFAULT 0"},
-		{"retention_days", "INTEGER NOT NULL DEFAULT 0"},
+	for _, col := range [][3]string{
+		{"cameras", "grp", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "recording_off", "INTEGER NOT NULL DEFAULT 0"},
+		{"cameras", "retention_days", "INTEGER NOT NULL DEFAULT 0"},
+		// Two-factor sign-in: the secret (encrypted), one being set up, and
+		// the last time step used, so a code works once.
+		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "totp_pending", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "totp_last", "INTEGER NOT NULL DEFAULT 0"},
 	} {
-		if err := addColumn(db, "cameras", col[0], col[1]); err != nil {
+		if err := addColumn(db, col[0], col[1], col[2]); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("upgrade schema: %w", err)
 		}

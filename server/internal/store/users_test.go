@@ -35,13 +35,13 @@ func TestUsersAndSessions(t *testing.T) {
 		t.Errorf("duplicate (case-insensitive) username: %v", err)
 	}
 
-	if _, _, _, err := s.Login(ctx, "john", "wrong password"); !errors.Is(err, ErrBadLogin) {
+	if _, _, _, err := s.Login(ctx, "john", "wrong password", ""); !errors.Is(err, ErrBadLogin) {
 		t.Errorf("wrong password: %v", err)
 	}
-	if _, _, _, err := s.Login(ctx, "nobody", "whatever123"); !errors.Is(err, ErrBadLogin) {
+	if _, _, _, err := s.Login(ctx, "nobody", "whatever123", ""); !errors.Is(err, ErrBadLogin) {
 		t.Errorf("unknown user: %v", err)
 	}
-	tok, u, _, err := s.Login(ctx, "John", "correct horse battery")
+	tok, u, _, err := s.Login(ctx, "John", "correct horse battery", "")
 	if err != nil || u.ID != admin.ID || len(tok) != 64 {
 		t.Fatalf("login: %v %+v %q", err, u, tok)
 	}
@@ -80,7 +80,7 @@ func TestUsersAndSessions(t *testing.T) {
 	if _, _, err := s.UserForToken(ctx, tok); err == nil {
 		t.Error("session survived disabling the user")
 	}
-	if _, _, _, err := s.Login(ctx, "john", "correct horse battery"); !errors.Is(err, ErrBadLogin) {
+	if _, _, _, err := s.Login(ctx, "john", "correct horse battery", ""); !errors.Is(err, ErrBadLogin) {
 		t.Error("disabled user could log in")
 	}
 
@@ -97,7 +97,7 @@ func TestPasswordChangeEndsSessions(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	u, _ := s.AddUser(ctx, "op", "operator password", RoleOperator)
-	tok, _, _, err := s.Login(ctx, "op", "operator password")
+	tok, _, _, err := s.Login(ctx, "op", "operator password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestPasswordChangeEndsSessions(t *testing.T) {
 	if _, _, err := s.UserForToken(ctx, tok); err == nil {
 		t.Error("old session still valid after password change")
 	}
-	if _, _, _, err := s.Login(ctx, "op", np); err != nil {
+	if _, _, _, err := s.Login(ctx, "op", np, ""); err != nil {
 		t.Errorf("new password: %v", err)
 	}
 }

@@ -14,12 +14,17 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/store"
+	"github.com/Bucifer6/amax-vms/server/internal/totp"
 )
 
 // principal is whoever made a request.
 type principal struct {
 	Name string
 	Role store.Role
+	// UserID is the signed-in user, 0 for the bootstrap admin token.
+	UserID int64
+	// TwoFactor is true when the user signs in with an authenticator code.
+	TwoFactor bool
 	// Token is the session token, empty for the bootstrap admin token.
 	Token string
 }
@@ -46,7 +51,7 @@ func (s *Server) authenticate(ctx context.Context, token string) (principal, boo
 	if err != nil {
 		return principal{}, false
 	}
-	return principal{Name: u.Username, Role: u.Role, Token: token}, true
+	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token}, true
 }
 
 // require lets a request through only with a valid token whose role is at least min.
@@ -140,12 +145,30 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		// Code is the authenticator app's code, for users with two-factor
+		// sign-in. Without it they get 401 with two_factor_required.
+		Code string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	token, u, exp, err := s.Store.Login(r.Context(), req.Username, req.Password)
+	token, u, exp, err := s.Store.Login(r.Context(), req.Username, req.Password, req.Code)
+	if errors.Is(err, store.ErrTwoFactorRequired) {
+		// The password was right; this is not a failure.
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
+		return
+	}
+	if errors.Is(err, store.ErrBadCode) {
+		s.limiter.failed(ip, time.Now())
+		s.audit(r, req.Username, "login.failed", "two-factor code")
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
+		if s.limiter.blocked(ip, time.Now()) {
+			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
+		return
+	}
 	if errors.Is(err, store.ErrBadLogin) {
 		s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "")
@@ -179,7 +202,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
-	writeJSON(w, http.StatusOK, map[string]any{"username": p.Name, "role": p.Role})
+	writeJSON(w, http.StatusOK, map[string]any{"username": p.Name, "role": p.Role, "two_factor": p.TwoFactor})
 }
 
 // changePassword lets any user change their own password. It checks the
@@ -208,7 +231,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrWeakPassword.Error()})
 		return
 	}
-	_, u, _, err := s.Store.Login(r.Context(), p.Name, req.Current)
+	u, err := s.Store.CheckPassword(r.Context(), p.Name, req.Current)
 	if errors.Is(err, store.ErrBadLogin) {
 		s.limiter.failed(ip, time.Now())
 		s.audit(r, "", "password.change_failed", "")
@@ -222,7 +245,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{Password: &req.New}); !s.userError(w, err) {
 		return
 	}
-	token, u, exp, err := s.Store.Login(r.Context(), p.Name, req.New)
+	token, u, exp, err := s.Store.NewSession(r.Context(), u.ID)
 	if err != nil {
 		s.internalError(w, "change password", err)
 		return
@@ -271,12 +294,19 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		Role     *store.Role `json:"role"`
 		Password *string     `json:"password"`
 		Disabled *bool       `json:"disabled"`
+		// TwoFactor false turns off the user's two-factor sign-in. It can't
+		// be turned on for someone else: they set up their own app.
+		TwoFactor *bool `json:"two_factor"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	u, err := s.Store.UpdateUser(r.Context(), id, store.UserUpdate{Role: req.Role, Password: req.Password, Disabled: req.Disabled})
+	if req.TwoFactor != nil && *req.TwoFactor {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "users turn on two-factor sign-in themselves"})
+		return
+	}
+	u, err := s.Store.UpdateUser(r.Context(), id, store.UserUpdate{Role: req.Role, Password: req.Password, Disabled: req.Disabled, TwoFactorOff: req.TwoFactor != nil})
 	if !s.userError(w, err) {
 		return
 	}
@@ -289,6 +319,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Disabled != nil {
 		changed = append(changed, "disabled="+strconv.FormatBool(*req.Disabled))
+	}
+	if req.TwoFactor != nil {
+		changed = append(changed, "two-factor off")
 	}
 	s.audit(r, "", "user.update", u.Username+": "+strings.Join(changed, ", "))
 	writeJSON(w, http.StatusOK, u)
@@ -383,4 +416,88 @@ func (s *Server) MediaAuthHandler() http.Handler {
 		// publish and anything unknown are always refused
 		w.WriteHeader(http.StatusUnauthorized)
 	})
+}
+
+// setupTwoFactor starts setting up two-factor sign-in for the signed-in
+// user, after checking their password. It returns the secret and the
+// otpauth link for a QR code; sign-in is unchanged until it is confirmed.
+func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
+	p := who(r)
+	if p.UserID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no account to protect"})
+		return
+	}
+	ip := clientIP(r)
+	if s.limiter.blocked(ip, time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if _, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password); errors.Is(err, store.ErrBadLogin) {
+		s.limiter.failed(ip, time.Now())
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your password is wrong"})
+		return
+	} else if err != nil {
+		s.internalError(w, "two-factor setup", err)
+		return
+	}
+	secret, err := s.Store.StartTwoFactor(r.Context(), p.UserID)
+	if err != nil {
+		s.internalError(w, "two-factor setup", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"secret": secret, "uri": totp.URI("Amax VMS", p.Name, secret)})
+}
+
+// enableTwoFactor turns on two-factor sign-in once a code shows the app
+// has the secret.
+func (s *Server) enableTwoFactor(w http.ResponseWriter, r *http.Request) {
+	s.twoFactorCode(w, r, "2fa.enable", s.Store.EnableTwoFactor)
+}
+
+// disableTwoFactor turns off the signed-in user's two-factor sign-in,
+// with a current code.
+func (s *Server) disableTwoFactor(w http.ResponseWriter, r *http.Request) {
+	s.twoFactorCode(w, r, "2fa.disable", s.Store.DisableTwoFactor)
+}
+
+func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action string, apply func(context.Context, int64, string) error) {
+	p := who(r)
+	if p.UserID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no account to protect"})
+		return
+	}
+	ip := clientIP(r)
+	if s.limiter.blocked(ip, time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	switch err := apply(r.Context(), p.UserID, req.Code); {
+	case err == nil:
+	case errors.Is(err, store.ErrBadCode):
+		s.limiter.failed(ip, time.Now())
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	case errors.Is(err, store.ErrNoTwoFactorSetup):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	default:
+		s.internalError(w, action, err)
+		return
+	}
+	s.audit(r, "", action, "")
+	w.WriteHeader(http.StatusNoContent)
 }

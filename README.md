@@ -76,6 +76,8 @@ Login returns a session `token` (valid 30 days) to send as `Authorization: Beare
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
 
+**Two-factor sign-in.** Each user can turn it on in the app (the account menu, then Two-factor sign-in) with any authenticator app, such as Google Authenticator, Microsoft Authenticator, 1Password or Authy. After that, signing in needs the password and the 6-digit code from the app. A code works once. Wrong codes count towards the 5 failed logins. If someone loses their phone, an admin turns it off for them in Settings, Users. The secret is stored encrypted, like camera passwords.
+
 ## API
 
 All endpoints except health and login need `Authorization: Bearer <token>`. The role needed is shown for each.
@@ -83,10 +85,13 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | Method and path | Role | What it does |
 | --- | --- | --- |
 | `GET /api/v1/health` | none | Server status and version |
-| `POST /api/v1/auth/login` | none | Log in: `{"username", "password"}` |
+| `POST /api/v1/auth/login` | none | Log in: `{"username", "password"}`, plus `"code"` from the authenticator app for users with two-factor sign-in (without it the answer is 401 with `"two_factor_required": true`) |
 | `POST /api/v1/auth/logout` | viewer | End this session |
 | `GET /api/v1/me` | viewer | Who am I |
 | `POST /api/v1/me/password` `{"current", "new"}` | viewer | Change your own password. Ends your other sessions and returns a new `token` |
+| `POST /api/v1/me/two-factor/setup` `{"password"}` | viewer | Start two-factor sign-in: returns `secret` and an `otpauth://` `uri` for a QR code. Nothing changes until it is enabled |
+| `POST /api/v1/me/two-factor/enable` `{"code"}` | viewer | Turn two-factor sign-in on with a code from the app |
+| `POST /api/v1/me/two-factor/disable` `{"code"}` | viewer | Turn it off with a current code |
 | `GET /api/v1/cameras` | viewer | Lists cameras and their streams |
 | `GET /api/v1/cameras/{id}` | viewer | One camera |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
@@ -95,7 +100,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}` and `{"retention_days": 7}` |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
 | `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}` |
-| `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled` |
+| `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled`; `{"two_factor": false}` turns off a user's two-factor sign-in (for a lost phone) |
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |

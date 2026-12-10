@@ -51,6 +51,9 @@ type User struct {
 	Role      Role      `json:"role"`
 	Disabled  bool      `json:"disabled"`
 	CreatedAt time.Time `json:"created_at"`
+	// TwoFactor is true when signing in also needs a code from an
+	// authenticator app.
+	TwoFactor bool `json:"two_factor"`
 }
 
 // AuditEntry records who did what.
@@ -71,6 +74,11 @@ var (
 	ErrLastAdmin     = errors.New("the last enabled admin cannot be removed, disabled or demoted")
 	ErrBadUsername   = errors.New("username must be 1 to 64 letters, digits or . _ - @")
 	ErrBadRole       = errors.New("role must be viewer, operator or admin")
+	// ErrTwoFactorRequired means the password was right and a code from
+	// the user's authenticator app is needed too.
+	ErrTwoFactorRequired = errors.New("enter the code from your authenticator app")
+	ErrBadCode           = errors.New("that code is wrong or has expired")
+	ErrNoTwoFactorSetup  = errors.New("start setting up two-factor sign-in first")
 )
 
 const usersSchema = `
@@ -148,7 +156,7 @@ func (s *Store) AddUser(ctx context.Context, username, password string, role Rol
 
 // Users lists every user.
 func (s *Store) Users(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, username, role, disabled, created_at FROM users ORDER BY username`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +174,7 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 
 // UserByID returns one user.
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at FROM users WHERE id = ?`, id))
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -179,7 +187,7 @@ func scanUser(row scanner) (User, error) {
 	var u User
 	var role string
 	var disabled, created int64
-	if err := row.Scan(&u.ID, &u.Username, &role, &disabled, &created); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &role, &disabled, &created, &u.TwoFactor); err != nil {
 		return User{}, err
 	}
 	u.Role, u.Disabled, u.CreatedAt = Role(role), disabled != 0, time.Unix(created, 0).UTC()
@@ -191,6 +199,9 @@ type UserUpdate struct {
 	Role     *Role
 	Password *string
 	Disabled *bool
+	// TwoFactorOff turns off the user's two-factor sign-in, for one who
+	// lost their phone.
+	TwoFactorOff bool
 }
 
 // UpdateUser changes a user's role, password or disabled flag. Changing the
@@ -201,7 +212,7 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, up UserUpdate) (User, 
 		return User{}, err
 	}
 	defer tx.Rollback()
-	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at FROM users WHERE id = ?`, id))
+	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -245,6 +256,12 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, up UserUpdate) (User, 
 		cur.Disabled = *up.Disabled
 		endSessions = endSessions || *up.Disabled
 	}
+	if up.TwoFactorOff {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret = '', totp_pending = '', totp_last = 0 WHERE id = ?`, id); err != nil {
+			return User{}, err
+		}
+		cur.TwoFactor = false
+	}
 	if endSessions {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
 			return User{}, err
@@ -260,7 +277,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at FROM users WHERE id = ?`, id))
+	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '' FROM users WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -289,9 +306,8 @@ func ensureAnotherAdmin(ctx context.Context, tx *sql.Tx, exceptID int64) error {
 	return nil
 }
 
-// Login checks a username and password and starts a session. It returns the
-// session token, which is shown once; only its hash is stored.
-func (s *Store) Login(ctx context.Context, username, password string) (string, User, time.Time, error) {
+// CheckPassword returns the enabled user with this username and password.
+func (s *Store) CheckPassword(ctx context.Context, username, password string) (User, error) {
 	var hash string
 	var id int64
 	var disabled int64
@@ -299,14 +315,38 @@ func (s *Store) Login(ctx context.Context, username, password string) (string, U
 	if errors.Is(err, sql.ErrNoRows) {
 		// Spend the same time as a real check so usernames can't be probed.
 		_ = bcrypt.CompareHashAndPassword(dummyHash(), []byte(password))
-		return "", User{}, time.Time{}, ErrBadLogin
+		return User{}, ErrBadLogin
 	}
+	if err != nil {
+		return User{}, err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || disabled != 0 {
+		return User{}, ErrBadLogin
+	}
+	return s.UserByID(ctx, id)
+}
+
+// Login checks a username and password, and the authenticator code for a
+// user with two-factor sign-in, and starts a session. It returns the
+// session token, which is shown once; only its hash is stored.
+func (s *Store) Login(ctx context.Context, username, password, code string) (string, User, time.Time, error) {
+	u, err := s.CheckPassword(ctx, username, password)
 	if err != nil {
 		return "", User{}, time.Time{}, err
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || disabled != 0 {
-		return "", User{}, time.Time{}, ErrBadLogin
+	if u.TwoFactor {
+		if strings.TrimSpace(code) == "" {
+			return "", User{}, time.Time{}, ErrTwoFactorRequired
+		}
+		if err := s.useCode(ctx, u.ID, code); err != nil {
+			return "", User{}, time.Time{}, err
+		}
 	}
+	return s.NewSession(ctx, u.ID)
+}
+
+// NewSession starts a session for a user and returns its token.
+func (s *Store) NewSession(ctx context.Context, userID int64) (string, User, time.Time, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", User{}, time.Time{}, err
@@ -315,10 +355,10 @@ func (s *Store) Login(ctx context.Context, username, password string) (string, U
 	now := time.Now().UTC()
 	exp := now.Add(SessionLifetime).Truncate(time.Second)
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
-		hashToken(token), id, now.Unix(), exp.Unix()); err != nil {
+		hashToken(token), userID, now.Unix(), exp.Unix()); err != nil {
 		return "", User{}, time.Time{}, err
 	}
-	u, err := s.UserByID(ctx, id)
+	u, err := s.UserByID(ctx, userID)
 	return token, u, exp, err
 }
 

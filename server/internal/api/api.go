@@ -79,6 +79,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/auth/logout", s.require(viewer, s.logout))
 	mux.Handle("GET /api/v1/me", s.require(viewer, s.me))
 	mux.Handle("POST /api/v1/me/password", s.require(viewer, s.changePassword))
+	mux.Handle("POST /api/v1/me/two-factor/setup", s.require(viewer, s.setupTwoFactor))
+	mux.Handle("POST /api/v1/me/two-factor/enable", s.require(viewer, s.enableTwoFactor))
+	mux.Handle("POST /api/v1/me/two-factor/disable", s.require(viewer, s.disableTwoFactor))
 
 	mux.Handle("GET /api/v1/cameras", s.require(viewer, s.listCameras))
 	mux.Handle("GET /api/v1/cameras/{id}", s.require(viewer, s.getCamera))
