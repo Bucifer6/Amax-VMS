@@ -28,6 +28,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/detect"
+	"github.com/Bucifer6/amax-vms/server/internal/embed"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
@@ -159,10 +160,12 @@ func serve(ctx context.Context, args []string) error {
 		}
 	}
 	go engine.Run(ctx)
+	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log}
+	go searchModel.Run(ctx)
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	host, _ := os.Hostname()
 	go (&rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}).Run(ctx)
 

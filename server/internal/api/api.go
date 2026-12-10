@@ -66,6 +66,9 @@ type Server struct {
 	ObjectDetection bool
 	// AI says what runs the AI models, for the system page.
 	AI AIStatus
+	// SearchModel is the free-text footage search model; nil turns
+	// free-text search off.
+	SearchModel SearchModel
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
 	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
 	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
@@ -139,6 +142,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/alarms/{id}/ack", s.require(operator, s.ackAlarm))
 	mux.Handle("GET /api/v1/objects", s.require(viewer, s.listObjects))
 	mux.Handle("GET /api/v1/objects/{id}/picture", s.require(viewer, s.objectPicture))
+	mux.Handle("GET /api/v1/ai/search-model", s.require(viewer, s.searchModelStatus))
+	mux.Handle("POST /api/v1/ai/search-model/download", s.require(admin, s.downloadSearchModel))
 	mux.Handle("GET /api/v1/bookmarks", s.require(viewer, s.listBookmarks))
 	mux.Handle("POST /api/v1/bookmarks", s.require(operator, s.addBookmark))
 	mux.Handle("DELETE /api/v1/bookmarks/{id}", s.require(operator, s.deleteBookmark))

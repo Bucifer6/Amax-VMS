@@ -27,8 +27,12 @@ type Object struct {
 	// suitcase, umbrella.
 	Carrying []string `json:"carrying,omitempty"`
 	Score    float64  `json:"score"`
+	// Match is how well it matched a free-text search, 0 to 1.
+	Match float64 `json:"match,omitempty"`
 	// Picture is a small JPEG of the object at its clearest.
 	Picture []byte `json:"-"`
+	// Embedding is the search model's packed embedding of the picture.
+	Embedding []byte `json:"-"`
 }
 
 const objectsSchema = `
@@ -44,7 +48,8 @@ CREATE TABLE IF NOT EXISTS objects (
 	lower      TEXT NOT NULL DEFAULT '',
 	carrying   TEXT NOT NULL DEFAULT '',
 	score      REAL NOT NULL DEFAULT 0,
-	picture    BLOB
+	picture    BLOB,
+	embedding  BLOB
 );
 CREATE INDEX IF NOT EXISTS objects_started ON objects (started_at);
 `
@@ -82,7 +87,12 @@ type ObjectFilter struct {
 	Colour, Upper, Lower string
 	// Carrying lists things a person must have been seen with.
 	Carrying []string
-	Limit    int
+	// IDs, when set, keeps to these objects.
+	IDs   []int64
+	Limit int
+	// WithEmbedding loads each object's embedding, and skips objects
+	// that have none yet.
+	WithEmbedding bool
 }
 
 // Objects lists objects first seen before f.Before, newest first.
@@ -100,7 +110,11 @@ func (s *Store) Objects(ctx context.Context, f ObjectFilter) ([]Object, error) {
 	if f.Classes == nil {
 		classes = []byte("[]")
 	}
-	q := `SELECT id, camera_id, kind, class, started_at, ended_at, colour, upper, lower, carrying, score FROM objects
+	emb := "NULL"
+	if f.WithEmbedding {
+		emb = "embedding"
+	}
+	q := `SELECT id, camera_id, kind, class, started_at, ended_at, colour, upper, lower, carrying, score, ` + emb + ` FROM objects
 		WHERE (? = 0 OR camera_id = ?) AND (? = 0 OR camera_id IN (SELECT value FROM json_each(?)))
 		AND started_at < ? AND ended_at >= ?
 		AND (? = '' OR kind = ?)
@@ -110,6 +124,14 @@ func (s *Store) Objects(ctx context.Context, f ObjectFilter) ([]Object, error) {
 	args := []any{f.CameraID, f.CameraID, restrict, only, f.Before.UTC().UnixMilli(), after,
 		f.Kind, f.Kind, string(classes), string(classes),
 		f.Colour, f.Colour, f.Colour, f.Colour, f.Upper, f.Upper, f.Lower, f.Lower}
+	if f.WithEmbedding {
+		q += ` AND length(embedding) > 4`
+	}
+	if f.IDs != nil {
+		ids, _ := json.Marshal(f.IDs)
+		q += ` AND id IN (SELECT value FROM json_each(?))`
+		args = append(args, string(ids))
+	}
 	for _, c := range f.Carrying {
 		q += ` AND carrying LIKE ?`
 		args = append(args, "%,"+c+",%")
@@ -126,7 +148,7 @@ func (s *Store) Objects(ctx context.Context, f ObjectFilter) ([]Object, error) {
 		var o Object
 		var started, ended int64
 		var carrying string
-		if err := rows.Scan(&o.ID, &o.CameraID, &o.Kind, &o.Class, &started, &ended, &o.Colour, &o.Upper, &o.Lower, &carrying, &o.Score); err != nil {
+		if err := rows.Scan(&o.ID, &o.CameraID, &o.Kind, &o.Class, &started, &ended, &o.Colour, &o.Upper, &o.Lower, &carrying, &o.Score, &o.Embedding); err != nil {
 			return nil, err
 		}
 		o.Started, o.Ended = time.UnixMilli(started).UTC(), time.UnixMilli(ended).UTC()
@@ -158,4 +180,51 @@ func (s *Store) PruneObjects(ctx context.Context, before time.Time) (int64, erro
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ObjectsToEmbed returns objects whose pictures the search model has not
+// looked at yet, newest first, so recent footage is searchable soonest.
+func (s *Store) ObjectsToEmbed(ctx context.Context, limit int) ([]Object, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, picture FROM objects WHERE embedding IS NULL ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Object
+	for rows.Next() {
+		var o Object
+		if err := rows.Scan(&o.ID, &o.Picture); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// SetObjectEmbedding saves an object's embedding; an empty one marks a
+// picture the model could not read, so it is not tried again.
+func (s *Store) SetObjectEmbedding(ctx context.Context, id int64, emb []byte) error {
+	if emb == nil {
+		emb = []byte{}
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE objects SET embedding = ? WHERE id = ?`, emb, id)
+	return err
+}
+
+// EmbeddingCounts says how many objects have been looked at by the search
+// model and how many wait.
+func (s *Store) EmbeddingCounts(ctx context.Context) (done, waiting int64, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(embedding), COUNT(*) - COUNT(embedding) FROM objects`).Scan(&done, &waiting)
+	return
+}
+
+// ObjectEmbedding returns one object's embedding and camera.
+func (s *Store) ObjectEmbedding(ctx context.Context, id int64) ([]byte, int64, error) {
+	var emb []byte
+	var cam int64
+	err := s.db.QueryRowContext(ctx, `SELECT embedding, camera_id FROM objects WHERE id = ?`, id).Scan(&emb, &cam)
+	if err == sql.ErrNoRows {
+		return nil, 0, ErrNotFound
+	}
+	return emb, cam, err
 }

@@ -1,14 +1,34 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/embed"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
+
+// SearchModel is the free-text footage search model (embed.Service).
+type SearchModel interface {
+	// Model is nil until the model is downloaded and loaded.
+	Model() *embed.Model
+	Status(ctx context.Context) embed.Status
+	Download() error
+}
+
+// minMatch is the lowest match a free-text result needs: the model's
+// estimate that the words describe the picture. SigLIP's estimates are
+// low even for good matches, so this keeps the clearly unrelated out
+// rather than demanding certainty.
+const minMatch = 0.0005
+
+// scanLimit is how many objects a free-text search compares at most.
+const scanLimit = 50000
 
 // ObjectQuery is what a footage search such as "red car" or "person with
 // a backpack" asks for.
@@ -185,16 +205,106 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "list objects", err)
 		return
 	}
+	limit := f.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	// Free text: words the plain search doesn't know, or "like" another
+	// object, rank the matches by the search model.
+	var model *embed.Model
+	if s.SearchModel != nil {
+		model = s.SearchModel.Model()
+	}
+	var target []float32
+	freeText := ""
+	if like := q.Get("like"); like != "" {
+		id, err := strconv.ParseInt(like, 10, 64)
+		if err != nil || id <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid like"})
+			return
+		}
+		emb, camID, err := s.Store.ObjectEmbedding(r.Context(), id)
+		if err == nil {
+			_, err = s.camera(r.Context(), who(r), camID)
+		}
+		if err != nil || len(emb) <= 4 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "that object can't be compared yet"})
+			return
+		}
+		target = embed.Unpack(emb)
+		parsed.Understood = "people and vehicles that look like it"
+	} else if len(parsed.Ignored) > 0 && model != nil {
+		freeText = strings.TrimSpace(q.Get("q"))
+		v, err := model.Text(freeText)
+		if err != nil {
+			s.internalError(w, "free-text search", err)
+			return
+		}
+		target = v
+		parsed.Understood = strings.TrimSpace(parsed.Understood + `, best matches for "` + freeText + `"`)
+		parsed.Ignored = nil
+	}
+	if target == nil {
+		list, err := s.Store.Objects(r.Context(), f)
+		if err != nil {
+			s.internalError(w, "list objects", err)
+			return
+		}
+		ignored := parsed.Ignored
+		if ignored == nil {
+			ignored = []string{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"objects": list, "understood": parsed.Understood, "ignored": ignored, "free_text": model != nil})
+		return
+	}
+	f.Limit, f.WithEmbedding = scanLimit, true
 	list, err := s.Store.Objects(r.Context(), f)
 	if err != nil {
 		s.internalError(w, "list objects", err)
 		return
 	}
-	ignored := parsed.Ignored
-	if ignored == nil {
-		ignored = []string{}
+	keep := list[:0]
+	for _, o := range list {
+		dot := embed.Dot(target, o.Embedding)
+		o.Embedding = nil
+		if freeText != "" {
+			o.Match = model.Match(dot)
+			if o.Match < minMatch {
+				continue
+			}
+		} else {
+			o.Match = max(0, dot)
+		}
+		keep = append(keep, o)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"objects": list, "understood": parsed.Understood, "ignored": ignored})
+	sort.SliceStable(keep, func(i, j int) bool { return keep[i].Match > keep[j].Match })
+	if len(keep) > limit {
+		keep = keep[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"objects": keep, "understood": parsed.Understood, "ignored": []string{}, "ranked": true, "free_text": true})
+}
+
+// searchModelStatus says whether free-text search is ready.
+func (s *Server) searchModelStatus(w http.ResponseWriter, r *http.Request) {
+	if s.SearchModel == nil {
+		writeJSON(w, http.StatusOK, embed.Status{State: "off"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.SearchModel.Status(r.Context()))
+}
+
+// downloadSearchModel starts downloading the free-text search model.
+func (s *Server) downloadSearchModel(w http.ResponseWriter, r *http.Request) {
+	if s.SearchModel == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "free-text search is not available on this server"})
+		return
+	}
+	if err := s.SearchModel.Download(); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(r, who(r).Name, "ai.search_model.download", "")
+	writeJSON(w, http.StatusAccepted, s.SearchModel.Status(r.Context()))
 }
 
 // objectPicture returns the small JPEG of an object at its clearest.

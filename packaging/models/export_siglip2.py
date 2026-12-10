@@ -55,7 +55,8 @@ for name, mod, arg, inp in [("vision", Vision(model), pix, "pixel_values"), ("te
     f32 = out / f"siglip2-{name}-f32.onnx"
     torch.onnx.export(mod, (arg,), f32, input_names=[inp], output_names=["embedding"],
                       dynamic_axes={inp: {0: "batch"}, "embedding": {0: "batch"}}, opset_version=17, dynamo=False)
-    quantize_dynamic(f32, out / f"siglip2-{name}.onnx", weight_type=QuantType.QInt8, per_channel=False)
+    quantize_dynamic(f32, out / f"siglip2-{name}.onnx", weight_type=QuantType.QInt8, per_channel=False,
+                     op_types_to_quantize=["MatMul", "Gather"])
     f32.unlink()
     for extra in out.glob(f"siglip2-{name}-f32.onnx*"):
         extra.unlink()

@@ -68,6 +68,25 @@ func TestObjects(t *testing.T) {
 	if _, _, err := s.ObjectPicture(ctx, 999); err != ErrNotFound {
 		t.Fatalf("missing picture: %v", err)
 	}
+	todo, err := s.ObjectsToEmbed(ctx, 10)
+	if err != nil || len(todo) != 3 || todo[0].ID != walker {
+		t.Fatalf("to embed: %v %v", todo, err)
+	}
+	if err := s.SetObjectEmbedding(ctx, car, []byte{1, 2, 3, 4, 5}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetObjectEmbedding(ctx, van, nil)
+	if done, waiting, _ := s.EmbeddingCounts(ctx); done != 2 || waiting != 1 {
+		t.Fatalf("counts %d %d", done, waiting)
+	}
+	withEmb, _ := s.Objects(ctx, ObjectFilter{Before: before, WithEmbedding: true})
+	if len(withEmb) != 1 || withEmb[0].ID != car || len(withEmb[0].Embedding) != 5 {
+		t.Fatalf("with embedding: %+v", withEmb)
+	}
+	eq(ids(ObjectFilter{IDs: []int64{van, walker}}), walker, van)
+	if emb, cam, err := s.ObjectEmbedding(ctx, car); err != nil || cam != 1 || len(emb) != 5 {
+		t.Fatalf("embedding %v %d %v", emb, cam, err)
+	}
 	if n, err := s.PruneObjects(ctx, t0.Add(time.Minute)); err != nil || n != 1 {
 		t.Fatalf("prune %d %v", n, err)
 	}
