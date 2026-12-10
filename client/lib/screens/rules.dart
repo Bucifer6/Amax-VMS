@@ -20,17 +20,38 @@ const _cooldowns = {
 };
 
 /// Describes when a rule runs, in a line.
-String describeRule(Rule r, List<Camera> cameras) {
+String describeRule(
+  Rule r,
+  List<Camera> cameras, {
+  List<Point> points = const [],
+  List<Door> doors = const [],
+}) {
   final parts = <String>[];
   var when = ruleEvents[r.event] ?? r.event;
   if (r.isAlarm && r.kinds.isNotEmpty) {
     when =
         '${r.event == 'alarm.started' ? 'Starts' : 'Ends'}: '
         '${r.kinds.map(alarmKindLabel).join(', ')}';
+  } else if (r.kinds.isNotEmpty && (r.isDoor || r.isPoint)) {
+    when = '$when: ${r.kinds.map(_kindLabel).join(', ')}';
   }
   parts.add(when);
-  if (r.cameras.isEmpty && r.groups.isEmpty) {
-    parts.add('any camera');
+  if (r.isDoor && r.doors.isNotEmpty) {
+    parts.add(
+      [
+        for (final id in r.doors)
+          doors.where((d) => d.id == id).map((d) => d.name).firstOrNull ??
+              'Door $id',
+      ].join(', '),
+    );
+  }
+  if (r.isPoint && r.points.isNotEmpty) {
+    parts.add([for (final id in r.points) _pointName(points, id)].join(', '));
+  }
+  if (!r.hasCameras) {
+    // Sign-in and disk events have no camera.
+  } else if (r.cameras.isEmpty && r.groups.isEmpty) {
+    if (r.isAlarm || r.event.startsWith('camera.')) parts.add('any camera');
   } else {
     final names = [
       ...r.groups,
@@ -40,10 +61,26 @@ String describeRule(Rule r, List<Camera> cameras) {
     ];
     parts.add(names.join(', '));
   }
+  for (final c in r.conditions) {
+    parts.add('while ${_pointName(points, c.pointId)} is ${c.state}');
+  }
   final s = r.schedule;
   if (s != null) parts.add(describeSchedule(s));
   return parts.join(' · ');
 }
+
+String _pointName(List<Point> points, int id) =>
+    points.where((p) => p.id == id).map((p) => p.name).firstOrNull ??
+    'Point $id';
+
+String _kindLabel(String k) =>
+    doorEventLabels[k] ?? pointKinds[k]?.$1 ?? alarmKindLabel(k);
+
+const _pointStates = {
+  'active': 'Active',
+  'normal': 'Normal',
+  'fault': 'In fault',
+};
 
 /// Lists the server's rules; admins add, change, turn off and remove them,
 /// and set up the email server rules send through.
@@ -68,6 +105,8 @@ class RulesTab extends StatefulWidget {
 class _RulesTabState extends State<RulesTab> {
   List<Rule>? _rules;
   MailSettings? _mail;
+  List<Point> _points = const [];
+  List<Door> _doors = const [];
   String? _error;
 
   @override
@@ -80,10 +119,24 @@ class _RulesTabState extends State<RulesTab> {
     try {
       final rules = await widget.source.rules();
       final mail = await widget.source.mail();
+      // Points and doors name the rule's filters; without them the rules
+      // still show, by number.
+      var points = _points, doors = _doors;
+      try {
+        points = await widget.source.points();
+      } catch (_) {}
+      final src = widget.source;
+      if (src is DoorSource) {
+        try {
+          doors = await (src as DoorSource).doors();
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           _rules = rules;
           _mail = mail;
+          _points = points;
+          _doors = doors;
           _error = null;
         });
       }
@@ -98,6 +151,8 @@ class _RulesTabState extends State<RulesTab> {
       builder: (_) => RuleDialog(
         source: widget.source,
         cameras: widget.cameras,
+        points: _points,
+        doors: _doors,
         ptz: widget.ptz,
         rule: rule,
         mailReady: _mail?.configured ?? false,
@@ -226,7 +281,12 @@ class _RulesTabState extends State<RulesTab> {
                           title: Text(r.name),
                           subtitle: Text(
                             [
-                              describeRule(r, widget.cameras),
+                              describeRule(
+                                r,
+                                widget.cameras,
+                                points: _points,
+                                doors: _doors,
+                              ),
                               'Then: ${r.actions.map((a) => _actionShort(a.type)).join(', ')}',
                               if (!r.enabled) 'Off',
                             ].join('\n'),
@@ -278,6 +338,9 @@ String _actionShort(String type) => switch (type) {
   'email' => 'email',
   'http' => 'call URL',
   'relay' => 'switch output',
+  'alarm' => 'raise alarm',
+  'popup' => 'show camera',
+  'chat' => 'post to chat',
   _ => type,
 };
 
@@ -287,6 +350,8 @@ class RuleDialog extends StatefulWidget {
     super.key,
     required this.source,
     required this.cameras,
+    this.points = const [],
+    this.doors = const [],
     this.ptz,
     this.rule,
     this.mailReady = true,
@@ -294,6 +359,11 @@ class RuleDialog extends StatefulWidget {
 
   final AdminSource source;
   final List<Camera> cameras;
+
+  /// Points from integrations and access control doors, for door and
+  /// point events and conditions.
+  final List<Point> points;
+  final List<Door> doors;
   final PtzSource? ptz;
   final Rule? rule;
 
@@ -315,11 +385,12 @@ class _ActionDraft {
       method = a.method,
       url = TextEditingController(text: a.url),
       relay = TextEditingController(text: a.relay),
-      seconds = TextEditingController(text: '${a.seconds}');
+      seconds = TextEditingController(text: '${a.seconds}'),
+      chat = a.chat;
 
   final String type;
   int cameraId;
-  String method;
+  String method, chat;
   final TextEditingController preset, note, to, url, relay, seconds;
 
   RuleAction get action => RuleAction(
@@ -335,6 +406,7 @@ class _ActionDraft {
     url: url.text.trim(),
     relay: relay.text.trim(),
     seconds: int.tryParse(seconds.text.trim()) ?? 0,
+    chat: chat,
   );
 
   void dispose() {
@@ -359,6 +431,9 @@ class _RuleDialogState extends State<RuleDialog> {
   late bool _scheduled = widget.rule?.schedule != null;
   late RuleSchedule _schedule = widget.rule?.schedule ?? const RuleSchedule();
   late int _cooldown = widget.rule?.cooldown ?? 60;
+  late final Set<int> _doors = {...?widget.rule?.doors};
+  late final Set<int> _points = {...?widget.rule?.points};
+  late final List<RuleCondition> _conditions = [...?widget.rule?.conditions];
   late final List<_ActionDraft> _actions = [
     for (final a in widget.rule?.actions ?? const <RuleAction>[])
       _ActionDraft(a),
@@ -407,6 +482,12 @@ class _RuleDialogState extends State<RuleDialog> {
       schedule: _scheduled ? _schedule : null,
       actions: [for (final a in _actions) a.action],
       cooldown: _cooldown,
+      doors: _doors.toList()..sort(),
+      points: _points.toList()..sort(),
+      conditions: [
+        for (final c in _conditions)
+          if (c.pointId != 0) c,
+      ],
     );
     setState(() {
       _saving = true;
@@ -434,8 +515,18 @@ class _RuleDialogState extends State<RuleDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isAlarm = _event.startsWith('alarm.');
+    final probe = Rule(name: '', event: _event);
+    final isAlarm = probe.isAlarm;
+    final kindChoices = <String, String>{
+      if (isAlarm)
+        for (final k in alarmKinds) k: alarmKindLabel(k),
+      if (probe.isDoor) ...doorEventLabels,
+      if (probe.isPoint)
+        for (final e in pointKinds.entries) e.key: e.value.$1,
+    };
     final cams = [...widget.cameras]..sort((a, b) => a.name.compareTo(b.name));
+    final points = [...widget.points]..sort((a, b) => a.name.compareTo(b.name));
+    final doors = [...widget.doors]..sort((a, b) => a.name.compareTo(b.name));
     return AlertDialog(
       title: Text(widget.rule == null ? 'Add rule' : 'Change rule'),
       scrollable: true,
@@ -462,13 +553,22 @@ class _RuleDialogState extends State<RuleDialog> {
                 for (final e in ruleEvents.entries)
                   DropdownMenuItem(value: e.key, child: Text(e.value)),
               ],
-              onChanged: (v) => setState(() => _event = v!),
+              onChanged: (v) => setState(() {
+                // Kinds of one event mean nothing for another.
+                if (Rule(name: '', event: v!).isAlarm != isAlarm ||
+                    !v.startsWith(_event.split('.').first)) {
+                  _kinds.clear();
+                }
+                _event = v;
+              }),
             ),
-            if (isAlarm) ...[
+            if (kindChoices.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
                 _kinds.isEmpty
-                    ? 'Any kind of alarm or detection. Pick kinds to narrow it.'
+                    ? (isAlarm
+                          ? 'Any kind of alarm or detection. Pick kinds to narrow it.'
+                          : 'Any kind. Pick kinds to narrow it.')
                     : 'Only these kinds:',
                 style: theme.textTheme.bodySmall,
               ),
@@ -477,24 +577,86 @@ class _RuleDialogState extends State<RuleDialog> {
                 spacing: 8,
                 runSpacing: 4,
                 children: [
-                  for (final k in alarmKinds)
+                  for (final e in kindChoices.entries)
                     FilterChip(
-                      label: Text(alarmKindLabel(k)),
-                      selected: _kinds.contains(k),
-                      onSelected: (v) =>
-                          setState(() => v ? _kinds.add(k) : _kinds.remove(k)),
+                      label: Text(e.value),
+                      selected: _kinds.contains(e.key),
+                      onSelected: (v) => setState(
+                        () => v ? _kinds.add(e.key) : _kinds.remove(e.key),
+                      ),
                     ),
                 ],
               ),
             ],
-            _section('Cameras'),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Any camera'),
-              value: _anyCamera,
-              onChanged: (v) => setState(() => _anyCamera = v),
-            ),
-            if (!_anyCamera) ...[
+            if (probe.isDoor) ...[
+              _section('Doors'),
+              Text(
+                doors.isEmpty
+                    ? 'Any door. Doors appear here once an access control '
+                          'system sends events.'
+                    : _doors.isEmpty
+                    ? 'Any door. Pick doors to narrow it.'
+                    : 'Only these doors:',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final d in doors)
+                    FilterChip(
+                      label: Text(d.name),
+                      selected: _doors.contains(d.id),
+                      onSelected: (v) => setState(
+                        () => v ? _doors.add(d.id) : _doors.remove(d.id),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            if (probe.isPoint) ...[
+              _section('Detectors and zones'),
+              Text(
+                points.isEmpty
+                    ? 'Any detector or zone. They appear here once an '
+                          'integration reports them.'
+                    : _points.isEmpty
+                    ? 'Any detector or zone. Pick some to narrow it.'
+                    : 'Only these:',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final p in points)
+                    FilterChip(
+                      label: Text(p.name),
+                      selected: _points.contains(p.id),
+                      onSelected: (v) => setState(
+                        () => v ? _points.add(p.id) : _points.remove(p.id),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            if (probe.hasCameras) ...[
+              _section('Cameras'),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Any camera'),
+                subtitle: probe.isDoor || probe.isPoint
+                    ? const Text(
+                        'Or only doors and points linked to cameras you pick',
+                      )
+                    : null,
+                value: _anyCamera,
+                onChanged: (v) => setState(() => _anyCamera = v),
+              ),
+            ],
+            if (probe.hasCameras && !_anyCamera) ...[
               if (_allGroups.isNotEmpty) ...[
                 Text('Groups', style: theme.textTheme.bodySmall),
                 const SizedBox(height: 4),
@@ -531,6 +693,84 @@ class _RuleDialogState extends State<RuleDialog> {
                 ],
               ),
             ],
+            _section('Only while'),
+            for (final (i, c) in _conditions.indexed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: DropdownButtonFormField<int>(
+                        isExpanded: true,
+                        initialValue: points.any((p) => p.id == c.pointId)
+                            ? c.pointId
+                            : null,
+                        decoration: const InputDecoration(
+                          labelText: 'Detector or zone',
+                        ),
+                        items: [
+                          for (final p in points)
+                            DropdownMenuItem(value: p.id, child: Text(p.name)),
+                        ],
+                        onChanged: (v) => setState(
+                          () => _conditions[i] = RuleCondition(
+                            pointId: v!,
+                            state: c.state,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: c.state,
+                        decoration: const InputDecoration(labelText: 'Is'),
+                        items: [
+                          for (final e in _pointStates.entries)
+                            DropdownMenuItem(
+                              value: e.key,
+                              child: Text(e.value),
+                            ),
+                        ],
+                        onChanged: (v) => setState(
+                          () => _conditions[i] = RuleCondition(
+                            pointId: c.pointId,
+                            state: v!,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Remove this condition',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => setState(() => _conditions.removeAt(i)),
+                    ),
+                  ],
+                ),
+              ),
+            if (points.isEmpty && _conditions.isEmpty)
+              Text(
+                'Conditions use detectors and zones from integrations, such '
+                'as “only while the intruder alarm is set”. Add an '
+                'integration first.',
+                style: theme.textTheme.bodySmall,
+              )
+            else if (_conditions.length < 10)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(
+                    () => _conditions.add(
+                      RuleCondition(pointId: points.first.id),
+                    ),
+                  ),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add a condition'),
+                ),
+              ),
             _section('Times'),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -547,8 +787,14 @@ class _RuleDialogState extends State<RuleDialog> {
             DropdownButtonFormField<int>(
               isExpanded: true,
               initialValue: _cooldowns.containsKey(_cooldown) ? _cooldown : 60,
-              decoration: const InputDecoration(
-                labelText: 'How often, for each camera',
+              decoration: InputDecoration(
+                labelText: probe.isDoor
+                    ? 'How often, for each door'
+                    : probe.isPoint
+                    ? 'How often, for each detector or zone'
+                    : probe.hasCameras
+                    ? 'How often, for each camera'
+                    : 'How often',
               ),
               items: [
                 for (final e in _cooldowns.entries)
@@ -807,6 +1053,87 @@ class _ActionCardState extends State<_ActionCard> {
             decoration: const InputDecoration(
               labelText: 'Seconds on',
               helperText: 'Then it switches off again: 1 to 600',
+            ),
+          ),
+        ]);
+      case 'alarm' || 'popup':
+        fields.addAll([
+          DropdownButtonFormField<int>(
+            isExpanded: true,
+            initialValue: d.cameraId,
+            decoration: InputDecoration(
+              labelText: d.type == 'alarm'
+                  ? 'Alarm on camera'
+                  : 'Camera to show',
+            ),
+            items: [
+              DropdownMenuItem(
+                value: 0,
+                child: Text(
+                  d.type == 'alarm'
+                      ? 'The event’s camera, or none'
+                      : 'The event’s camera',
+                ),
+              ),
+              for (final c in widget.cameras)
+                DropdownMenuItem(
+                  value: c.id,
+                  child: Text(c.name.isEmpty ? 'Camera ${c.id}' : c.name),
+                ),
+            ],
+            onChanged: (v) => setState(() {
+              d.cameraId = v!;
+              widget.onChanged();
+            }),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: d.note,
+            decoration: InputDecoration(
+              labelText: 'Message (optional)',
+              helperText: d.type == 'alarm'
+                  ? 'Operators see it in Alarms until they acknowledge it'
+                  : 'Shown with the camera, such as “Fire alarm: check the kitchen”',
+            ),
+          ),
+        ]);
+      case 'chat':
+        fields.addAll([
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            initialValue: chatServices.containsKey(d.chat) ? d.chat : 'teams',
+            decoration: const InputDecoration(labelText: 'Chat'),
+            items: [
+              for (final e in chatServices.entries)
+                DropdownMenuItem(value: e.key, child: Text(e.value)),
+            ],
+            onChanged: (v) => setState(() => d.chat = v!),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: d.url,
+            keyboardType: TextInputType.url,
+            decoration: InputDecoration(
+              labelText: 'Webhook address',
+              hintText: 'https://…',
+              helperText: switch (d.chat) {
+                'teams' =>
+                  'In Teams, add the “Post to a channel when a webhook '
+                      'request is received” workflow and paste its address',
+                'slack' => 'A Slack incoming webhook for the channel',
+                'google_chat' => 'A Google Chat space’s webhook',
+                _ => 'A Discord channel’s webhook',
+              },
+              helperMaxLines: 3,
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: d.note,
+            decoration: const InputDecoration(
+              labelText: 'Message (optional)',
+              helperText:
+                  'Put before what happened, such as “Call the keyholder”',
             ),
           ),
         ]);

@@ -1018,7 +1018,34 @@ const ruleEvents = {
   'alarm.ended': 'An alarm or detection ends',
   'camera.offline': 'A camera goes offline',
   'camera.online': 'A camera comes back online',
+  'door.event': 'A door event (access, forced, held)',
+  'point.active': 'A detector or zone goes active',
+  'point.fault': 'A detector or zone reports a fault',
+  'point.normal': 'A detector or zone goes back to normal',
+  'security.login_failed': 'Someone fails to sign in',
+  'storage.pruned': 'The disk fills up',
 };
+
+/// A condition that must hold for a rule to run: a point in a state.
+class RuleCondition {
+  const RuleCondition({required this.pointId, this.state = 'active'});
+
+  final int pointId;
+
+  /// active, normal or fault.
+  final String state;
+
+  factory RuleCondition.fromJson(Map<String, dynamic> j) => RuleCondition(
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    state: j['state'] as String? ?? 'active',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'type': 'point',
+    'point_id': pointId,
+    'state': state,
+  };
+}
 
 /// Does something when an event happens.
 class Rule {
@@ -1033,11 +1060,21 @@ class Rule {
     this.schedule,
     this.actions = const [],
     this.cooldown = 60,
+    this.doors = const [],
+    this.points = const [],
+    this.conditions = const [],
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// Doors and points that count, for door and point events; empty means
+  /// any.
+  final List<int> doors, points;
+
+  /// What must also be true for the rule to run.
+  final List<RuleCondition> conditions;
 
   /// One of [ruleEvents]' keys.
   final String event;
@@ -1057,6 +1094,15 @@ class Rule {
   final int cooldown;
 
   bool get isAlarm => event.startsWith('alarm.');
+  bool get isDoor => event == 'door.event';
+  bool get isPoint => event.startsWith('point.');
+
+  /// Whether [kinds] means something for the event.
+  bool get hasKinds => isAlarm || isDoor || isPoint;
+
+  /// Whether the event can come from cameras, so the camera filter counts.
+  bool get hasCameras =>
+      !event.startsWith('security.') && event != 'storage.pruned';
 
   Rule copyWith({bool? enabled}) => Rule(
     id: id,
@@ -1069,6 +1115,9 @@ class Rule {
     schedule: schedule,
     actions: actions,
     cooldown: cooldown,
+    doors: doors,
+    points: points,
+    conditions: conditions,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -1098,6 +1147,18 @@ class Rule {
           RuleAction.fromJson((a as Map).cast<String, dynamic>()),
       ],
       cooldown: (j['cooldown'] as num?)?.toInt() ?? 0,
+      doors: [
+        for (final d in (when['doors'] as List? ?? const []))
+          (d as num).toInt(),
+      ],
+      points: [
+        for (final p in (when['points'] as List? ?? const []))
+          (p as num).toInt(),
+      ],
+      conditions: [
+        for (final c in (when['conditions'] as List? ?? const []))
+          RuleCondition.fromJson((c as Map).cast<String, dynamic>()),
+      ],
     );
   }
 
@@ -1107,10 +1168,13 @@ class Rule {
     'cooldown': cooldown,
     'when': {
       'event': event,
-      'kinds': isAlarm ? kinds : const <String>[],
-      'cameras': cameras,
-      'groups': groups,
+      'kinds': hasKinds ? kinds : const <String>[],
+      'cameras': hasCameras ? cameras : const <int>[],
+      'groups': hasCameras ? groups : const <String>[],
       'schedule': schedule?.toJson(),
+      'doors': isDoor ? doors : const <int>[],
+      'points': isPoint ? points : const <int>[],
+      'conditions': [for (final c in conditions) c.toJson()],
     },
     'actions': [for (final a in actions) a.toJson()],
   };
@@ -1147,6 +1211,17 @@ const ruleActions = {
   'email': 'Send an email',
   'http': 'Call a URL',
   'relay': 'Switch a camera output',
+  'alarm': 'Raise an alarm',
+  'popup': 'Show a camera to operators',
+  'chat': 'Post to Teams, Slack or other chat',
+};
+
+/// Chat systems a rule can post to, with how the app names them.
+const chatServices = {
+  'teams': 'Microsoft Teams',
+  'slack': 'Slack',
+  'google_chat': 'Google Chat',
+  'discord': 'Discord',
 };
 
 /// One thing a rule does.
@@ -1161,9 +1236,13 @@ class RuleAction {
     this.url = '',
     this.relay = '',
     this.seconds = 5,
+    this.chat = 'teams',
   });
 
   final String type;
+
+  /// For chat: one of [chatServices]' keys, with [url] the webhook.
+  final String chat;
 
   /// The PTZ camera; 0 means the camera that started the rule.
   final int cameraId;
@@ -1186,6 +1265,7 @@ class RuleAction {
     url: j['url'] as String? ?? '',
     relay: j['relay'] as String? ?? '',
     seconds: (j['seconds'] as num?)?.toInt() ?? 5,
+    chat: j['chat'] as String? ?? 'teams',
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -1199,6 +1279,8 @@ class RuleAction {
       'relay': relay,
       'seconds': seconds,
     },
+    'alarm' || 'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
+    'chat' => {'type': type, 'chat': chat, 'url': url, 'note': note},
     _ => {'type': type},
   };
 }

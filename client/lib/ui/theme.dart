@@ -115,6 +115,7 @@ String alarmKindLabel(String kind) => switch (kind) {
   'door_forced' => 'Door forced',
   'door_held' => 'Door held open',
   'access_denied' => 'Access denied',
+  'rule' => 'Raised by a rule',
   _ => pointKinds[kind]?.$1 ?? (kind.isEmpty ? 'Alarm' : kind),
 };
 
@@ -152,6 +153,7 @@ IconData alarmKindIcon(String kind) => switch (kind) {
   'door_forced' => Icons.sensor_door,
   'door_held' => Icons.door_front_door,
   'access_denied' => Icons.no_accounts,
+  'rule' => Icons.bolt,
   _ => pointKinds[kind]?.$2 ?? Icons.notification_important,
 };
 

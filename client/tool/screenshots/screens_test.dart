@@ -296,6 +296,25 @@ class _Admin implements AdminSource {
       cameras: [5],
       actions: [RuleAction(type: 'http', url: 'http://10.0.20.15/siren/on')],
     ),
+    Rule(
+      id: 4,
+      name: 'Fire in the kitchen',
+      event: 'point.active',
+      kinds: ['smoke', 'heat'],
+      points: [1],
+      conditions: [RuleCondition(pointId: 2, state: 'normal')],
+      cooldown: 0,
+      actions: [
+        RuleAction(type: 'popup', note: 'Fire alarm: check the kitchen'),
+        RuleAction(type: 'alarm'),
+        RuleAction(
+          type: 'chat',
+          chat: 'teams',
+          url: 'https://example.webhook.office.com/fire',
+          note: 'Fire panel',
+        ),
+      ],
+    ),
   ];
   @override
   Future<Rule> saveRule(Rule rule) async => rule;
@@ -782,6 +801,14 @@ void main() {
     await tester.drag(find.text('Only at some times'), const Offset(0, -700));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-rule-actions-light');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fire in the kitchen'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-rule-fire-light');
+    await tester.drag(find.text('Only while'), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-rule-fire-actions-light');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Email server'));

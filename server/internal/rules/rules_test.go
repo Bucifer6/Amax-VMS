@@ -25,6 +25,8 @@ type fakeStore struct {
 	cams      map[int64]store.Camera
 	bookmarks []store.Bookmark
 	mail      store.MailSettings
+	points    map[int64]store.Point
+	alarms    []string
 }
 
 func (f *fakeStore) Rules(context.Context) ([]store.Rule, error) { return f.rules, nil }
@@ -43,6 +45,22 @@ func (f *fakeStore) AddBookmark(_ context.Context, b *store.Bookmark) error {
 	return nil
 }
 func (f *fakeStore) Mail(context.Context) (store.MailSettings, error) { return f.mail, nil }
+func (f *fakeStore) Point(_ context.Context, id int64) (store.Point, error) {
+	p, ok := f.points[id]
+	if !ok {
+		return p, store.ErrNotFound
+	}
+	return p, nil
+}
+func (f *fakeStore) StartAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.alarms = append(f.alarms, fmt.Sprintf("%d %s %s", cam, kind, source))
+	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
+}
+func (f *fakeStore) EndAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
+}
 
 type fakePTZ struct {
 	mu    sync.Mutex
@@ -174,6 +192,125 @@ func TestEngine(t *testing.T) {
 	e.Wait()
 	if len(ptz.moves) != 2 {
 		t.Errorf("ran outside its hours: %v", ptz.moves)
+	}
+}
+
+// TestNewTriggers covers door, point, sign-in and disk events, conditions,
+// and the alarm, popup and chat actions.
+func TestNewTriggers(t *testing.T) {
+	var mu sync.Mutex
+	posts := map[string]string{}
+	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		posts[r.URL.Path] = string(b)
+		mu.Unlock()
+	}))
+	defer chat.Close()
+
+	st := &fakeStore{
+		cams: map[int64]store.Camera{
+			1: {ID: 1, Name: "Kitchen", Group: "Site A"},
+			2: {ID: 2, Name: "Lobby", Group: "Site B"},
+		},
+		points: map[int64]store.Point{
+			9: {ID: 9, Name: "Intruder set", State: store.PointActive},
+		},
+		rules: []store.Rule{
+			{ID: 1, Name: "Fire", Enabled: true,
+				When: store.RuleTrigger{Event: store.RulePointActive, Kinds: []string{"smoke"}},
+				Actions: []store.RuleAction{
+					{Type: store.ActionPopup},
+					{Type: store.ActionAlarm},
+					{Type: store.ActionChat, Chat: "teams", URL: chat.URL + "/teams"},
+				}},
+			{ID: 2, Name: "Forced while set", Enabled: true,
+				When: store.RuleTrigger{Event: store.RuleDoor, Kinds: []string{store.DoorForced}, Doors: []int64{4}, Groups: []string{"Site B"},
+					Conditions: []store.RuleCondition{{Type: "point", PointID: 9, State: store.PointActive}}},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "slack", URL: chat.URL + "/slack", Note: "Call the keyholder"}}},
+			{ID: 3, Name: "Forced while unset", Enabled: true,
+				When: store.RuleTrigger{Event: store.RuleDoor,
+					Conditions: []store.RuleCondition{{Type: "point", PointID: 9, State: store.PointNormal}}},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "discord", URL: chat.URL + "/never"}}},
+			{ID: 4, Name: "Sign-ins", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleLoginFailed},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "google_chat", URL: chat.URL + "/gchat"}, {Type: store.ActionBookmark}}},
+			{ID: 5, Name: "Raised alarms", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "discord", URL: chat.URL + "/loop"}}},
+		},
+	}
+	bus := &events.Bus{}
+	seen, stop := bus.Subscribe(32)
+	defer stop()
+	e := &Engine{Store: st, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+
+	e.Handle(ctx, events.New("point.changed", 0, map[string]any{"point_id": int64(7), "name": "Kitchen smoke", "kind": "smoke", "state": "active", "cameras": []int64{1}}))
+	e.Handle(ctx, events.New("point.changed", 0, map[string]any{"point_id": int64(8), "name": "Lobby PIR", "kind": "pir", "state": "active"}))
+	e.Handle(ctx, events.New(store.RuleDoor, 0, map[string]any{"door_id": int64(4), "door": "Back door", "kind": store.DoorForced, "cameras": []any{float64(1), float64(2)}}))
+	e.Handle(ctx, events.New(store.RuleLoginFailed, 0, map[string]any{"username": "admin", "ip": "10.0.0.9"}))
+	e.Wait()
+	// The rule's own alarm must not start rule 5.
+	for {
+		select {
+		case ev := <-seen:
+			e.Handle(ctx, ev)
+			continue
+		default:
+		}
+		break
+	}
+	e.Wait()
+
+	if len(st.alarms) != 1 || st.alarms[0] != "1 rule Fire: Smoke active: Kitchen smoke" {
+		t.Errorf("alarms = %q", st.alarms)
+	}
+	if !strings.Contains(posts["/teams"], `"AdaptiveCard"`) || !strings.Contains(posts["/teams"], "Smoke active: Kitchen smoke") {
+		t.Errorf("teams = %s", posts["/teams"])
+	}
+	if posts["/slack"] != `{"text":"[Amax VMS] Call the keyholder: Door forced open at Back door"}` {
+		t.Errorf("slack = %s", posts["/slack"])
+	}
+	if !strings.Contains(posts["/gchat"], `Failed sign-in as \"admin\" from 10.0.0.9`) {
+		t.Errorf("google chat = %s", posts["/gchat"])
+	}
+	if _, ok := posts["/never"]; ok {
+		t.Error("ran although its condition was false")
+	}
+	if _, ok := posts["/loop"]; ok {
+		t.Error("a rule's own alarm started another rule")
+	}
+	if len(st.bookmarks) != 0 {
+		t.Errorf("bookmarked an event with no camera: %+v", st.bookmarks)
+	}
+}
+
+func TestPopup(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Kitchen"}},
+		rules: []store.Rule{{ID: 1, Name: "Show", Enabled: true,
+			When:    store.RuleTrigger{Event: store.RulePointActive},
+			Actions: []store.RuleAction{{Type: store.ActionPopup, Note: "Smoke in kitchen"}}}},
+	}
+	bus := &events.Bus{}
+	seen, stop := bus.Subscribe(8)
+	defer stop()
+	e := &Engine{Store: st, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	e.Handle(context.Background(), events.New("point.changed", 0, map[string]any{"point_id": int64(7), "kind": "smoke", "state": "active", "cameras": []int64{1}}))
+	e.Wait()
+	for {
+		select {
+		case ev := <-seen:
+			if ev.Type == Popup {
+				if ev.CameraID != 1 || ev.Data["note"] != "Smoke in kitchen" {
+					t.Errorf("popup = %+v", ev)
+				}
+				return
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no popup")
+		}
 	}
 }
 

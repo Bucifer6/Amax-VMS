@@ -211,15 +211,33 @@ Receivers should recompute the signature, compare it in constant time and reject
 
 ## Rules
 
-Admins set rules in the app (Settings, Rules). A rule says **when** (an alarm or detection starts or ends, or a camera goes offline or comes back), optionally **which kinds** (person, vehicle, motion, ...), **which cameras** (cameras or groups), and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**:
+Admins set rules in the app (Settings, Rules). A rule says **when**, optionally **which kinds**, **which cameras** (cameras or groups), **only while** (conditions) and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**. A rule can do several things at once.
+
+When:
+
+- an alarm or detection starts or ends (person, vehicle, motion, a detector from an integration, ...);
+- a camera goes offline or comes back;
+- a door event from an access control system (access granted or denied, door forced or held open, ...), for any door or chosen doors;
+- a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
+- someone fails to sign in;
+- the disk fills up and the oldest recordings are deleted early.
+
+Only while: each condition names a detector or zone and the state it must be in, such as "only while the intruder alarm set point is active". All conditions must hold.
+
+Then:
 
 - turn a PTZ camera to a preset (the camera that raised it, or another one);
 - add a bookmark, so it is easy to find in Search;
 - send an email;
-- call a URL (GET or POST), for an I/O box, a siren or another system.
-- switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one.
+- call a URL (GET or POST), for an I/O box, a siren or another system;
+- switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one;
+- **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message;
+- **show a camera**: every open app that can see the camera opens it full size, with the rule's message (event `rule.popup`);
+- **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS.
 
-A rule runs at most once per camera in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
+Events with no camera (a point with no linked camera, a failed sign-in, a full disk) still run rules that are not limited to cameras; actions that need a camera (PTZ, output, bookmark) then need one picked in the action. Alarms and popups a rule makes never start other rules, so rules cannot loop.
+
+A rule runs at most once per camera (and per door or point) in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 

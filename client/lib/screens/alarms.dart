@@ -66,7 +66,10 @@ class _AlarmsPageState extends State<AlarmsPage> {
         final seen = <int>{};
         final all = [
           for (final a in [...board.alarms, ..._older])
-            if (seen.add(a.id) && _kinds.contains(a.kind)) a,
+            // Kinds with no chip (points, rules) always show.
+            if (seen.add(a.id) &&
+                (_kinds.contains(a.kind) || !alarmKinds.contains(a.kind)))
+              a,
         ];
         final list = _show == _Show.waiting ? waiting : all;
         return Column(

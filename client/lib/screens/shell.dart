@@ -9,6 +9,7 @@ import '../ui/two_factor.dart';
 import '../ui/verify_export.dart';
 import '../ui/widgets.dart';
 import 'alarms.dart';
+import 'cameras.dart';
 import 'doors.dart';
 import 'focus.dart';
 import 'live.dart';
@@ -95,6 +96,67 @@ class _HomeShellState extends State<HomeShell> {
   ];
 
   void _go(_Page p) => setState(() => _current = p);
+
+  int _popupSeen = 0;
+  Route<void>? _popupRoute;
+
+  @override
+  void initState() {
+    super.initState();
+    _popupSeen = widget.board.popupVersion;
+    widget.board.addListener(_onBoard);
+  }
+
+  @override
+  void didUpdateWidget(HomeShell old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board) {
+      old.board.removeListener(_onBoard);
+      widget.board.addListener(_onBoard);
+      _popupSeen = widget.board.popupVersion;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.board.removeListener(_onBoard);
+    super.dispose();
+  }
+
+  /// Opens the camera a rule asked to show, in place of the one a rule
+  /// opened before, with the rule's message.
+  void _onBoard() {
+    final board = widget.board;
+    if (board.popupVersion == _popupSeen || !mounted) return;
+    _popupSeen = board.popupVersion;
+    final p = board.popup;
+    if (p == null || board.tile(p.cameraId) == null) return;
+    final nav = Navigator.of(context);
+    final route = MaterialPageRoute<void>(
+      builder: (_) => CameraPage(
+        board: board,
+        user: widget.user,
+        cameraId: p.cameraId,
+        actions: widget.actions,
+      ),
+    );
+    final old = _popupRoute;
+    _popupRoute = route;
+    if (old != null && old.isActive) {
+      nav.replace(oldRoute: old, newRoute: route);
+    } else {
+      nav.push(route);
+    }
+    if (p.message.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(p.message),
+          duration: const Duration(seconds: 20),
+          showCloseIcon: true,
+        ),
+      );
+    }
+  }
 
   Widget _icon(_Page p, bool selected, String? badge) {
     final icon = Icon(selected ? p.selectedIcon : p.icon);
