@@ -205,14 +205,16 @@ func (r *Runtime) call(i int, args ...uintptr) error {
 	return errors.New("onnxruntime: " + msg)
 }
 
-func (r *Runtime) sessionOptions() (uintptr, error) {
+func (r *Runtime) sessionOptions() (uintptr, error) { return r.sessionOptionsThreads(r.threads) }
+
+func (r *Runtime) sessionOptionsThreads(threads int) (uintptr, error) {
 	var opts uintptr
 	if err := r.call(fnCreateSessionOptions, uintptr(unsafe.Pointer(&opts))); err != nil {
 		return 0, err
 	}
 	r.call(fnSetSessionGraphOptimizationLevel, opts, 99 /* all */)
-	if r.threads > 0 {
-		r.call(fnSetIntraOpNumThreads, opts, uintptr(r.threads))
+	if threads > 0 {
+		r.call(fnSetIntraOpNumThreads, opts, uintptr(threads))
 	}
 	r.call(fnSetInterOpNumThreads, opts, 1)
 	return opts, nil
@@ -291,10 +293,17 @@ type Session struct {
 
 // NewSession loads a model from its bytes.
 func (r *Runtime) NewSession(model []byte) (*Session, error) {
+	return r.NewSessionThreads(model, r.threads)
+}
+
+// NewSessionThreads loads a model whose runs use at most threads CPU
+// threads (0: ONNX Runtime chooses), so background work leaves room for
+// the cameras.
+func (r *Runtime) NewSessionThreads(model []byte, threads int) (*Session, error) {
 	if len(model) == 0 {
 		return nil, errors.New("ort: empty model")
 	}
-	opts, err := r.sessionOptions()
+	opts, err := r.sessionOptionsThreads(threads)
 	if err != nil {
 		return nil, err
 	}
