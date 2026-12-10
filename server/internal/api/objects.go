@@ -21,11 +21,16 @@ type SearchModel interface {
 	Download() error
 }
 
-// minMatch is the lowest match a free-text result needs: the model's
-// estimate that the words describe the picture. SigLIP's estimates are
-// low even for good matches, so this keeps the clearly unrelated out
-// rather than demanding certainty.
-const minMatch = 0.0005
+// A free-text result needs the model's estimate that the words describe
+// the picture to be at least minMatch, and at least 1/relMatch of the best
+// result's. SigLIP's estimates are low even for good matches (a clear
+// photo of a cat scores about 0.02 for "a cat", unrelated photos about
+// 0.000001), so these keep the clearly unrelated out rather than demand
+// certainty.
+const (
+	minMatch = 0.00001
+	relMatch = 100
+)
 
 // scanLimit is how many objects a free-text search compares at most.
 const scanLimit = 50000
@@ -241,7 +246,10 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target = v
-		parsed.Understood = strings.TrimSpace(parsed.Understood + `, best matches for "` + freeText + `"`)
+		// The model judges colours better than the plain search's
+		// estimate of them, so it alone decides those.
+		f.Colour, f.Upper, f.Lower = "", "", ""
+		parsed.Understood = `best matches for "` + freeText + `"`
 		parsed.Ignored = nil
 	}
 	if target == nil {
@@ -264,6 +272,7 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keep := list[:0]
+	best := 0.0
 	for _, o := range list {
 		dot := embed.Dot(target, o.Embedding)
 		o.Embedding = nil
@@ -275,9 +284,18 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request) {
 		} else {
 			o.Match = max(0, dot)
 		}
+		best = max(best, o.Match)
 		keep = append(keep, o)
 	}
 	sort.SliceStable(keep, func(i, j int) bool { return keep[i].Match > keep[j].Match })
+	if freeText != "" {
+		for i, o := range keep {
+			if o.Match < best/relMatch {
+				keep = keep[:i]
+				break
+			}
+		}
+	}
 	if len(keep) > limit {
 		keep = keep[:limit]
 	}
