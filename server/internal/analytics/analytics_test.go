@@ -261,3 +261,22 @@ func TestObjectsWithoutMotionEvents(t *testing.T) {
 		t.Errorf("events %v; want a vehicle on and off and no motion", kinds)
 	}
 }
+
+func TestSiteModelKinds(t *testing.T) {
+	fork := Detection{Class: "forklift", Custom: true, Score: 0.9, Box: [4]float64{0.1, 0.1, 0.3, 0.3}}
+	det := &fakeDetector{next: [][]Detection{{fork}, {fork}, nil, nil, nil}}
+	o := newObjects(&store.Analytics{Objects: true}, det)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	img := image.NewGray(image.Rect(0, 0, 8, 8))
+	var got []change
+	for range 5 {
+		ch, _ := o.feed(context.Background(), img, log, 1)
+		got = append(got, ch...)
+	}
+	if len(got) != 2 || got[0] != (change{"forklift", true}) || got[1] != (change{"forklift", false}) {
+		t.Fatalf("changes %+v", got)
+	}
+	if o.anyActive() {
+		t.Fatal("still active")
+	}
+}

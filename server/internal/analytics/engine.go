@@ -37,7 +37,10 @@ type Detection struct {
 	Kind string
 	// Class is the detector's own class, such as car, truck or backpack.
 	Class string
-	Score float64
+	// Custom marks something the site's own trained model found, such as
+	// a forklift; Class is its name and it raises alarms of that kind.
+	Custom bool
+	Score  float64
 	// Box is x0, y0, x1, y1 as fractions of the picture.
 	Box [4]float64
 }
