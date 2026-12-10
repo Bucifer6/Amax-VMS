@@ -357,8 +357,6 @@ class ViewGrid extends StatelessWidget {
                             views: views,
                             user: user,
                             actions: actions,
-                            // The small stream is enough for 3x3 and 4x4.
-                            full: n <= 2,
                           ),
                         ),
                       ),
@@ -379,7 +377,6 @@ class _Cell extends StatelessWidget {
     required this.views,
     required this.user,
     required this.actions,
-    required this.full,
   });
 
   final int index;
@@ -387,7 +384,6 @@ class _Cell extends StatelessWidget {
   final Views views;
   final User user;
   final VmsActions actions;
-  final bool full;
 
   @override
   Widget build(BuildContext context) {
@@ -402,15 +398,16 @@ class _Cell extends StatelessWidget {
         if (tile == null) {
           body = _EmptyCell(selected: selected || hovering);
         } else {
-          final stream = full
-              ? board.media.fullStream(tile.camera.id)
-              : board.media.tileStream(tile.camera.id);
           body = VideoTile(
             tile: tile,
             selected: selected || hovering,
-            video: stream == null || actions.video == null
+            video: actions.video == null
                 ? null
-                : actions.video!(context, stream, false),
+                : _AdaptiveVideo(
+                    board: board,
+                    cameraId: tile.camera.id,
+                    actions: actions,
+                  ),
             menu: _TileMenu(
               tile: tile,
               onOpen: () =>
@@ -506,5 +503,32 @@ class _TileMenu extends StatelessWidget {
         const PopupMenuItem(value: 'recordings', child: Text('Recordings')),
       const PopupMenuItem(value: 'clear', child: Text('Take off this view')),
     ],
+  );
+}
+
+/// Adaptive Stream: plays the small stream while the tile is small enough
+/// for it to look sharp, and the best live stream when it is larger.
+class _AdaptiveVideo extends StatelessWidget {
+  const _AdaptiveVideo({
+    required this.board,
+    required this.cameraId,
+    required this.actions,
+  });
+
+  final Board board;
+  final int cameraId;
+  final VmsActions actions;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final px = box.maxWidth * MediaQuery.devicePixelRatioOf(context);
+      final stream = board.media.liveFor(cameraId, px);
+      if (stream == null) return const SizedBox.shrink();
+      return KeyedSubtree(
+        key: ValueKey(stream.path),
+        child: actions.video!(context, stream, false),
+      );
+    },
   );
 }
