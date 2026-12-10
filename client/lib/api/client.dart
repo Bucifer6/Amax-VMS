@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
@@ -85,9 +86,20 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// Site maps: what the Maps page reads and, for admins, changes.
+abstract interface class MapSource {
+  Future<List<SiteMap>> maps();
+  Future<SiteMap> map(int id);
+  Future<SiteMap> createMap(String name);
+  Future<SiteMap> saveMap(SiteMap m);
+  Future<void> deleteMap(int id);
+  Future<Uint8List> mapImage(int id);
+  Future<SiteMap> uploadMapImage(int id, List<int> image);
+}
+
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
 /// whose fingerprint was pinned.
-class ApiClient implements VmsSource {
+class ApiClient implements VmsSource, MapSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -228,6 +240,92 @@ class ApiClient implements VmsSource {
     await _request('POST', '/api/v1/alarms/$alarmId/ack')
         as Map<String, dynamic>,
   );
+
+  /// Every site map, without layouts.
+  @override
+  Future<List<SiteMap>> maps() async {
+    final j = await _request('GET', '/api/v1/maps');
+    return [
+      for (final m in (j['maps'] as List? ?? const []))
+        SiteMap.fromJson(m as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<SiteMap> map(int id) async => SiteMap.fromJson(
+    await _request('GET', '/api/v1/maps/$id') as Map<String, dynamic>,
+  );
+
+  /// Adds an empty map (admins only).
+  @override
+  Future<SiteMap> createMap(String name) async => SiteMap.fromJson(
+    await _request('POST', '/api/v1/maps', body: {'name': name})
+        as Map<String, dynamic>,
+  );
+
+  /// Saves a map's name and layout (admins only).
+  @override
+  Future<SiteMap> saveMap(SiteMap m) async => SiteMap.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/maps/${m.id}',
+      body: {'name': m.name, 'layout': m.layoutJson()},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteMap(int id) => _request('DELETE', '/api/v1/maps/$id');
+
+  /// The plan image of a map, PNG or JPEG.
+  @override
+  Future<Uint8List> mapImage(int id) async {
+    final res = await _raw('GET', '/api/v1/maps/$id/image');
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      throw ApiException(res.statusCode, 'This map has no plan image.');
+    }
+    return bytes;
+  }
+
+  /// Uploads a new plan image (admins only); returns the updated map.
+  @override
+  Future<SiteMap> uploadMapImage(int id, List<int> image) async {
+    final res = await _raw('PUT', '/api/v1/maps/$id/image', body: image);
+    final text = utf8.decode(await consolidateBytes(res));
+    final j = text.isEmpty ? null : jsonDecode(text);
+    if (res.statusCode != HttpStatus.ok) {
+      throw ApiException(
+        res.statusCode,
+        j is Map && j['error'] is String
+            ? j['error'] as String
+            : 'The server answered ${res.statusCode}.',
+      );
+    }
+    return SiteMap.fromJson(j as Map<String, dynamic>);
+  }
+
+  Future<HttpClientResponse> _raw(
+    String method,
+    String path, {
+    List<int>? body,
+  }) async {
+    final req = await _http.openUrl(method, base.resolve(path));
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    if (body != null) {
+      req.headers.contentType = ContentType('application', 'octet-stream');
+      req.contentLength = body.length;
+      req.add(body);
+    }
+    return req.close().timeout(const Duration(seconds: 60));
+  }
+
+  static Future<Uint8List> consolidateBytes(Stream<List<int>> s) async {
+    final b = BytesBuilder(copy: false);
+    await for (final c in s) {
+      b.add(c);
+    }
+    return b.takeBytes();
+  }
 
   /// Downloads a recorded clip of [cameraId] from [start] to [end] into
   /// [out] (operators and admins). Calls [onBytes] as data arrives and

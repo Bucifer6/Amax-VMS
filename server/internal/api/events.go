@@ -65,7 +65,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked:
+		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, MapChanged:
 		return true
 	}
 	return false

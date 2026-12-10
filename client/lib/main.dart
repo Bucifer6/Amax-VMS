@@ -162,6 +162,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 theme: widget.theme,
                 onLogout: _logout,
                 actions: _actions(),
+                maps: _client,
               ),
       ),
     );

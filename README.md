@@ -46,9 +46,9 @@ Login returns a session `token` (valid 30 days) to send as `Authorization: Beare
 
 | Role | Can |
 | --- | --- |
-| `viewer` | Watch live video and recordings, list cameras |
+| `viewer` | Watch live video and recordings, list cameras, see site maps |
 | `operator` | Everything a viewer can, plus acknowledging alarms and exporting clips |
-| `admin` | Everything: cameras, users, audit log |
+| `admin` | Everything: cameras, users, site maps, audit log |
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
 
@@ -76,6 +76,10 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
 | `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
 | `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
+| `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan) and drawings (lines, rectangles, zones, labels) |
+| `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
+| `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
+| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, up to 15 MB |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
@@ -121,6 +125,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
 | `alarm.started`, `alarm.ended` | A camera reported motion, tampering or an input change. `data.kind` is `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
 | `alarm.acknowledged` | Someone acknowledged an alarm. `data.by` is their username |
+| `map.changed` | An admin created, changed or deleted a site map. `data.map_id` names it |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
 | `webhook.test` | The test button was pressed |

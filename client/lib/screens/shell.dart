@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
@@ -8,6 +9,7 @@ import '../ui/widgets.dart';
 import 'alarms.dart';
 import 'focus.dart';
 import 'live.dart';
+import 'maps.dart';
 
 /// The app once logged in: Live video, the Focus overview and Alarms, with
 /// a side rail on wide screens and a bottom bar on phones.
@@ -20,7 +22,11 @@ class HomeShell extends StatefulWidget {
     required this.onLogout,
     required this.theme,
     this.actions = const VmsActions(),
+    this.maps,
   });
+
+  /// Site maps; null hides the Maps page.
+  final MapSource? maps;
 
   final Board board;
   final Views views;
@@ -36,7 +42,7 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _page = 0;
 
-  static const _titles = ['Live', 'Focus', 'Alarms'];
+  static const _titles = ['Live', 'Focus', 'Alarms', 'Maps'];
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +91,12 @@ class _HomeShellState extends State<HomeShell> {
                             ),
                             label: const Text('Alarms'),
                           ),
+                          if (widget.maps != null)
+                            const NavigationRailDestination(
+                              icon: Icon(Icons.map_outlined),
+                              selectedIcon: Icon(Icons.map),
+                              label: Text('Maps'),
+                            ),
                         ],
                       ),
                       const VerticalDivider(width: 1),
@@ -116,6 +128,12 @@ class _HomeShellState extends State<HomeShell> {
                         ),
                         label: 'Alarms',
                       ),
+                      if (widget.maps != null)
+                        const NavigationDestination(
+                          icon: Icon(Icons.map_outlined),
+                          selectedIcon: Icon(Icons.map),
+                          label: 'Maps',
+                        ),
                     ],
                   ),
             floatingActionButton:
@@ -149,7 +167,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       );
     }
-    if (_page != 2 && board.tiles.isEmpty) {
+    if (_page < 2 && board.tiles.isEmpty) {
       return EmptyState(
         icon: Icons.videocam_outlined,
         title: 'No cameras yet',
@@ -175,7 +193,13 @@ class _HomeShellState extends State<HomeShell> {
         actions: widget.actions,
         wide: wide,
       ),
-      _ => AlarmsPage(board: board, user: widget.user, actions: widget.actions),
+      2 => AlarmsPage(board: board, user: widget.user, actions: widget.actions),
+      _ => MapsPage(
+        board: board,
+        user: widget.user,
+        source: widget.maps!,
+        actions: widget.actions,
+      ),
     };
   }
 

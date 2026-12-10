@@ -332,3 +332,123 @@ class Alarm {
     ackedBy: j['acked_by'] as String? ?? '',
   );
 }
+
+/// A camera placed on a map, pointing [angle] degrees clockwise from up.
+/// Positions are fractions of the plan's width and height.
+class MapCamera {
+  MapCamera({
+    required this.cameraId,
+    required this.x,
+    required this.y,
+    this.angle = 0,
+  });
+
+  final int cameraId;
+  double x, y, angle;
+
+  Map<String, Object> toJson() => {
+    'camera_id': cameraId,
+    'x': x,
+    'y': y,
+    'angle': angle,
+  };
+
+  factory MapCamera.fromJson(Map<String, dynamic> j) => MapCamera(
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    x: (j['x'] as num?)?.toDouble() ?? 0,
+    y: (j['y'] as num?)?.toDouble() ?? 0,
+    angle: (j['angle'] as num?)?.toDouble() ?? 0,
+  );
+}
+
+/// A drawing on a map: a line, rectangle or text label.
+class MapShape {
+  MapShape({
+    required this.type,
+    required this.points,
+    this.text = '',
+    this.color = '#1F5FAD',
+  });
+
+  /// line, rect or text (zone is kept for later use).
+  final String type;
+
+  /// Fractions of the plan's size, as (x, y).
+  final List<(double, double)> points;
+  String text;
+  String color;
+
+  Map<String, Object> toJson() => {
+    'type': type,
+    'points': [
+      for (final (x, y) in points) [x, y],
+    ],
+    if (text.isNotEmpty) 'text': text,
+    'color': color,
+  };
+
+  factory MapShape.fromJson(Map<String, dynamic> j) => MapShape(
+    type: j['type'] as String? ?? 'line',
+    points: [
+      for (final p in (j['points'] as List? ?? const []))
+        (((p as List)[0] as num).toDouble(), (p[1] as num).toDouble()),
+    ],
+    text: j['text'] as String? ?? '',
+    color: j['color'] as String? ?? '#1F5FAD',
+  );
+}
+
+/// A site plan with cameras and drawings on it.
+class SiteMap {
+  SiteMap({
+    required this.id,
+    required this.name,
+    this.width = 0,
+    this.height = 0,
+    this.hasImage = false,
+    List<MapCamera>? cameras,
+    List<MapShape>? shapes,
+  }) : cameras = cameras ?? [],
+       shapes = shapes ?? [];
+
+  final int id;
+  String name;
+  final int width, height;
+  final bool hasImage;
+  final List<MapCamera> cameras;
+  final List<MapShape> shapes;
+
+  Map<String, Object> layoutJson() => {
+    'cameras': cameras.map((c) => c.toJson()).toList(),
+    'shapes': shapes.map((s) => s.toJson()).toList(),
+  };
+
+  /// A deep copy, to edit without changing the shown map until saved.
+  SiteMap copy() => SiteMap.fromJson({
+    'id': id,
+    'name': name,
+    'width': width,
+    'height': height,
+    'has_image': hasImage,
+    'layout': layoutJson(),
+  });
+
+  factory SiteMap.fromJson(Map<String, dynamic> j) {
+    final layout = (j['layout'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return SiteMap(
+      id: (j['id'] as num?)?.toInt() ?? 0,
+      name: j['name'] as String? ?? '',
+      width: (j['width'] as num?)?.toInt() ?? 0,
+      height: (j['height'] as num?)?.toInt() ?? 0,
+      hasImage: j['has_image'] as bool? ?? false,
+      cameras: [
+        for (final c in (layout['cameras'] as List? ?? const []))
+          MapCamera.fromJson((c as Map).cast<String, dynamic>()),
+      ],
+      shapes: [
+        for (final s in (layout['shapes'] as List? ?? const []))
+          MapShape.fromJson((s as Map).cast<String, dynamic>()),
+      ],
+    );
+  }
+}

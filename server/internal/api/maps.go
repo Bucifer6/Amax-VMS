@@ -1,0 +1,188 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"image"
+	_ "image/jpeg" // plan images may be JPEG
+	_ "image/png"  // or PNG
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+// MapChanged tells clients to reload a map; data.deleted is true when it is gone.
+const MapChanged = "map.changed"
+
+// MaxMapImage is the largest plan image accepted.
+const MaxMapImage = 15 << 20
+
+func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.Maps(r.Context())
+	if err != nil {
+		s.internalError(w, "list maps", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"maps": list})
+}
+
+func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	m, err := s.Store.Map(r.Context(), id)
+	if s.mapErr(w, err, "read map") {
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+type mapRequest struct {
+	Name   *string          `json:"name"`
+	Layout *store.MapLayout `json:"layout"`
+}
+
+func (s *Server) createMap(w http.ResponseWriter, r *http.Request) {
+	var req mapRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	name := ""
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+	}
+	if name == "" || len(name) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a map needs a name of up to 100 characters"})
+		return
+	}
+	m, err := s.Store.CreateMap(r.Context(), name)
+	if err != nil {
+		s.internalError(w, "create map", err)
+		return
+	}
+	s.audit(r, "", "map.create", "map "+strconv.FormatInt(m.ID, 10))
+	s.publish(MapChanged, 0, map[string]any{"map_id": m.ID})
+	writeJSON(w, http.StatusCreated, m)
+}
+
+func (s *Server) updateMap(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req mapRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body (layouts are limited to 1 MB)"})
+		return
+	}
+	cur, err := s.Store.Map(r.Context(), id)
+	if s.mapErr(w, err, "read map") {
+		return
+	}
+	name := cur.Name
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+		if name == "" || len(name) > 100 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a map needs a name of up to 100 characters"})
+			return
+		}
+	}
+	if req.Layout != nil {
+		if err := req.Layout.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	m, err := s.Store.UpdateMap(r.Context(), id, name, req.Layout)
+	if s.mapErr(w, err, "update map") {
+		return
+	}
+	s.audit(r, "", "map.update", "map "+strconv.FormatInt(id, 10))
+	s.publish(MapChanged, 0, map[string]any{"map_id": id})
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) deleteMap(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.mapErr(w, s.Store.DeleteMap(r.Context(), id), "delete map") {
+		return
+	}
+	s.audit(r, "", "map.delete", "map "+strconv.FormatInt(id, 10))
+	s.publish(MapChanged, 0, map[string]any{"map_id": id, "deleted": true})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// putMapImage takes a PNG or JPEG floor plan as the raw request body.
+func (s *Server) putMapImage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxMapImage))
+	if err != nil {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the image must be at most 15 MB"})
+		return
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || (format != "png" && format != "jpeg") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the plan must be a PNG or JPEG image"})
+		return
+	}
+	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 20000 || cfg.Height > 20000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the image must be at most 20000 pixels on each side"})
+		return
+	}
+	err = s.Store.SetMapImage(r.Context(), id, data, "image/"+format, cfg.Width, cfg.Height)
+	if s.mapErr(w, err, "save map image") {
+		return
+	}
+	s.audit(r, "", "map.image", "map "+strconv.FormatInt(id, 10))
+	s.publish(MapChanged, 0, map[string]any{"map_id": id})
+	m, err := s.Store.Map(r.Context(), id)
+	if s.mapErr(w, err, "read map") {
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) getMapImage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	data, typ, err := s.Store.MapImage(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "this map has no plan image"})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "read map image", err)
+		return
+	}
+	w.Header().Set("Content-Type", typ)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Write(data)
+}
+
+// mapErr writes an error response and reports whether there was one.
+func (s *Server) mapErr(w http.ResponseWriter, err error, what string) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "map not found"})
+	default:
+		s.internalError(w, what, err)
+	}
+	return true
+}

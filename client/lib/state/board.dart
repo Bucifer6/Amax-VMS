@@ -63,6 +63,9 @@ class Board extends ChangeNotifier {
   /// True while live events are arriving.
   bool live = false;
 
+  /// Goes up whenever someone changes a site map, so open maps reload.
+  int mapsVersion = 0;
+
   /// The latest events, newest first.
   final List<VmsEvent> recent = [];
 
@@ -215,6 +218,8 @@ class Board extends ChangeNotifier {
       case 'alarm.ended':
       case 'alarm.acknowledged':
         _alarmEvent(e);
+      case 'map.changed':
+        mapsVersion++;
     }
     _notify();
   }
