@@ -1,7 +1,7 @@
 /// Data the server sends, parsed from its JSON.
 library;
 
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, Rect;
 
 class User {
   const User({
@@ -1866,4 +1866,106 @@ class Point {
     text: j['text'] as String? ?? '',
     changed: DateTime.tryParse(j['changed_at'] as String? ?? '')?.toLocal(),
   );
+}
+
+/// A box around one thing in a training picture: its class and x0, y0,
+/// x1, y1 as fractions of the picture.
+class TrainingBox {
+  const TrainingBox(this.label, this.box);
+
+  final String label;
+  final Rect box;
+
+  factory TrainingBox.fromJson(Map<String, dynamic> j) {
+    final b = [
+      for (final v in (j['box'] as List? ?? const [0, 0, 0, 0]))
+        (v as num).toDouble(),
+    ];
+    return TrainingBox(
+      j['class'] as String? ?? '',
+      Rect.fromLTRB(b[0], b[1], b[2], b[3]),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'class': label,
+    'box': [box.left, box.top, box.right, box.bottom],
+  };
+}
+
+/// A camera picture with boxes drawn around things, for training the
+/// site detector.
+class TrainingPicture {
+  const TrainingPicture({
+    required this.id,
+    this.cameraId = 0,
+    this.width = 0,
+    this.height = 0,
+    this.boxes = const [],
+    this.by = '',
+    this.created,
+  });
+
+  final int id, cameraId, width, height;
+  final List<TrainingBox> boxes;
+  final String by;
+  final DateTime? created;
+
+  factory TrainingPicture.fromJson(Map<String, dynamic> j) => TrainingPicture(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    width: (j['width'] as num?)?.toInt() ?? 0,
+    height: (j['height'] as num?)?.toInt() ?? 0,
+    boxes: [
+      for (final b in (j['boxes'] as List? ?? const []))
+        TrainingBox.fromJson(b as Map<String, dynamic>),
+    ],
+    by: j['by'] as String? ?? '',
+    created: DateTime.tryParse(j['created_at'] as String? ?? '')?.toLocal(),
+  );
+}
+
+/// The training pictures, and how many boxes each class has.
+class TrainingSet {
+  const TrainingSet({this.pictures = const [], this.classes = const {}});
+
+  final List<TrainingPicture> pictures;
+  final Map<String, int> classes;
+}
+
+/// Whether a detector trained on the site's own pictures is installed.
+class SiteDetector {
+  const SiteDetector({
+    this.installed = false,
+    this.classes = const [],
+    this.pictures = 0,
+    this.map50 = 0,
+    this.trained,
+    this.engine = '',
+    this.error = '',
+  });
+
+  final bool installed;
+  final List<String> classes;
+  final int pictures;
+
+  /// How well it found things in the pictures kept back to check it, 0
+  /// to 1.
+  final double map50;
+  final DateTime? trained;
+  final String engine, error;
+
+  factory SiteDetector.fromJson(Map<String, dynamic> j) {
+    final info = j['info'] as Map<String, dynamic>? ?? const {};
+    return SiteDetector(
+      installed: j['installed'] as bool? ?? false,
+      classes: [for (final c in (info['classes'] as List? ?? const [])) '$c'],
+      pictures: (info['pictures'] as num?)?.toInt() ?? 0,
+      map50: (info['map50'] as num?)?.toDouble() ?? 0,
+      trained: DateTime.tryParse(info['trained_at'] as String? ?? '')
+          ?.toLocal(),
+      engine: j['engine'] as String? ?? '',
+      error: j['error'] as String? ?? '',
+    );
+  }
 }

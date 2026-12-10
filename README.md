@@ -339,6 +339,46 @@ isn't, make it more accurate. A [rule](#rules) can start when one is seen.
 | `PUT /api/v1/ai/classes/{id}` | admin | Teaches it again with other examples |
 | `DELETE /api/v1/ai/classes/{id}` | admin | Forgets a class |
 
+### Training the detector on your own pictures
+
+Taught classes recognise pictures the detector already found (people and
+vehicles). To find **new kinds of things**, such as forklifts, hard hats,
+pallets or a site's own vehicles, the detector itself can be trained on
+the site's pictures:
+
+1. In **Settings > System > Site detector**, an admin opens **Label
+   pictures**, takes pictures from the cameras and drags a box around each
+   thing to find, naming it (`forklift`). Aim for 100 or more boxes of each
+   class, in different places, light and weather; pictures with none of them
+   help too.
+2. **Download training kit** saves the labelled pictures as
+   `amaxvms-training.zip`.
+3. On a computer with an NVIDIA graphics card, run
+   [`packaging/models/train_detector.py`](packaging/models/train_detector.py)
+   on the kit (the script says what to install: PyTorch and YOLOX, both
+   Apache 2.0). It fine-tunes YOLOX-nano from its COCO weights, checks it
+   on every fifth picture, and writes `amaxvms-detector.zip`. A few hundred
+   pictures take minutes on a graphics card. The CPU works too, much more
+   slowly.
+4. **Install model** in the same place uploads it. The server runs it beside
+   the built-in detector, on the cameras that look for people and vehicles,
+   with the same GPU or CPU as the rest of the AI. What it finds raises
+   alarms of its own kind (`forklift`), so it shows in Alarms and Search and
+   [rules](#rules) can start on it. **Remove** goes back to the built-in
+   detector alone.
+
+| Endpoint | Role | Description |
+|---|---|---|
+| `GET /api/v1/ai/training` | admin | The training pictures (without the pictures) and how many boxes each class has |
+| `POST /api/v1/ai/training` | admin | `{"camera_id": 1}` takes a picture from the camera now. A JPEG or PNG body (`Content-Type: image/jpeg`, `?camera=1` optional) adds one |
+| `GET /api/v1/ai/training/{id}/picture` | admin | The picture |
+| `PUT /api/v1/ai/training/{id}` | admin | `{"boxes": [{"class": "forklift", "box": [x0, y0, x1, y1]}]}`, as fractions of the picture |
+| `DELETE /api/v1/ai/training/{id}` | admin | Removes a picture |
+| `GET /api/v1/ai/training/kit` | admin | The training kit (zip, YOLO layout) |
+| `GET /api/v1/ai/detector` | viewer | Whether a site detector is installed, its classes and how well it did in training |
+| `PUT /api/v1/ai/detector` | admin | Installs the script's `amaxvms-detector.zip` (the body is the zip) |
+| `DELETE /api/v1/ai/detector` | admin | Removes the site detector |
+
 `GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
 
 ## Access control

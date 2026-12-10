@@ -111,7 +111,7 @@ class _RulesTabState extends State<RulesTab> {
   MailSettings? _mail;
   List<Point> _points = const [];
   List<Door> _doors = const [];
-  List<String> _classes = const [];
+  List<String> _classes = const [], _siteKinds = const [];
   String? _error;
 
   @override
@@ -136,6 +136,12 @@ class _RulesTabState extends State<RulesTab> {
           doors = await (src as DoorSource).doors();
         } catch (_) {}
       }
+      var siteKinds = _siteKinds;
+      if (src is TrainingSource) {
+        try {
+          siteKinds = (await (src as TrainingSource).siteDetector()).classes;
+        } catch (_) {}
+      }
       var classes = _classes;
       if (src is ObjectSource) {
         try {
@@ -151,6 +157,7 @@ class _RulesTabState extends State<RulesTab> {
           _points = points;
           _doors = doors;
           _classes = classes;
+          _siteKinds = siteKinds;
           _error = null;
         });
       }
@@ -168,6 +175,7 @@ class _RulesTabState extends State<RulesTab> {
         points: _points,
         doors: _doors,
         classes: _classes,
+        siteKinds: _siteKinds,
         ptz: widget.ptz,
         rule: rule,
         mailReady: _mail?.configured ?? false,
@@ -368,6 +376,7 @@ class RuleDialog extends StatefulWidget {
     this.points = const [],
     this.doors = const [],
     this.classes = const [],
+    this.siteKinds = const [],
     this.ptz,
     this.rule,
     this.mailReady = true,
@@ -375,6 +384,9 @@ class RuleDialog extends StatefulWidget {
 
   /// The names of the classes taught in Search, for taught-class rules.
   final List<String> classes;
+
+  /// What the site detector finds, such as forklift: alarm kinds too.
+  final List<String> siteKinds;
 
   final AdminSource source;
   final List<Camera> cameras;
@@ -537,8 +549,10 @@ class _RuleDialogState extends State<RuleDialog> {
     final probe = Rule(name: '', event: _event);
     final isAlarm = probe.isAlarm;
     final kindChoices = <String, String>{
-      if (isAlarm)
+      if (isAlarm) ...{
         for (final k in alarmKinds) k: alarmKindLabel(k),
+        for (final k in widget.siteKinds) k: alarmKindLabel(k),
+      },
       if (probe.isDoor) ...doorEventLabels,
       if (probe.isPoint)
         for (final e in pointKinds.entries) e.key: e.value.$1,
