@@ -221,6 +221,70 @@ class ApiClient implements VmsSource {
     }
   }
 
+  /// Lists recorded spans of [path] between [from] and [to].
+  Future<List<RecordingSpan>> recordings(
+    int port,
+    String path,
+    DateTime from,
+    DateTime to,
+  ) async {
+    final url = base.replace(
+      port: port,
+      path: '/list',
+      queryParameters: {
+        'path': path,
+        'start': from.toUtc().toIso8601String(),
+        'end': to.toUtc().toIso8601String(),
+      },
+    );
+    final res = await openPlayback(url);
+    final text = await res.transform(utf8.decoder).join();
+    if (res.statusCode == HttpStatus.notFound) {
+      return const []; // nothing recorded
+    }
+    if (res.statusCode != HttpStatus.ok) {
+      throw ApiException(
+        res.statusCode,
+        res.statusCode == 401 || res.statusCode == 403
+            ? 'Not allowed to watch recordings of this camera.'
+            : 'The recording server answered ${res.statusCode}.',
+      );
+    }
+    return [
+      for (final e in jsonDecode(text) as List)
+        RecordingSpan.fromJson(e as Map<String, dynamic>),
+    ]..sort((a, b) => a.start.compareTo(b.start));
+  }
+
+  /// The URL of a recorded clip on the media server, as fragmented MP4.
+  Uri clipUrl(int port, String path, DateTime start, Duration length) =>
+      base.replace(
+        port: port,
+        path: '/get',
+        queryParameters: {
+          'path': path,
+          'start': start.toUtc().toIso8601String(),
+          'duration': length.inSeconds.toString(),
+          'format': 'fmp4',
+        },
+      );
+
+  /// Opens a GET to the media server's playback service, with the user's
+  /// credentials, over the pinned connection. The caller reads the body.
+  Future<HttpClientResponse> openPlayback(Uri url) async {
+    try {
+      final req = await _http.getUrl(url);
+      req.headers.set(HttpHeaders.authorizationHeader, _mediaAuth());
+      return await req.close().timeout(const Duration(seconds: 30));
+    } on HandshakeException {
+      final fp = _lastRejected;
+      if (fp != null) {
+        throw UntrustedCertificate(fp, changed: pinnedFingerprint != null);
+      }
+      rethrow;
+    }
+  }
+
   /// Ends a WHEP session so the media server stops sending to it.
   Future<void> whepClose(Uri session) async {
     try {

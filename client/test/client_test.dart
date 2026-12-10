@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/video/playback_proxy.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const testFingerprint =
@@ -76,6 +77,24 @@ Future<HttpServer> fakeServer() async {
         res.headers.contentType = ContentType('application', 'sdp');
         res.headers.set('Location', '/cam1_lo/whep/abc-123');
         res.write('answer-to:$offer');
+      case 'GET /list'
+          when auth == 'Basic ${base64Encode(utf8.encode('john:t0k'))}':
+        if (req.uri.queryParameters['path'] != 'cam1_hi') {
+          res.statusCode = 404;
+          break;
+        }
+        res.write(
+          jsonEncode([
+            {'start': '2026-12-10T11:00:00Z', 'duration': 60, 'url': 'x'},
+            {'start': '2026-12-10T09:00:00Z', 'duration': 3600, 'url': 'y'},
+          ]),
+        );
+      case 'GET /get'
+          when auth == 'Basic ${base64Encode(utf8.encode('john:t0k'))}':
+        res.headers.contentType = ContentType('video', 'mp4');
+        res.write(
+          'clip:${req.uri.queryParameters['path']}@${req.uri.queryParameters['start']}+${req.uri.queryParameters['duration']}',
+        );
       case 'POST /cam9_lo/whep':
         res.statusCode = 404;
       default:
@@ -162,4 +181,51 @@ void main() {
     );
     c.close();
   });
+
+  test(
+    'recordings list and clips go through the local proxy with the login',
+    () async {
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint);
+      await c.login('john', 'right');
+      final day = DateTime.utc(2026, 12, 10);
+      final spans = await c.recordings(
+        server.port,
+        'cam1_hi',
+        day,
+        day.add(const Duration(days: 1)),
+      );
+      expect(spans.map((s) => s.start.hour), [9, 11]); // sorted
+      expect(await c.recordings(server.port, 'cam2_hi', day, day), isEmpty);
+
+      final proxy = await PlaybackProxy.start(c, server.port);
+      final clip = c.clipUrl(
+        server.port,
+        'cam1_hi',
+        DateTime.utc(2026, 12, 10, 9, 30),
+        const Duration(minutes: 5),
+      );
+      final local = proxy.local(clip);
+      expect(local.host, '127.0.0.1');
+      final plain = HttpClient();
+      Future<(int, String)> fetch(Uri u) async {
+        final res = await (await plain.getUrl(u)).close();
+        return (res.statusCode, await utf8.decodeStream(res));
+      }
+
+      final (status, body) = await fetch(local);
+      expect(status, 200);
+      expect(body, 'clip:cam1_hi@2026-12-10T09:30:00.000Z+300');
+      // Without the secret, or for anything but clips, the proxy refuses.
+      expect((await fetch(local.replace(path: '/get'))).$1, 404);
+      expect(
+        (await fetch(
+          local.replace(path: local.path.replaceFirst('/get', '/list')),
+        )).$1,
+        404,
+      );
+      plain.close(force: true);
+      await proxy.close();
+      c.close();
+    },
+  );
 }

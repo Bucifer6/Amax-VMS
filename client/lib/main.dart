@@ -1,16 +1,19 @@
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 
 import 'api/client.dart';
 import 'api/models.dart';
 import 'screens/cameras.dart';
 import 'screens/connect.dart';
+import 'screens/playback.dart';
 import 'state/board.dart';
 import 'state/saved.dart';
 import 'video/live_view.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
   final saved = await SavedServer.load();
   runApp(AmaxVmsApp(saved: saved));
 }
@@ -81,6 +84,19 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
               board: _board!,
               user: _user!,
               onLogout: _logout,
+              onRecordings: (context, camera, stream) =>
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => PlaybackPage(
+                        client: _client!,
+                        media: _board!.media,
+                        stream: stream,
+                        title: camera.name.isEmpty
+                            ? 'Camera ${camera.id}'
+                            : camera.name,
+                      ),
+                    ),
+                  ),
               videoBuilder: (context, stream, full) => LiveView(
                 key: ValueKey(stream.path),
                 client: _client!,
