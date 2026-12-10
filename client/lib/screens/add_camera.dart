@@ -1,0 +1,248 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../api/client.dart';
+import '../api/models.dart';
+
+/// What adding a camera needs from the server; [ApiClient] in the app.
+abstract interface class CameraAdmin {
+  Future<List<DiscoveredDevice>> discover();
+  Future<Camera> addCamera({
+    required String address,
+    required String username,
+    required String password,
+    String name,
+  });
+}
+
+class _ClientAdmin implements CameraAdmin {
+  _ClientAdmin(this.c);
+  final ApiClient c;
+
+  @override
+  Future<List<DiscoveredDevice>> discover() => c.discover();
+
+  @override
+  Future<Camera> addCamera({
+    required String address,
+    required String username,
+    required String password,
+    String name = '',
+  }) => c.addCamera(
+    address: address,
+    username: username,
+    password: password,
+    name: name,
+  );
+}
+
+CameraAdmin cameraAdmin(ApiClient c) => _ClientAdmin(c);
+
+/// Find cameras on the server's network and add one with its ONVIF login.
+/// Pops with the added camera.
+class AddCameraPage extends StatefulWidget {
+  const AddCameraPage({super.key, required this.admin});
+
+  final CameraAdmin admin;
+
+  @override
+  State<AddCameraPage> createState() => _AddCameraPageState();
+}
+
+class _AddCameraPageState extends State<AddCameraPage> {
+  final _address = TextEditingController();
+  final _username = TextEditingController();
+  final _password = TextEditingController();
+  final _name = TextEditingController();
+
+  List<DiscoveredDevice>? _found;
+  bool _scanning = false;
+  bool _adding = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _scan();
+  }
+
+  @override
+  void dispose() {
+    _address.dispose();
+    _username.dispose();
+    _password.dispose();
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _scan() async {
+    setState(() => _scanning = true);
+    try {
+      final found = await widget.admin.discover();
+      if (mounted) setState(() => _found = found);
+    } catch (e) {
+      if (mounted) setState(() => _found = const []);
+      _snack('Scan failed: $e');
+    }
+    if (mounted) setState(() => _scanning = false);
+  }
+
+  void _pick(DiscoveredDevice d) {
+    setState(() {
+      _address.text = d.address;
+      if (_name.text.isEmpty && d.name.isNotEmpty) _name.text = d.name;
+      _error = null;
+    });
+  }
+
+  Future<void> _add() async {
+    if (_address.text.trim().isEmpty) {
+      setState(
+        () => _error = 'Pick a camera from the list or type its address.',
+      );
+      return;
+    }
+    setState(() {
+      _adding = true;
+      _error = null;
+    });
+    try {
+      final cam = await widget.admin.addCamera(
+        address: _address.text.trim(),
+        username: _username.text.trim(),
+        password: _password.text,
+        name: _name.text.trim(),
+      );
+      if (mounted) Navigator.of(context).pop(cam);
+      return;
+    } on ApiException catch (e) {
+      _error = e.message;
+    } catch (e) {
+      _error = 'Could not add the camera: $e';
+    }
+    if (mounted) setState(() => _adding = false);
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final found = _found;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Add a camera')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Cameras found on the network',
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _scanning ? null : _scan,
+                icon: _scanning
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.radar),
+                label: Text(_scanning ? 'Scanning' : 'Scan again'),
+              ),
+            ],
+          ),
+          if (found != null && found.isEmpty && !_scanning)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'None answered. ONVIF discovery may be off on the camera, or it '
+                'is on another network: type its address below instead.',
+              ),
+            ),
+          for (final d in found ?? const <DiscoveredDevice>[])
+            ListTile(
+              key: ValueKey(d.address),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.videocam_outlined),
+              title: Text(d.label),
+              subtitle: Text(d.host),
+              selected: _address.text == d.address,
+              onTap: () => _pick(d),
+            ),
+          const Divider(height: 32),
+          TextField(
+            key: const Key('cam-address'),
+            controller: _address,
+            decoration: const InputDecoration(
+              labelText: 'Address',
+              hintText: '192.168.1.20, or its ONVIF URL',
+            ),
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('cam-username'),
+            controller: _username,
+            decoration: const InputDecoration(labelText: 'ONVIF username'),
+            autocorrect: false,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('cam-password'),
+            controller: _password,
+            decoration: const InputDecoration(labelText: 'ONVIF password'),
+            obscureText: true,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('cam-name'),
+            controller: _name,
+            decoration: const InputDecoration(
+              labelText: 'Name (optional)',
+              hintText: 'Front door',
+            ),
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: _adding ? null : _add,
+            child: _adding
+                ? const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      SizedBox(width: 12),
+                      Text('Connecting to the camera'),
+                    ],
+                  )
+                : const Text('Add camera'),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _error!,
+              key: const Key('cam-error'),
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Text(
+            'The server logs in to the camera, reads its model and streams, '
+            'and starts recording. The camera needs an ONVIF user: on Avigilon '
+            'cameras enable ONVIF in the web page; on Axis add one under '
+            'System > Accounts > ONVIF accounts.',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+}

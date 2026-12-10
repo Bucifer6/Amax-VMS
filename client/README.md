@@ -9,6 +9,7 @@ What it does so far:
 - Shows a camera wall with each camera's online and recording state, kept up to date from the server's live events.
 - Plays live video in every tile over WebRTC, using each camera's smallest stream. Tapping a tile opens the camera full size at its best stream. Players reconnect by themselves if a stream drops.
 
+- Admins can add cameras from the app: it shows the ONVIF cameras the server finds on its network, or takes an address, then the camera's ONVIF login. Admins can also remove a camera from its full-size view.
 - Plays recordings: open a camera, choose Recordings, pick a day, and tap the 24-hour timeline to play from any moment. Shaded parts of the timeline were recorded.
 
 Not yet: exporting clips, maps and alarms. Those come next.
