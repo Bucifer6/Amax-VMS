@@ -59,6 +59,15 @@ jobs:
               tar -czf "dist/$name.tar.gz" -C work "$name"
             fi
           done
+          # The relay for remote access, usually run on a small Linux server.
+          for arch in amd64 arm64; do
+            name=amaxrelay-${TAG}-linux-${arch}
+            mkdir -p "work/$name"
+            (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w" -o "../work/$name/amaxrelay" ./cmd/amaxrelay)
+            cp packaging/relay/amaxrelay.service "work/$name/"
+            tar -czf "dist/$name.tar.gz" -C work "$name"
+          done
           (cd dist && sha256sum * > SHA256SUMS)
           echo "MEDIAMTX_VERSION=$MEDIAMTX_VERSION" >> "$GITHUB_ENV"
       - name: Publish release
@@ -71,7 +80,7 @@ jobs:
           else
             gh release create "$TAG" dist/* --generate-notes \
               --title "Amax VMS $TAG" \
-              --notes "Each download contains the amaxvms server and MediaMTX $MEDIAMTX_VERSION (MIT licence) for live view and recording. Installers set the server up as a service: setup.exe on Windows, .pkg on macOS, .deb or .rpm on Linux. The .zip and .tar.gz downloads hold the same files for running ./amaxvms serve by hand. The apps have installers too."
+              --notes "Each download contains the amaxvms server and MediaMTX $MEDIAMTX_VERSION (MIT licence) for live view and recording. Installers set the server up as a service: setup.exe on Windows, .pkg on macOS, .deb or .rpm on Linux. The .zip and .tar.gz downloads hold the same files for running ./amaxvms serve by hand. The apps have installers too. amaxrelay is the relay for remote access without port forwarding; see the README."
           fi
 
   # Server installers (.deb, .rpm, setup.exe, .pkg), once the release exists.

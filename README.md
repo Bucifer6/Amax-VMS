@@ -304,7 +304,9 @@ amaxrelay new-key > /etc/amaxrelay/key
 amaxrelay -domain relay.example.com -join-key-file /etc/amaxrelay/key
 ```
 
-`-domain` gets a Let's Encrypt certificate by itself; `-cert`/`-key` use your
+Releases include `amaxrelay-<version>-linux-<arch>.tar.gz` with a systemd
+unit (`amaxrelay.service`; set your domain in it). `-domain` gets a Let's
+Encrypt certificate by itself; `-cert`/`-key` use your
 own instead. Without a join key, any server could use the relay, so `-open`
 must be passed to allow that.
 
