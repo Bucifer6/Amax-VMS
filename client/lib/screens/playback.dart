@@ -1,13 +1,17 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
 import '../ui/theme.dart';
+import '../ui/widgets.dart';
 import '../video/playback_proxy.dart';
 
 /// Recorded video for one camera: pick a day, see what was recorded, and
@@ -21,7 +25,11 @@ class PlaybackPage extends StatefulWidget {
     required this.title,
     this.startAt,
     this.loadAlarms,
+    this.canExport = false,
   });
+
+  /// Operators and admins can save clips.
+  final bool canExport;
 
   final ApiClient client;
   final MediaInfo media;
@@ -50,6 +58,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   List<RecordingSpan> _spans = const [];
   List<Alarm> _alarms = const [];
   TimelineZoom _zoom = TimelineZoom.day;
+
+  /// The clip to export, set from the playhead.
+  DateTime? _markIn, _markOut;
   bool _loading = true;
   String? _error;
 
@@ -170,6 +181,160 @@ class _PlaybackPageState extends State<PlaybackPage> {
     await _player.open(Media(proxy.local(url).toString()));
   }
 
+  Widget _exportBar(BuildContext context, DateTime? now) {
+    final a = _markIn, b = _markOut;
+    final theme = Theme.of(context);
+    String describe() {
+      if (a == null && b == null) {
+        return 'Set the start and end of a clip to export it.';
+      }
+      if (a == null || b == null) {
+        return a != null ? 'Starts ${clock(a)}' : 'Ends ${clock(b!)}';
+      }
+      return '${clock(a)} to ${clock(b)} (${formatLength(b.difference(a))})';
+    }
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          onPressed: now == null
+              ? null
+              : () => setState(() {
+                  _markIn = now;
+                  if (_markOut != null && !_markOut!.isAfter(now)) {
+                    _markOut = null;
+                  }
+                }),
+          icon: const Icon(Icons.first_page),
+          label: const Text('Set start'),
+        ),
+        OutlinedButton.icon(
+          onPressed: now == null
+              ? null
+              : () => setState(() {
+                  _markOut = now;
+                  if (_markIn != null && !_markIn!.isBefore(now)) {
+                    _markIn = null;
+                  }
+                }),
+          icon: const Icon(Icons.last_page),
+          label: const Text('Set end'),
+        ),
+        Text(
+          describe(),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        if (a != null || b != null)
+          TextButton(
+            onPressed: () => setState(() => _markIn = _markOut = null),
+            child: const Text('Clear'),
+          ),
+        FilledButton.tonalIcon(
+          onPressed: a != null && b != null ? () => _export(a, b) : null,
+          icon: const Icon(Icons.download),
+          label: const Text('Export clip'),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _export(DateTime from, DateTime to) async {
+    if (to.difference(from) > const Duration(hours: 2)) {
+      _snack('A clip can be at most 2 hours long. Move the start or end.');
+      return;
+    }
+    String two(int n) => '$n'.padLeft(2, '0');
+    final l = from.toLocal();
+    final name =
+        '${widget.title.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}_'
+        '${l.year}-${two(l.month)}-${two(l.day)}_'
+        '${two(l.hour)}-${two(l.minute)}-${two(l.second)}.mp4';
+    String? path;
+    if (Platform.isAndroid || Platform.isIOS) {
+      final dir = await getApplicationDocumentsDirectory();
+      path = '${dir.path}/$name';
+    } else {
+      final loc = await getSaveLocation(
+        suggestedName: name,
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'MP4 video', extensions: ['mp4']),
+        ],
+      );
+      path = loc?.path;
+    }
+    if (path == null || !mounted) return;
+    final file = File(path);
+    final progress = ValueNotifier<int>(0);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Exporting clip'),
+        content: ValueListenableBuilder(
+          valueListenable: progress,
+          builder: (context, n, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const LinearProgressIndicator(),
+              const SizedBox(height: 16),
+              Text('${(n / 1048576).toStringAsFixed(1)} MB saved'),
+            ],
+          ),
+        ),
+      ),
+    );
+    String? hash;
+    Object? error;
+    final out = file.openWrite();
+    try {
+      hash = await widget.client.exportClip(
+        widget.stream.cameraId,
+        from,
+        to,
+        out,
+        onBytes: (n) => progress.value = n,
+      );
+    } catch (e) {
+      error = e;
+    }
+    await out.close();
+    if (error != null) {
+      try {
+        await file.delete();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    progress.dispose();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(error == null ? 'Clip saved' : 'Could not export the clip'),
+        content: SelectableText(
+          error == null
+              ? 'Saved to $path\n\nSHA-256: $hash\n\n'
+                    'The server keeps the same fingerprint in its audit log, '
+                    'so this copy can be checked later.'
+              : error is ApiException
+              ? error.message
+              : '$error',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _snack(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
@@ -286,6 +451,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                     alarms: _alarms,
                     playhead: now,
                     zoom: _zoom,
+                    selection: (_markIn, _markOut),
                     onPick: _play,
                   ),
                   const SizedBox(height: 8),
@@ -328,6 +494,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
                       ],
                     ),
                   ),
+                  if (widget.canExport) ...[
+                    const SizedBox(height: 8),
+                    _exportBar(context, now),
+                  ],
                 ],
               ),
             ),
@@ -391,7 +561,11 @@ class DayTimeline extends StatelessWidget {
     this.alarms = const [],
     this.playhead,
     this.zoom = TimelineZoom.day,
+    this.selection = (null, null),
   });
+
+  /// The start and end of a clip being chosen; either may be null.
+  final (DateTime?, DateTime?) selection;
 
   final DateTime day;
   final List<RecordingSpan> spans;
@@ -433,6 +607,7 @@ class DayTimeline extends StatelessWidget {
                 end: end,
                 spans: spans,
                 alarms: alarms,
+                selection: selection,
                 playhead: playhead,
                 labelEvery: zoom.labelEvery,
                 alarm: colors.alarm,
@@ -456,6 +631,7 @@ class _TimelinePainter extends CustomPainter {
     required this.end,
     required this.spans,
     required this.alarms,
+    required this.selection,
     required this.playhead,
     required this.labelEvery,
     required this.alarm,
@@ -469,6 +645,7 @@ class _TimelinePainter extends CustomPainter {
   final DateTime start, end;
   final List<RecordingSpan> spans;
   final List<Alarm> alarms;
+  final (DateTime?, DateTime?) selection;
   final DateTime? playhead;
   final Duration labelEvery;
   final Color track, recorded, head, text, alarm, motion;
@@ -533,6 +710,23 @@ class _TimelinePainter extends CustomPainter {
       final dx = (x - tp.width / 2).clamp(0.0, size.width - tp.width);
       tp.paint(canvas, Offset(dx, laneTop + laneHeight + 2));
     }
+    // The clip being chosen: a shaded band with solid edges.
+    final (a, b) = selection;
+    final edge = Paint()..color = text;
+    double? xa, xb;
+    if (a != null) xa = dayFraction(start, end, a) * size.width;
+    if (b != null) xb = dayFraction(start, end, b) * size.width;
+    if (xa != null && xb != null) {
+      canvas.drawRect(
+        Rect.fromLTRB(xa, barTop, xb, barTop + barHeight),
+        Paint()..color = text.withValues(alpha: 0.35),
+      );
+    }
+    for (final x in [xa, xb]) {
+      if (x != null) {
+        canvas.drawRect(Rect.fromLTWH(x - 1.5, barTop, 3, barHeight), edge);
+      }
+    }
     final p = playhead;
     if (p != null && !p.isBefore(start) && p.isBefore(end)) {
       final x = dayFraction(start, end, p) * size.width;
@@ -549,5 +743,6 @@ class _TimelinePainter extends CustomPainter {
       old.alarms != alarms ||
       old.playhead != playhead ||
       old.start != start ||
-      old.end != end;
+      old.end != end ||
+      old.selection != selection;
 }

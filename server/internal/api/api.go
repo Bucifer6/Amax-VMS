@@ -37,6 +37,10 @@ type Server struct {
 	// Monitor reports stream state; nil without MediaMTX.
 	Monitor *media.Monitor
 	Log     *slog.Logger
+	// PlaybackURL and PlaybackClient reach the recordings; left empty they
+	// come from Media. Tests set them.
+	PlaybackURL    string
+	PlaybackClient *http.Client
 
 	limiter loginLimiter
 }
@@ -70,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras", s.require(admin, s.addCamera))
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
+	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))

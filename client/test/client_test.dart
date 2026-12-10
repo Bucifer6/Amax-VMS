@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:crypto/crypto.dart';
 import 'package:amax_vms/video/playback_proxy.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -77,6 +78,14 @@ Future<HttpServer> fakeServer() async {
         res.headers.contentType = ContentType('application', 'sdp');
         res.headers.set('Location', '/cam1_lo/whep/abc-123');
         res.write('answer-to:$offer');
+      case 'GET /api/v1/cameras/1/export' when auth == 'Bearer t0k':
+        if (req.uri.queryParameters['start']!.startsWith('2020')) {
+          res.statusCode = 404;
+          res.write(jsonEncode({'error': 'nothing was recorded in that time'}));
+        } else {
+          res.headers.contentType = ContentType('video', 'mp4');
+          res.write('clip-bytes');
+        }
       case 'GET /list'
           when auth == 'Basic ${base64Encode(utf8.encode('john:t0k'))}':
         if (req.uri.queryParameters['path'] != 'cam1_hi') {
@@ -228,4 +237,50 @@ void main() {
       c.close();
     },
   );
+
+  test('exports a clip to a sink and returns its SHA-256', () async {
+    final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+      ..token = 't0k';
+    final out = _Collect();
+    var seen = 0;
+    final hash = await c.exportClip(
+      1,
+      DateTime.utc(2026, 12, 10, 9),
+      DateTime.utc(2026, 12, 10, 9, 1),
+      out,
+      onBytes: (n) => seen = n,
+    );
+    expect(utf8.decode(out.bytes), 'clip-bytes');
+    expect(seen, 10);
+    expect(hash, sha256.convert(utf8.encode('clip-bytes')).toString());
+    await expectLater(
+      c.exportClip(
+        1,
+        DateTime.utc(2020),
+        DateTime.utc(2020, 1, 1, 0, 1),
+        _Collect(),
+      ),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.message,
+          'message',
+          'nothing was recorded in that time',
+        ),
+      ),
+    );
+    c.close();
+  });
+}
+
+class _Collect implements IOSink {
+  final bytes = <int>[];
+
+  @override
+  void add(List<int> data) => bytes.addAll(data);
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }

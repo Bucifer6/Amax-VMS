@@ -1,0 +1,96 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestExportClip(t *testing.T) {
+	api := newCameraAPI(t)
+	clip := []byte("fake fragmented mp4 bytes")
+	var gotQuery, gotUser, gotPass string
+	media := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		gotUser, gotPass, _ = r.BasicAuth()
+		if r.URL.Path != "/get" {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.Contains(r.URL.RawQuery, "2020") {
+			http.NotFound(w, r) // nothing recorded then
+			return
+		}
+		w.Write(clip)
+	}))
+	t.Cleanup(media.Close)
+	api.PlaybackURL, api.PlaybackClient = media.URL, media.Client()
+	ts := httptest.NewTLSServer(api.Handler())
+	t.Cleanup(ts.Close)
+
+	if res, body := do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.5", "username": "admin", "password": "right"}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("add camera: %d %s", res.StatusCode, body)
+	}
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "guard", "password": "viewer password 1", "role": "viewer"})
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "op", "password": "operator password 1", "role": "operator"})
+	guard := loginAs(t, ts, "guard", "viewer password 1")
+	op := loginAs(t, ts, "op", "operator password 1")
+
+	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	q := func(from, to time.Time, extra string) string {
+		return "/api/v1/cameras/1/export?start=" + from.Format(time.RFC3339) + "&end=" + to.Format(time.RFC3339) + extra
+	}
+	if res, _ := doAs(t, ts, guard, "GET", q(start, start.Add(time.Minute), ""), nil); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer export: %d", res.StatusCode)
+	}
+	res, body := doAs(t, ts, op, "GET", q(start, start.Add(90*time.Second), ""), nil)
+	if res.StatusCode != http.StatusOK || string(body) != string(clip) {
+		t.Fatalf("export: %d %q", res.StatusCode, body)
+	}
+	if cd := res.Header.Get("Content-Disposition"); !strings.Contains(cd, ".mp4") {
+		t.Errorf("Content-Disposition: %q", cd)
+	}
+	if !strings.Contains(gotQuery, "path=cam1_hi") || !strings.Contains(gotQuery, "duration=90.000") || !strings.Contains(gotQuery, "format=fmp4") {
+		t.Errorf("media query: %s", gotQuery)
+	}
+	if gotUser != "op" || gotPass != op {
+		t.Errorf("media auth: %q", gotUser)
+	}
+	sum := sha256.Sum256(clip)
+	log, _ := api.Store.AuditLog(context.Background(), 5)
+	if len(log) == 0 || log[0].Action != "export" || !strings.Contains(log[0].Target, hex.EncodeToString(sum[:])) {
+		t.Errorf("audit: %+v", log)
+	}
+
+	for name, path := range map[string]string{
+		"too long":   q(start, start.Add(3*time.Hour), ""),
+		"backwards":  q(start, start.Add(-time.Minute), ""),
+		"bad time":   "/api/v1/cameras/1/export?start=noon&end=later",
+		"bad stream": q(start, start.Add(time.Minute), "&stream=mid"),
+	} {
+		if res, _ := doAs(t, ts, op, "GET", path, nil); res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d", name, res.StatusCode)
+		}
+	}
+	if res, _ := doAs(t, ts, op, "GET", strings.Replace(q(start, start.Add(time.Minute), ""), "/1/", "/9/", 1), nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown camera: %d", res.StatusCode)
+	}
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if res, _ := doAs(t, ts, op, "GET", q(old, old.Add(time.Minute), "&stream=lo"), nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("nothing recorded: %d", res.StatusCode)
+	}
+}
+
+func TestFileSafe(t *testing.T) {
+	if got := fileSafe("Front door / gate #2", 3); got != "Front-door--gate-2" {
+		t.Errorf("got %q", got)
+	}
+	if got := fileSafe("../..", 3); got != "camera-3" {
+		t.Errorf("got %q", got)
+	}
+}

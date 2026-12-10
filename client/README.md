@@ -11,10 +11,10 @@ What it does so far:
   - **Focus**: every camera as a cell of a honeycomb, coloured and labelled by what needs attention: alarm, motion, offline or online. In a wide window, pointing at a cell previews its live video beside the honeycomb; selecting it keeps the preview there with its alarms.
   - **Alarms**: tampering and input alarms wait here until an operator or admin acknowledges them; motion shows on the cameras without needing it. The history lists every alarm, filtered by kind, with a button that plays the recording from just before it started.
 - Tapping a camera card, or Open in a tile menu or preview, shows the camera full size with its alarms. Admins can remove a camera there, and add cameras from the Live page.
-- Plays recordings: pick a day, then tap the timeline to play from any moment. Zoom it to 24 hours, 6 hours or 1 hour. Recorded time is shaded, with alarms and motion marked in a lane underneath.
+- Plays recordings: pick a day, then tap the timeline to play from any moment. Zoom it to 24 hours, 6 hours or 1 hour. Recorded time is shaded, with alarms and motion marked in a lane underneath. Operators and admins can **Set start** and **Set end** at the playhead and **Export clip** to an MP4 file; the app shows the file's SHA-256, which the server also keeps in its audit log. On phones the clip is saved in the app's documents folder.
 - Light and dark themes, or follow the system, from the account menu.
 
-Not yet: exporting clips, maps and drawings. Those come next.
+Not yet: maps and drawings, PTZ control. Those come next.
 
 Live video needs the server's ports 8889 (TCP) and 8189 (UDP) reachable from the app. Browsers and apps can't always play H.265 over WebRTC; if a tile stays black for an H.265 camera, set that stream to H.264 on the camera.
 
