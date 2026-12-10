@@ -46,6 +46,8 @@ type Server struct {
 	PTZ PTZController
 	// Mail sends email for the test button; nil means email is off.
 	Mail Mailer
+	// Relays switches camera outputs; nil means none can be.
+	Relays RelayController
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
@@ -100,6 +102,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
 	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
 	mux.Handle("GET /api/v1/cameras/{id}/snapshot", s.require(viewer, s.snapshot))
+	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
+	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))

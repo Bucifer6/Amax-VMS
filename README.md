@@ -202,10 +202,13 @@ Admins set rules in the app (Settings, Rules). A rule says **when** (an alarm or
 - add a bookmark, so it is easy to find in Search;
 - send an email;
 - call a URL (GET or POST), for an I/O box, a siren or another system.
+- switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one.
 
 A rule runs at most once per camera in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
+
+**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
 
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
 

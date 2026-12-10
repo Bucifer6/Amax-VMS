@@ -7,6 +7,7 @@ import '../state/board.dart';
 import '../state/groups.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
+import '../ui/relays.dart';
 import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
 import '../ui/zones.dart';
@@ -343,6 +344,8 @@ class CameraPage extends StatelessWidget {
                     ),
                     if (user.canAcknowledge && actions.ptz != null)
                       PtzPanel(source: actions.ptz!, cameraId: cameraId),
+                    if (user.canAcknowledge && actions.ptz != null)
+                      RelayPanel(source: actions.ptz!, cameraId: cameraId),
                     if (live != null)
                       Padding(
                         padding: const EdgeInsets.all(8),

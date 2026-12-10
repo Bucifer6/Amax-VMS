@@ -60,3 +60,22 @@ func TestSnapshot(t *testing.T) {
 		t.Errorf("wrong password: %v", err)
 	}
 }
+
+func TestRelays(t *testing.T) {
+	cam := newFakeCamera(t)
+	c := NewClient(cam.srv.URL+"/onvif/device_service", "admin", "p@ss<word>")
+	ctx := context.Background()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := c.RelayOutputs(ctx)
+	if err != nil || len(rs) != 1 || rs[0].Token != "RelayOutput_0" || rs[0].Mode != "Bistable" || rs[0].IdleState != "open" {
+		t.Fatalf("relays = %+v, %v", rs, err)
+	}
+	if err := c.SetRelay(ctx, "RelayOutput_0", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(cam.relayCalls) != 1 || !strings.Contains(cam.relayCalls[0], "<tds:LogicalState>active</tds:LogicalState>") || !strings.Contains(cam.relayCalls[0], "RelayOutput_0") {
+		t.Errorf("calls = %v", cam.relayCalls)
+	}
+}

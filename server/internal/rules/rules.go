@@ -35,6 +35,12 @@ type PTZ interface {
 	GotoPreset(ctx context.Context, cam store.Camera, token string) error
 }
 
+// Relays switch camera outputs.
+type Relays interface {
+	// Pulse switches an output on, and off again after seconds.
+	Pulse(ctx context.Context, cam store.Camera, token string, seconds int) error
+}
+
 // Mailer sends one email.
 type Mailer func(ctx context.Context, m store.MailSettings, to []string, subject, body string) error
 
@@ -42,6 +48,7 @@ type Mailer func(ctx context.Context, m store.MailSettings, to []string, subject
 type Engine struct {
 	Store  Store
 	PTZ    PTZ
+	Relays Relays
 	Mail   Mailer
 	HTTP   *http.Client
 	Bus    *events.Bus
@@ -225,6 +232,18 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 			}
 		}
 		return e.PTZ.GotoPreset(ctx, target, a.Preset)
+	case store.ActionRelay:
+		if e.Relays == nil {
+			return errors.New("camera outputs are not available")
+		}
+		target := cam
+		if a.CameraID != 0 && a.CameraID != cam.ID {
+			var err error
+			if target, err = e.Store.Camera(ctx, a.CameraID); err != nil {
+				return fmt.Errorf("camera %d: %w", a.CameraID, err)
+			}
+		}
+		return e.Relays.Pulse(ctx, target, a.Relay, a.Seconds)
 	case store.ActionBookmark:
 		note := a.Note
 		if note == "" {

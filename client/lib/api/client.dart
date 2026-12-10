@@ -150,6 +150,17 @@ abstract interface class PtzSource {
   });
   Future<void> ptzStop(int cameraId);
   Future<void> ptzPreset(int cameraId, String token);
+
+  /// The camera's digital outputs; empty when it has none or did not say.
+  Future<List<Relay>> relays(int cameraId);
+
+  /// Switches an output on or off, or on for [seconds] and then off.
+  Future<void> setRelay(
+    int cameraId,
+    String token, {
+    required bool active,
+    int seconds = 0,
+  });
 }
 
 /// Doors of access control systems: everyone sees the doors of their
@@ -933,6 +944,30 @@ class ApiClient
     'POST',
     '/api/v1/cameras/$cameraId/ptz/move',
     body: {'pan': pan, 'tilt': tilt, 'zoom': zoom},
+  );
+
+  @override
+  Future<List<Relay>> relays(int cameraId) async {
+    final j = await _request(
+      'GET',
+      '/api/v1/cameras/$cameraId/relays',
+    ) as Map<String, dynamic>;
+    return [
+      for (final r in (j['relays'] as List? ?? const []))
+        Relay.fromJson((r as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<void> setRelay(
+    int cameraId,
+    String token, {
+    required bool active,
+    int seconds = 0,
+  }) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/relays/${Uri.encodeComponent(token)}',
+    body: {'active': active, if (seconds > 0) 'seconds': seconds},
   );
 
   @override

@@ -34,12 +34,25 @@ func TestRuleValidate(t *testing.T) {
 		"bad day":      func(r *Rule) { r.When.Schedule = &RuleSchedule{From: "18:00", To: "06:00", Days: []int{7}} },
 		"bad cooldown": func(r *Rule) { r.Cooldown = -1 },
 		"bad action":   func(r *Rule) { r.Actions[0].Type = "explode" },
+		"no output":    func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionRelay} },
+		"long output":  func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionRelay, Relay: "1", Seconds: MaxRelaySeconds + 1} },
 	} {
 		r := good()
 		change(&r)
 		if err := r.Validate(); !errors.Is(err, ErrBadRule) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestRelayActionDefaults(t *testing.T) {
+	r := Rule{Name: "Gate", When: RuleTrigger{Event: RuleAlarmStarts},
+		Actions: []RuleAction{{Type: ActionRelay, Relay: " 1 ", Note: "dropped"}}}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.Actions[0]; a.Relay != "1" || a.Seconds != 5 || a.Note != "" {
+		t.Errorf("relay action = %+v", a)
 	}
 }
 

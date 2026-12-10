@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,13 @@ func (p *fakePTZ) GotoPreset(_ context.Context, cam store.Camera, token string) 
 	return nil
 }
 
+func (p *fakePTZ) Pulse(_ context.Context, cam store.Camera, token string, seconds int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.moves = append(p.moves, fmt.Sprintf("%s output %s %ds", cam.Name, token, seconds))
+	return nil
+}
+
 func TestEngine(t *testing.T) {
 	var calls []string
 	var mu sync.Mutex
@@ -81,6 +89,7 @@ func TestEngine(t *testing.T) {
 					Schedule: &store.RuleSchedule{From: "18:00", To: "06:00"}},
 				Actions: []store.RuleAction{
 					{Type: store.ActionPTZPreset, CameraID: 2, Preset: "gate"},
+					{Type: store.ActionRelay, Relay: "siren", Seconds: 30},
 					{Type: store.ActionBookmark},
 					{Type: store.ActionEmail, To: []string{"guard@example.com"}},
 					{Type: store.ActionHTTP, Method: "POST", URL: siren.URL + "/on"},
@@ -100,7 +109,7 @@ func TestEngine(t *testing.T) {
 	defer stop()
 	now := time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 	e := &Engine{
-		Store: st, PTZ: ptz, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store: st, PTZ: ptz, Relays: ptz, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Mail: func(_ context.Context, m store.MailSettings, to []string, subject, body string) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -124,7 +133,8 @@ func TestEngine(t *testing.T) {
 	e.Handle(ctx, events.New(store.RuleCameraOffline, 1, nil)) // rule 3 is for camera 3 only; rule 2 is off
 	e.Wait()
 
-	if strings.Join(ptz.moves, ",") != "Gate PTZ→gate" {
+	sort.Strings(ptz.moves)
+	if strings.Join(ptz.moves, ",") != "Car park output siren 30s,Gate PTZ→gate" {
 		t.Errorf("ptz = %v", ptz.moves)
 	}
 	if len(st.bookmarks) != 1 || st.bookmarks[0].Note != "Person on Car park" || st.bookmarks[0].By != "rule: Night person" || st.bookmarks[0].CameraID != 1 {
@@ -162,7 +172,7 @@ func TestEngine(t *testing.T) {
 	now = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	e.Handle(ctx, alarm(1, "person"))
 	e.Wait()
-	if len(ptz.moves) != 1 {
+	if len(ptz.moves) != 2 {
 		t.Errorf("ran outside its hours: %v", ptz.moves)
 	}
 }
