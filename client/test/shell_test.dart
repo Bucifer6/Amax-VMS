@@ -71,6 +71,14 @@ void main() {
     expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Add camera'), findsNothing);
 
+    await tester.enterText(find.byType(TextField), 'Yard');
+    await tester.pumpAndSettle();
+    expect(find.text('Front'), findsNothing);
+    expect(find.text('Yard'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Front'));
     await tester.pumpAndSettle();
     expect(find.text('full:cam1_hi'), findsOneWidget);
@@ -129,6 +137,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(views.views, hasLength(2));
     expect(find.text('View 2'), findsOneWidget);
+    board.dispose();
+  });
+
+  testWidgets('desktop: play recordings from the selected tile', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1200, 800));
+    final (board, views, _) = await setUpBoard();
+    String? replay;
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        viewer,
+        actions: videoActions(onRecordings: (s) => replay = s),
+      ),
+    );
+    await tester.tap(find.text('Recordings'));
+    expect(replay, 'cam1_hi@null');
+    await tester.tap(find.text('2×2'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Recordings'))
+          .onPressed,
+      isNull,
+    );
     board.dispose();
   });
 
