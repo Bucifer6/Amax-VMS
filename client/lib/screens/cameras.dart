@@ -6,6 +6,7 @@ import '../state/groups.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
 import '../ui/widgets.dart';
+import '../ui/zoom.dart';
 
 /// Every camera as a card, for phones and narrow windows.
 class CameraWall extends StatelessWidget {
@@ -325,7 +326,9 @@ class CameraPage extends StatelessWidget {
                               'media service running, or this camera has no '
                               'streams.',
                             )
-                          : actions.video!(context, live, true),
+                          : ZoomableVideo(
+                              child: actions.video!(context, live, true),
+                            ),
                     ),
                     if (user.canAcknowledge && actions.ptz != null)
                       PtzPanel(source: actions.ptz!, cameraId: cameraId),
