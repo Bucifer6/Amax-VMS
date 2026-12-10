@@ -195,3 +195,7 @@ Receivers should recompute the signature, compare it in constant time and reject
 ## Releasing
 
 To publish a release, change `VERSION` (for example to `0.4.0`) in a pull request and merge it. The `auto-release` workflow tags the merge commit `v0.4.0` and builds the server archives (with MediaMTX) and the client apps into a GitHub release. A version that already has a tag is skipped. Publishing a release by hand in GitHub (new `v*` tag) still works too.
+
+### iPhone and iPad
+
+The release has `amaxvms-client-vX.Y.Z-ios-unsigned.ipa`. Apple only lets signed apps run, so sign it before installing: with a free or paid Apple developer account, re-sign it in Xcode or a tool such as Sideloadly or AltStore, or build it yourself from `client/` with `flutter build ipa` and your own signing team. A free account's signature lasts 7 days.

@@ -26,6 +26,16 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Amax VMS connects to your video server on the local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Amax VMS does not record audio. This is only asked for if a camera stream needs it.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Amax VMS does not use the phone camera. This is only asked for by the video library.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

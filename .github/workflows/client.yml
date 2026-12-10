@@ -42,6 +42,9 @@ jobs:
             target: macos
           - os: ubuntu-latest
             target: apk
+          - os: macos-latest
+            target: ios
+            args: --no-codesign
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -61,7 +64,7 @@ jobs:
           flutter-version: 3.50.2
           cache: true
       - run: flutter pub get
-      - run: flutter build ${{ matrix.target }} --release
+      - run: flutter build ${{ matrix.target }} --release ${{ matrix.args }}
       - name: Package
         shell: bash
         run: |
@@ -73,6 +76,7 @@ jobs:
             windows) (cd build/windows/x64/runner/Release && 7z a -tzip "../../../../../../dist/$name-x64.zip" . >/dev/null) ;;
             macos) ditto -c -k --keepParent "build/macos/Build/Products/Release/Amax VMS.app" "../dist/$name.zip" ;;
             apk) cp build/app/outputs/flutter-apk/app-release.apk "../dist/amaxvms-client-pr${{ github.event.pull_request.number || github.run_number }}-android.apk" ;;
+            ios) mkdir -p Payload && cp -R build/ios/iphoneos/Runner.app Payload/ && zip -qry "../dist/amaxvms-client-pr${{ github.event.pull_request.number || github.run_number }}-ios-unsigned.ipa" Payload ;;
           esac
           ls -l ../dist
       - uses: actions/upload-artifact@v4
