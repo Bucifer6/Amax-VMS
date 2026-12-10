@@ -1,0 +1,20 @@
+//go:build !linux && !darwin && !windows
+
+package main
+
+import (
+	"errors"
+	"path/filepath"
+)
+
+var errNoService = errors.New("installing as a service is supported on Linux (systemd), macOS and Windows; start amaxvms serve with your init system instead")
+
+func defaultServiceDataDir() string                 { return "/var/db/amaxvms" }
+func serviceBinDir() string                         { return "/usr/local/amaxvms" }
+func runningAsService() bool                        { return false }
+func runService([]string) error                     { return errNoService }
+func logHint(dataDir string) string                 { return filepath.Join(dataDir, "amaxvms.log") }
+func checkAdmin() error                             { return errNoService }
+func stopService() error                            { return errNoService }
+func installService(string, string, []string) error { return errNoService }
+func removeService() error                          { return errNoService }

@@ -1,0 +1,243 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// serviceName is the service's name in systemd, launchd and Windows.
+const serviceName = "amaxvms"
+
+// maxLogSize is how large the log file grows before it is started again,
+// keeping the previous one as .old.
+const maxLogSize = 50 << 20
+
+// install copies the server and MediaMTX to the system location, writes
+// the service definition and starts it. Running it again updates them.
+func install(args []string) error {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	data := fs.String("data", defaultServiceDataDir(), "data directory: database, certificate and recordings")
+	listen := fs.String("listen", ":7443", "HTTPS listen address")
+	retention := fs.Int("retention-days", 30, "days to keep recordings")
+	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk (0: automatic)")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	dataDir, err := filepath.Abs(*data)
+	if err != nil {
+		return err
+	}
+	if err := checkAdmin(); err != nil {
+		return err
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
+	// A running service holds its binaries; stop it before replacing them.
+	if err := stopService(); err != nil {
+		return err
+	}
+	binDir := serviceBinDir()
+	installed, err := copyBinaries(filepath.Dir(exe), binDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return err
+	}
+	serveArgs := serviceArgs(dataDir, *listen, *retention, *minFreeGB)
+	if err := installService(installed, dataDir, serveArgs); err != nil {
+		return err
+	}
+	fmt.Printf("Amax VMS is installed as a service and running.\n")
+	fmt.Printf("  Program: %s\n", binDir)
+	fmt.Printf("  Data:    %s\n", dataDir)
+	fmt.Printf("  Address: https://<this computer>%s\n", listenPort(*listen))
+	fmt.Printf("The admin token for the first sign-in is in %s.\n", filepath.Join(dataDir, "admin.token"))
+	if hint := logHint(dataDir); hint != "" {
+		fmt.Println(hint)
+	}
+	return nil
+}
+
+// uninstall stops and removes the service. The data directory, with its
+// recordings, stays.
+func uninstall() error {
+	if err := checkAdmin(); err != nil {
+		return err
+	}
+	if err := removeService(); err != nil {
+		return err
+	}
+	fmt.Printf("The Amax VMS service is removed. Its data is kept; delete it yourself if it is no longer needed.\n")
+	fmt.Printf("The program files in %s can be deleted.\n", serviceBinDir())
+	return nil
+}
+
+// serviceArgs are the command-line arguments the service starts with.
+func serviceArgs(dataDir, listen string, retentionDays int, minFreeGB float64) []string {
+	args := []string{"serve", "-data", dataDir, "-listen", listen, "-retention-days", strconv.Itoa(retentionDays)}
+	if minFreeGB > 0 {
+		args = append(args, "-min-free-gb", strconv.FormatFloat(minFreeGB, 'f', -1, 64))
+	}
+	return args
+}
+
+func exeName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+// copyBinaries copies amaxvms and, when it is there, mediamtx from the
+// release folder into the program folder, and returns where amaxvms is.
+func copyBinaries(from, to string) (string, error) {
+	if err := os.MkdirAll(to, 0o755); err != nil {
+		return "", err
+	}
+	main := filepath.Join(to, exeName("amaxvms"))
+	same, err := samePath(from, to)
+	if err != nil {
+		return "", err
+	}
+	if same {
+		return main, nil
+	}
+	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "MEDIAMTX-LICENSE", "README.md"} {
+		err := copyFile(filepath.Join(from, name), filepath.Join(to, name))
+		if errors.Is(err, os.ErrNotExist) && name != exeName("amaxvms") {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return main, nil
+}
+
+func samePath(a, b string) (bool, error) {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(ai, bi), nil
+}
+
+func copyFile(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	tmp := to + ".new"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode().Perm()|0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, to)
+}
+
+// openLog opens the log file for appending. Past maxLogSize the file is
+// kept as .old and a new one started, so the log never fills the disk.
+func openLog(path string) (io.WriteCloser, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	l := &rotatingLog{path: path, max: maxLogSize}
+	if err := l.open(); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+type rotatingLog struct {
+	mu   sync.Mutex
+	path string
+	max  int64
+	f    *os.File
+	size int64
+}
+
+func (l *rotatingLog) open() error {
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	l.f, l.size = f, info.Size()
+	return nil
+}
+
+func (l *rotatingLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.size > 0 && l.size+int64(len(p)) > l.max {
+		l.f.Close()
+		_ = os.Rename(l.path, l.path+".old")
+		if err := l.open(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := l.f.Write(p)
+	l.size += int64(n)
+	return n, err
+}
+
+func (l *rotatingLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.Close()
+}
+
+func listenPort(listen string) string {
+	if i := strings.LastIndex(listen, ":"); i >= 0 {
+		return listen[i:]
+	}
+	return listen
+}
+
+// runCmd runs a command, returning its output in the error when it fails.
+func runCmd(name string, args ...string) error {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

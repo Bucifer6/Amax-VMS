@@ -44,6 +44,18 @@ curl -k -X POST -H "Authorization: Bearer $(cat data/admin.token)" https://local
 
 ONVIF discovery uses UDP multicast, so the server must be on the same network segment as the cameras, and the firewall must allow UDP port 3702.
 
+### Install as a service
+
+To start the server with the computer and restart it if it stops, unpack the release and run `install` from that folder as an administrator. It copies the server and MediaMTX to the program folder, registers the service and starts it. Running it again with a newer release updates it in place; the data is kept.
+
+| System | Command | Program | Data | Log |
+|---|---|---|---|---|
+| Linux (systemd) | `sudo ./amaxvms install` | `/opt/amaxvms` | `/var/lib/amaxvms` | `journalctl -u amaxvms` |
+| macOS | `sudo ./amaxvms install` | `/usr/local/amaxvms` | `/Library/Application Support/Amax VMS` | `amaxvms.log` in the data folder |
+| Windows | `amaxvms.exe install` in a command prompt opened with Run as administrator | `C:\Program Files\Amax VMS` | `C:\ProgramData\Amax VMS` | `amaxvms.log` in the data folder |
+
+`install` takes `-data` (for example a large recordings disk), `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. The admin token for the first sign-in is in `admin.token` in the data folder; as a service it is not printed. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
+
 ## Users and roles
 
 On first run the server prints a bootstrap **admin API token** (kept in `data/admin.token`). Use it once to create real users, then log in as them:
