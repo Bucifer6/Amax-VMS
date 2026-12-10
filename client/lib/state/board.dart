@@ -94,7 +94,7 @@ class Board extends ChangeNotifier {
             (s) => s.cameraId == c.id && s.recording,
           ),
           motion: open.any(
-            (a) => a.cameraId == c.id && a.kind == 'motion' && a.active,
+            (a) => a.cameraId == c.id && isActivityKind(a.kind) && a.active,
           ),
           alarms: open.where((a) => a.cameraId == c.id && a.needsAck).length,
         ),

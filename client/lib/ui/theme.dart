@@ -107,6 +107,9 @@ Color readableOn(Color fill) {
 
 String alarmKindLabel(String kind) => switch (kind) {
   'motion' => 'Motion',
+  'person' => 'Person',
+  'vehicle' => 'Vehicle',
+  'object' => 'Detection',
   'tamper' => 'Tampering',
   'input' => 'Input',
   _ => kind.isEmpty ? 'Alarm' : kind,
@@ -114,6 +117,9 @@ String alarmKindLabel(String kind) => switch (kind) {
 
 IconData alarmKindIcon(String kind) => switch (kind) {
   'motion' => Icons.directions_run,
+  'person' => Icons.person,
+  'vehicle' => Icons.directions_car,
+  'object' => Icons.track_changes,
   'tamper' => Icons.back_hand,
   'input' => Icons.input,
   _ => Icons.notification_important,

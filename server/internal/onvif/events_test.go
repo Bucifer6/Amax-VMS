@@ -38,6 +38,45 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+func TestClassifyAnalytics(t *testing.T) {
+	cases := []struct {
+		topic  string
+		op     string
+		data   map[string]string
+		src    map[string]string
+		kind   string
+		active bool
+		pulse  bool
+		source string
+		ok     bool
+	}{
+		// ONVIF rule engine detectors.
+		{"tns1:RuleEngine/FieldDetector/ObjectsInside", "Changed", map[string]string{"IsInside": "true"}, map[string]string{"Rule": "Yard"}, AlarmObject, true, false, "Yard", true},
+		{"tns1:RuleEngine/LineDetector/Crossed", "Changed", map[string]string{"ObjectId": "1"}, map[string]string{"Rule": "Gate"}, AlarmObject, true, true, "Gate", true},
+		{"tns1:RuleEngine/LineDetector/Crossed", "Initialized", map[string]string{"ObjectId": "1"}, map[string]string{"Rule": "Gate"}, "", false, false, "", false},
+		{"tns1:RuleEngine/LoiteringDetector/ObjectIsLoitering", "Changed", map[string]string{"ObjectId": "4"}, nil, AlarmObject, true, true, "ObjectIsLoitering", true},
+		{"tns1:RuleEngine/ObjectDetection/Object", "Changed", map[string]string{"ClassTypes": "Human"}, map[string]string{"Rule": "R1"}, AlarmPerson, true, true, "R1", true},
+		{"tns1:RuleEngine/ObjectDetection/Object", "Changed", map[string]string{"ClassTypes": "Vehicle"}, nil, AlarmVehicle, true, true, "Object", true},
+		// Axis Object Analytics: the scenario is in the topic.
+		{"tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1", "Changed", map[string]string{"active": "1"}, nil, AlarmObject, true, false, "Device1Scenario1", true},
+		{"tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1Scenario1", "Changed", map[string]string{"active": "0"}, nil, AlarmObject, false, false, "Device1Scenario1", true},
+		// Vendor topics naming the class.
+		{"tns1:RuleEngine/HumanDetector/Detected", "Changed", map[string]string{"State": "true"}, nil, AlarmPerson, true, false, "Detected", true},
+		{"tns1:RuleEngine/MyRuleDetector/PeopleDetect", "Changed", map[string]string{"State": "true"}, map[string]string{"Rule": "MyPeopleDetectorRule"}, AlarmPerson, true, false, "MyPeopleDetectorRule", true},
+		{"tns1:RuleEngine/MyRuleDetector/VehicleDetect", "Changed", map[string]string{"State": "false"}, nil, AlarmVehicle, false, false, "VehicleDetect", true},
+		{"tnsaxis:CameraApplicationPlatform/AnavaAgent/Person", "Changed", map[string]string{"isDetected": "true"}, nil, "", false, false, "", false}, // not an analytics topic we know
+		{"tns1:RuleEngine/FieldDetector/ObjectsInside", "Changed", map[string]string{"IsInside": "true", "ObjectType": "Car"}, nil, AlarmVehicle, true, false, "ObjectsInside", true},
+		// "scenario" holds "car" and "interface" holds "face", but neither is a class.
+		{"tnsaxis:CameraApplicationPlatform/ObjectAnalytics/Device1Scenario2", "Changed", map[string]string{"active": "1", "Type": "Interface"}, nil, AlarmObject, true, false, "Device1Scenario2", true},
+	}
+	for _, c := range cases {
+		a, ok := Classify(Notification{Topic: c.topic, Data: c.data, Source: c.src, Operation: c.op})
+		if ok != c.ok || a.Kind != c.kind || a.Active != c.active || a.Pulse != c.pulse || a.Source != c.source {
+			t.Errorf("Classify(%s, %v) = %+v, %v", c.topic, c.data, a, ok)
+		}
+	}
+}
+
 func TestSubscribeAndPull(t *testing.T) {
 	cam := newFakeCamera(t)
 	c := NewClient(cam.srv.URL+"/onvif/device_service", "admin", cam.pass)

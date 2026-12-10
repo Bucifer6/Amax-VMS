@@ -380,8 +380,9 @@ class Alarm {
 
   bool get active => ended == null;
 
-  /// Motion is shown but needs no acknowledgement; tampering and inputs do.
-  bool get needsAck => kind != 'motion' && acked == null;
+  /// Motion and analytics detections are shown but need no
+  /// acknowledgement; tampering and inputs do.
+  bool get needsAck => !isActivityKind(kind) && acked == null;
 
   Alarm copyWith({DateTime? ended, DateTime? acked, String? ackedBy}) => Alarm(
     id: id,
@@ -720,3 +721,13 @@ class SystemInfo {
     );
   }
 }
+
+/// Alarm kinds that report activity in view: motion, and the camera's
+/// analytics detections of a person, a vehicle or another object (line
+/// crossing, area intrusion, loitering). They need no acknowledgement.
+const activityKinds = {'motion', 'person', 'vehicle', 'object'};
+
+bool isActivityKind(String kind) => activityKinds.contains(kind);
+
+/// Every alarm kind the server sends, in the order filters show them.
+const alarmKinds = ['person', 'vehicle', 'object', 'motion', 'tamper', 'input'];

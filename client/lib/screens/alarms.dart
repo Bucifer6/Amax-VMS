@@ -27,7 +27,7 @@ enum _Show { waiting, all }
 
 class _AlarmsPageState extends State<AlarmsPage> {
   _Show _show = _Show.waiting;
-  final Set<String> _kinds = {'motion', 'tamper', 'input'};
+  final Set<String> _kinds = {...alarmKinds};
 
   /// Older alarms loaded on request, beyond what the board keeps.
   final List<Alarm> _older = [];
@@ -95,7 +95,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
                     onSelectionChanged: (s) => setState(() => _show = s.first),
                   ),
                   if (_show == _Show.all)
-                    for (final k in ['motion', 'tamper', 'input'])
+                    for (final k in alarmKinds)
                       FilterChip(
                         label: Text(alarmKindLabel(k)),
                         selected: _kinds.contains(k),
@@ -243,7 +243,7 @@ class AlarmRow extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 4, right: 16),
                 child: Icon(
                   alarmKindIcon(a.kind),
-                  color: a.kind == 'motion' ? colors.motion : colors.alarm,
+                  color: isActivityKind(a.kind) ? colors.motion : colors.alarm,
                 ),
               ),
               Expanded(

@@ -143,6 +143,12 @@ func (w *Watcher) watch(ctx context.Context, cam store.Camera) {
 }
 
 func (w *Watcher) handle(ctx context.Context, cameraID int64, a onvif.Alarm) {
+	if a.Pulse {
+		// A moment: recorded as an alarm that starts and ends at once.
+		w.handle(ctx, cameraID, onvif.Alarm{Kind: a.Kind, Source: a.Source, Active: true, Time: a.Time, Topic: a.Topic})
+		w.handle(ctx, cameraID, onvif.Alarm{Kind: a.Kind, Source: a.Source, Active: false, Time: a.Time, Topic: a.Topic})
+		return
+	}
 	var (
 		rec   store.Alarm
 		isNew bool
@@ -194,6 +200,7 @@ func ONVIF(ctx context.Context, cam store.Camera, emit func(onvif.Alarm)) error 
 		_ = sub.Unsubscribe(uctx)
 	}()
 	renewed := time.Now()
+	ignored := map[string]bool{}
 	for ctx.Err() == nil {
 		if time.Since(renewed) > time.Minute {
 			// Some cameras refuse Renew and extend the subscription on each
@@ -208,6 +215,11 @@ func ONVIF(ctx context.Context, cam store.Camera, emit func(onvif.Alarm)) error 
 		for _, m := range msgs {
 			if a, ok := onvif.Classify(m); ok {
 				emit(a)
+			} else if !ignored[m.Topic] {
+				// Once per topic, so a camera's other events can be found
+				// when setting up analytics.
+				ignored[m.Topic] = true
+				slog.Info("alarms: camera event not used", "camera", cam.ID, "topic", m.Topic, "data", m.Data)
 			}
 		}
 	}

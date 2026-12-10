@@ -94,3 +94,49 @@ func TestWatcherRecordsAndPublishes(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestWatcherRecordsPulse(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	cam := store.Camera{Name: "Gate", DeviceURL: "http://10.0.0.6/onvif/device_service",
+		Streams: []store.Stream{{ProfileToken: "p1", Width: 640, Height: 480, RTSPURL: "rtsp://10.0.0.6/1"}}}
+	if err := st.AddCamera(ctx, &cam); err != nil {
+		t.Fatal(err)
+	}
+	bus := &events.Bus{}
+	ch, stop := bus.Subscribe(16)
+	defer stop()
+	w := &Watcher{Store: st, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	w.handle(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmPerson, Source: "Line 1", Active: true, Pulse: true, Time: at})
+	w.handle(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmPerson, Source: "Line 1", Active: true, Pulse: true, Time: at.Add(time.Second)})
+
+	var types []string
+	for len(types) < 4 {
+		select {
+		case e := <-ch:
+			types = append(types, e.Type)
+			if e.Data["kind"] != "person" || e.Data["source"] != "Line 1" {
+				t.Fatalf("event %+v", e)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("events so far: %v", types)
+		}
+	}
+	if types[0] != Started || types[1] != Ended || types[2] != Started || types[3] != Ended {
+		t.Fatalf("types = %v", types)
+	}
+	list, _ := st.Alarms(ctx, store.AlarmFilter{CameraID: cam.ID, Before: time.Now().Add(time.Hour)})
+	if len(list) != 2 {
+		t.Fatalf("history = %+v", list)
+	}
+	for _, a := range list {
+		if a.Ended == nil || !a.Ended.Equal(a.Started) {
+			t.Fatalf("pulse not a moment: %+v", a)
+		}
+	}
+}

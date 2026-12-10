@@ -206,7 +206,7 @@ class _SearchPageState extends State<SearchPage> {
                   onSubmitted: (_) => _search(),
                   decoration: InputDecoration(
                     labelText: 'Search',
-                    hintText: 'A note, such as "van", or motion, tampering',
+                    hintText: 'A note, such as "van", or person, motion',
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: IconButton(
                       tooltip: 'Search now',
@@ -317,7 +317,7 @@ class _SearchPageState extends State<SearchPage> {
                         a == null ? Icons.bookmark : alarmKindIcon(a.kind),
                         color: a == null
                             ? theme.colorScheme.tertiary
-                            : a.kind == 'motion'
+                            : isActivityKind(a.kind)
                             ? colors.motion
                             : colors.alarm,
                       ),
