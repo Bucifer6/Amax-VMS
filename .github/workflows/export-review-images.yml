@@ -15,6 +15,7 @@ jobs:
           run-id: 48600706937
           name: operator-workspace-previews
           path: previews
+      - run: python -m pip install Pillow
       - name: Prepare individual review images
         shell: python
         run: |
@@ -27,4 +28,6 @@ jobs:
                   img.thumbnail((1400, 900))
                   data = BytesIO()
                   img.convert('RGB').save(data, format='WEBP', quality=76)
-              print('PREVIEW_' + name + '=' + base64.b64encode(data.getvalue()).decode())
+              encoded = base64.b64encode(data.getvalue()).decode()
+              for start in range(0, len(encoded), 2048):
+                  print(f'PREVIEW_{name}:{start}:{encoded[start:start+2048]}')
