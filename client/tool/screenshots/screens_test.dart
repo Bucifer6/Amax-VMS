@@ -18,6 +18,7 @@ import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/two_factor.dart';
 import 'package:amax_vms/ui/widgets.dart';
+import 'package:amax_vms/ui/zones.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -618,6 +619,62 @@ void main() {
     await tester.tap(find.text('Audit log'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-audit-light');
+  });
+
+  testWidgets('analytics zones', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final picture = File('tool/screenshots/assets/scene3.jpg')
+        .readAsBytesSync();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => ZoneEditorDialog(
+                    picture: () async => picture,
+                    zones: const [
+                      Zone(
+                        name: 'Zone 1',
+                        points: [
+                          Offset(0.05, 0.55),
+                          Offset(0.45, 0.45),
+                          Offset(0.6, 0.95),
+                          Offset(0.08, 0.97),
+                        ],
+                      ),
+                      Zone(
+                        name: 'Zone 2',
+                        points: [
+                          Offset(0.62, 0.4),
+                          Offset(0.95, 0.38),
+                          Offset(0.97, 0.7),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      final img = find.byType(Image).evaluate().first;
+      await precacheImage((img.widget as Image).image, img);
+    });
+    await tester.pumpAndSettle();
+    await _shot(tester, 'analytics-zones-dark');
   });
 
   testWidgets('camera recording schedule', (tester) async {

@@ -62,6 +62,8 @@ type Camera struct {
 	// RecordSchedule limits recording to a weekly window; nil means
 	// always (unless RecordingOff).
 	RecordSchedule *RuleSchedule `json:"record_schedule"`
+	// Analytics are the server's own analytics; nil means off.
+	Analytics *Analytics `json:"analytics"`
 	Streams        []Stream      `json:"streams"`
 	CreatedAt      time.Time     `json:"created_at"`
 }
@@ -133,6 +135,7 @@ func Open(dataDir string) (*Store, error) {
 		{"cameras", "retention_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "keep_all_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "record_schedule", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "analytics", "TEXT NOT NULL DEFAULT ''"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
@@ -213,6 +216,9 @@ type CameraUpdate struct {
 	// SetSchedule changes RecordSchedule to Schedule (nil: always).
 	SetSchedule bool
 	Schedule    *RuleSchedule
+	// SetAnalytics changes Analytics (nil: off).
+	SetAnalytics bool
+	Analytics    *Analytics
 }
 
 // MaxRetentionDays is the longest a camera's recordings can be kept.
@@ -257,10 +263,25 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 		}
 		schedule = &enc
 	}
+	var analytics *string
+	if u.SetAnalytics {
+		enc := ""
+		if u.Analytics != nil {
+			a := *u.Analytics
+			a.Zones = slices.Clone(a.Zones)
+			if err := a.Validate(); err != nil {
+				return Camera{}, err
+			}
+			b, _ := json.Marshal(a)
+			enc = string(b)
+		}
+		analytics = &enc
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET name = COALESCE(?, name), grp = COALESCE(?, grp),
 		recording_off = COALESCE(?, recording_off), retention_days = COALESCE(?, retention_days),
-		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule) WHERE id = ?`,
-		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, schedule, id)
+		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule),
+		analytics = COALESCE(?, analytics) WHERE id = ?`,
+		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, schedule, analytics, id)
 	if err != nil {
 		return Camera{}, err
 	}
@@ -344,7 +365,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, created_at
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, analytics, created_at
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -352,9 +373,9 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 	var cams []Camera
 	for rows.Next() {
 		var c Camera
-		var enc, schedule string
+		var enc, schedule, analytics string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &analytics, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -367,6 +388,12 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 			c.RecordSchedule = &RuleSchedule{}
 			if json.Unmarshal([]byte(schedule), c.RecordSchedule) != nil {
 				c.RecordSchedule = nil // unreadable: record rather than lose video
+			}
+		}
+		if analytics != "" {
+			c.Analytics = &Analytics{}
+			if json.Unmarshal([]byte(analytics), c.Analytics) != nil {
+				c.Analytics = nil
 			}
 		}
 		cams = append(cams, c)

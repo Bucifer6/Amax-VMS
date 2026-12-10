@@ -82,6 +82,8 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		KeepAllDays   *int    `json:"keep_all_days"`
 		// RecordSchedule is null to record all the time, or a weekly window.
 		RecordSchedule json.RawMessage `json:"record_schedule"`
+		// Analytics is null to turn the server's analytics off.
+		Analytics json.RawMessage `json:"analytics"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -110,12 +112,22 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if req.Analytics != nil {
+		up.SetAnalytics = true
+		if string(req.Analytics) != "null" {
+			up.Analytics = &store.Analytics{}
+			if err := json.Unmarshal(req.Analytics, up.Analytics); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrBadAnalytics.Error()})
+				return
+			}
+		}
+	}
 	cam, err := s.Store.UpdateCamera(r.Context(), id, up)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
 		return
-	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadSchedule):
+	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	case err != nil:
@@ -130,11 +142,15 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	if sc := cam.RecordSchedule; sc != nil {
 		schedule = fmt.Sprintf("days %v %s-%s", sc.Days, sc.From, sc.To)
 	}
-	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, recording off %t, schedule %s, retention %d days, keep all %d days",
-		cam.ID, cam.Name, cam.Group, cam.RecordingOff, schedule, cam.RetentionDays, cam.KeepAllDays))
+	analytics := "off"
+	if a := cam.Analytics; a != nil {
+		analytics = fmt.Sprintf("motion %t sensitivity %d zones %d objects %t", a.Motion, a.Sensitivity, len(a.Zones), a.Objects)
+	}
+	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, recording off %t, schedule %s, retention %d days, keep all %d days, analytics %s",
+		cam.ID, cam.Name, cam.Group, cam.RecordingOff, schedule, cam.RetentionDays, cam.KeepAllDays, analytics))
 	s.publish(events.CameraChanged, cam.ID, map[string]any{
 		"name": cam.Name, "group": cam.Group, "recording_off": cam.RecordingOff, "retention_days": cam.RetentionDays,
-		"keep_all_days": cam.KeepAllDays, "record_schedule": cam.RecordSchedule,
+		"keep_all_days": cam.KeepAllDays, "record_schedule": cam.RecordSchedule, "analytics": cam.Analytics,
 	})
 	writeJSON(w, http.StatusOK, cam)
 }

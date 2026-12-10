@@ -748,6 +748,21 @@ class ApiClient
     return bytes;
   }
 
+  /// Reads a picture, or throws the server's error.
+  Future<Uint8List> _bytes(String path) async {
+    final res = await _raw('GET', path);
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      String msg = 'The server answered ${res.statusCode}.';
+      try {
+        final j = jsonDecode(utf8.decode(bytes));
+        if (j is Map && j['error'] is String) msg = j['error'] as String;
+      } catch (_) {}
+      throw ApiException(res.statusCode, msg);
+    }
+    return bytes;
+  }
+
   /// Uploads a new plan image (admins only); returns the updated map.
   @override
   Future<SiteMap> uploadMapImage(int id, List<int> image) async {
@@ -862,6 +877,10 @@ class ApiClient
     ) as Map<String, dynamic>,
   );
 
+  /// A still picture from a camera, JPEG or PNG.
+  Future<Uint8List> snapshot(int cameraId) =>
+      _bytes('/api/v1/cameras/$cameraId/snapshot');
+
   /// Removes a camera. Its recordings are kept until the retention period ends.
   Future<void> deleteCamera(int id) =>
       _request('DELETE', '/api/v1/cameras/$id');
@@ -878,6 +897,10 @@ class ApiClient
     /// When true, sets the recording schedule to [schedule] (null: always).
     bool setSchedule = false,
     RuleSchedule? schedule,
+
+    /// When true, sets the server's analytics to [analytics] (null: off).
+    bool setAnalytics = false,
+    Analytics? analytics,
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -889,6 +912,7 @@ class ApiClient
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
         if (setSchedule) 'record_schedule': schedule?.toJson(),
+        if (setAnalytics) 'analytics': analytics?.toJson(),
       },
     ) as Map<String, dynamic>,
   );

@@ -142,6 +142,12 @@ func (w *Watcher) watch(ctx context.Context, cam store.Camera) {
 	}
 }
 
+// Record records an alarm change from another source, such as the
+// server's own analytics, as if the camera had reported it.
+func (w *Watcher) Record(ctx context.Context, cameraID int64, a onvif.Alarm) {
+	w.handle(ctx, cameraID, a)
+}
+
 func (w *Watcher) handle(ctx context.Context, cameraID int64, a onvif.Alarm) {
 	if a.Pulse {
 		// A moment: recorded as an alarm that starts and ends at once.
