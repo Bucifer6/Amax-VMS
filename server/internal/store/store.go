@@ -117,7 +117,7 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema); err != nil {
+	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}

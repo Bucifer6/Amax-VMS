@@ -21,6 +21,9 @@ type Bookmark struct {
 
 // ErrBadBookmark means a bookmark had no note, a note that is too long, or
 // an end before its start.
+// MaxBookmarkNote is the longest a bookmark note may be, in characters.
+const MaxBookmarkNote = 500
+
 var ErrBadBookmark = errors.New("a bookmark needs a note of up to 500 characters, and its end must be after its start")
 
 const bookmarksSchema = `
@@ -39,7 +42,7 @@ CREATE INDEX IF NOT EXISTS bookmarks_start ON bookmarks (start_at);
 // AddBookmark saves a bookmark, filling in its ID and CreatedAt.
 func (s *Store) AddBookmark(ctx context.Context, b *Bookmark) error {
 	b.Note = strings.TrimSpace(b.Note)
-	if b.Note == "" || len([]rune(b.Note)) > 500 || (b.End != nil && !b.End.After(b.Start)) {
+	if b.Note == "" || len([]rune(b.Note)) > MaxBookmarkNote || (b.End != nil && !b.End.After(b.Start)) {
 		return ErrBadBookmark
 	}
 	b.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
