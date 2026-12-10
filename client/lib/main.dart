@@ -180,6 +180,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 bookmarks: _client,
                 admin: _client,
                 onChangePassword: _client!.changePassword,
+                twoFactor: _client,
               ),
       ),
     );

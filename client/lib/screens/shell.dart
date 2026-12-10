@@ -5,6 +5,7 @@ import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
 import '../ui/theme.dart';
+import '../ui/two_factor.dart';
 import '../ui/widgets.dart';
 import 'alarms.dart';
 import 'focus.dart';
@@ -28,6 +29,7 @@ class HomeShell extends StatefulWidget {
     this.bookmarks,
     this.admin,
     this.onChangePassword,
+    this.twoFactor,
   });
 
   /// Server settings; offered to admins when set.
@@ -36,6 +38,9 @@ class HomeShell extends StatefulWidget {
   /// Changes the user's own password: (current, new).
   final Future<void> Function(String current, String newPassword)?
   onChangePassword;
+
+  /// The user's own two-factor sign-in; null hides it.
+  final TwoFactorSource? twoFactor;
 
   /// Site maps; null hides the Maps page.
   final MapSource? maps;
@@ -220,6 +225,28 @@ class _HomeShellState extends State<HomeShell> {
     };
   }
 
+  /// Whether the user signs in with a code, as changed here.
+  late bool _twoFactorOn = widget.user.twoFactor;
+
+  Future<void> _twoFactor(BuildContext context) async {
+    final on = await showDialog<bool>(
+      context: context,
+      builder: (_) =>
+          TwoFactorDialog(source: widget.twoFactor!, enabled: _twoFactorOn),
+    );
+    if (on == null || !context.mounted) return;
+    setState(() => _twoFactorOn = on);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          on
+              ? 'Two-factor sign-in is on. Signing in now needs a code from your app.'
+              : 'Two-factor sign-in is off.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _changePassword(BuildContext context) async {
     final got = await showDialog<(String, String)>(
       context: context,
@@ -290,6 +317,7 @@ class _HomeShellState extends State<HomeShell> {
           onSelected: (v) => switch (v) {
             'logout' => widget.onLogout(),
             'password' => _changePassword(context),
+            'two-factor' => _twoFactor(context),
             'settings' => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) =>
@@ -327,6 +355,13 @@ class _HomeShellState extends State<HomeShell> {
               const PopupMenuItem(
                 value: 'password',
                 child: Text('Change my password'),
+              ),
+            if (widget.twoFactor != null)
+              PopupMenuItem(
+                value: 'two-factor',
+                child: Text(
+                  'Two-factor sign-in: ${_twoFactorOn ? 'on' : 'off'}',
+                ),
               ),
             const PopupMenuItem(value: 'logout', child: Text('Log out')),
           ],

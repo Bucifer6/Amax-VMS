@@ -4,7 +4,7 @@ The Flutter app for Windows, macOS, Linux, iOS and Android.
 
 What it does so far:
 
-- Logs in to an Amax VMS server with a username and password.
+- Logs in to an Amax VMS server with a username and password, and a code from an authenticator app for accounts with two-factor sign-in.
 - Trusts the server's own certificate only after you compare its fingerprint with the `TLS certificate` line the server prints at start, then refuses any other certificate for that server.
 - Has four pages, on a side rail in wide windows and a bottom bar on phones:
   - **Live**: in a wide window, a searchable camera list beside a grid of tiles. Cameras are listed by group (such as Head office › Car park); fold a group away, or use **Show all** to fill the view with its cameras. Drag a camera onto a tile, or select a tile and then a camera. Pick 1×1, 2×2, 3×3 or 4×4 tiles, and keep several named views; the app remembers them per server. On a phone, every camera shows as a card, under its group's name. Tiles show live video over WebRTC (Adaptive Stream: the small stream while a tile is small enough for it to look sharp, the best stream when it is larger; for H.265 cameras, the server's H.264 copy), with the camera's name, state and a tile menu.
@@ -15,7 +15,7 @@ What it does so far:
 - Plays recordings: pick a day, then tap the timeline to play from any moment. Zoom it to 24 hours, 6 hours or 1 hour. Recorded time is shaded, with alarms and motion marked in a lane underneath. Operators and admins can **Set start** and **Set end** at the playhead and **Export clip** to an MP4 file; the app shows the file's SHA-256, which the server also keeps in its audit log. On phones the clip is saved in the app's documents folder. Operators can **Add bookmark** at the playhead (or **Bookmark the clip** once start and end are set) with a note; bookmarks show as flags above the timeline, and **Bookmarks** lists the day's notes, plays from one when tapped, and lets you remove your own.
 - **Digital zoom** on the full-size camera view and on recordings: pinch, scroll with a mouse, or use the zoom buttons, then drag to look around. Tap the zoom level to go back to the whole picture.
 - **Search** finds bookmarks (by their notes) and alarms (by kind, input or camera) across every camera, for the last 24 hours, 7 days or 30 days, optionally for one camera. Tap a result to play the recording from that moment.
-- Light and dark themes, or follow the system, from the account menu. Everyone can change their own password there.
+- Light and dark themes, or follow the system, from the account menu. Everyone can change their own password there, and turn on **two-factor sign-in** (scan the QR code with an authenticator app, or type the key). Admins can turn it off for a user who lost their phone, in Server settings, Users.
 - Admins open **Server settings** from the account menu to see the **System** status (disk space, what each camera's recordings use, about how many days the disk holds), to add users and set their roles, passwords and sign-in, to add, pause, test and remove webhooks (the signing secret is shown once), and to read and filter the audit log.
 
 Not yet: maps and drawings, PTZ control. Those come next.

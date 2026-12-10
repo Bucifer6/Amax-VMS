@@ -2,13 +2,21 @@
 library;
 
 class User {
-  const User({required this.id, required this.username, required this.role});
+  const User({
+    required this.id,
+    required this.username,
+    required this.role,
+    this.twoFactor = false,
+  });
 
   final int id;
   final String username;
 
   /// viewer, operator or admin.
   final String role;
+
+  /// Signing in needs a code from an authenticator app too.
+  final bool twoFactor;
 
   bool get isAdmin => role == 'admin';
 
@@ -19,6 +27,14 @@ class User {
     id: (j['id'] as num?)?.toInt() ?? 0,
     username: j['username'] as String? ?? '',
     role: j['role'] as String? ?? 'viewer',
+    twoFactor: j['two_factor'] as bool? ?? false,
+  );
+
+  User copyWith({bool? twoFactor}) => User(
+    id: id,
+    username: username,
+    role: role,
+    twoFactor: twoFactor ?? this.twoFactor,
   );
 }
 
@@ -572,6 +588,7 @@ class UserAccount {
     required this.username,
     required this.role,
     this.disabled = false,
+    this.twoFactor = false,
   });
 
   final int id;
@@ -579,11 +596,15 @@ class UserAccount {
   final String role;
   final bool disabled;
 
+  /// Signs in with an authenticator code as well as the password.
+  final bool twoFactor;
+
   factory UserAccount.fromJson(Map<String, dynamic> j) => UserAccount(
     id: (j['id'] as num).toInt(),
     username: j['username'] as String? ?? '',
     role: j['role'] as String? ?? 'viewer',
     disabled: j['disabled'] as bool? ?? false,
+    twoFactor: j['two_factor'] as bool? ?? false,
   );
 }
 

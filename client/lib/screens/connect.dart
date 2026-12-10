@@ -35,6 +35,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
   late final _address = TextEditingController(text: widget.saved.address);
   late final _username = TextEditingController(text: widget.saved.username);
   final _password = TextEditingController();
+  final _code = TextEditingController();
+
+  /// The account signs in with an authenticator code too.
+  bool _needCode = false;
   late String? _fingerprint = widget.saved.fingerprint;
   late String _pinnedFor = widget.saved.address;
   bool _busy = false;
@@ -45,6 +49,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _address.dispose();
     _username.dispose();
     _password.dispose();
+    _code.dispose();
     super.dispose();
   }
 
@@ -59,8 +64,14 @@ class _ConnectScreenState extends State<ConnectScreen> {
       // A fingerprint belongs to one server address.
       if (_address.text.trim() != _pinnedFor) _fingerprint = null;
       client = widget.clientFactory(base, _fingerprint);
-      final user = await client.login(_username.text.trim(), _password.text);
+      final code = _code.text.replaceAll(' ', '');
+      final user = await client.login(
+        _username.text.trim(),
+        _password.text,
+        code: _needCode && code.isNotEmpty ? code : null,
+      );
       _password.clear();
+      _code.clear();
       await widget.onSave?.call(
         SavedServer(
           address: _address.text.trim(),
@@ -82,6 +93,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _error = 'Not connected: the certificate was not trusted.';
     } on FormatException catch (e) {
       _error = e.message;
+    } on TwoFactorRequired catch (e) {
+      client?.close();
+      // The first time it only asks; after a code it says what was wrong.
+      _error = _needCode && _code.text.isNotEmpty ? e.message : null;
+      _needCode = true;
+      _code.clear();
     } on ApiException catch (e) {
       client?.close();
       _error = e.message;
@@ -186,6 +203,29 @@ class _ConnectScreenState extends State<ConnectScreen> {
                     autofillHints: const [AutofillHints.password],
                     onSubmitted: (_) => _busy ? null : _connect(),
                   ),
+                  if (_needCode) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('code'),
+                      controller: _code,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Code from your authenticator app',
+                        helperText: 'The 6-digit code shown for Amax VMS',
+                      ),
+                      keyboardType: TextInputType.number,
+                      autofillHints: const [AutofillHints.oneTimeCode],
+                      autocorrect: false,
+                      maxLength: 7,
+                      buildCounter: (
+                        _, {
+                        required currentLength,
+                        required isFocused,
+                        maxLength,
+                      }) => null,
+                      onSubmitted: (_) => _busy ? null : _connect(),
+                    ),
+                  ],
                   const SizedBox(height: 20),
                   FilledButton(
                     onPressed: _busy ? null : _connect,

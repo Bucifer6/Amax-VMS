@@ -15,6 +15,7 @@ import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
+import 'package:amax_vms/ui/two_factor.dart';
 import 'package:amax_vms/ui/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -211,6 +212,7 @@ class _Admin implements AdminSource {
     String? role,
     String? password,
     bool? disabled,
+    bool twoFactorOff = false,
   }) => throw UnimplementedError();
   @override
   Future<void> deleteUser(int id) async {}
@@ -344,8 +346,8 @@ const _john = User(id: 1, username: 'john', role: 'admin');
 Future<void> _loadFonts() async {
   final cache = '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts';
   // Text painted without a font family uses the test font, so give it
-  // Roboto too.
-  for (final family in ['Roboto', 'FlutterTest']) {
+  // Roboto too, and Roboto stands in for monospace.
+  for (final family in ['Roboto', 'FlutterTest', 'monospace']) {
     final roboto = FontLoader(family);
     for (final w in ['Regular', 'Medium', 'Bold', 'Light']) {
       roboto.addFont(
@@ -531,4 +533,48 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-audit-light');
   });
+
+  testWidgets('two-factor setup', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => showDialog<bool>(
+                  context: context,
+                  builder: (_) =>
+                      TwoFactorDialog(source: _TwoFactor(), enabled: false),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'my password');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'two-factor-dark');
+  });
+}
+
+class _TwoFactor implements TwoFactorSource {
+  @override
+  Future<TwoFactorSetup> setupTwoFactor(String password) async => (
+    secret: 'K5XG2ZLTMFWGKYLNMF4HMZLTOVZWK4TT',
+    uri: 'otpauth://totp/Amax%20VMS:john?secret=K5XG2ZLTMFWGKYLNMF4HMZLTOVZWK4TT&issuer=Amax+VMS',
+  );
+  @override
+  Future<void> enableTwoFactor(String code) async {}
+  @override
+  Future<void> disableTwoFactor(String code) async {}
 }
