@@ -112,6 +112,9 @@ String alarmKindLabel(String kind) => switch (kind) {
   'object' => 'Detection',
   'tamper' => 'Tampering',
   'input' => 'Input',
+  'door_forced' => 'Door forced',
+  'door_held' => 'Door held open',
+  'access_denied' => 'Access denied',
   _ => kind.isEmpty ? 'Alarm' : kind,
 };
 
@@ -122,6 +125,9 @@ IconData alarmKindIcon(String kind) => switch (kind) {
   'object' => Icons.track_changes,
   'tamper' => Icons.back_hand,
   'input' => Icons.input,
+  'door_forced' => Icons.sensor_door,
+  'door_held' => Icons.door_front_door,
+  'access_denied' => Icons.no_accounts,
   _ => Icons.notification_important,
 };
 

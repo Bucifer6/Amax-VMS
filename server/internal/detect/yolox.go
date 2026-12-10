@@ -1,0 +1,208 @@
+package detect
+
+import (
+	"context"
+	_ "embed"
+	"fmt"
+	"image"
+	"math"
+	"sort"
+	"sync"
+
+	"github.com/Bucifer6/amax-vms/server/internal/analytics"
+)
+
+// The YOLOX-nano model (Apache License 2.0, Megvii), trained on COCO,
+// exported to ONNX at 416x416. See THIRD_PARTY.md.
+//
+//go:embed yolox_nano.onnx
+var yoloxNano []byte
+
+const inputSize = 416
+
+// COCO classes the server reports, by class index.
+var kinds = map[int]string{
+	0: "person",
+	1: "vehicle", // bicycle
+	2: "vehicle", // car
+	3: "vehicle", // motorcycle
+	5: "vehicle", // bus
+	7: "vehicle", // truck
+}
+
+// YOLOX finds people and vehicles. It is safe for concurrent use; runs
+// take turns, since each one already uses every CPU.
+type YOLOX struct {
+	// MinScore is the lowest confidence reported; default 0.45.
+	MinScore float64
+
+	m  *model
+	mu sync.Mutex
+}
+
+// NewYOLOX loads the built-in model.
+func NewYOLOX() (*YOLOX, error) {
+	m, err := parseModel(yoloxNano)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range m.nodes {
+		switch n.op {
+		case "Conv", "Sigmoid", "Mul", "Add", "Concat", "Slice", "MaxPool", "Resize", "Reshape", "Transpose":
+		default:
+			return nil, fmt.Errorf("detect: model uses %s, which is not supported", n.op)
+		}
+	}
+	return &YOLOX{m: m}, nil
+}
+
+// Detect implements analytics.Detector.
+func (y *YOLOX) Detect(ctx context.Context, img image.Image) ([]analytics.Detection, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	in, scale := letterbox(img)
+	y.mu.Lock()
+	out, err := y.m.run(in)
+	y.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	var raw *tensor
+	for _, t := range out {
+		raw = t
+	}
+	if raw == nil || len(raw.shape) != 3 || raw.shape[2] != 85 {
+		return nil, fmt.Errorf("detect: unexpected output")
+	}
+	minScore := y.MinScore
+	if minScore == 0 {
+		minScore = 0.45
+	}
+	b := img.Bounds()
+	return decode(raw.f, raw.shape[1], scale, float64(b.Dx()), float64(b.Dy()), minScore), nil
+}
+
+// letterbox scales the picture to fit 416x416 at the top left, pads the
+// rest with grey 114, and lays it out as BGR planes of 0 to 255, as the
+// model was trained.
+func letterbox(img image.Image) (*tensor, float64) {
+	b := img.Bounds()
+	scale := math.Min(float64(inputSize)/float64(b.Dx()), float64(inputSize)/float64(b.Dy()))
+	w := int(float64(b.Dx()) * scale)
+	h := int(float64(b.Dy()) * scale)
+	t := &tensor{shape: []int{1, 3, inputSize, inputSize}, f: make([]float32, 3*inputSize*inputSize)}
+	for i := range t.f {
+		t.f[i] = 114
+	}
+	plane := inputSize * inputSize
+	yc, isYCbCr := img.(*image.YCbCr)
+	for y := range h {
+		sy := b.Min.Y + min(int((float64(y)+0.5)/scale), b.Dy()-1)
+		for x := range w {
+			sx := b.Min.X + min(int((float64(x)+0.5)/scale), b.Dx()-1)
+			var r, g, bl uint32
+			if isYCbCr {
+				c := yc.YCbCrAt(sx, sy)
+				rr, gg, bb := ycbcrToRGB(c.Y, c.Cb, c.Cr)
+				r, g, bl = uint32(rr), uint32(gg), uint32(bb)
+			} else {
+				r16, g16, b16, _ := img.At(sx, sy).RGBA()
+				r, g, bl = r16>>8, g16>>8, b16>>8
+			}
+			i := y*inputSize + x
+			t.f[i] = float32(bl)
+			t.f[plane+i] = float32(g)
+			t.f[2*plane+i] = float32(r)
+		}
+	}
+	return t, scale
+}
+
+func ycbcrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
+	yy := float64(y)
+	cbf := float64(cb) - 128
+	crf := float64(cr) - 128
+	clamp := func(v float64) uint8 { return uint8(math.Max(0, math.Min(255, math.Round(v)))) }
+	return clamp(yy + 1.402*crf), clamp(yy - 0.344136*cbf - 0.714136*crf), clamp(yy + 1.772*cbf)
+}
+
+// decode turns the model's raw rows into boxes on the original picture:
+// each row is x, y, w, h on a grid cell, objectness, then 80 class scores.
+func decode(f []float32, rows int, scale, imgW, imgH, minScore float64) []analytics.Detection {
+	type cand struct {
+		kind  string
+		score float64
+		box   [4]float64 // pixels
+	}
+	var cands []cand
+	row := 0
+	for _, stride := range []int{8, 16, 32} {
+		g := inputSize / stride
+		for gy := range g {
+			for gx := range g {
+				if row >= rows {
+					break
+				}
+				r := f[row*85 : (row+1)*85]
+				row++
+				obj := float64(r[4])
+				if obj < minScore {
+					continue
+				}
+				best, bestScore := -1, 0.0
+				for cls, k := range kinds {
+					_ = k
+					if s := obj * float64(r[5+cls]); s > bestScore {
+						best, bestScore = cls, s
+					}
+				}
+				if best < 0 || bestScore < minScore {
+					continue
+				}
+				cx := (float64(r[0]) + float64(gx)) * float64(stride)
+				cy := (float64(r[1]) + float64(gy)) * float64(stride)
+				w := math.Exp(float64(r[2])) * float64(stride)
+				h := math.Exp(float64(r[3])) * float64(stride)
+				cands = append(cands, cand{kinds[best], bestScore, [4]float64{
+					(cx - w/2) / scale, (cy - h/2) / scale, (cx + w/2) / scale, (cy + h/2) / scale,
+				}})
+			}
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
+	var out []analytics.Detection
+	var kept []cand
+	for _, c := range cands {
+		dup := false
+		for _, k := range kept {
+			if k.kind == c.kind && iou(k.box, c.box) > 0.45 {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		kept = append(kept, c)
+		clampf := func(v, hi float64) float64 { return math.Max(0, math.Min(1, v/hi)) }
+		out = append(out, analytics.Detection{Kind: c.kind, Score: c.score, Box: [4]float64{
+			clampf(c.box[0], imgW), clampf(c.box[1], imgH), clampf(c.box[2], imgW), clampf(c.box[3], imgH),
+		}})
+		if len(out) == 100 {
+			break
+		}
+	}
+	return out
+}
+
+func iou(a, b [4]float64) float64 {
+	x0, y0 := math.Max(a[0], b[0]), math.Max(a[1], b[1])
+	x1, y1 := math.Min(a[2], b[2]), math.Min(a[3], b[3])
+	inter := math.Max(0, x1-x0) * math.Max(0, y1-y0)
+	union := (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - inter
+	if union <= 0 {
+		return 0
+	}
+	return inter / union
+}

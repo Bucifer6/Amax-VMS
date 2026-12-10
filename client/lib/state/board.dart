@@ -69,6 +69,9 @@ class Board extends ChangeNotifier {
   /// Goes up whenever someone changes a site map, so open maps reload.
   int mapsVersion = 0;
 
+  /// Goes up with each door event, so the Doors page reloads.
+  int doorsVersion = 0;
+
   /// The latest events, newest first.
   final List<VmsEvent> recent = [];
 
@@ -224,6 +227,8 @@ class Board extends ChangeNotifier {
         _alarmEvent(e);
       case 'map.changed':
         mapsVersion++;
+      case 'door.event':
+        doorsVersion++;
     }
     _notify();
   }

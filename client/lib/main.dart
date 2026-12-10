@@ -110,6 +110,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         await board.refresh();
       },
       ptz: client,
+      snapshot: (camera) => client.snapshot(camera.id),
       editCamera: (camera, e) async {
         await client.updateCamera(
           camera.id,
@@ -120,6 +121,8 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           keepAllDays: e.keepAllDays,
           setSchedule: true,
           schedule: e.recordSchedule,
+          setAnalytics: true,
+          analytics: e.analytics,
         );
         await board.refresh();
       },
@@ -184,6 +187,8 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 admin: _client,
                 onChangePassword: _client!.changePassword,
                 twoFactor: _client,
+                doors: _client,
+                exports: _client,
               ),
       ),
     );

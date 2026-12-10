@@ -46,6 +46,14 @@ type Server struct {
 	PTZ PTZController
 	// Mail sends email for the test button; nil means email is off.
 	Mail Mailer
+	// Relays switches camera outputs; nil means none can be.
+	Relays RelayController
+	// ObjectDetection tells clients the server can find people and vehicles.
+	ObjectDetection bool
+	// Snapshot takes a still picture from a camera; nil uses ONVIF.
+	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
+	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
+	DoorClient *http.Client
 	// Started is when the server started, for the system page.
 	Started time.Time
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
@@ -93,6 +101,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
 	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
+	mux.Handle("GET /api/v1/exports/verify", s.require(operator, s.verifyExport))
+	mux.Handle("GET /api/v1/cameras/{id}/snapshot", s.require(viewer, s.snapshot))
+	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
+	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))
@@ -132,6 +144,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))
 	mux.Handle("PUT /api/v1/mail", s.require(admin, s.putMail))
 	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
+
+	mux.Handle("GET /api/v1/access/systems", s.require(admin, s.listAccessSystems))
+	mux.Handle("POST /api/v1/access/systems", s.require(admin, s.addAccessSystem))
+	mux.Handle("DELETE /api/v1/access/systems/{id}", s.require(admin, s.deleteAccessSystem))
+	mux.Handle("POST /api/v1/access/systems/{id}/token", s.require(admin, s.newAccessSystemToken))
+	// Access control systems send door events here with their own token.
+	mux.HandleFunc("POST /api/v1/access/events", s.inboundDoorEvent)
+	mux.Handle("GET /api/v1/doors", s.require(viewer, s.listDoors))
+	mux.Handle("GET /api/v1/doors/events", s.require(viewer, s.listDoorEvents))
+	mux.Handle("PATCH /api/v1/doors/{id}", s.require(admin, s.updateDoor))
+	mux.Handle("DELETE /api/v1/doors/{id}", s.require(admin, s.deleteDoor))
+	mux.Handle("POST /api/v1/doors/{id}/unlock", s.require(operator, s.unlockDoor))
 	return securityHeaders(mux)
 }
 

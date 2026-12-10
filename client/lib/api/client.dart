@@ -150,6 +150,56 @@ abstract interface class PtzSource {
   });
   Future<void> ptzStop(int cameraId);
   Future<void> ptzPreset(int cameraId, String token);
+
+  /// The camera's digital outputs; empty when it has none or did not say.
+  Future<List<Relay>> relays(int cameraId);
+
+  /// Switches an output on or off, or on for [seconds] and then off.
+  Future<void> setRelay(
+    int cameraId,
+    String token, {
+    required bool active,
+    int seconds = 0,
+  });
+}
+
+/// Checks exported clips against the server's record of exports.
+abstract interface class ExportSource {
+  /// The exports whose file had this SHA-256; empty means the file was
+  /// changed, or not exported by this server.
+  Future<List<ExportRecord>> verifyExport(String sha256);
+}
+
+/// Doors of access control systems: everyone sees the doors of their
+/// cameras, operators unlock them, admins set them up.
+abstract interface class DoorSource {
+  Future<List<Door>> doors();
+
+  /// Door events before [before], newest first.
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  });
+  Future<DoorEvent> unlockDoor(int id);
+
+  Future<List<AccessSystem>> accessSystems();
+
+  /// Adds a system; the result carries its token, shown once.
+  Future<AccessSystem> addAccessSystem(String name);
+  Future<AccessSystem> newAccessToken(int id);
+  Future<void> deleteAccessSystem(int id);
+
+  /// Changes a door; [unlockUrl] "" removes the unlock address.
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  });
+  Future<void> deleteDoor(int id);
 }
 
 /// Server settings for admins: users, webhooks and the audit log.
@@ -203,6 +253,8 @@ class ApiClient
         MapSource,
         PtzSource,
         BookmarkSource,
+        DoorSource,
+        ExportSource,
         AdminSource,
         TwoFactorSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
@@ -331,6 +383,88 @@ class ApiClient
 
   @override
   Future<void> deleteRule(int id) => _request('DELETE', '/api/v1/rules/$id');
+
+  @override
+  Future<List<Door>> doors() async {
+    final j = await _request('GET', '/api/v1/doors');
+    return [
+      for (final d in (j['doors'] as List? ?? const []))
+        Door.fromJson(d as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  }) async {
+    final q = {
+      if (doorId != null) 'door': '$doorId',
+      if (kinds.isNotEmpty) 'kind': kinds,
+      if (person.isNotEmpty) 'person': person,
+      if (before != null) 'before': before.toUtc().toIso8601String(),
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/doors/events', queryParameters: q).toString(),
+    );
+    return [
+      for (final e in (j['events'] as List? ?? const []))
+        DoorEvent.fromJson(e as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<DoorEvent> unlockDoor(int id) async => DoorEvent.fromJson(
+    await _request('POST', '/api/v1/doors/$id/unlock') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<List<AccessSystem>> accessSystems() async {
+    final j = await _request('GET', '/api/v1/access/systems');
+    return [
+      for (final a in (j['systems'] as List? ?? const []))
+        AccessSystem.fromJson(a as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<AccessSystem> addAccessSystem(String name) async =>
+      AccessSystem.fromJson(
+        await _request('POST', '/api/v1/access/systems', body: {'name': name})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<AccessSystem> newAccessToken(int id) async => AccessSystem.fromJson(
+    await _request('POST', '/api/v1/access/systems/$id/token')
+        as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteAccessSystem(int id) =>
+      _request('DELETE', '/api/v1/access/systems/$id');
+
+  @override
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  }) async => Door.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/doors/$id',
+      body: {'name': ?name, 'cameras': ?cameras, 'unlock_url': ?unlockUrl},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteDoor(int id) => _request('DELETE', '/api/v1/doors/$id');
 
   @override
   Future<MailSettings> mail() async => MailSettings.fromJson(
@@ -633,6 +767,21 @@ class ApiClient
     return bytes;
   }
 
+  /// Reads a picture, or throws the server's error.
+  Future<Uint8List> _bytes(String path) async {
+    final res = await _raw('GET', path);
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      String msg = 'The server answered ${res.statusCode}.';
+      try {
+        final j = jsonDecode(utf8.decode(bytes));
+        if (j is Map && j['error'] is String) msg = j['error'] as String;
+      } catch (_) {}
+      throw ApiException(res.statusCode, msg);
+    }
+    return bytes;
+  }
+
   /// Uploads a new plan image (admins only); returns the updated map.
   @override
   Future<SiteMap> uploadMapImage(int id, List<int> image) async {
@@ -747,6 +896,10 @@ class ApiClient
     ) as Map<String, dynamic>,
   );
 
+  /// A still picture from a camera, JPEG or PNG.
+  Future<Uint8List> snapshot(int cameraId) =>
+      _bytes('/api/v1/cameras/$cameraId/snapshot');
+
   /// Removes a camera. Its recordings are kept until the retention period ends.
   Future<void> deleteCamera(int id) =>
       _request('DELETE', '/api/v1/cameras/$id');
@@ -763,6 +916,10 @@ class ApiClient
     /// When true, sets the recording schedule to [schedule] (null: always).
     bool setSchedule = false,
     RuleSchedule? schedule,
+
+    /// When true, sets the server's analytics to [analytics] (null: off).
+    bool setAnalytics = false,
+    Analytics? analytics,
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -774,6 +931,7 @@ class ApiClient
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
         if (setSchedule) 'record_schedule': schedule?.toJson(),
+        if (setAnalytics) 'analytics': analytics?.toJson(),
       },
     ) as Map<String, dynamic>,
   );
@@ -794,6 +952,42 @@ class ApiClient
     'POST',
     '/api/v1/cameras/$cameraId/ptz/move',
     body: {'pan': pan, 'tilt': tilt, 'zoom': zoom},
+  );
+
+  @override
+  Future<List<ExportRecord>> verifyExport(String sha256) async {
+    final j = await _request(
+      'GET',
+      '/api/v1/exports/verify?sha256=${Uri.encodeQueryComponent(sha256)}',
+    ) as Map<String, dynamic>;
+    return [
+      for (final e in (j['matches'] as List? ?? const []))
+        ExportRecord.fromJson((e as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<List<Relay>> relays(int cameraId) async {
+    final j = await _request(
+      'GET',
+      '/api/v1/cameras/$cameraId/relays',
+    ) as Map<String, dynamic>;
+    return [
+      for (final r in (j['relays'] as List? ?? const []))
+        Relay.fromJson((r as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<void> setRelay(
+    int cameraId,
+    String token, {
+    required bool active,
+    int seconds = 0,
+  }) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/relays/${Uri.encodeComponent(token)}',
+    body: {'active': active, if (seconds > 0) 'seconds': seconds},
   );
 
   @override

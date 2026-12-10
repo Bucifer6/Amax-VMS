@@ -113,6 +113,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
 | `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any |
 | `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
+| `GET /api/v1/exports/verify?sha256=...` | operator | Says whether this server exported a file with this SHA-256, and which clip, by whom and when. In the app: account menu, **Check an exported clip** (the file is hashed on the device, not uploaded) |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
 | `POST /api/v1/cameras/{id}/ptz/stop`, `POST /api/v1/cameras/{id}/ptz/preset` `{"token"}` | operator | Stop, or go to a preset (audited) |
@@ -202,12 +203,74 @@ Admins set rules in the app (Settings, Rules). A rule says **when** (an alarm or
 - add a bookmark, so it is easy to find in Search;
 - send an email;
 - call a URL (GET or POST), for an I/O box, a siren or another system.
+- switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one.
 
 A rule runs at most once per camera in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 
+**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
+
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
+
+## Server analytics
+
+The server can look for motion itself, for cameras whose own motion
+detection is missing or poor. In the app, open a camera's settings and
+turn on **Motion detection on the server**, set the sensitivity (1 to 10)
+and, if needed, **Draw zones** on a picture from the camera: only movement
+inside the zones counts.
+
+The server takes a still picture from the camera's smallest profile about
+once a second (`-analytics-interval`), using the camera's ONVIF snapshot
+address, and compares it with a slowly learned background on a coarse
+grid. Changes across most of the picture at once (lights, the IR filter
+switching) are ignored. Motion it finds is an ordinary `motion` alarm with
+source `server`, so it shows on tiles, in Alarms and Search, counts for
+"keep only events", and can start rules. It is pure Go, with nothing extra
+to install.
+
+**Look for people and vehicles** (shown when the server has its model)
+checks moving things with a built-in YOLOX-nano detector (Apache 2.0, see
+`server/internal/detect/THIRD_PARTY.md`), run by the server's own Go code:
+nothing to install, no GPU. It only runs while there is motion, and a
+person or vehicle standing in a zone is a `person` or `vehicle` alarm with
+source `server`. One check takes about 0.3 to 0.5 s on four cores, so it
+suits a few busy cameras at once rather than every camera all the time.
+Turn it off with `-detect-objects=false`.
+
+`GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
+
+## Access control
+
+Access control systems send their door events to the server, so each door
+shows who came and went and every alarm at a door comes with the video of
+the cameras that watch it.
+
+1. In the app, an admin opens **Doors > Access control systems**, adds the
+   system and copies its token (shown once; **New token** replaces it).
+2. The system, or a small bridge script, sends each event:
+
+   ```sh
+   curl -X POST https://vms.example:7443/api/v1/access/events \
+     -H "Authorization: Bearer acs_..." \
+     -d '{"door":"12","door_name":"Front door","event":"granted","person":"Jane Smith","credential":"4411"}'
+   ```
+
+   `event` is one of `granted`, `denied`, `forced`, `held`, `opened`,
+   `closed`. `at` (RFC 3339) is optional; the default is now. A door the
+   server hasn't seen is added at its first event.
+3. The admin links each door to its cameras (**Edit door**). Then `forced`,
+   `held` and `denied` become alarms on those cameras (kinds `door_forced`,
+   `door_held`, `access_denied`), so they show in Alarms and Search, keep
+   their video under "keep only events", and can start rules.
+4. Optional: an **unlock address** the server calls with POST to open the
+   door, from the access control system's own API. Operators then get an
+   **Unlock** button; each unlock is recorded with who did it. The address
+   is stored encrypted and never shown again.
+
+Live clients and webhooks get a `door.event` for each event. Users limited
+to some cameras only see the doors of those cameras.
 
 ## Releasing
 

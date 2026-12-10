@@ -17,7 +17,9 @@ import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/two_factor.dart';
+import 'package:amax_vms/ui/verify_export.dart';
 import 'package:amax_vms/ui/widgets.dart';
+import 'package:amax_vms/ui/zones.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -499,6 +501,7 @@ void main() {
           maps: _Maps(),
           bookmarks: _Bookmarks(),
           admin: _Admin(),
+          doors: _Doors(),
           onChangePassword: (_, _) async {},
         ),
       ),
@@ -523,7 +526,7 @@ void main() {
         views: nine(),
       );
       await _shot(tester, 'desktop-live-${b.name}');
-      for (final page in ['Focus', 'Alarms', 'Search', 'Maps']) {
+      for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();
         if (page == 'Alarms') await tester.tap(find.text('History'));
@@ -619,6 +622,117 @@ void main() {
     await _shot(tester, 'settings-audit-light');
   });
 
+  testWidgets('analytics zones', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final picture = File('tool/screenshots/assets/scene3.jpg')
+        .readAsBytesSync();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => ZoneEditorDialog(
+                    picture: () async => picture,
+                    zones: const [
+                      Zone(
+                        name: 'Zone 1',
+                        points: [
+                          Offset(0.05, 0.55),
+                          Offset(0.45, 0.45),
+                          Offset(0.6, 0.95),
+                          Offset(0.08, 0.97),
+                        ],
+                      ),
+                      Zone(
+                        name: 'Zone 2',
+                        points: [
+                          Offset(0.62, 0.4),
+                          Offset(0.95, 0.38),
+                          Offset(0.97, 0.7),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      final img = find.byType(Image).evaluate().first;
+      await precacheImage((img.widget as Image).image, img);
+    });
+    await tester.pumpAndSettle();
+    await _shot(tester, 'analytics-zones-dark');
+  });
+
+  testWidgets('camera analytics settings', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const EditCameraDialog(
+                    name: 'Reception',
+                    group: 'Head office',
+                    groups: ['Head office'],
+                    defaultRetentionDays: 30,
+                    objectDetection: true,
+                    analytics: Analytics(
+                      motion: true,
+                      sensitivity: 6,
+                      objects: true,
+                      zones: [
+                        Zone(
+                          name: 'Zone 1',
+                          points: [
+                            Offset(0, 0.5),
+                            Offset(1, 0.5),
+                            Offset(1, 1),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Change zones'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'camera-analytics-dark');
+  });
+
   testWidgets('camera recording schedule', (tester) async {
     tester.view.physicalSize = const Size(1000, 1100);
     tester.view.devicePixelRatio = 1;
@@ -689,6 +803,42 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'two-factor-dark');
   });
+
+  testWidgets('check an exported clip', (tester) async {
+    tester.view.physicalSize = const Size(1000, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => VerifyExportDialog(
+                    source: _Exports(),
+                    hasher: () async => (
+                      'Gate_2026-12-10_09-00-00.mp4',
+                      '3f0a9c2e7d4b51a8e6c0f2d9b7a4e1c3d5f8a0b2c4e6f8091a2b3c4d5e6f7a8b',
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose file'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'verify-export-dark');
+  });
 }
 
 class _TwoFactor implements TwoFactorSource {
@@ -701,4 +851,102 @@ class _TwoFactor implements TwoFactorSource {
   Future<void> enableTwoFactor(String code) async {}
   @override
   Future<void> disableTwoFactor(String code) async {}
+}
+
+class _Doors implements DoorSource {
+  static DoorEvent _e(
+    int id,
+    int door,
+    String kind,
+    int minutes, [
+    String person = '',
+    String card = '',
+  ]) => DoorEvent(
+    id: id,
+    doorId: door,
+    kind: kind,
+    person: person,
+    credential: card,
+    at: _now.subtract(Duration(minutes: minutes)),
+  );
+
+  final events = [
+    _e(9, 3, 'forced', 4),
+    _e(8, 1, 'granted', 11, 'Priya Patel', '30418'),
+    _e(7, 2, 'denied', 18, '', '55102'),
+    _e(6, 1, 'unlocked', 26, 'john'),
+    _e(5, 4, 'held', 41),
+    _e(4, 1, 'granted', 52, 'Tom Evans', '30377'),
+    _e(3, 2, 'granted', 63, 'Priya Patel', '30418'),
+    _e(2, 1, 'granted', 75, 'Sam Okafor', '30102'),
+  ];
+
+  @override
+  Future<List<Door>> doors() async => [
+    for (final (id, name, cams) in [
+      (1, 'Main entrance', [1]),
+      (2, 'Staff door', [2]),
+      (3, 'Loading bay', [5]),
+      (4, 'Server room', [4]),
+    ])
+      Door(
+        id: id,
+        systemId: 1,
+        externalId: '$id',
+        name: name,
+        cameras: cams,
+        unlockSet: id != 4,
+        last: events.firstWhere((e) => e.doorId == id),
+      ),
+  ];
+
+  @override
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  }) async => [
+    for (final e in events)
+      if (doorId == null || e.doorId == doorId) e,
+  ];
+
+  @override
+  Future<DoorEvent> unlockDoor(int id) async => events.first;
+  @override
+  Future<List<AccessSystem>> accessSystems() async => [
+    AccessSystem(id: 1, name: 'Head office ACS', lastSeen: _now),
+  ];
+  @override
+  Future<AccessSystem> addAccessSystem(String name) async =>
+      AccessSystem(id: 2, name: name, token: 'acs_example');
+  @override
+  Future<AccessSystem> newAccessToken(int id) async =>
+      AccessSystem(id: id, name: 'x');
+  @override
+  Future<void> deleteAccessSystem(int id) async {}
+  @override
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  }) async => (await doors()).first;
+  @override
+  Future<void> deleteDoor(int id) async {}
+}
+
+class _Exports implements ExportSource {
+  @override
+  Future<List<ExportRecord>> verifyExport(String sha256) async => [
+    ExportRecord(
+      cameraName: 'Gate',
+      start: DateTime(2026, 12, 10, 9),
+      end: DateTime(2026, 12, 10, 9, 1, 30),
+      by: 'jsmith',
+      at: DateTime(2026, 12, 10, 10, 12, 4),
+      bytes: 48 * 1048576,
+    ),
+  ];
 }

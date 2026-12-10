@@ -68,6 +68,10 @@ class FakeRules implements AdminSource, PtzSource {
   );
 
   @override
+  Future<List<Relay>> relays(int cameraId) async =>
+      cameraId == 2 ? const [Relay(token: 'Siren')] : const [];
+
+  @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
@@ -209,6 +213,36 @@ void main() {
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     expect(f.saved.last['enabled'], false);
+  });
+
+  testWidgets('a rule switches a camera output', (tester) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Siren');
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Switch a camera output'));
+    await tester.pumpAndSettle();
+    // The camera that raised it: the output is typed.
+    expect(find.text('The output’s token, as the camera names it'), findsOne);
+    await tester.tap(find.text('The camera that raised it'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gate PTZ').last);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Output'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Siren').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Seconds on'), '30');
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    expect(f.saved.last['actions'], [
+      {'type': 'relay', 'camera_id': 2, 'relay': 'Siren', 'seconds': 30},
+    ]);
+    expect(find.textContaining('Then: switch output'), findsOneWidget);
   });
 
   testWidgets('the server error shows in the rule dialog', (tester) async {

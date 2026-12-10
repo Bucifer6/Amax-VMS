@@ -28,6 +28,7 @@ const (
 	ActionBookmark  = "bookmark"
 	ActionEmail     = "email"
 	ActionHTTP      = "http"
+	ActionRelay     = "relay"
 )
 
 // Rule does something when an event happens: for example, "when a person
@@ -86,7 +87,14 @@ type RuleAction struct {
 	// box or a siren.
 	Method string `json:"method,omitempty"`
 	URL    string `json:"url,omitempty"`
+	// Relay is the camera output to switch on for Seconds (CameraID as
+	// for PTZ).
+	Relay   string `json:"relay,omitempty"`
+	Seconds int    `json:"seconds,omitempty"`
 }
+
+// MaxRelaySeconds is the longest an output is switched on: 10 minutes.
+const MaxRelaySeconds = 600
 
 // ErrBadRule is wrapped by every rule validation error.
 var ErrBadRule = errors.New("invalid rule")
@@ -185,6 +193,18 @@ func (a *RuleAction) validate() error {
 			return badRule("calling a URL needs an http(s) URL")
 		}
 		*a = RuleAction{Type: a.Type, Method: a.Method, URL: u.String()}
+	case ActionRelay:
+		a.Relay = strings.TrimSpace(a.Relay)
+		if a.Seconds == 0 {
+			a.Seconds = 5
+		}
+		if a.Relay == "" || len(a.Relay) > 64 || a.CameraID < 0 {
+			return badRule("switching an output needs the output")
+		}
+		if a.Seconds < 1 || a.Seconds > MaxRelaySeconds {
+			return badRule("an output is switched on for 1 to %d seconds", MaxRelaySeconds)
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Relay: a.Relay, Seconds: a.Seconds}
 	default:
 		return badRule("unknown action %q", a.Type)
 	}

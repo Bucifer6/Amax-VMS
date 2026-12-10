@@ -277,6 +277,7 @@ String _actionShort(String type) => switch (type) {
   'bookmark' => 'bookmark',
   'email' => 'email',
   'http' => 'call URL',
+  'relay' => 'switch output',
   _ => type,
 };
 
@@ -312,12 +313,14 @@ class _ActionDraft {
       note = TextEditingController(text: a.note),
       to = TextEditingController(text: a.to.join(', ')),
       method = a.method,
-      url = TextEditingController(text: a.url);
+      url = TextEditingController(text: a.url),
+      relay = TextEditingController(text: a.relay),
+      seconds = TextEditingController(text: '${a.seconds}');
 
   final String type;
   int cameraId;
   String method;
-  final TextEditingController preset, note, to, url;
+  final TextEditingController preset, note, to, url, relay, seconds;
 
   RuleAction get action => RuleAction(
     type: type,
@@ -330,6 +333,8 @@ class _ActionDraft {
     ],
     method: method,
     url: url.text.trim(),
+    relay: relay.text.trim(),
+    seconds: int.tryParse(seconds.text.trim()) ?? 0,
   );
 
   void dispose() {
@@ -337,6 +342,8 @@ class _ActionDraft {
     note.dispose();
     to.dispose();
     url.dispose();
+    relay.dispose();
+    seconds.dispose();
   }
 }
 
@@ -632,6 +639,7 @@ class _ActionCard extends StatefulWidget {
 
 class _ActionCardState extends State<_ActionCard> {
   Future<PtzInfo>? _presets;
+  Future<List<Relay>>? _relays;
 
   @override
   void initState() {
@@ -643,6 +651,9 @@ class _ActionCardState extends State<_ActionCard> {
     final d = widget.draft;
     _presets = d.type == 'ptz_preset' && d.cameraId != 0 && widget.ptz != null
         ? widget.ptz!.ptzInfo(d.cameraId)
+        : null;
+    _relays = d.type == 'relay' && d.cameraId != 0 && widget.ptz != null
+        ? widget.ptz!.relays(d.cameraId)
         : null;
   }
 
@@ -736,6 +747,68 @@ class _ActionCardState extends State<_ActionCard> {
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             ),
+        ]);
+      case 'relay':
+        fields.addAll([
+          DropdownButtonFormField<int>(
+            isExpanded: true,
+            initialValue: d.cameraId,
+            decoration: const InputDecoration(labelText: 'Camera'),
+            items: [
+              const DropdownMenuItem(
+                value: 0,
+                child: Text('The camera that raised it'),
+              ),
+              for (final c in widget.cameras)
+                DropdownMenuItem(
+                  value: c.id,
+                  child: Text(c.name.isEmpty ? 'Camera ${c.id}' : c.name),
+                ),
+            ],
+            onChanged: (v) => setState(() {
+              d.cameraId = v!;
+              _loadPresets();
+              widget.onChanged();
+            }),
+          ),
+          const SizedBox(height: 8),
+          FutureBuilder<List<Relay>>(
+            future: _relays,
+            builder: (context, snap) {
+              final relays = snap.data ?? const <Relay>[];
+              if (relays.isNotEmpty) {
+                final known = relays.any((r) => r.token == d.relay.text);
+                return DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: known ? d.relay.text : null,
+                  decoration: const InputDecoration(labelText: 'Output'),
+                  items: [
+                    for (final r in relays)
+                      DropdownMenuItem(value: r.token, child: Text(r.token)),
+                  ],
+                  onChanged: (v) => setState(() => d.relay.text = v ?? ''),
+                );
+              }
+              return TextField(
+                controller: d.relay,
+                decoration: InputDecoration(
+                  labelText: 'Output',
+                  helperText: snap.connectionState == ConnectionState.waiting
+                      ? 'Loading the camera’s outputs…'
+                      : 'The output’s token, as the camera names it',
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: d.seconds,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Seconds on',
+              helperText: 'Then it switches off again: 1 to 600',
+            ),
+          ),
         ]);
       case 'http':
         fields.addAll([

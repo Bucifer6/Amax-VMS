@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
@@ -30,7 +32,11 @@ class VmsActions {
     this.removeCamera,
     this.editCamera,
     this.ptz,
+    this.snapshot,
   });
+
+  /// Takes a still picture from a camera, for drawing analytics zones.
+  final Future<Uint8List> Function(Camera camera)? snapshot;
 
   /// Null shows a placeholder instead of video, as in tests.
   final VideoBuilder? video;
@@ -61,6 +67,9 @@ typedef CameraEdit = ({
 
   /// Records only in this window; null records all the time.
   RuleSchedule? recordSchedule,
+
+  /// The server's own analytics; null turns them off.
+  Analytics? analytics,
 });
 
 /// A state shown as a coloured icon with its name, never colour alone.

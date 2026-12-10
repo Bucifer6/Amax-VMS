@@ -1,0 +1,245 @@
+import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/doors.dart';
+import 'package:amax_vms/state/board.dart';
+import 'package:amax_vms/ui/theme.dart';
+import 'package:amax_vms/ui/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'board_test.dart' show FakeSource;
+
+class FakeDoors implements DoorSource {
+  final now = DateTime.now();
+  late var doorList = [
+    Door(
+      id: 1,
+      systemId: 1,
+      externalId: '12',
+      name: 'Front door',
+      cameras: const [1],
+      unlockSet: true,
+      last: DoorEvent(
+        id: 2,
+        doorId: 1,
+        kind: 'forced',
+        at: now.subtract(const Duration(minutes: 2)),
+      ),
+    ),
+    const Door(id: 2, systemId: 1, externalId: '13', name: 'Store room'),
+  ];
+  late final events = [
+    DoorEvent(
+      id: 2,
+      doorId: 1,
+      kind: 'forced',
+      at: now.subtract(const Duration(minutes: 2)),
+    ),
+    DoorEvent(
+      id: 1,
+      doorId: 1,
+      kind: 'granted',
+      person: 'Jane Smith',
+      credential: '4411',
+      at: now.subtract(const Duration(minutes: 10)),
+    ),
+  ];
+  final unlocked = <int>[];
+  final updates = <Map<String, Object?>>[];
+  final systems = <AccessSystem>[];
+
+  @override
+  Future<List<Door>> doors() async => doorList;
+
+  @override
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  }) async => [
+    for (final e in events)
+      if ((doorId == null || e.doorId == doorId) &&
+          (kinds.isEmpty || kinds.contains(e.kind)) &&
+          e.person.toLowerCase().contains(person.toLowerCase()))
+        e,
+  ];
+
+  @override
+  Future<DoorEvent> unlockDoor(int id) async {
+    unlocked.add(id);
+    return DoorEvent(id: 9, doorId: id, kind: 'unlocked', at: now);
+  }
+
+  @override
+  Future<List<AccessSystem>> accessSystems() async => List.of(systems);
+
+  @override
+  Future<AccessSystem> addAccessSystem(String name) async {
+    final s = AccessSystem(
+      id: systems.length + 1,
+      name: name,
+      token: 'acs_secret',
+    );
+    systems.add(AccessSystem(id: s.id, name: name));
+    return s;
+  }
+
+  @override
+  Future<AccessSystem> newAccessToken(int id) async =>
+      AccessSystem(id: id, name: 'x', token: 'acs_new');
+
+  @override
+  Future<void> deleteAccessSystem(int id) async =>
+      systems.removeWhere((s) => s.id == id);
+
+  @override
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  }) async {
+    updates.add({'name': name, 'cameras': cameras, 'unlock': unlockUrl});
+    return doorList.firstWhere((d) => d.id == id);
+  }
+
+  @override
+  Future<void> deleteDoor(int id) async =>
+      doorList = doorList.where((d) => d.id != id).toList();
+}
+
+Future<(Board, FakeDoors)> pumpDoors(
+  WidgetTester tester, {
+  String role = 'admin',
+  void Function(DateTime? at)? played,
+}) async {
+  tester.view.physicalSize = const Size(1280, 800);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final board = Board(FakeSource());
+  await board.refresh();
+  final doors = FakeDoors();
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildTheme(Brightness.light),
+      home: Scaffold(
+        body: DoorsPage(
+          board: board,
+          user: User(id: 1, username: 'sam', role: role),
+          source: doors,
+          wide: true,
+          actions: VmsActions(
+            recordings: (context, camera, stream, {at}) => played?.call(at),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (board, doors);
+}
+
+void main() {
+  testWidgets('doors list their last event, and events play video', (
+    tester,
+  ) async {
+    DateTime? playedAt;
+    final (_, doors) = await pumpDoors(tester, played: (at) => playedAt = at);
+    expect(find.text('Front door'), findsOneWidget);
+    expect(find.textContaining('Door forced open'), findsWidgets);
+    expect(find.text('No events yet'), findsOneWidget);
+
+    // All events, with person and card; search by person.
+    expect(find.textContaining('Jane Smith · card 4411'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Person or card'),
+      'nobody',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('No door events'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Person or card'),
+      '',
+    );
+    await tester.tap(find.text('Alarms only'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Jane Smith'), findsNothing);
+
+    await tester.tap(find.text('Play Front').first);
+    expect(
+      playedAt,
+      doors.events.first.at.subtract(const Duration(seconds: 5)),
+    );
+  });
+
+  testWidgets('operators unlock a door after confirming', (tester) async {
+    final (_, doors) = await pumpDoors(tester, role: 'operator');
+    expect(find.text('Unlock'), findsOneWidget);
+    expect(find.byTooltip('Door settings'), findsNothing);
+    await tester.tap(find.text('Unlock'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Unlock'));
+    await tester.pumpAndSettle();
+    expect(doors.unlocked, [1]);
+    expect(find.text('Front door unlocked.'), findsOneWidget);
+  });
+
+  testWidgets('viewers can not unlock', (tester) async {
+    await pumpDoors(tester, role: 'viewer');
+    expect(find.text('Unlock'), findsNothing);
+  });
+
+  testWidgets('admins link cameras and add a system with a token', (
+    tester,
+  ) async {
+    final (_, doors) = await pumpDoors(tester);
+    await tester.tap(find.byTooltip('Door settings').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit door'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Yard'));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Unlock address'),
+      'https://acs.local/open/13',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(doors.updates.single, {
+      'name': 'Store room',
+      'cameras': [2],
+      'unlock': 'https://acs.local/open/13',
+    });
+
+    await tester.tap(find.text('Access control systems'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'New system name'),
+      'Main ACS',
+    );
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(find.text('acs_secret'), findsOneWidget);
+    expect(find.text('Has not sent anything yet'), findsOneWidget);
+  });
+
+  testWidgets('a door event from the server reloads the page', (tester) async {
+    final (board, doors) = await pumpDoors(tester);
+    doors.doorList = [
+      ...doors.doorList,
+      const Door(id: 3, systemId: 1, externalId: '14', name: 'Gate'),
+    ];
+    board.apply(VmsEvent(id: 'x', type: 'door.event', at: DateTime.now()));
+    await tester.pumpAndSettle();
+    expect(find.text('Gate'), findsOneWidget);
+  });
+
+  test('door alarm kinds have labels', () {
+    for (final k in ['door_forced', 'door_held', 'access_denied']) {
+      expect(alarmKinds, contains(k));
+      expect(alarmKindLabel(k), isNot(k));
+    }
+  });
+}
