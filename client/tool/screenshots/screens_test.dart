@@ -11,10 +11,12 @@ import 'dart:io';
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/cameras.dart';
+import 'package:amax_vms/screens/connect.dart';
 import 'package:amax_vms/screens/maps.dart';
 import 'package:amax_vms/screens/settings.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
+import 'package:amax_vms/state/saved.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/two_factor.dart';
@@ -698,6 +700,17 @@ Future<void> _loadFonts() async {
     }
     await roboto.load();
   }
+  final inter = FontLoader('Inter');
+  for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+    inter.addFont(
+      Future.value(
+        ByteData.sublistView(
+          File('assets/fonts/Inter-$w.ttf').readAsBytesSync(),
+        ),
+      ),
+    );
+  }
+  await inter.load();
   final icons = FontLoader('MaterialIcons')
     ..addFont(
       Future.value(
@@ -737,6 +750,7 @@ Future<void> _precache(WidgetTester tester) async {
     ]) {
       await precacheImage(MemoryImage(b), ctx);
     }
+    await precacheImage(const AssetImage(AmaxBrand.logo), ctx);
   });
   await tester.pumpAndSettle();
 }
@@ -851,6 +865,29 @@ void main() {
           await tester.pumpAndSettle();
         }
       }
+    });
+  }
+
+  for (final b in Brightness.values) {
+    testWidgets('sign in ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1600, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: ConnectScreen(
+            saved: const SavedServer(
+              address: 'vms.amax.local',
+              username: 'john',
+            ),
+            onConnected: (_, _) {},
+          ),
+        ),
+      );
+      await _precache(tester);
+      await _shot(tester, 'sign-in-${b.name}');
     });
   }
 

@@ -155,16 +155,16 @@ class VideoTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = StateColors.read(context);
-    final scheme = Theme.of(context).colorScheme;
     final a = tile.attention;
     final edge = switch (a) {
       Attention.alarm => colors.alarm,
       Attention.motion => colors.motion,
-      _ => selected ? scheme.primary : Colors.transparent,
+      _ => selected ? AmaxBrand.gold : Colors.transparent,
     };
     return DecoratedBox(
       position: DecorationPosition.foreground,
       decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(
           color: edge,
           width: a == Attention.alarm || a == Attention.motion || selected
@@ -172,59 +172,62 @@ class VideoTile extends StatelessWidget {
               : 0,
         ),
       ),
-      child: ColoredBox(
-        color: Colors.black,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (tile.online != false && video != null)
-              video!
-            else
-              Center(
-                child: Icon(
-                  tile.online == false ? Icons.videocam_off : Icons.videocam,
-                  color: Colors.white38,
-                  size: 40,
-                ),
-              ),
-            if (labels)
-              Positioned(
-                left: 0,
-                right: 0,
-                top: 0,
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0xB3000000), Color(0x00000000)],
-                    ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: ColoredBox(
+          color: Colors.black,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (tile.online != false && video != null)
+                video!
+              else
+                Center(
+                  child: Icon(
+                    tile.online == false ? Icons.videocam_off : Icons.videocam,
+                    color: Colors.white38,
+                    size: 40,
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 4, 0, 16),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            tile.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelLarge
-                                ?.copyWith(color: Colors.white),
+                ),
+              if (labels)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0xB3000000), Color(0x00000000)],
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 0, 16),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              tile.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(color: Colors.white),
+                            ),
                           ),
-                        ),
-                        if (tile.recording) ...[
-                          const RecordingMark(onVideo: true),
-                          const SizedBox(width: 8),
+                          if (tile.recording) ...[
+                            const RecordingMark(onVideo: true),
+                            const SizedBox(width: 8),
+                          ],
+                          if (a != Attention.normal) _OverlayState(tile),
+                          ?menu,
                         ],
-                        if (a != Attention.normal) _OverlayState(tile),
-                        ?menu,
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

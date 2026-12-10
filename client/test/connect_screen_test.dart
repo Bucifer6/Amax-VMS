@@ -51,6 +51,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('address')), '10.0.0.2');
     await tester.enterText(find.byKey(const Key('username')), 'john');
     await tester.enterText(find.byKey(const Key('password')), 'wrong');
+    await tester.ensureVisible(find.text('Log in'));
     await tester.tap(find.text('Log in'));
     await settle(tester);
 
@@ -64,6 +65,7 @@ void main() {
     expect(loggedIn, isNull);
 
     await tester.enterText(find.byKey(const Key('password')), 'right');
+    await tester.ensureVisible(find.text('Log in'));
     await tester.tap(find.text('Log in'));
     await settle(tester);
     expect(loggedIn?.username, 'john');
@@ -83,6 +85,7 @@ void main() {
       ),
     );
     await tester.enterText(find.byKey(const Key('password')), 'right');
+    await tester.ensureVisible(find.text('Log in'));
     await tester.tap(find.text('Log in'));
     await settle(tester);
     await tester.tap(find.text('Cancel'));
@@ -109,6 +112,7 @@ void main() {
     );
     await tester.enterText(find.byKey(const Key('username')), 'guard');
     await tester.enterText(find.byKey(const Key('password')), 'right');
+    await tester.ensureVisible(find.text('Log in'));
     await tester.tap(find.text('Log in'));
     await settle(tester);
     expect(loggedIn, isNull);
@@ -116,6 +120,7 @@ void main() {
     expect(find.byKey(const Key('error')), findsNothing);
 
     await tester.enterText(find.byKey(const Key('code')), '000000');
+    await tester.ensureVisible(find.text('Log in'));
     await tester.tap(find.text('Log in'));
     await settle(tester);
     expect(find.text('that code is wrong or has expired'), findsOneWidget);
@@ -123,6 +128,7 @@ void main() {
 
     await tester.enterText(find.byKey(const Key('password')), 'right');
     await tester.enterText(find.byKey(const Key('code')), '123 456');
+    await tester.ensureVisible(find.text('Log in'));
     await tester.tap(find.text('Log in'));
     await settle(tester);
     expect(loggedIn?.username, 'guard');

@@ -715,6 +715,9 @@ class _AlarmBanner extends StatelessWidget {
             ),
             if (onReplay != null)
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: scheme.onErrorContainer,
+                ),
                 onPressed: onReplay,
                 child: const Text('Play recording'),
               ),
