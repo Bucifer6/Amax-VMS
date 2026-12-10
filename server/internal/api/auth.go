@@ -121,6 +121,13 @@ func (l *loginLimiter) failed(ip string, now time.Time) {
 	if l.fail == nil {
 		l.fail = map[string][]time.Time{}
 	}
+	if len(l.fail) > 10000 {
+		// Many addresses failing: drop the ones whose window has passed,
+		// so the map can't grow without end.
+		for k := range l.fail {
+			l.recent(k, now)
+		}
+	}
 	l.fail[ip] = append(l.recent(ip, now), now)
 }
 

@@ -928,4 +928,4 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
   }
 }
 
-String _message(Object e) => e is ApiException ? e.message : '$e';
+String _message(Object e) => errorText(e);

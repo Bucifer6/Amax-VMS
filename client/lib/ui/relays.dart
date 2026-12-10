@@ -69,7 +69,7 @@ class _RelayPanelState extends State<RelayPanel> {
       );
     } catch (e) {
       if (mounted) {
-        setState(() => _error = e is ApiException ? e.message : e.toString());
+        setState(() => _error = errorText(e));
       }
     } finally {
       if (mounted) setState(() => _busy = false);

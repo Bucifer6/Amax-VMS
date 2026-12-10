@@ -46,7 +46,7 @@ class _TwoFactorDialogState extends State<TwoFactorDialog> {
     } on ApiException catch (e) {
       _error = e.message;
     } catch (e) {
-      _error = '$e';
+      _error = errorText(e);
     }
     if (mounted) setState(() => _busy = false);
   }

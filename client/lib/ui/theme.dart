@@ -103,6 +103,19 @@ Color readableOn(Color fill) {
       : dark;
 }
 
+/// The part of an alarm's source worth showing: a camera's own video
+/// input token (VideoSource_1, VideoSourceToken and the like) says
+/// nothing to an operator, so it is left out; zone, door, detector and
+/// scenario names are kept.
+String alarmSourceLabel(String source) =>
+    _technicalSource.hasMatch(source.trim()) ? '' : source.trim();
+
+final _technicalSource = RegExp(
+  r'^(video ?source|vs|source|videosourceconfig(uration)?|vsconf|'
+  r'videoanalyticsconfig(uration)?|channel)[ _-]?(token)?[ _-]?\d*$',
+  caseSensitive: false,
+);
+
 String alarmKindLabel(String kind) => switch (kind) {
   'motion' => 'Motion',
   'person' => 'Person',

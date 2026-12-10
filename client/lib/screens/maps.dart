@@ -140,7 +140,7 @@ class _MapsPageState extends State<MapsPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          _error = errorText(e);
           _loading = false;
         });
       }
@@ -168,7 +168,7 @@ class _MapsPageState extends State<MapsPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          _error = errorText(e);
           _loading = false;
         });
       }
@@ -196,7 +196,7 @@ class _MapsPageState extends State<MapsPage> {
       await _loadList(keep: m.id);
       _startEdit();
     } catch (e) {
-      _snack('Could not create the map: $e');
+      _snack('Could not create the map: ${errorText(e)}');
     }
   }
 
@@ -229,7 +229,7 @@ class _MapsPageState extends State<MapsPage> {
         _list = [for (final m in _list) m.id == saved.id ? saved : m];
       });
     } catch (e) {
-      _snack('Could not save the map: $e');
+      _snack('Could not save the map: ${errorText(e)}');
     }
     if (mounted) setState(() => _saving = false);
   }
@@ -264,7 +264,7 @@ class _MapsPageState extends State<MapsPage> {
         }
       });
     } catch (e) {
-      _snack('Could not upload the plan: $e');
+      _snack('Could not upload the plan: ${errorText(e)}');
     }
   }
 
@@ -302,7 +302,7 @@ class _MapsPageState extends State<MapsPage> {
       _map = null;
       await _loadList();
     } catch (e) {
-      _snack('Could not delete the map: $e');
+      _snack('Could not delete the map: ${errorText(e)}');
     }
   }
 

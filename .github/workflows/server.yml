@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
     paths: ["server/**", ".github/workflows/server.yml"]
+  schedule:
+    # Weekly, so newly published vulnerabilities in dependencies show up.
+    - cron: "0 6 * * 1"
   pull_request:
     paths: ["server/**", ".github/workflows/server.yml"]
 
@@ -33,3 +36,6 @@ jobs:
           curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz | tar -xz -C "$RUNNER_TEMP"
           AMAXVMS_ONNXRUNTIME="$RUNNER_TEMP/onnxruntime-linux-x64-1.23.2/lib/libonnxruntime.so" go test ./internal/ort ./internal/detect
       - run: go build ./cmd/amaxvms
+      - name: Check dependencies for known vulnerabilities
+        if: runner.os == 'Linux'
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

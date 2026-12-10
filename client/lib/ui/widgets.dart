@@ -368,9 +368,9 @@ class _AckButtonState extends State<AckButton> {
       await widget.onAck();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Could not acknowledge it: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not acknowledge it: ${errorText(e)}')),
+        );
       }
     }
     if (mounted) setState(() => _busy = false);

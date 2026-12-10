@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart' show errorText;
 import '../api/models.dart';
 
 /// Draws analytics zones on a still picture from the camera: tap to add
@@ -40,7 +41,7 @@ class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
       final b = await widget.picture!();
       if (mounted) setState(() => _image = b);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = errorText(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }

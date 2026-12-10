@@ -7,7 +7,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../ui/theme.dart';
 
-String _message(Object e) => e is ApiException ? e.message : e.toString();
+String _message(Object e) => errorText(e);
 
 void _snack(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));

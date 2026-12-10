@@ -174,7 +174,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = e.toString();
+          _error = errorText(e);
         });
       }
     }
@@ -391,7 +391,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     } on ApiException catch (e) {
       _snack('Could not save the bookmark: ${e.message}');
     } catch (e) {
-      _snack('Could not save the bookmark: $e');
+      _snack('Could not save the bookmark: ${errorText(e)}');
     }
   }
 

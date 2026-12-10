@@ -291,7 +291,8 @@ class _KindFilter extends StatelessWidget {
 /// "Tampering on Perimeter east", or the kind alone for alarms with no
 /// camera.
 String alarmTitle(Board board, Alarm a) {
-  final source = a.source.isEmpty ? '' : ' (${a.source})';
+  final label = alarmSourceLabel(a.source);
+  final source = label.isEmpty ? '' : ' ($label)';
   if (a.cameraId == 0) return '${alarmKindLabel(a.kind)}$source';
   final camera = board.tile(a.cameraId)?.name ?? 'Camera ${a.cameraId}';
   return '${alarmKindLabel(a.kind)}$source on $camera';

@@ -122,7 +122,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _error = e.message;
     } catch (e) {
       client?.close();
-      _error = 'Cannot reach the server: $e';
+      _error = 'Cannot reach the server: ${errorText(e)}';
     }
     if (mounted) setState(() => _busy = false);
   }
