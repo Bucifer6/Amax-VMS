@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
@@ -479,9 +481,20 @@ class _Cell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final id = views.current.cells[index];
+    final tour = views.current.tours[index];
+    if (tour == null) return _build(context, views.current.cells[index]);
+    return _TourStepper(
+      key: ValueKey('tour-$index-${tour.cameras.join(',')}-${tour.seconds}'),
+      tour: tour,
+      board: board,
+      builder: (context, id, badge) => _build(context, id, badge: badge),
+    );
+  }
+
+  Widget _build(BuildContext context, int? id, {Widget? badge}) {
     final tile = id == null ? null : board.tile(id);
     final selected = views.selectedCell == index;
+    final tour = views.current.tours[index];
     return DragTarget<int>(
       onAcceptWithDetails: (d) => views.place(index, d.data),
       builder: (context, candidates, _) {
@@ -490,6 +503,7 @@ class _Cell extends StatelessWidget {
         if (tile == null) {
           body = _EmptyCell(selected: selected || hovering);
         } else {
+          final stream = board.media.fullStream(tile.camera.id);
           body = VideoTile(
             tile: tile,
             selected: selected || hovering,
@@ -502,16 +516,21 @@ class _Cell extends StatelessWidget {
                   ),
             menu: _TileMenu(
               tile: tile,
+              touring: tour != null,
               onOpen: () =>
                   openCamera(context, board, user, actions, tile.camera.id),
-              onRecordings: actions.recordings == null
+              onRecordings: actions.recordings == null || stream == null
                   ? null
-                  : () {
-                      final s = board.media.fullStream(tile.camera.id);
-                      if (s != null) {
-                        actions.recordings!(context, tile.camera, s);
-                      }
-                    },
+                  : () => actions.recordings!(context, tile.camera, stream),
+              onReplay: actions.recordings == null || stream == null
+                  ? null
+                  : () => actions.recordings!(
+                      context,
+                      tile.camera,
+                      stream,
+                      at: DateTime.now().subtract(const Duration(seconds: 30)),
+                    ),
+              onTour: () => _editTour(context, tile.camera.id),
               onClear: () => views.clear(index),
             ),
           );
@@ -524,11 +543,292 @@ class _Cell extends StatelessWidget {
             onTap: () => views.selectCell(index),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
-              child: body,
+              child: badge == null
+                  ? body
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        body,
+                        Positioned(left: 8, bottom: 8, child: badge),
+                      ],
+                    ),
             ),
           ),
         );
       },
+    );
+  }
+
+  Future<void> _editTour(BuildContext context, int cameraId) async {
+    final now = views.current.tours[index];
+    final got = await showDialog<CameraTour?>(
+      context: context,
+      builder: (_) => TourDialog(
+        cameras: [for (final t in board.tiles) t.camera],
+        tour: now ?? CameraTour(cameras: [cameraId]),
+        editing: now != null,
+      ),
+    );
+    if (got == null) return;
+    views.setTour(index, got.cameras.length < 2 ? null : got);
+  }
+}
+
+/// Steps a tile through a tour's cameras, skipping removed ones; the
+/// badge shows where it is and pauses or resumes.
+class _TourStepper extends StatefulWidget {
+  const _TourStepper({
+    super.key,
+    required this.tour,
+    required this.board,
+    required this.builder,
+  });
+
+  final CameraTour tour;
+  final Board board;
+  final Widget Function(BuildContext context, int? cameraId, Widget badge)
+  builder;
+
+  @override
+  State<_TourStepper> createState() => _TourStepperState();
+}
+
+class _TourStepperState extends State<_TourStepper> {
+  int _at = 0;
+  bool _paused = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  void _start() {
+    _timer?.cancel();
+    _timer = Timer.periodic(
+      Duration(seconds: widget.tour.seconds),
+      (_) => _step(1),
+    );
+  }
+
+  void _step(int by) {
+    final cams = widget.tour.cameras;
+    setState(() => _at = (_at + by) % cams.length);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cams = widget.tour.cameras;
+    // Skip cameras that are gone.
+    var i = _at;
+    for (
+      var n = 0;
+      n < cams.length && widget.board.tile(cams[i]) == null;
+      n++
+    ) {
+      i = (i + 1) % cams.length;
+    }
+    final badge = Material(
+      color: Colors.black.withValues(alpha: 0.6),
+      shape: const StadiumBorder(),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(width: 10),
+          const Icon(Icons.autorenew, size: 14, color: AmaxBrand.gold),
+          const SizedBox(width: 6),
+          Text(
+            'Tour ${i + 1}/${cams.length}',
+            style: const TextStyle(color: Colors.white, fontSize: 12),
+          ),
+          IconButton(
+            tooltip: 'Previous camera',
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            color: Colors.white,
+            onPressed: () {
+              _step(cams.length - 1);
+              if (!_paused) _start();
+            },
+            icon: const Icon(Icons.chevron_left),
+          ),
+          IconButton(
+            tooltip: _paused ? 'Carry on touring' : 'Hold this camera',
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            color: Colors.white,
+            onPressed: () => setState(() {
+              _paused = !_paused;
+              if (_paused) {
+                _timer?.cancel();
+              } else {
+                _start();
+              }
+            }),
+            icon: Icon(_paused ? Icons.play_arrow : Icons.pause),
+          ),
+          IconButton(
+            tooltip: 'Next camera',
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            color: Colors.white,
+            onPressed: () {
+              _step(1);
+              if (!_paused) _start();
+            },
+            icon: const Icon(Icons.chevron_right),
+          ),
+        ],
+      ),
+    );
+    return widget.builder(context, cams[i], badge);
+  }
+}
+
+/// Picks the cameras a tile steps through and how long each shows; pops
+/// the tour, or one with fewer than two cameras to stop it.
+class TourDialog extends StatefulWidget {
+  const TourDialog({
+    super.key,
+    required this.cameras,
+    required this.tour,
+    this.editing = false,
+  });
+
+  final List<Camera> cameras;
+  final CameraTour tour;
+  final bool editing;
+
+  @override
+  State<TourDialog> createState() => _TourDialogState();
+}
+
+class _TourDialogState extends State<TourDialog> {
+  late final List<int> _picked = [...widget.tour.cameras];
+  late int _seconds = CameraTour.choices.contains(widget.tour.seconds)
+      ? widget.tour.seconds
+      : 10;
+
+  @override
+  Widget build(BuildContext context) {
+    final byId = {for (final c in widget.cameras) c.id: c};
+    final rest = [
+      for (final c in widget.cameras)
+        if (!_picked.contains(c.id)) c,
+    ];
+    return AlertDialog(
+      title: const Text('Camera tour'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('The tile shows these cameras in turn.'),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<int>(
+              initialValue: _seconds,
+              decoration: const InputDecoration(labelText: 'Show each for'),
+              items: [
+                for (final s in CameraTour.choices)
+                  DropdownMenuItem(value: s, child: Text('$s seconds')),
+              ],
+              onChanged: (v) => setState(() => _seconds = v!),
+            ),
+            const SizedBox(height: 12),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final (i, id) in _picked.indexed)
+                    ListTile(
+                      dense: true,
+                      leading: CircleAvatar(
+                        radius: 12,
+                        child: Text(
+                          '${i + 1}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      title: Text(byId[id]?.name ?? 'Camera $id'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Earlier',
+                            onPressed: i == 0
+                                ? null
+                                : () => setState(() {
+                                    _picked.insert(i - 1, _picked.removeAt(i));
+                                  }),
+                            icon: const Icon(Icons.arrow_upward),
+                          ),
+                          IconButton(
+                            tooltip: 'Take out',
+                            onPressed: () =>
+                                setState(() => _picked.removeAt(i)),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (rest.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: PopupMenuButton<int>(
+                        tooltip: 'Add a camera',
+                        onSelected: (id) => setState(() => _picked.add(id)),
+                        itemBuilder: (_) => [
+                          for (final c in rest)
+                            PopupMenuItem(value: c.id, child: Text(c.name)),
+                        ],
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 12),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.add),
+                              SizedBox(width: 8),
+                              Text('Add a camera'),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        if (widget.editing)
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, const CameraTour(cameras: [])),
+            child: const Text('Stop tour'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _picked.length < 2
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  CameraTour(cameras: [..._picked], seconds: _seconds),
+                ),
+          child: const Text('Start tour'),
+        ),
+      ],
     );
   }
 }
@@ -571,13 +871,21 @@ class _TileMenu extends StatelessWidget {
     required this.tile,
     required this.onOpen,
     required this.onClear,
+    required this.onTour,
+    this.touring = false,
     this.onRecordings,
+    this.onReplay,
   });
 
   final CameraTile tile;
   final VoidCallback onOpen;
   final VoidCallback onClear;
+  final VoidCallback onTour;
+  final bool touring;
   final VoidCallback? onRecordings;
+
+  /// Plays the last 30 seconds.
+  final VoidCallback? onReplay;
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
@@ -586,13 +894,24 @@ class _TileMenu extends StatelessWidget {
     onSelected: (v) => switch (v) {
       'open' => onOpen(),
       'recordings' => onRecordings?.call(),
+      'replay' => onReplay?.call(),
+      'tour' => onTour(),
       'clear' => onClear(),
       _ => null,
     },
     itemBuilder: (_) => [
       const PopupMenuItem(value: 'open', child: Text('Open full size')),
+      if (onReplay != null)
+        const PopupMenuItem(
+          value: 'replay',
+          child: Text('Replay last 30 seconds'),
+        ),
       if (onRecordings != null)
         const PopupMenuItem(value: 'recordings', child: Text('Recordings')),
+      PopupMenuItem(
+        value: 'tour',
+        child: Text(touring ? 'Change camera tour' : 'Camera tour'),
+      ),
       const PopupMenuItem(value: 'clear', child: Text('Take off this view')),
     ],
   );

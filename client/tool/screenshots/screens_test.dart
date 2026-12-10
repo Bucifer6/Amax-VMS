@@ -845,6 +845,9 @@ void main() {
       name: 'All sites',
       columns: 3,
       cells: [1, 2, 3, 4, 5, 6, 7, 8, null],
+      tours: {
+        8: const CameraTour(cameras: [5, 7, 2], seconds: 10),
+      },
     ),
   ]);
 

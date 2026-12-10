@@ -46,4 +46,25 @@ void main() {
   test('bad saved data is ignored', () {
     expect(Views.decode('not json'), isNull);
   });
+
+  test('tours are kept, pruned and cleared with their tile', () {
+    String? saved;
+    final v = Views([CameraView(name: 'Gate')], onSave: (s) => saved = s);
+    v.setTour(1, const CameraTour(cameras: [3, 4, 5], seconds: 15));
+    expect(v.current.cells[1], 3);
+    final back = Views.decode(saved!)!;
+    expect(back.current.tours[1]!.cameras, [3, 4, 5]);
+    expect(back.current.tours[1]!.seconds, 15);
+
+    back.prune({3, 5});
+    expect(back.current.tours[1]!.cameras, [3, 5]);
+    back.prune({5});
+    expect(back.current.tours, isEmpty, reason: 'one camera is no tour');
+
+    v.place(1, 9);
+    expect(v.current.tours, isEmpty, reason: 'a picked camera ends the tour');
+    v.setTour(3, const CameraTour(cameras: [1, 2]));
+    v.setColumns(1);
+    expect(v.current.tours, isEmpty);
+  });
 }
