@@ -1322,9 +1322,13 @@ class SeenObject {
     this.lower = '',
     this.carrying = const [],
     this.match = 0,
+    this.labels = const [],
   });
 
   final int id, cameraId;
+
+  /// The taught classes it matches, by ID.
+  final List<int> labels;
 
   /// How well it matched a free-text or look-alike search, 0 to 1.
   final double match;
@@ -1373,6 +1377,55 @@ class SeenObject {
     lower: j['lower'] as String? ?? '',
     carrying: [for (final c in (j['carrying'] as List? ?? const [])) '$c'],
     match: (j['match'] as num?)?.toDouble() ?? 0,
+    labels: [
+      for (final l in (j['labels'] as List? ?? const [])) (l as num).toInt(),
+    ],
+  );
+}
+
+/// Something users taught the search to recognise from example
+/// pictures, such as "hi-vis vest".
+class TaughtClass {
+  const TaughtClass({
+    required this.id,
+    required this.name,
+    this.kind = '',
+    this.positives = const [],
+    this.negatives = const [],
+    this.accuracy = 0,
+    this.matches = 0,
+    this.by = '',
+  });
+
+  final int id;
+  final String name;
+
+  /// person, vehicle, or empty for either.
+  final String kind;
+
+  /// The pictures picked as examples of it, and of what it isn't.
+  final List<int> positives, negatives;
+
+  /// The share of the examples it gets right, 0 to 1.
+  final double accuracy;
+
+  /// How many people or vehicles match it.
+  final int matches;
+  final String by;
+
+  factory TaughtClass.fromJson(Map<String, dynamic> j) => TaughtClass(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? '',
+    positives: [
+      for (final v in (j['positives'] as List? ?? const [])) (v as num).toInt(),
+    ],
+    negatives: [
+      for (final v in (j['negatives'] as List? ?? const [])) (v as num).toInt(),
+    ],
+    accuracy: (j['accuracy'] as num?)?.toDouble() ?? 0,
+    matches: (j['matches'] as num?)?.toInt() ?? 0,
+    by: j['by'] as String? ?? '',
   );
 }
 

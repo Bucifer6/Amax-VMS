@@ -231,6 +231,7 @@ class _HomeShellState extends State<HomeShell> {
         board: board,
         bookmarks: widget.bookmarks!,
         objects: widget.objects,
+        canTeach: widget.user.isAdmin,
         actions: widget.actions,
       ),
       _Page.doors => DoorsPage(

@@ -82,6 +82,42 @@ class FakeObjects implements ObjectSource {
 
   @override
   Future<Uint8List> objectPicture(int id) async => _png;
+
+  final taught = <TaughtClass>[];
+  final teachCalls = <Map<String, Object>>[];
+
+  @override
+  Future<List<TaughtClass>> classes() async => taught;
+
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) async {
+    teachCalls.add({
+      'name': name,
+      'kind': kind,
+      'positives': positives,
+      'negatives': negatives,
+    });
+    final c = TaughtClass(
+      id: taught.length + 1,
+      name: name,
+      kind: kind,
+      positives: positives,
+      negatives: negatives,
+      accuracy: 1,
+      matches: positives.length,
+    );
+    taught.add(c);
+    return c;
+  }
+
+  @override
+  Future<void> deleteClass(int id) async =>
+      taught.removeWhere((c) => c.id == id);
 }
 
 void main() {
@@ -283,4 +319,136 @@ void main() {
     );
     board.dispose();
   });
+
+  testWidgets('an admin teaches a class from example pictures', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final board = Board(FakeSource());
+    await board.refresh();
+    final seen = FakeObjects([
+      for (var i = 1; i <= 5; i++)
+        SeenObject(
+          id: i,
+          cameraId: 1,
+          kind: 'person',
+          objectClass: 'person',
+          upper: i <= 3 ? 'yellow' : 'blue',
+          started: now.subtract(Duration(minutes: 10 * i)),
+          ended: now.subtract(Duration(minutes: 10 * i - 1)),
+          labels: i == 5 ? const [9] : const [],
+        ),
+    ]);
+    seen.taught.add(const TaughtClass(id: 9, name: 'forklift', matches: 1));
+    var played = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: Scaffold(
+          body: SearchPage(
+            board: board,
+            bookmarks: FakeBookmarks(const []),
+            objects: _FreeText(seen),
+            canTeach: true,
+            actions: VmsActions(
+              recordings: (context, camera, stream, {at}) => played = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('People and vehicles'));
+    await tester.pumpAndSettle();
+    // Classes show by name, on the pictures they match too.
+    expect(find.text('forklift (1)'), findsOneWidget);
+    expect(find.text('Person, blue top, forklift'), findsOneWidget);
+
+    await tester.tap(find.text('Teach it something new'));
+    await tester.pumpAndSettle();
+    final pictures = find.byType(Card);
+    // Three of it, one tapped twice for "it isn't".
+    for (final i in [1, 2, 3, 4, 4]) {
+      await tester.tap(
+        find
+            .ancestor(
+              of: find.text(i <= 3 ? 'Person, yellow top' : 'Person, blue top'),
+              matching: find.byType(InkWell),
+            )
+            .at(i <= 3 ? i - 1 : 0),
+      );
+      await tester.pump();
+    }
+    expect(played, isFalse);
+    expect(pictures, findsWidgets);
+    expect(find.textContaining('3 picked, 1 not it'), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+      isNull,
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Hi-vis');
+    await tester.pump();
+    await tester.tap(find.text('Teach it'));
+    await tester.pumpAndSettle();
+    expect(seen.teachCalls.single, {
+      'name': 'Hi-vis',
+      'kind': 'person',
+      'positives': [1, 2, 3],
+      'negatives': [4],
+    });
+    expect(find.textContaining('Taught "Hi-vis"'), findsOneWidget);
+    expect(find.text('Hi-vis (3)'), findsOneWidget);
+
+    // Tapping a class searches for it; an admin can forget one.
+    await tester.tap(find.text('Hi-vis (3)'));
+    await tester.pumpAndSettle();
+    expect(seen.queries.last, 'Hi-vis');
+    await tester.tap(find.byTooltip('Forget it').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Forget it'));
+    await tester.pumpAndSettle();
+    expect(seen.taught.map((c) => c.name), ['Hi-vis']);
+    board.dispose();
+  });
+}
+
+/// FakeObjects with free-text search ready, which teaching needs.
+class _FreeText implements ObjectSource {
+  _FreeText(this.inner);
+  final FakeObjects inner;
+
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  }) async {
+    final r = await inner.objects(query: query, like: like);
+    return ObjectResults(
+      objects: r.objects,
+      understood: r.understood,
+      freeText: true,
+    );
+  }
+
+  @override
+  Future<Uint8List> objectPicture(int id) => inner.objectPicture(id);
+  @override
+  Future<List<TaughtClass>> classes() => inner.classes();
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) => inner.teachClass(
+    name: name,
+    kind: kind,
+    positives: positives,
+    negatives: negatives,
+  );
+  @override
+  Future<void> deleteClass(int id) => inner.deleteClass(id);
 }

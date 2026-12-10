@@ -284,10 +284,42 @@ does not know are listed as left out. Only cameras with **Look for people
 and vehicles** on are searched, and the entries are kept as long as the
 alarm history.
 
+![Searching for people and vehicles](docs/screenshots/desktop-search-objects-dark.png)
+
+**Free-text search and look-alikes.** An admin can turn on a second, larger
+model in **Settings > System** (one download of about 420 MB from this repository's releases, checked against its SHA-256 sums).
+It is SigLIP 2 base (Apache 2.0), which understands pictures and words
+together. The server then also describes every saved picture to itself in
+the background (about a tenth of a second each on a CPU), and the search
+takes any words, such as `astronaut in a white suit` or `man carrying a
+ladder`: the matches come best first. **Find look-alikes** on a picture
+lists the people or vehicles that look most like it, across all cameras.
+
+**Teaching it something new.** An admin taps **Teach it something new**,
+taps three or more pictures of the thing (twice for ones that look similar
+but aren't it), names it (`hi-vis vest`, `forklift`, `delivery driver`) and
+saves. A small classifier on top of the search model learns it in a
+fraction of a second, on the CPU, and the server labels every saved
+picture in the background. The name then works in searches like any other
+word (`person in a hi-vis vest on the loading bay camera`), the pictures it
+matches show it under their description, and **Taught** lists each class
+with how many pictures match it. More examples, including some of what it
+isn't, make it more accurate. Taught classes are not yet available as rule
+conditions.
+
+![Teaching the search a new class](docs/screenshots/desktop-search-teach-dark.png)
+
 | Endpoint | Role | Description |
 |---|---|---|
-| `GET /api/v1/objects?q=red+car&camera=1&after=...&before=...&limit=200` | viewer | People and vehicles seen, newest first, with `understood` (what was searched for, in words) and `ignored` (words left out) |
+| `GET /api/v1/objects?q=red+car&camera=1&after=...&before=...&limit=200` | viewer | People and vehicles seen, newest first, with `understood` (what was searched for, in words) and `ignored` (words left out). With the search model ready, words it doesn't know rank the results by the model instead (`free_text`, `ranked`, and each object's `match`) |
+| `GET /api/v1/objects?like={id}` | viewer | The people or vehicles that look most like that one, best first |
 | `GET /api/v1/objects/{id}/picture` | viewer | The object's picture (JPEG) |
+| `GET /api/v1/ai/search-model` | viewer | The search model's state (`off`, `missing`, `downloading`, `loading`, `ready`, `failed`) and how many pictures are described |
+| `POST /api/v1/ai/search-model/download` | admin | Downloads and loads the search model |
+| `GET /api/v1/ai/classes` | viewer | The taught classes, with how many pictures match each |
+| `POST /api/v1/ai/classes` | admin | Teaches a class: `{"name":"hi-vis vest","kind":"person","positives":[ids],"negatives":[ids]}`, at least 3 positives |
+| `PUT /api/v1/ai/classes/{id}` | admin | Teaches it again with other examples |
+| `DELETE /api/v1/ai/classes/{id}` | admin | Forgets a class |
 
 `GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
 

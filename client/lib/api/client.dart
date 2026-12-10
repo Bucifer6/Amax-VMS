@@ -118,6 +118,21 @@ abstract interface class ObjectSource {
 
   /// A small JPEG of the object at its clearest.
   Future<Uint8List> objectPicture(int id);
+
+  /// The classes users taught, by name.
+  Future<List<TaughtClass>> classes();
+
+  /// Teaches a class from example pictures (admins): at least three of
+  /// it, and optionally some of what it isn't.
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  });
+
+  /// Forgets a class (admins).
+  Future<void> deleteClass(int id);
 }
 
 /// Bookmarks on recordings: anyone can read them, operators add them.
@@ -742,6 +757,39 @@ class ApiClient
   @override
   Future<Uint8List> objectPicture(int id) =>
       _bytes('/api/v1/objects/$id/picture');
+
+  @override
+  Future<List<TaughtClass>> classes() async {
+    final j =
+        await _request('GET', '/api/v1/ai/classes') as Map<String, dynamic>;
+    return [
+      for (final c in (j['classes'] as List? ?? const []))
+        TaughtClass.fromJson(c as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) async => TaughtClass.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/ai/classes',
+      body: {
+        'name': name,
+        'kind': kind,
+        'positives': positives,
+        'negatives': negatives,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteClass(int id) =>
+      _request('DELETE', '/api/v1/ai/classes/$id');
 
   @override
   Future<List<Bookmark>> bookmarks({

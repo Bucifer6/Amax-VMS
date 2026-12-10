@@ -414,11 +414,27 @@ class _Objects implements ObjectSource {
           if (!car || o.objectClass == 'car') o,
       ],
       understood: car ? 'cars' : 'people and vehicles',
+      freeText: true,
     );
   }
 
   @override
   Future<Uint8List> objectPicture(int id) async => _file('obj$id.jpg');
+
+  @override
+  Future<List<TaughtClass>> classes() async => const [
+    TaughtClass(id: 1, name: 'hi-vis vest', kind: 'person', matches: 14),
+    TaughtClass(id: 2, name: 'forklift', matches: 6),
+  ];
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) => throw UnimplementedError();
+  @override
+  Future<void> deleteClass(int id) async {}
 }
 
 class _Bookmarks implements BookmarkSource {
@@ -618,6 +634,25 @@ void main() {
           );
           await tester.pumpAndSettle();
           await _shot(tester, 'desktop-search-objects-${b.name}');
+          if (b == Brightness.dark) {
+            await tester.tap(find.text('Teach it something new'));
+            await tester.pumpAndSettle();
+            for (final d in ['Person, blue top', 'Person, red top']) {
+              await tester.tap(find.textContaining(d));
+              await tester.pump();
+            }
+            await tester.tap(find.text('Grey car'));
+            await tester.pump();
+            await tester.tap(find.text('Grey car'));
+            await tester.enterText(
+              find.widgetWithText(TextField, 'Name'),
+              'delivery driver',
+            );
+            await tester.pumpAndSettle();
+            await _shot(tester, 'desktop-search-teach-${b.name}');
+            await tester.tap(find.text('Cancel'));
+            await tester.pumpAndSettle();
+          }
           await tester.tap(find.text('Events'));
           await tester.pumpAndSettle();
         }

@@ -91,9 +91,13 @@ class SearchPage extends StatefulWidget {
     required this.bookmarks,
     required this.actions,
     this.objects,
+    this.canTeach = false,
   });
 
   final Board board;
+
+  /// Whether the user may teach and delete classes (admins).
+  final bool canTeach;
   final BookmarkSource bookmarks;
   final VmsActions actions;
 
@@ -116,6 +120,16 @@ class _SearchPageState extends State<SearchPage> {
   /// The object whose look-alikes are listed, if any.
   SeenObject? _like;
   final _pictures = <int, Future<Uint8List>>{};
+
+  /// The classes users taught; loaded with the first object search.
+  List<TaughtClass> _classes = const [];
+
+  /// Picking examples to teach a class: picture IDs, true for "it is",
+  /// false for "it isn't".
+  bool _teaching = false;
+  final _marks = <int, bool>{};
+  final _className = TextEditingController();
+  bool _saving = false;
   String? _error;
   bool _busy = false;
   int _run = 0;
@@ -129,6 +143,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void dispose() {
     _query.dispose();
+    _className.dispose();
     super.dispose();
   }
 
@@ -144,16 +159,20 @@ class _SearchPageState extends State<SearchPage> {
     final objects = widget.objects;
     if (_mode == SearchMode.objects && objects != null) {
       try {
-        final found = await objects.objects(
-          query: _like == null ? _query.text.trim() : '',
-          like: _like?.id,
-          cameraId: _camera,
-          after: after,
-          limit: 500,
-        );
+        final (found, classes) = await (
+          objects.objects(
+            query: _like == null ? _query.text.trim() : '',
+            like: _like?.id,
+            cameraId: _camera,
+            after: after,
+            limit: 500,
+          ),
+          objects.classes().catchError((_) => const <TaughtClass>[]),
+        ).wait;
         if (!mounted || run != _run) return;
         setState(() {
           _found = found;
+          _classes = classes;
           _busy = false;
         });
       } catch (e) {
@@ -225,6 +244,159 @@ class _SearchPageState extends State<SearchPage> {
   Future<Uint8List> _picture(int id) =>
       _pictures[id] ??= widget.objects!.objectPicture(id);
 
+  /// Taps while teaching go: not picked, then "it is", then "it isn't".
+  void _mark(SeenObject o) => setState(() {
+    switch (_marks[o.id]) {
+      case null:
+        _marks[o.id] = true;
+      case true:
+        _marks[o.id] = false;
+      case false:
+        _marks.remove(o.id);
+    }
+  });
+
+  void _stopTeaching() => setState(() {
+    _teaching = false;
+    _marks.clear();
+    _className.clear();
+  });
+
+  Future<void> _teach() async {
+    final found = _found?.objects ?? const <SeenObject>[];
+    final yes = [
+      for (final e in _marks.entries)
+        if (e.value) e.key,
+    ];
+    final no = [
+      for (final e in _marks.entries)
+        if (!e.value) e.key,
+    ];
+    final kinds = {
+      for (final o in found)
+        if (_marks[o.id] == true) o.kind,
+    };
+    setState(() => _saving = true);
+    try {
+      final c = await widget.objects!.teachClass(
+        name: _className.text.trim(),
+        kind: kinds.length == 1 ? kinds.first : '',
+        positives: yes,
+        negatives: no,
+      );
+      if (!mounted) return;
+      setState(() => _saving = false);
+      _stopTeaching();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Taught "${c.name}". It gets ${(c.accuracy * 100).round()}% of '
+            'your examples right. Search for it by name in a moment, once '
+            'the server has checked the other pictures.',
+          ),
+        ),
+      );
+      _search();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e is ApiException ? e.message : '$e')),
+      );
+    }
+  }
+
+  Future<void> _forget(TaughtClass c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Forget "${c.name}"?'),
+        content: const Text(
+          'Searches for it will stop working. The pictures stay.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Forget it'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.objects!.deleteClass(c.id);
+      _search();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e is ApiException ? e.message : '$e')),
+      );
+    }
+  }
+
+  /// Picking examples: what to do, the name, and save.
+  Widget _teachBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final yes = _marks.values.where((v) => v).length;
+    final no = _marks.length - yes;
+    final ready = yes >= 3 && _className.text.trim().isNotEmpty && !_saving;
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Text(
+                'Tap pictures of it once, and twice for ones that look '
+                'similar but aren\'t. Pick at least 3 of it. '
+                '$yes picked${no > 0 ? ', $no not it' : ''}.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSecondaryContainer,
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 220,
+              child: TextField(
+                controller: _className,
+                style: const TextStyle(fontSize: 16),
+                maxLength: 40,
+                decoration: const InputDecoration(
+                  labelText: 'Name',
+                  hintText: 'Such as "hi-vis vest"',
+                  counterText: '',
+                ),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => ready ? _teach() : null,
+              ),
+            ),
+            FilledButton.icon(
+              onPressed: ready ? _teach : null,
+              icon: _saving
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.school),
+              label: const Text('Teach it'),
+            ),
+            TextButton(onPressed: _stopTeaching, child: const Text('Cancel')),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _objectResults(BuildContext context, ObjectResults found) {
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(
@@ -249,6 +421,45 @@ class _SearchPageState extends State<SearchPage> {
                     'Not understood, so left out: ${found.ignored.join(', ')}.'
                     '${found.freeText ? '' : ' An admin can turn on free-text search in Settings > System.'}',
                     style: muted,
+                  ),
+                if (_teaching)
+                  _teachBar(context)
+                else if (widget.canTeach && found.freeText)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: OutlinedButton.icon(
+                      onPressed: list.isEmpty
+                          ? null
+                          : () => setState(() => _teaching = true),
+                      icon: const Icon(Icons.school_outlined),
+                      label: const Text('Teach it something new'),
+                    ),
+                  ),
+                if (_classes.isNotEmpty && !_teaching)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text('Taught:', style: muted),
+                        for (final c in _classes)
+                          InputChip(
+                            label: Text('${c.name} (${c.matches})'),
+                            tooltip: 'Search for ${c.name}',
+                            onPressed: () {
+                              _query.text = c.name;
+                              _like = null;
+                              _search();
+                            },
+                            onDeleted: widget.canTeach
+                                ? () => _forget(c)
+                                : null,
+                            deleteButtonTooltipMessage: 'Forget it',
+                          ),
+                      ],
+                    ),
                   ),
                 if (_like != null)
                   Padding(
@@ -291,14 +502,32 @@ class _SearchPageState extends State<SearchPage> {
               itemCount: list.length,
               itemBuilder: (context, i) {
                 final o = list[i];
+                final mark = _teaching ? _marks[o.id] : null;
+                final names = [
+                  for (final c in _classes)
+                    if (o.labels.contains(c.id)) c.name,
+                ];
                 return Card(
                   clipBehavior: Clip.antiAlias,
                   margin: EdgeInsets.zero,
+                  shape: mark == null
+                      ? null
+                      : RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(
+                            width: 3,
+                            color: mark
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.error,
+                          ),
+                        ),
                   child: InkWell(
-                    onTap: () => _play(
-                      o.cameraId,
-                      o.started.subtract(const Duration(seconds: 5)),
-                    ),
+                    onTap: _teaching
+                        ? () => _mark(o)
+                        : () => _play(
+                            o.cameraId,
+                            o.started.subtract(const Duration(seconds: 5)),
+                          ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -326,7 +555,28 @@ class _SearchPageState extends State<SearchPage> {
                                         ),
                                 ),
                               ),
-                              if (found.freeText)
+                              if (mark != null)
+                                Positioned(
+                                  top: 4,
+                                  left: 4,
+                                  child: CircleAvatar(
+                                    radius: 14,
+                                    backgroundColor: mark
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.error,
+                                    child: Icon(
+                                      mark ? Icons.check : Icons.close,
+                                      size: 18,
+                                      semanticLabel: mark
+                                          ? 'It is'
+                                          : 'It isn\'t',
+                                      color: mark
+                                          ? theme.colorScheme.onPrimary
+                                          : theme.colorScheme.onError,
+                                    ),
+                                  ),
+                                ),
+                              if (found.freeText && !_teaching)
                                 Positioned(
                                   top: 4,
                                   right: 4,
@@ -349,7 +599,7 @@ class _SearchPageState extends State<SearchPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                o.description,
+                                [o.description, ...names].join(', '),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodyMedium,

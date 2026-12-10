@@ -999,7 +999,7 @@ class _SystemTabState extends State<SystemTab> {
     final (String title, String body, Widget? action) = switch (m.state) {
       'missing' => (
         'Free-text search is off',
-        'Download the search model (about 300 MB) to search footage in any '
+        'Download the search model (about 420 MB) to search footage in any '
             'words, such as "hi-vis vest" or "dog", and to find people and '
             'vehicles that look like one you pick. It runs on this server; '
             'nothing is sent anywhere.',
