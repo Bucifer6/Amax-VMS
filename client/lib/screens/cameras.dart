@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
@@ -7,6 +9,7 @@ import '../ui/theme.dart';
 import '../ui/ptz.dart';
 import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
+import '../ui/zones.dart';
 import '../ui/zoom.dart';
 
 /// Every camera as a card, for phones and narrow windows.
@@ -240,6 +243,10 @@ class CameraPage extends StatelessWidget {
         retentionDays: tile.camera.retentionDays,
         keepAllDays: tile.camera.keepAllDays,
         recordSchedule: tile.camera.recordSchedule,
+        analytics: tile.camera.analytics,
+        picture: actions.snapshot == null
+            ? null
+            : () => actions.snapshot!(tile.camera),
         defaultRetentionDays: board.media.retentionDays,
       ),
     );
@@ -365,11 +372,19 @@ class EditCameraDialog extends StatefulWidget {
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
+    this.analytics,
+    this.picture,
     this.defaultRetentionDays = 0,
   });
 
   /// Records only in this window; null records all the time.
   final RuleSchedule? recordSchedule;
+
+  /// The server's own analytics; null when off.
+  final Analytics? analytics;
+
+  /// Loads a still picture, for drawing zones.
+  final Future<Uint8List> Function()? picture;
 
   final String name, group;
   final bool recordingOff;
@@ -398,7 +413,18 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
   late RuleSchedule _schedule =
       widget.recordSchedule ??
       const RuleSchedule(days: [1, 2, 3, 4, 5], from: '18:00', to: '07:00');
+  late bool _motion = widget.analytics?.motion ?? false;
+  late int _sensitivity = widget.analytics?.sensitivity ?? 5;
+  late List<Zone> _zones = widget.analytics?.zones ?? const [];
   String? _error;
+
+  Future<void> _drawZones() async {
+    final got = await showDialog<List<Zone>>(
+      context: context,
+      builder: (_) => ZoneEditorDialog(zones: _zones, picture: widget.picture),
+    );
+    if (got != null) setState(() => _zones = got);
+  }
 
   static const _choices = [1, 3, 7, 14, 30, 60, 90, 180, 365];
   static const _keepAllChoices = [1, 2, 3, 7, 14, 30];
@@ -427,6 +453,14 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       retentionDays: _days,
       keepAllDays: _keepAll,
       recordSchedule: _recording && _scheduled ? _schedule : null,
+      analytics: _motion
+          ? Analytics(
+              motion: true,
+              sensitivity: _sensitivity,
+              zones: _zones,
+              objects: widget.analytics?.objects ?? false,
+            )
+          : null,
     ));
   }
 
@@ -556,6 +590,47 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             ],
             onChanged: (v) => setState(() => _keepAll = v ?? 0),
           ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Motion detection on the server'),
+            subtitle: Text(
+              _motion
+                  ? 'Movement ${_zones.isEmpty ? 'anywhere in the picture' : 'in ${_zones.length == 1 ? '1 zone' : '${_zones.length} zones'}'} is a motion event'
+                  : 'For cameras whose own motion detection is missing or '
+                        'not good enough',
+            ),
+            value: _motion,
+            onChanged: (v) => setState(() => _motion = v),
+          ),
+          if (_motion) ...[
+            Row(
+              children: [
+                const Text('Sensitivity'),
+                Expanded(
+                  child: Slider(
+                    value: _sensitivity.toDouble(),
+                    min: 1,
+                    max: 10,
+                    divisions: 9,
+                    label: '$_sensitivity',
+                    semanticFormatterCallback: (v) =>
+                        'Sensitivity ${v.round()} of 10',
+                    onChanged: (v) => setState(() => _sensitivity = v.round()),
+                  ),
+                ),
+                SizedBox(width: 24, child: Text('$_sensitivity')),
+              ],
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: _drawZones,
+                icon: const Icon(Icons.pentagon_outlined),
+                label: Text(_zones.isEmpty ? 'Draw zones' : 'Change zones'),
+              ),
+            ),
+          ],
         ],
       ),
     ),

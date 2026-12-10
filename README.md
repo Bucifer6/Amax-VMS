@@ -209,6 +209,25 @@ A rule runs at most once per camera in its cooldown (once a minute by default), 
 
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
 
+## Server analytics
+
+The server can look for motion itself, for cameras whose own motion
+detection is missing or poor. In the app, open a camera's settings and
+turn on **Motion detection on the server**, set the sensitivity (1 to 10)
+and, if needed, **Draw zones** on a picture from the camera: only movement
+inside the zones counts.
+
+The server takes a still picture from the camera's smallest profile about
+once a second (`-analytics-interval`), using the camera's ONVIF snapshot
+address, and compares it with a slowly learned background on a coarse
+grid. Changes across most of the picture at once (lights, the IR filter
+switching) are ignored. Motion it finds is an ordinary `motion` alarm with
+source `server`, so it shows on tiles, in Alarms and Search, counts for
+"keep only events", and can start rules. It is pure Go, with nothing extra
+to install.
+
+`GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
+
 ## Access control
 
 Access control systems send their door events to the server, so each door

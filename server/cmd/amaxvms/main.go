@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/alarms"
+	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
@@ -83,6 +84,7 @@ func serve(ctx context.Context, args []string) error {
 	mediamtxPath := fs.String("mediamtx", "", "path to the mediamtx binary (default: next to amaxvms, then PATH)")
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk, deleting the oldest recordings early if needed (0: 5% of the disk, 1 to 50 GB)")
+	analyticsEvery := fs.Duration("analytics-interval", time.Second, "time between the pictures the server's own analytics look at, per camera")
 	logFile := fs.String("log", "", "append the log to this file instead of the console, as the service does on Windows and macOS")
 	fs.Parse(args)
 
@@ -131,7 +133,9 @@ func serve(ctx context.Context, args []string) error {
 	if err := db.CloseOpenAlarms(ctx, time.Now()); err != nil {
 		log.Warn("cannot close old alarms", "err", err)
 	}
-	go (&alarms.Watcher{Store: db, Bus: bus, Log: log}).Run(ctx)
+	watcher := &alarms.Watcher{Store: db, Bus: bus, Log: log}
+	go watcher.Run(ctx)
+	go (&analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Interval: max(*analyticsEvery, 200*time.Millisecond)}).Run(ctx)
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)

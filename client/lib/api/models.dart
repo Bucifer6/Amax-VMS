@@ -1,6 +1,8 @@
 /// Data the server sends, parsed from its JSON.
 library;
 
+import 'dart:ui' show Offset;
+
 class User {
   const User({
     required this.id,
@@ -77,6 +79,7 @@ class Camera {
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
+    this.analytics,
   });
 
   final int id;
@@ -102,6 +105,9 @@ class Camera {
   /// When set, the camera records only in this weekly window.
   final RuleSchedule? recordSchedule;
 
+  /// The server's own analytics for this camera; null when off.
+  final Analytics? analytics;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
@@ -116,11 +122,77 @@ class Camera {
             (j['record_schedule'] as Map).cast<String, dynamic>(),
           )
         : null,
+    analytics: j['analytics'] is Map
+        ? Analytics.fromJson((j['analytics'] as Map).cast<String, dynamic>())
+        : null,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),
     ],
   );
+}
+
+/// An area of the picture: corners from 0,0 (top left) to 1,1.
+class Zone {
+  const Zone({required this.name, required this.points});
+
+  final String name;
+  final List<Offset> points;
+
+  factory Zone.fromJson(Map<String, dynamic> j) => Zone(
+    name: j['name'] as String? ?? '',
+    points: [
+      for (final p in (j['points'] as List? ?? const []))
+        Offset(((p as List)[0] as num).toDouble(), (p[1] as num).toDouble()),
+    ],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'points': [
+      for (final p in points) [p.dx, p.dy],
+    ],
+  };
+}
+
+/// The server's own analytics for a camera.
+class Analytics {
+  const Analytics({
+    this.motion = false,
+    this.sensitivity = 5,
+    this.zones = const [],
+    this.objects = false,
+  });
+
+  final bool motion;
+
+  /// 1 (only large, clear movement) to 10 (small changes).
+  final int sensitivity;
+
+  /// Where to look; empty means the whole picture.
+  final List<Zone> zones;
+
+  /// Looks for people and vehicles, when the server can.
+  final bool objects;
+
+  bool get on => motion || objects;
+
+  factory Analytics.fromJson(Map<String, dynamic> j) => Analytics(
+    motion: j['motion'] as bool? ?? false,
+    sensitivity: (j['sensitivity'] as num?)?.toInt() ?? 5,
+    objects: j['objects'] as bool? ?? false,
+    zones: [
+      for (final z in (j['zones'] as List? ?? const []))
+        Zone.fromJson(z as Map<String, dynamic>),
+    ],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'motion': motion,
+    'sensitivity': sensitivity,
+    'objects': objects,
+    'zones': [for (final z in zones) z.toJson()],
+  };
 }
 
 /// The live state of one camera stream ("hi" is best quality, "lo" smallest).

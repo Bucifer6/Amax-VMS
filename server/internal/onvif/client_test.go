@@ -61,6 +61,10 @@ func (f *fakeCamera) authorised(body string) bool {
 }
 
 func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/onvif/snapshot.jpg" {
+		f.snapshot(w, r)
+		return
+	}
 	b, _ := io.ReadAll(r.Body)
 	body := string(b)
 	reply := func(inner string) {
@@ -127,6 +131,8 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 			`<trt:Profiles token="profile_2_h264" fixed="true"><tt:Name>Low</tt:Name><tt:VideoEncoderConfiguration token="v2"><tt:Name>v2</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution><tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl></tt:VideoEncoderConfiguration></trt:Profiles>` +
 			`<trt:Profiles token="audio_only"><tt:Name>Audio</tt:Name></trt:Profiles>` +
 			`</trt:GetProfilesResponse>`)
+	case strings.Contains(body, "GetSnapshotUri"):
+		reply(`<trt:GetSnapshotUriResponse><trt:MediaUri><tt:Uri>http://10.99.99.99/onvif/snapshot.jpg?token=` + reToken.FindStringSubmatch(body)[1] + `</tt:Uri></trt:MediaUri></trt:GetSnapshotUriResponse>`)
 	case strings.Contains(body, "GetStreamUri"):
 		tok := reToken.FindStringSubmatch(body)
 		reply(`<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://10.99.99.99:554/axis-media/media.amp?profile=` + tok[1] + `</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse>`)
