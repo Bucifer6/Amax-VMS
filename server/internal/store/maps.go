@@ -28,6 +28,26 @@ type Map struct {
 type MapLayout struct {
 	Cameras []MapCamera `json:"cameras"`
 	Shapes  []MapShape  `json:"shapes"`
+	Devices []MapDevice `json:"devices"`
+}
+
+// MapDevice is an icon on a plan: a detector, door, sign or other symbol.
+// Linked to a point or door, it shows that point's state (flashing red
+// when active); clicking it opens its cameras.
+type MapDevice struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	// Icon names the symbol, such as smoke, call_point, exit or
+	// extinguisher; the app draws it.
+	Icon  string `json:"icon"`
+	Label string `json:"label,omitempty"`
+	Color string `json:"color,omitempty"`
+	// Size scales the icon, from 0.5 to 4; 0 means 1.
+	Size    float64 `json:"size,omitempty"`
+	PointID int64   `json:"point_id,omitempty"`
+	DoorID  int64   `json:"door_id,omitempty"`
+	// Cameras open when it is clicked; empty uses the point's or door's.
+	Cameras []int64 `json:"cameras,omitempty"`
 }
 
 // MapCamera places a camera, pointing Angle degrees clockwise from up.
@@ -47,8 +67,9 @@ type MapShape struct {
 }
 
 const (
-	maxMapShapes = 2000
-	maxMapPoints = 500
+	maxMapShapes  = 2000
+	maxMapPoints  = 500
+	maxMapDevices = 2000
 )
 
 // Validate checks a layout before it is saved.
@@ -69,7 +90,7 @@ func (l *MapLayout) Validate() error {
 	}
 	for _, s := range l.Shapes {
 		switch s.Type {
-		case "line", "rect", "zone", "text":
+		case "line", "rect", "zone", "text", "circle", "arrow":
 		default:
 			return fmt.Errorf("unknown drawing type %q", s.Type)
 		}
@@ -86,6 +107,29 @@ func (l *MapLayout) Validate() error {
 		}
 		if s.Color != "" && !validColor(s.Color) {
 			return fmt.Errorf("colour %q must look like #RRGGBB", s.Color)
+		}
+	}
+	if len(l.Devices) > maxMapDevices {
+		return fmt.Errorf("a map can hold at most %d icons", maxMapDevices)
+	}
+	for _, d := range l.Devices {
+		if !in(d.X) || !in(d.Y) {
+			return errors.New("icon positions must be between 0 and 1")
+		}
+		if d.Icon == "" || len(d.Icon) > 30 || strings.Trim(d.Icon, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" {
+			return fmt.Errorf("icon name %q is not valid", d.Icon)
+		}
+		if len(d.Label) > 100 {
+			return errors.New("icon labels can be at most 100 characters")
+		}
+		if d.Color != "" && !validColor(d.Color) {
+			return fmt.Errorf("colour %q must look like #RRGGBB", d.Color)
+		}
+		if d.Size != 0 && (math.IsNaN(d.Size) || d.Size < 0.5 || d.Size > 4) {
+			return errors.New("icon sizes must be from 0.5 to 4")
+		}
+		if len(d.Cameras) > 20 || d.PointID < 0 || d.DoorID < 0 {
+			return errors.New("an icon can open at most 20 cameras")
 		}
 	}
 	return nil

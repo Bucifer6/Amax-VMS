@@ -1,0 +1,340 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/integrations"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+// PointChanged is the event sent when a point's state changes.
+const PointChanged = "point.changed"
+
+// IntegrationRunner runs integrations; Reload is called after changes.
+type IntegrationRunner interface {
+	Reload()
+	Status() map[int64]integrations.Status
+}
+
+type integrationView struct {
+	store.Integration
+	Status *integrations.Status `json:"status,omitempty"`
+}
+
+func (s *Server) reloadIntegrations() {
+	if s.Integrations != nil {
+		s.Integrations.Reload()
+	}
+}
+
+func (s *Server) listIntegrations(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.Integrations(r.Context(), false)
+	if err != nil {
+		s.internalError(w, "list integrations", err)
+		return
+	}
+	var status map[int64]integrations.Status
+	if s.Integrations != nil {
+		status = s.Integrations.Status()
+	}
+	out := make([]integrationView, len(list))
+	for i, in := range list {
+		out[i].Integration = in
+		if st, ok := status[in.ID]; ok {
+			out[i].Status = &st
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// integrationPresets offers starting settings, such as fire panel patterns.
+func (s *Server) integrationPresets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fire_panel_patterns": integrations.FirePanelPatterns,
+		"kinds":               store.PointKinds,
+	})
+}
+
+// testLine shows what patterns make of a panel line, so admins can tune
+// them before saving.
+func (s *Server) testLine(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Patterns []store.LinePattern `json:"patterns"`
+		Kind     string              `json:"kind"`
+		Line     string              `json:"line"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	p, err := integrations.NewParser(req.Patterns, req.Kind)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	u, ok := p.Parse(integrations.CleanLine(req.Line))
+	switch {
+	case !ok:
+		writeJSON(w, http.StatusOK, map[string]any{"matched": false})
+	case u.Reset:
+		writeJSON(w, http.StatusOK, map[string]any{"matched": true, "reset": true})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"matched": true, "point": u.Key, "state": u.State, "kind": u.Kind})
+	}
+}
+
+func (s *Server) addIntegration(w http.ResponseWriter, r *http.Request) {
+	var in store.Integration
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	in.ID = 0
+	in, err := s.Store.AddIntegration(r.Context(), in)
+	if s.integrationError(w, "add integration", err) {
+		return
+	}
+	s.audit(r, "", "integration.add", fmt.Sprintf("integration %d %s %q", in.ID, in.Type, in.Name))
+	s.reloadIntegrations()
+	in.Config.PasswordSet, in.Config.Password = in.Config.Password != "", ""
+	writeJSON(w, http.StatusCreated, in)
+}
+
+func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		store.Integration
+		ClearPassword bool `json:"clear_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	req.ID = id
+	in, err := s.Store.UpdateIntegration(r.Context(), req.Integration, req.ClearPassword)
+	if s.integrationError(w, "update integration", err) {
+		return
+	}
+	s.audit(r, "", "integration.update", fmt.Sprintf("integration %d %q", in.ID, in.Name))
+	s.reloadIntegrations()
+	writeJSON(w, http.StatusOK, in)
+}
+
+func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.integrationError(w, "delete integration", s.Store.DeleteIntegration(r.Context(), id)) {
+		return
+	}
+	s.audit(r, "", "integration.delete", fmt.Sprintf("integration %d", id))
+	s.reloadIntegrations()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) newIntegrationToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	in, err := s.Store.NewIntegrationToken(r.Context(), id)
+	if s.integrationError(w, "integration token", err) {
+		return
+	}
+	s.audit(r, "", "integration.token", fmt.Sprintf("integration %d %q", in.ID, in.Name))
+	writeJSON(w, http.StatusOK, in)
+}
+
+func (s *Server) listPoints(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.Points(r.Context(), 0)
+	if err != nil {
+		s.internalError(w, "list points", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) updatePoint(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name    string  `json:"name"`
+		Kind    string  `json:"kind"`
+		Cameras []int64 `json:"cameras"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	p, err := s.Store.UpdatePoint(r.Context(), id, req.Name, req.Kind, req.Cameras)
+	if s.integrationError(w, "update point", err) {
+		return
+	}
+	s.audit(r, "", "point.update", fmt.Sprintf("point %d %q", p.ID, p.Name))
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) deletePoint(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.integrationError(w, "delete point", s.Store.DeletePoint(r.Context(), id)) {
+		return
+	}
+	s.audit(r, "", "point.delete", fmt.Sprintf("point %d", id))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// inboundPoint takes a point change from another system, which signs in
+// with its HTTP integration's token: "Authorization: Bearer int_...".
+func (s *Server) inboundPoint(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	now := time.Now()
+	if s.limiter.blocked(ip, now) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again later"})
+		return
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || !strings.HasPrefix(token, "int_") {
+		s.limiter.failed(ip, now)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "send the integration's token as Authorization: Bearer int_..."})
+		return
+	}
+	in, err := s.Store.IntegrationForToken(r.Context(), token)
+	if errors.Is(err, store.ErrNotFound) {
+		s.limiter.failed(ip, now)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown token"})
+		return
+	}
+	if err != nil {
+		s.internalError(w, "point event", err)
+		return
+	}
+	var req struct {
+		Point string `json:"point"`
+		State any    `json:"state"`
+		Text  string `json:"text"`
+		Kind  string `json:"kind"`
+		Reset bool   `json:"reset"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	u := integrations.Update{Key: req.Point, Text: req.Text, Kind: req.Kind, Reset: req.Reset, At: now.UTC()}
+	if !req.Reset {
+		if req.State == nil || strings.TrimSpace(req.Point) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": `send {"point": "...", "state": "active"} or {"reset": true}`})
+			return
+		}
+		u.State = integrations.StateFromText(fmt.Sprint(req.State))
+	}
+	if u.Kind == "" {
+		u.Kind = in.Config.Kind
+	}
+	if err := s.applyPoint(r.Context(), in.ID, u); err != nil {
+		if s.integrationError(w, "point event", err) {
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// PointSink is the integrations manager's sink.
+func (s *Server) PointSink(ctx context.Context, integrationID int64, u integrations.Update) {
+	if err := s.applyPoint(ctx, integrationID, u); err != nil && ctx.Err() == nil {
+		s.Log.Warn("integrations: cannot record point", "integration", integrationID, "point", u.Key, "err", err)
+	}
+}
+
+// applyPoint saves a change, tells clients, and raises or ends the point's
+// alarm on its cameras (or with no camera, when it has none).
+func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrations.Update) error {
+	var changed []store.Point
+	if u.Reset {
+		list, err := s.Store.ResetPoints(ctx, integrationID, u.At)
+		if err != nil {
+			return err
+		}
+		changed = list
+	} else {
+		p, ok, err := s.Store.SetPointState(ctx, integrationID, u.Key, u.Kind, u.State, u.Text, u.At)
+		if err != nil {
+			return err
+		}
+		if ok {
+			changed = []store.Point{p}
+		}
+	}
+	for _, p := range changed {
+		s.publishAt(PointChanged, 0, p.Changed, map[string]any{
+			"point_id": p.ID, "integration_id": p.IntegrationID, "key": p.Key, "name": p.Name,
+			"kind": p.Kind, "state": p.State, "text": p.Text, "cameras": p.Cameras,
+		})
+		cams := p.Cameras
+		if len(cams) == 0 {
+			cams = []int64{0}
+		}
+		// An active point raises an alarm of its kind; a fault raises a
+		// "fault" alarm. Each ends when the point leaves that state.
+		alarms := map[string]bool{p.Kind: p.State == store.PointActive}
+		if p.Kind == "fault" {
+			alarms[p.Kind] = p.State != store.PointNormal
+		} else {
+			alarms["fault"] = p.State == store.PointFault
+		}
+		for _, cam := range cams {
+			for kind, on := range alarms {
+				if err := s.pointAlarm(ctx, cam, kind, p, on); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) pointAlarm(ctx context.Context, cam int64, kind string, p store.Point, on bool) error {
+	data := map[string]any{"kind": kind, "source": p.Name, "point_id": p.ID}
+	if on {
+		a, isNew, err := s.Store.StartAlarm(ctx, cam, kind, p.Name, p.Changed)
+		if err == nil && isNew {
+			data["alarm_id"] = a.ID
+			s.publishAt(alarmStarted, cam, p.Changed, data)
+		}
+		return err
+	}
+	a, ended, err := s.Store.EndAlarm(ctx, cam, kind, p.Name, p.Changed)
+	if err == nil && ended {
+		data["alarm_id"], data["started_at"] = a.ID, a.Started
+		s.publishAt(alarmEnded, cam, p.Changed, data)
+	}
+	return err
+}
+
+func (s *Server) integrationError(w http.ResponseWriter, what string, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrBadIntegration):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimPrefix(err.Error(), store.ErrBadIntegration.Error()+": ")})
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	default:
+		s.internalError(w, what, err)
+	}
+	return true
+}

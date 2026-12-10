@@ -1,0 +1,105 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+func TestHTTPIntegrationPoints(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{}
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	sub, unsub := s.Bus.Subscribe(64)
+	defer unsub()
+	cam := store.Camera{Name: "Kitchen", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	if err := s.Store.AddCamera(ctx, &cam); err != nil {
+		t.Fatal(err)
+	}
+
+	res, body := doAs(t, ts, token, "POST", "/api/v1/integrations", map[string]any{"type": "http", "name": "BMS", "enabled": true, "config": map[string]any{"kind": "smoke"}})
+	var in store.Integration
+	json.Unmarshal(body, &in)
+	if res.StatusCode != http.StatusCreated || !strings.HasPrefix(in.Token, "int_") {
+		t.Fatalf("add: %d %s", res.StatusCode, body)
+	}
+	if res, body := doAs(t, ts, token, "POST", "/api/v1/integrations", map[string]any{"type": "serial", "name": "Panel", "config": map[string]any{"address": "10.0.0.5:4001", "patterns": []map[string]string{{"match": "(", "action": "active"}}}}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad pattern: %d %s", res.StatusCode, body)
+	}
+	_, body = doAs(t, ts, token, "POST", "/api/v1/integrations/test-line", map[string]any{"patterns": []map[string]string{{"match": `(?i)fire.*?zone (?P<zone>\d+)`, "action": "active"}}, "kind": "heat", "line": "\x1b@FIRE Zone 07"})
+	if string(body) != `{"kind":"heat","matched":true,"point":"Z7","state":"active"}`+"\n" {
+		t.Errorf("test line: %s", body)
+	}
+	if _, body := doAs(t, ts, token, "GET", "/api/v1/integrations", nil); strings.Contains(string(body), "int_") {
+		t.Errorf("list shows the token: %s", body)
+	}
+
+	send := func(tok string, b map[string]any) int {
+		res, _ := doAs(t, ts, tok, "POST", "/api/v1/points/events", b)
+		return res.StatusCode
+	}
+	if c := send("int_nope", map[string]any{"point": "s1", "state": "on"}); c != http.StatusUnauthorized {
+		t.Errorf("wrong token: %d", c)
+	}
+	if c := send(in.Token, map[string]any{"point": "s1", "state": "on", "text": "Smoke in kitchen"}); c != http.StatusNoContent {
+		t.Fatalf("event: %d", c)
+	}
+	// Unlinked, the alarm has no camera.
+	e := pointEvent(t, sub, PointChanged)
+	if e.Data["state"] != store.PointActive || e.Data["kind"] != "smoke" {
+		t.Errorf("event %+v", e)
+	}
+	if a := pointEvent(t, sub, alarmStarted); a.CameraID != 0 || a.Data["source"] != "s1" {
+		t.Errorf("alarm %+v", a)
+	}
+
+	// Name it and link the camera; the next alarm is on the camera.
+	_, body = doAs(t, ts, token, "GET", "/api/v1/points", nil)
+	var pts []store.Point
+	json.Unmarshal(body, &pts)
+	if len(pts) != 1 {
+		t.Fatalf("points %s", body)
+	}
+	res, body = doAs(t, ts, token, "PUT", "/api/v1/points/"+itoa(pts[0].ID), map[string]any{"name": "Kitchen smoke", "kind": "smoke", "cameras": []int64{cam.ID}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("update point: %d %s", res.StatusCode, body)
+	}
+	send(in.Token, map[string]any{"reset": true})
+	if e := pointEvent(t, sub, PointChanged); e.Data["state"] != store.PointNormal {
+		t.Errorf("reset %+v", e)
+	}
+	send(in.Token, map[string]any{"point": "s1", "state": "fault"})
+	if a := pointEvent(t, sub, alarmStarted); a.CameraID != cam.ID || a.Data["kind"] != "fault" || a.Data["source"] != "Kitchen smoke" {
+		t.Errorf("fault alarm %+v", a)
+	}
+	// Disabled, its token stops working.
+	in.Enabled = false
+	if res, body := doAs(t, ts, token, "PUT", "/api/v1/integrations/"+itoa(in.ID), in); res.StatusCode != http.StatusOK {
+		t.Fatalf("disable: %d %s", res.StatusCode, body)
+	}
+	if c := send(in.Token, map[string]any{"point": "s1", "state": "on"}); c != http.StatusUnauthorized {
+		t.Errorf("disabled: %d", c)
+	}
+}
+
+func pointEvent(t *testing.T, sub <-chan events.Event, typ string) events.Event {
+	t.Helper()
+	for {
+		select {
+		case e := <-sub:
+			if e.Type == typ {
+				return e
+			}
+		default:
+			t.Fatalf("no %s event", typ)
+		}
+	}
+}

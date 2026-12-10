@@ -212,7 +212,9 @@ class AlarmRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '${alarmKindLabel(a.kind)}$source on $camera',
+          a.cameraId == 0
+              ? '${alarmKindLabel(a.kind)}$source'
+              : '${alarmKindLabel(a.kind)}$source on $camera',
           style: theme.textTheme.titleSmall,
         ),
         const SizedBox(height: 4),

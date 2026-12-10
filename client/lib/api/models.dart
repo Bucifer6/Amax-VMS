@@ -656,7 +656,7 @@ class MapShape {
     this.color = '#1F5FAD',
   });
 
-  /// line, rect or text (zone is kept for later use).
+  /// line, arrow, rect, circle or text (zone is kept for later use).
   final String type;
 
   /// Fractions of the plan's size, as (x, y).
@@ -684,6 +684,59 @@ class MapShape {
   );
 }
 
+/// An icon on a map: a detector, door, sign or other symbol. Linked to a
+/// point or door, it shows that one's state; tapping it opens its cameras.
+class MapDevice {
+  MapDevice({
+    required this.x,
+    required this.y,
+    required this.icon,
+    this.label = '',
+    this.color = '',
+    this.size = 1,
+    this.pointId = 0,
+    this.doorId = 0,
+    List<int>? cameras,
+  }) : cameras = cameras ?? [];
+
+  double x, y;
+  String icon, label;
+
+  /// #RRGGBB, or empty for the icon's own colour.
+  String color;
+  double size;
+  int pointId, doorId;
+
+  /// Cameras to open; empty uses the linked point's or door's.
+  final List<int> cameras;
+
+  Map<String, Object> toJson() => {
+    'x': x,
+    'y': y,
+    'icon': icon,
+    if (label.isNotEmpty) 'label': label,
+    if (color.isNotEmpty) 'color': color,
+    if (size != 1) 'size': size,
+    if (pointId != 0) 'point_id': pointId,
+    if (doorId != 0) 'door_id': doorId,
+    if (cameras.isNotEmpty) 'cameras': cameras,
+  };
+
+  factory MapDevice.fromJson(Map<String, dynamic> j) => MapDevice(
+    x: (j['x'] as num?)?.toDouble() ?? 0,
+    y: (j['y'] as num?)?.toDouble() ?? 0,
+    icon: j['icon'] as String? ?? 'other',
+    label: j['label'] as String? ?? '',
+    color: j['color'] as String? ?? '',
+    size: (j['size'] as num?)?.toDouble() ?? 1,
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    doorId: (j['door_id'] as num?)?.toInt() ?? 0,
+    cameras: [
+      for (final c in j['cameras'] as List? ?? const []) (c as num).toInt(),
+    ],
+  );
+}
+
 /// A site plan with cameras and drawings on it.
 class SiteMap {
   SiteMap({
@@ -694,8 +747,10 @@ class SiteMap {
     this.hasImage = false,
     List<MapCamera>? cameras,
     List<MapShape>? shapes,
+    List<MapDevice>? devices,
   }) : cameras = cameras ?? [],
-       shapes = shapes ?? [];
+       shapes = shapes ?? [],
+       devices = devices ?? [];
 
   final int id;
   String name;
@@ -703,10 +758,12 @@ class SiteMap {
   final bool hasImage;
   final List<MapCamera> cameras;
   final List<MapShape> shapes;
+  final List<MapDevice> devices;
 
   Map<String, Object> layoutJson() => {
     'cameras': cameras.map((c) => c.toJson()).toList(),
     'shapes': shapes.map((s) => s.toJson()).toList(),
+    'devices': devices.map((d) => d.toJson()).toList(),
   };
 
   /// A deep copy, to edit without changing the shown map until saved.
@@ -734,6 +791,10 @@ class SiteMap {
       shapes: [
         for (final s in (layout['shapes'] as List? ?? const []))
           MapShape.fromJson((s as Map).cast<String, dynamic>()),
+      ],
+      devices: [
+        for (final d in (layout['devices'] as List? ?? const []))
+          MapDevice.fromJson((d as Map).cast<String, dynamic>()),
       ],
     );
   }
@@ -1328,4 +1389,172 @@ class RemoteAccess {
       error: s['error'] as String? ?? '',
     );
   }
+}
+
+/// A line pattern for a panel's printer output.
+class LinePattern {
+  const LinePattern({
+    required this.match,
+    required this.action,
+    this.kind = '',
+  });
+
+  /// A regular expression; its group "point" (or loop and device, or zone)
+  /// names the detector.
+  final String match;
+
+  /// active, normal, fault or reset.
+  final String action;
+  final String kind;
+
+  factory LinePattern.fromJson(Map<String, dynamic> j) => LinePattern(
+    match: j['match'] as String? ?? '',
+    action: j['action'] as String? ?? 'active',
+    kind: j['kind'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'match': match,
+    'action': action,
+    if (kind.isNotEmpty) 'kind': kind,
+  };
+}
+
+/// A link to another system that reports points: a fire or intruder panel
+/// through an IP serial converter, an MQTT broker, or HTTP calls.
+class Integration {
+  const Integration({
+    this.id = 0,
+    required this.type,
+    required this.name,
+    this.enabled = true,
+    this.address = '',
+    this.tls = false,
+    this.username = '',
+    this.passwordSet = false,
+    this.topics = const [],
+    this.publish = '',
+    this.patterns = const [],
+    this.kind = 'other',
+    this.token = '',
+    this.connected,
+    this.since,
+    this.error = '',
+    this.lines = const [],
+  });
+
+  final int id;
+
+  /// serial, mqtt or http.
+  final String type;
+  final String name;
+  final bool enabled;
+  final String address;
+  final bool tls;
+  final String username;
+  final bool passwordSet;
+  final List<String> topics;
+  final String publish;
+  final List<LinePattern> patterns;
+  final String kind;
+
+  /// Shown once for HTTP integrations, when made or replaced.
+  final String token;
+
+  /// Whether it is connected now; null when it isn't running.
+  final bool? connected;
+  final DateTime? since;
+  final String error;
+
+  /// The last lines a panel sent, newest last.
+  final List<String> lines;
+
+  factory Integration.fromJson(Map<String, dynamic> j) {
+    final c = j['config'] as Map<String, dynamic>? ?? const {};
+    final st = j['status'] as Map<String, dynamic>?;
+    final since = st?['since'] as String?;
+    return Integration(
+      id: (j['id'] as num?)?.toInt() ?? 0,
+      type: j['type'] as String? ?? '',
+      name: j['name'] as String? ?? '',
+      enabled: j['enabled'] as bool? ?? false,
+      address: c['address'] as String? ?? '',
+      tls: c['tls'] as bool? ?? false,
+      username: c['username'] as String? ?? '',
+      passwordSet: c['password_set'] as bool? ?? false,
+      topics: [for (final t in c['topics'] as List? ?? const []) t as String],
+      publish: c['publish'] as String? ?? '',
+      patterns: [
+        for (final p in c['patterns'] as List? ?? const [])
+          LinePattern.fromJson(p as Map<String, dynamic>),
+      ],
+      kind: c['kind'] as String? ?? 'other',
+      token: j['token'] as String? ?? '',
+      connected: st?['connected'] as bool?,
+      since: since == null ? null : DateTime.tryParse(since)?.toLocal(),
+      error: st?['error'] as String? ?? '',
+      lines: [for (final l in st?['lines'] as List? ?? const []) l as String],
+    );
+  }
+
+  /// The body for saving it; an empty [password] keeps the saved one.
+  Map<String, dynamic> toJson({String password = ''}) => {
+    'type': type,
+    'name': name,
+    'enabled': enabled,
+    'config': {
+      'address': address,
+      'tls': tls,
+      'username': username,
+      'password': password,
+      'topics': topics,
+      'publish': publish,
+      'patterns': [for (final p in patterns) p.toJson()],
+      'kind': kind,
+    },
+  };
+}
+
+/// One detector, zone or input reported by an integration.
+class Point {
+  const Point({
+    required this.id,
+    required this.integrationId,
+    required this.key,
+    required this.name,
+    required this.kind,
+    this.cameras = const [],
+    this.state = 'normal',
+    this.text = '',
+    this.changed,
+  });
+
+  final int id;
+  final int integrationId;
+  final String key;
+  final String name;
+  final String kind;
+  final List<int> cameras;
+
+  /// normal, active or fault.
+  final String state;
+  final String text;
+  final DateTime? changed;
+
+  bool get active => state == 'active';
+  bool get fault => state == 'fault';
+
+  factory Point.fromJson(Map<String, dynamic> j) => Point(
+    id: (j['id'] as num?)?.toInt() ?? (j['point_id'] as num?)?.toInt() ?? 0,
+    integrationId: (j['integration_id'] as num?)?.toInt() ?? 0,
+    key: j['key'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? 'other',
+    cameras: [
+      for (final c in j['cameras'] as List? ?? const []) (c as num).toInt(),
+    ],
+    state: j['state'] as String? ?? 'normal',
+    text: j['text'] as String? ?? '',
+    changed: DateTime.tryParse(j['changed_at'] as String? ?? '')?.toLocal(),
+  );
 }

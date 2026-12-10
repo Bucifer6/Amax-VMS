@@ -115,7 +115,31 @@ String alarmKindLabel(String kind) => switch (kind) {
   'door_forced' => 'Door forced',
   'door_held' => 'Door held open',
   'access_denied' => 'Access denied',
-  _ => kind.isEmpty ? 'Alarm' : kind,
+  _ => pointKinds[kind]?.$1 ?? (kind.isEmpty ? 'Alarm' : kind),
+};
+
+/// Amber for faults (a detector or link that is not working), dark enough
+/// to read on light backgrounds and light enough on dark ones.
+Color faultColor(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+    ? const Color(0xFFFFB74D)
+    : const Color(0xFF9A5B00);
+
+/// What a point from a panel or other system can be: its label and icon.
+const pointKinds = <String, (String, IconData)>{
+  'fire': ('Fire', Icons.local_fire_department),
+  'smoke': ('Smoke detector', Icons.sensors),
+  'heat': ('Heat detector', Icons.thermostat),
+  'call_point': ('Call point', Icons.crisis_alert),
+  'sprinkler': ('Sprinkler', Icons.water_drop),
+  'intruder': ('Intruder', Icons.emergency),
+  'pir': ('Movement detector', Icons.sensor_occupied),
+  'contact': ('Door or window contact', Icons.sensor_door),
+  'panic': ('Panic alarm', Icons.campaign),
+  'tamper': ('Tampering', Icons.back_hand),
+  'fault': ('Fault', Icons.warning),
+  'technical': ('Technical alarm', Icons.engineering),
+  'other': ('Other', Icons.notification_important),
 };
 
 IconData alarmKindIcon(String kind) => switch (kind) {
@@ -128,7 +152,7 @@ IconData alarmKindIcon(String kind) => switch (kind) {
   'door_forced' => Icons.sensor_door,
   'door_held' => Icons.door_front_door,
   'access_denied' => Icons.no_accounts,
-  _ => Icons.notification_important,
+  _ => pointKinds[kind]?.$2 ?? Icons.notification_important,
 };
 
 ThemeData buildTheme(Brightness brightness) {

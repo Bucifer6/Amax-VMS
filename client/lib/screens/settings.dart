@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../ui/widgets.dart';
+import 'integrations.dart';
 import 'rules.dart';
 
 /// Server settings for admins: users, webhooks and the audit log.
@@ -29,15 +30,18 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-    length: 5,
+    length: 6,
     child: Scaffold(
       appBar: AppBar(
         title: const Text('Server settings'),
         bottom: const TabBar(
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
           tabs: [
             Tab(icon: Icon(Icons.monitor_heart_outlined), text: 'System'),
             Tab(icon: Icon(Icons.people_outline), text: 'Users'),
             Tab(icon: Icon(Icons.rule), text: 'Rules'),
+            Tab(icon: Icon(Icons.hub_outlined), text: 'Integrations'),
             Tab(icon: Icon(Icons.webhook), text: 'Webhooks'),
             Tab(icon: Icon(Icons.receipt_long_outlined), text: 'Audit log'),
           ],
@@ -48,6 +52,7 @@ class SettingsPage extends StatelessWidget {
           SystemTab(source: source),
           UsersTab(source: source, me: me, cameras: cameras),
           RulesTab(source: source, cameras: cameras, ptz: ptz),
+          IntegrationsTab(source: source, cameras: cameras),
           WebhooksTab(source: source),
           AuditTab(source: source),
         ],

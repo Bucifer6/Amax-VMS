@@ -51,6 +51,8 @@ type Server struct {
 	Remote RemoteAccess
 	// Relays switches camera outputs; nil means none can be.
 	Relays RelayController
+	// Integrations runs panel, MQTT and other links; nil runs none.
+	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
@@ -161,6 +163,19 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PATCH /api/v1/doors/{id}", s.require(admin, s.updateDoor))
 	mux.Handle("DELETE /api/v1/doors/{id}", s.require(admin, s.deleteDoor))
 	mux.Handle("POST /api/v1/doors/{id}/unlock", s.require(operator, s.unlockDoor))
+
+	mux.Handle("GET /api/v1/integrations", s.require(admin, s.listIntegrations))
+	mux.Handle("GET /api/v1/integrations/presets", s.require(admin, s.integrationPresets))
+	mux.Handle("POST /api/v1/integrations", s.require(admin, s.addIntegration))
+	mux.Handle("POST /api/v1/integrations/test-line", s.require(admin, s.testLine))
+	mux.Handle("PUT /api/v1/integrations/{id}", s.require(admin, s.updateIntegration))
+	mux.Handle("DELETE /api/v1/integrations/{id}", s.require(admin, s.deleteIntegration))
+	mux.Handle("POST /api/v1/integrations/{id}/token", s.require(admin, s.newIntegrationToken))
+	mux.Handle("GET /api/v1/points", s.require(viewer, s.listPoints))
+	mux.Handle("PUT /api/v1/points/{id}", s.require(admin, s.updatePoint))
+	mux.Handle("DELETE /api/v1/points/{id}", s.require(admin, s.deletePoint))
+	// Other systems send point changes here with an HTTP integration's token.
+	mux.HandleFunc("POST /api/v1/points/events", s.inboundPoint)
 	return securityHeaders(mux)
 }
 
