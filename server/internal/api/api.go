@@ -73,6 +73,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))
+
+	mux.Handle("GET /api/v1/maps", s.require(viewer, s.listMaps))
+	mux.Handle("POST /api/v1/maps", s.require(admin, s.createMap))
+	mux.Handle("GET /api/v1/maps/{id}", s.require(viewer, s.getMap))
+	mux.Handle("PUT /api/v1/maps/{id}", s.require(admin, s.updateMap))
+	mux.Handle("DELETE /api/v1/maps/{id}", s.require(admin, s.deleteMap))
+	mux.Handle("GET /api/v1/maps/{id}/image", s.require(viewer, s.getMapImage))
+	mux.Handle("PUT /api/v1/maps/{id}/image", s.require(admin, s.putMapImage))
 	mux.Handle("POST /api/v1/alarms/{id}/ack", s.require(operator, s.ackAlarm))
 
 	mux.Handle("GET /api/v1/webhooks", s.require(admin, s.listWebhooks))
