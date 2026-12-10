@@ -71,6 +71,14 @@ void main() {
     expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Add camera'), findsNothing);
 
+    await tester.enterText(find.byType(TextField), 'Yard');
+    await tester.pumpAndSettle();
+    expect(find.text('Front'), findsNothing);
+    expect(find.widgetWithText(Card, 'Yard'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Front'));
     await tester.pumpAndSettle();
     expect(find.text('full:cam1_hi'), findsOneWidget);
@@ -98,7 +106,7 @@ void main() {
         actions: VmsActions(video: videoActions().video, addCamera: (_) {}),
       ),
     );
-    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'Live'), findsOneWidget);
     expect(find.text('Add camera'), findsOneWidget);
     // The starter view shows camera 1 in a single tile, at best quality.
     expect(find.text('tile:cam1_hi'), findsOneWidget);
@@ -117,10 +125,45 @@ void main() {
     expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
     expect(find.widgetWithText(ListTile, 'Yard'), findsOneWidget);
 
+    await tester.tap(find.byTooltip('Hide camera list'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Show camera list'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Yard'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
+
     await tester.tap(find.byTooltip('New view'));
     await tester.pumpAndSettle();
     expect(views.views, hasLength(2));
     expect(find.text('View 2'), findsOneWidget);
+    board.dispose();
+  });
+
+  testWidgets('desktop: play recordings from the selected tile', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1200, 800));
+    final (board, views, _) = await setUpBoard();
+    String? replay;
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        viewer,
+        actions: videoActions(onRecordings: (s) => replay = s),
+      ),
+    );
+    await tester.tap(find.text('Recordings'));
+    expect(replay, 'cam1_hi@null');
+    await tester.tap(find.text('2×2'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Recordings'))
+          .onPressed,
+      isNull,
+    );
     board.dispose();
   });
 

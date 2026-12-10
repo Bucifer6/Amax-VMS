@@ -16,15 +16,23 @@ class CameraWall extends StatelessWidget {
     required this.board,
     required this.user,
     required this.actions,
+    this.query = '',
   });
 
   final Board board;
+  final String query;
   final User user;
   final VmsActions actions;
 
   @override
   Widget build(BuildContext context) {
-    final groups = groupTiles(board.tiles);
+    final filter = query.trim().toLowerCase();
+    final groups = groupTiles(
+      board.tiles.where((tile) => tile.matchesSearch(filter)),
+    );
+    if (groups.isEmpty && filter.isNotEmpty) {
+      return const EmptyState(icon: Icons.search, title: 'No cameras match');
+    }
     final headed =
         groups.length > 1 ||
         (groups.isNotEmpty && groups.first.path.isNotEmpty);
