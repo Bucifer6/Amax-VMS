@@ -3,6 +3,14 @@ import 'package:material_ui/material_ui.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 
+/// Builds the video for a camera stream; the app uses a WebRTC player.
+/// [full] is true in the full-screen view.
+typedef VideoBuilder = Widget Function(
+  BuildContext context,
+  StreamPath stream,
+  bool full,
+);
+
 /// The camera wall: one tile per camera with its live state.
 class CamerasScreen extends StatelessWidget {
   const CamerasScreen({
@@ -10,11 +18,15 @@ class CamerasScreen extends StatelessWidget {
     required this.board,
     required this.user,
     required this.onLogout,
+    this.videoBuilder,
   });
 
   final Board board;
   final User user;
   final VoidCallback onLogout;
+
+  /// Null shows a placeholder instead of video, as in tests.
+  final VideoBuilder? videoBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -83,15 +95,153 @@ class CamerasScreen extends StatelessWidget {
         crossAxisSpacing: 12,
       ),
       itemCount: tiles.length,
-      itemBuilder: (context, i) => _Tile(tiles[i]),
+      itemBuilder: (context, i) => _Tile(
+        tiles[i],
+        video: _video(
+          context,
+          board.media.tileStream(tiles[i].camera.id),
+          false,
+        ),
+        onOpen: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (context) => CameraPage(
+              board: board,
+              cameraId: tiles[i].camera.id,
+              videoBuilder: videoBuilder,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget? _video(BuildContext context, StreamPath? stream, bool full) =>
+      stream == null || videoBuilder == null
+      ? null
+      : videoBuilder!(context, stream, full);
+}
+
+/// One camera, full size, at its best quality.
+class CameraPage extends StatelessWidget {
+  const CameraPage({
+    super.key,
+    required this.board,
+    required this.cameraId,
+    this.videoBuilder,
+  });
+
+  final Board board;
+  final int cameraId;
+  final VideoBuilder? videoBuilder;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: board,
+      builder: (context, _) {
+        final tile = board.tiles
+            .where((t) => t.camera.id == cameraId)
+            .firstOrNull;
+        final stream = board.media.fullStream(cameraId);
+        final cam = tile?.camera;
+        return Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            title: Text(cam == null ? 'Camera removed' : _name(cam)),
+            actions: [
+              if (tile != null)
+                Padding(
+                  padding: const EdgeInsets.only(right: 16),
+                  child: _StateBadges(tile),
+                ),
+            ],
+          ),
+          body: tile == null
+              ? const Center(
+                  child: Text(
+                    'This camera was removed.',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                )
+              : stream == null || videoBuilder == null
+              ? const _NoVideo()
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: videoBuilder!(context, stream, true)),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        '${stream.encoding} ${stream.width}x${stream.height}',
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+        );
+      },
+    );
+  }
+}
+
+String _name(Camera cam) => cam.name.isEmpty ? 'Camera ${cam.id}' : cam.name;
+
+class _NoVideo extends StatelessWidget {
+  const _NoVideo();
+
+  @override
+  Widget build(BuildContext context) => const Center(
+    child: Padding(
+      padding: EdgeInsets.all(24),
+      child: Text(
+        'Video is not available: the server has no media service running, '
+        'or this camera has no streams.',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: Colors.white70),
+      ),
+    ),
+  );
+}
+
+class _StateBadges extends StatelessWidget {
+  const _StateBadges(this.tile);
+
+  final CameraTile tile;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        _Badge(
+          label: switch (tile.online) {
+            true => 'Online',
+            false => 'Offline',
+            null => 'Status unknown',
+          },
+          color: switch (tile.online) {
+            true => Colors.green,
+            false => theme.colorScheme.error,
+            null => Colors.grey,
+          },
+        ),
+        if (tile.recording) const _Badge(label: 'Recording', color: Colors.red),
+      ],
     );
   }
 }
 
 class _Tile extends StatelessWidget {
-  const _Tile(this.tile);
+  const _Tile(this.tile, {this.video, required this.onOpen});
 
   final CameraTile tile;
+  final Widget? video;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -100,65 +250,54 @@ class _Tile extends StatelessWidget {
     final best = cam.streams.isEmpty ? null : cam.streams.first;
     return Card(
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: ColoredBox(
-              color: Colors.black,
-              child: Center(
-                child: Icon(
-                  tile.online == false ? Icons.videocam_off : Icons.videocam,
-                  color: Colors.white38,
-                  size: 40,
-                ),
+      child: InkWell(
+        onTap: onOpen,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ColoredBox(
+                color: Colors.black,
+                child: tile.online != false && video != null
+                    ? video
+                    : Center(
+                        child: Icon(
+                          tile.online == false
+                              ? Icons.videocam_off
+                              : Icons.videocam,
+                          color: Colors.white38,
+                          size: 40,
+                        ),
+                      ),
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  cam.name.isEmpty ? 'Camera ${cam.id}' : cam.name,
-                  style: theme.textTheme.titleMedium,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  [
-                    '${cam.manufacturer} ${cam.model}'.trim(),
-                    if (best != null) best.summary,
-                  ].where((s) => s.isNotEmpty).join(' · '),
-                  style: theme.textTheme.bodySmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    _Badge(
-                      label: switch (tile.online) {
-                        true => 'Online',
-                        false => 'Offline',
-                        null => 'Status unknown',
-                      },
-                      color: switch (tile.online) {
-                        true => Colors.green,
-                        false => theme.colorScheme.error,
-                        null => Colors.grey,
-                      },
-                    ),
-                    if (tile.recording)
-                      const _Badge(label: 'Recording', color: Colors.red),
-                  ],
-                ),
-              ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    cam.name.isEmpty ? 'Camera ${cam.id}' : cam.name,
+                    style: theme.textTheme.titleMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    [
+                      '${cam.manufacturer} ${cam.model}'.trim(),
+                      if (best != null) best.summary,
+                    ].where((s) => s.isNotEmpty).join(' · '),
+                    style: theme.textTheme.bodySmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 8),
+                  _StateBadges(tile),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

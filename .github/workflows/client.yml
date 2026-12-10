@@ -62,3 +62,21 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build ${{ matrix.target }} --release
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=amaxvms-client-pr${{ github.event.pull_request.number || github.run_number }}-${{ matrix.target }}
+          mkdir -p ../dist
+          case "${{ matrix.target }}" in
+            linux) tar -czf "../dist/$name-x64.tar.gz" -C build/linux/x64/release bundle ;;
+            windows) (cd build/windows/x64/runner/Release && 7z a -tzip "../../../../../../dist/$name-x64.zip" . >/dev/null) ;;
+            macos) ditto -c -k --keepParent "build/macos/Build/Products/Release/Amax VMS.app" "../dist/$name.zip" ;;
+            apk) cp build/app/outputs/flutter-apk/app-release.apk "../dist/amaxvms-client-pr${{ github.event.pull_request.number || github.run_number }}-android.apk" ;;
+          esac
+          ls -l ../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.target }}
+          path: dist/*
+          retention-days: 14

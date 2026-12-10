@@ -55,10 +55,21 @@ Uri serverUri(String input) {
   return Uri(scheme: 'https', host: u.host, port: u.hasPort ? u.port : 7443);
 }
 
+/// The media server's answer to a WebRTC offer.
+class WhepAnswer {
+  const WhepAnswer(this.sdp, this.session);
+
+  final String sdp;
+
+  /// Where to send DELETE to end the session, when the server gave one.
+  final Uri? session;
+}
+
 /// What the camera board reads from a server; [ApiClient] in the app.
 abstract interface class VmsSource {
   Future<List<Camera>> cameras();
   Future<ServerStatus> status();
+  Future<MediaInfo> mediaInfo();
   Stream<VmsEvent> events();
 }
 
@@ -83,6 +94,10 @@ class ApiClient implements VmsSource {
 
   /// The session token, set by [login].
   String? token;
+
+  /// The logged-in username, set by [login]. The media server takes it
+  /// with the session token as the password.
+  String? username;
 
   final HttpClient _http;
   String? _lastRejected;
@@ -125,7 +140,9 @@ class ApiClient implements VmsSource {
       body: {'username': username, 'password': password},
     );
     token = j['token'] as String;
-    return User.fromJson(j['user'] as Map<String, dynamic>);
+    final user = User.fromJson(j['user'] as Map<String, dynamic>);
+    this.username = user.username;
+    return user;
   }
 
   Future<void> logout() async {
@@ -168,6 +185,56 @@ class ApiClient implements VmsSource {
       }
     }
   }
+
+  @override
+  Future<MediaInfo> mediaInfo() async =>
+      MediaInfo.fromJson(await _request('GET', '/api/v1/media'));
+
+  /// Sends a WebRTC offer to the media server's WHEP endpoint for [path]
+  /// and returns its answer. The media server uses the same certificate as
+  /// the API, so the pinned fingerprint protects this exchange too, and the
+  /// SDP carries the DTLS fingerprints that protect the video itself.
+  Future<WhepAnswer> whepOffer(int port, String path, String offerSdp) async {
+    final url = base.replace(port: port, path: '/$path/whep');
+    try {
+      final req = await _http.postUrl(url);
+      req.headers.set(HttpHeaders.authorizationHeader, _mediaAuth());
+      req.headers.contentType = ContentType('application', 'sdp');
+      req.write(offerSdp);
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      final text = await res.transform(utf8.decoder).join();
+      if (res.statusCode != HttpStatus.created) {
+        throw ApiException(res.statusCode, switch (res.statusCode) {
+          401 || 403 => 'Not allowed to watch this camera.',
+          404 => 'The camera stream is not available yet.',
+          _ => 'The media server answered ${res.statusCode}.',
+        });
+      }
+      final loc = res.headers.value(HttpHeaders.locationHeader);
+      return WhepAnswer(text, loc == null ? null : url.resolve(loc));
+    } on HandshakeException {
+      final fp = _lastRejected;
+      if (fp != null) {
+        throw UntrustedCertificate(fp, changed: pinnedFingerprint != null);
+      }
+      rethrow;
+    }
+  }
+
+  /// Ends a WHEP session so the media server stops sending to it.
+  Future<void> whepClose(Uri session) async {
+    try {
+      final req = await _http.deleteUrl(session);
+      req.headers.set(HttpHeaders.authorizationHeader, _mediaAuth());
+      final res = await req.close().timeout(const Duration(seconds: 5));
+      await res.drain<void>();
+    } catch (_) {
+      // The server ends idle sessions itself.
+    }
+  }
+
+  String _mediaAuth() =>
+      'Basic ${base64Encode(utf8.encode('${username ?? ''}:${token ?? ''}'))}';
 
   void close() => _http.close(force: true);
 }

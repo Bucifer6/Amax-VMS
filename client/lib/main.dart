@@ -1,3 +1,4 @@
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'api/client.dart';
@@ -6,6 +7,7 @@ import 'screens/cameras.dart';
 import 'screens/connect.dart';
 import 'state/board.dart';
 import 'state/saved.dart';
+import 'video/live_view.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -75,7 +77,20 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
               onConnected: _connected,
               onSave: (s) => s.save(),
             )
-          : CamerasScreen(board: _board!, user: _user!, onLogout: _logout),
+          : CamerasScreen(
+              board: _board!,
+              user: _user!,
+              onLogout: _logout,
+              videoBuilder: (context, stream, full) => LiveView(
+                key: ValueKey(stream.path),
+                client: _client!,
+                port: _board!.media.webrtcPort,
+                path: stream.path,
+                fit: full
+                    ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+                    : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+              ),
+            ),
     );
   }
 }

@@ -10,6 +10,7 @@ dependencies:
   crypto: ^3.0.8
   flutter:
     sdk: flutter
+  flutter_webrtc: ^1.7.0
   http: ^1.6.0
   material_ui: ^1.1.0
   shared_preferences: ^2.5.6

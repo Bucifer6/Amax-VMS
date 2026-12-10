@@ -69,6 +69,15 @@ Future<HttpServer> fakeServer() async {
             'data': {'role': 'hi'},
           })}\n\n',
         );
+      case 'POST /cam1_lo/whep'
+          when auth == 'Basic ${base64Encode(utf8.encode('john:t0k'))}':
+        final offer = await utf8.decodeStream(req);
+        res.statusCode = 201;
+        res.headers.contentType = ContentType('application', 'sdp');
+        res.headers.set('Location', '/cam1_lo/whep/abc-123');
+        res.write('answer-to:$offer');
+      case 'POST /cam9_lo/whep':
+        res.statusCode = 404;
       default:
         res.statusCode = 401;
         res.write(jsonEncode({'error': 'unauthorized'}));
@@ -142,6 +151,15 @@ void main() {
     final events = await c.events().toList();
     expect(events.single.type, 'camera.offline');
     expect(events.single.cameraId, 1);
+
+    // WebRTC signalling uses the username and session token, over the pinned connection.
+    final answer = await c.whepOffer(server.port, 'cam1_lo', 'v=0 offer');
+    expect(answer.sdp, 'answer-to:v=0 offer');
+    expect(answer.session.toString(), '$base/cam1_lo/whep/abc-123');
+    await expectLater(
+      c.whepOffer(server.port, 'cam9_lo', 'x'),
+      throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 404)),
+    );
     c.close();
   });
 }

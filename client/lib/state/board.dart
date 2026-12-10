@@ -27,6 +27,9 @@ class Board extends ChangeNotifier {
   List<Camera> _cameras = const [];
   final Map<String, StreamStatus> _status = {};
   bool _mediaAvailable = false;
+
+  /// Where to watch each camera; empty until loaded.
+  MediaInfo media = const MediaInfo(available: false);
   bool loading = true;
   String? error;
 
@@ -60,9 +63,14 @@ class Board extends ChangeNotifier {
 
   Future<void> refresh() async {
     try {
-      final results = await Future.wait([source.cameras(), source.status()]);
+      final results = await Future.wait([
+        source.cameras(),
+        source.status(),
+        source.mediaInfo(),
+      ]);
       _cameras = results[0] as List<Camera>;
       final st = results[1] as ServerStatus;
+      media = results[2] as MediaInfo;
       _mediaAvailable = st.available;
       _status
         ..clear()
