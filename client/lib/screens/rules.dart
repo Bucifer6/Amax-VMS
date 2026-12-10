@@ -536,7 +536,7 @@ class _RuleDialogState extends State<RuleDialog> {
                 schedule: _schedule,
                 onChanged: (v) => setState(() => _schedule = v),
               ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 20),
             DropdownButtonFormField<int>(
               isExpanded: true,
               initialValue: _cooldowns.containsKey(_cooldown) ? _cooldown : 60,
