@@ -189,6 +189,8 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 	backoff := 5 * time.Second
 	var grab Grab
 	failures := 0
+	// empty counts looks in a row that found nothing at all.
+	empty, skip := 0, false
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -232,10 +234,22 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if is := m.Feed(img); is != was && report {
 			e.Emit(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: is, Time: now})
 		}
-		if objects != nil && (m.Active() || objects.anyActive()) {
+		look := objects != nil && (m.Active() || objects.anyActive())
+		if look && empty >= quietAfter && !objects.anyActive() && tr.idle() {
+			// Something keeps moving but no one is there, such as trees
+			// or rain: look every other picture until something shows up.
+			skip = !skip
+			look = !skip
+		}
+		if look {
 			// Only look for objects while something moves, which keeps the
 			// detector's work to the moments that matter.
 			changes, dets := objects.feed(ctx, img, e.Log, cam.ID)
+			if len(dets) == 0 {
+				empty++
+			} else {
+				empty = 0
+			}
 			for _, ch := range changes {
 				e.Emit(ctx, cam.ID, onvif.Alarm{Kind: ch.kind, Source: Source, Active: ch.active, Time: now})
 			}
@@ -247,6 +261,10 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		}
 	}
 }
+
+// quietAfter is how many empty looks in a row, while something moves,
+// halve how often the detector looks.
+const quietAfter = 3
 
 func sleep(ctx context.Context, d time.Duration) bool {
 	select {

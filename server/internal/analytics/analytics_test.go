@@ -280,3 +280,58 @@ func TestSiteModelKinds(t *testing.T) {
 		t.Fatal("still active")
 	}
 }
+
+type countingDetector struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (c *countingDetector) Detect(context.Context, image.Image) ([]Detection, error) {
+	c.mu.Lock()
+	c.n++
+	c.mu.Unlock()
+	return nil, nil
+}
+
+// With motion going on and nothing found, the detector looks at about
+// every other picture after a few empty looks.
+func TestDetectorLooksLessWhenNothingIsThere(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	frame, grabbed := 0, 0
+	frames := func(context.Context, store.Camera) (Grab, error) {
+		return func(context.Context) (image.Image, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			frame++
+			grabbed++
+			// A box that keeps moving back and forth.
+			return scene(160, 40*(frame%14), 150, 40, 120), nil
+		}, nil
+	}
+	det := &countingDetector{}
+	e := &Engine{
+		Store:    &fakeStore{cams: []store.Camera{{ID: 1, Analytics: &store.Analytics{Objects: true, Sensitivity: 5}}}},
+		Frames:   frames,
+		Detector: det,
+		Emit:     func(context.Context, int64, onvif.Alarm) {},
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Interval: 2 * time.Millisecond,
+	}
+	go e.Run(ctx)
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	mu.Lock()
+	g := grabbed
+	mu.Unlock()
+	det.mu.Lock()
+	n := det.n
+	det.mu.Unlock()
+	if g < 40 {
+		t.Skipf("only %d pictures", g)
+	}
+	if n == 0 || n > g*2/3 {
+		t.Errorf("detector looked at %d of %d pictures", n, g)
+	}
+}

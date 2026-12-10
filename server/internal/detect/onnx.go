@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 )
 
 // The parts of an ONNX model this package reads, decoded straight from
 // the protobuf wire format.
 
 type model struct {
+	mu      sync.Mutex
 	nodes   []node
 	inits   map[string]*tensor
 	inputs  []string
