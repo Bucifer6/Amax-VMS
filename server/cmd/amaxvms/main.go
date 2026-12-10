@@ -149,9 +149,9 @@ func serve(ctx context.Context, args []string) error {
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	host, _ := os.Hostname()
-	go (&rules.Engine{Store: db, PTZ: apiServer.PTZ, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}).Run(ctx)
+	go (&rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}).Run(ctx)
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {

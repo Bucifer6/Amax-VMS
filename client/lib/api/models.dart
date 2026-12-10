@@ -440,6 +440,25 @@ class PtzPreset {
   );
 }
 
+/// A camera's digital output, which can switch a gate, a light or a siren.
+class Relay {
+  const Relay({required this.token, this.mode = '', this.idleState = ''});
+
+  final String token;
+
+  /// Bistable stays as set; Monostable goes back by itself.
+  final String mode;
+
+  /// open or closed: the contact when the output is off.
+  final String idleState;
+
+  factory Relay.fromJson(Map<String, dynamic> j) => Relay(
+    token: j['token'] as String? ?? '',
+    mode: j['mode'] as String? ?? '',
+    idleState: j['idle_state'] as String? ?? '',
+  );
+}
+
 /// Whether a camera can pan, tilt or zoom, and its presets.
 class PtzInfo {
   const PtzInfo({required this.supported, this.presets = const []});
@@ -1019,6 +1038,7 @@ const ruleActions = {
   'bookmark': 'Add a bookmark',
   'email': 'Send an email',
   'http': 'Call a URL',
+  'relay': 'Switch a camera output',
 };
 
 /// One thing a rule does.
@@ -1031,6 +1051,8 @@ class RuleAction {
     this.to = const [],
     this.method = 'POST',
     this.url = '',
+    this.relay = '',
+    this.seconds = 5,
   });
 
   final String type;
@@ -1041,6 +1063,11 @@ class RuleAction {
   final List<String> to;
   final String method, url;
 
+  /// The camera output to switch on for [seconds]; [cameraId] 0 means
+  /// the camera that started the rule.
+  final String relay;
+  final int seconds;
+
   factory RuleAction.fromJson(Map<String, dynamic> j) => RuleAction(
     type: j['type'] as String? ?? '',
     cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
@@ -1049,6 +1076,8 @@ class RuleAction {
     to: [for (final t in (j['to'] as List? ?? const [])) t as String],
     method: j['method'] as String? ?? 'POST',
     url: j['url'] as String? ?? '',
+    relay: j['relay'] as String? ?? '',
+    seconds: (j['seconds'] as num?)?.toInt() ?? 5,
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -1056,6 +1085,12 @@ class RuleAction {
     'bookmark' => {'type': type, 'note': note},
     'email' => {'type': type, 'to': to},
     'http' => {'type': type, 'method': method, 'url': url},
+    'relay' => {
+      'type': type,
+      'camera_id': cameraId,
+      'relay': relay,
+      'seconds': seconds,
+    },
     _ => {'type': type},
   };
 }
