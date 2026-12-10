@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+const serviceDisplayName = "Amax VMS server"
+
+func defaultServiceDataDir() string {
+	return filepath.Join(envOr("ProgramData", `C:\ProgramData`), "Amax VMS")
+}
+
+func serviceBinDir() string {
+	return filepath.Join(envOr("ProgramFiles", `C:\Program Files`), "Amax VMS")
+}
+
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
+func logHint(dataDir string) string {
+	return "Its log: " + filepath.Join(dataDir, "amaxvms.log")
+}
+
+func runningAsService() bool {
+	ok, err := svc.IsWindowsService()
+	return err == nil && ok
+}
+
+// runService runs the server under the service manager, which asks it to
+// stop through Execute rather than a signal.
+func runService(args []string) error {
+	return svc.Run(serviceName, &handler{args: args})
+}
+
+type handler struct{ args []string }
+
+func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+	status <- svc.Status{State: svc.StartPending}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, h.args) }()
+	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				// The service has no console: keep the reason in the log.
+				h.logError(err)
+				// A non-zero exit makes the service manager restart it.
+				return true, 1
+			}
+			return false, 0
+		case r := <-req:
+			switch r.Cmd {
+			case svc.Interrogate:
+				status <- r.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending}
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(20 * time.Second):
+				}
+				return false, 0
+			}
+		}
+	}
+}
+
+func (h *handler) logError(err error) {
+	for i, a := range h.args {
+		if (a == "-log" || a == "--log") && i+1 < len(h.args) {
+			if f, ferr := openLog(h.args[i+1]); ferr == nil {
+				fmt.Fprintf(f, "%s amaxvms stopped: %v\n", time.Now().Format(time.RFC3339), err)
+				f.Close()
+			}
+		}
+	}
+}
+
+func checkAdmin() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return errors.New("installing a service needs an administrator: run it from a command prompt opened with Run as administrator")
+		}
+		return err
+	}
+	return m.Disconnect()
+}
+
+func stopService() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return nil // not installed
+	}
+	defer s.Close()
+	return stopAndWait(s)
+}
+
+func stopAndWait(s *mgr.Service) error {
+	st, err := s.Query()
+	if err != nil {
+		return err
+	}
+	if st.State == svc.Stopped {
+		return nil
+	}
+	if st.State != svc.StopPending {
+		if _, err := s.Control(svc.Stop); err != nil {
+			return fmt.Errorf("cannot stop the service: %w", err)
+		}
+	}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(300 * time.Millisecond)
+		if st, err = s.Query(); err != nil {
+			return err
+		}
+		if st.State == svc.Stopped {
+			return nil
+		}
+	}
+	return errors.New("the service did not stop within 30 seconds")
+}
+
+func installService(exe, dataDir string, args []string) error {
+	// Only the system and administrators may read the data folder: it
+	// holds the admin token, the TLS key and the recordings.
+	if err := runCmd("icacls", dataDir, "/inheritance:r",
+		"/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
+		return err
+	}
+	args = append(args, "-log", filepath.Join(dataDir, "amaxvms.log"))
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	cfg := mgr.Config{
+		DisplayName:      serviceDisplayName,
+		Description:      "Records and serves the cameras of Amax VMS.",
+		StartType:        mgr.StartAutomatic,
+		DelayedAutoStart: true,
+	}
+	s, err := m.OpenService(serviceName)
+	if err == nil {
+		// Already installed: update it in place.
+		cur, err := s.Config()
+		if err != nil {
+			s.Close()
+			return err
+		}
+		cur.DisplayName, cur.Description, cur.StartType, cur.DelayedAutoStart = cfg.DisplayName, cfg.Description, cfg.StartType, cfg.DelayedAutoStart
+		cur.BinaryPathName = commandLine(exe, args)
+		if err := s.UpdateConfig(cur); err != nil {
+			s.Close()
+			return err
+		}
+	} else if s, err = m.CreateService(serviceName, exe, cfg, args...); err != nil {
+		return err
+	}
+	defer s.Close()
+	// Start again after a failure: at once, then after 10 s and 60 s.
+	if err := s.SetRecoveryActions([]mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+	}, uint32((24 * time.Hour).Seconds())); err != nil {
+		return err
+	}
+	return s.Start()
+}
+
+func removeService() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return errors.New("the service is not installed")
+	}
+	defer s.Close()
+	if err := stopAndWait(s); err != nil {
+		return err
+	}
+	return s.Delete()
+}
+
+// commandLine quotes a program and its arguments as Windows expects.
+func commandLine(exe string, args []string) string {
+	words := []string{windows.EscapeArg(exe)}
+	for _, a := range args {
+		words = append(words, windows.EscapeArg(a))
+	}
+	return strings.Join(words, " ")
+}

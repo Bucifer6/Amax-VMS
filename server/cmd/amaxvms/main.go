@@ -3,6 +3,8 @@
 //	amaxvms serve     start the HTTPS API (default)
 //	amaxvms discover  list ONVIF cameras on the local network and exit
 //	amaxvms probe     read one camera's details and streams over ONVIF
+//	amaxvms install   install and start the server as a system service
+//	amaxvms uninstall stop and remove the service, keeping its data
 package main
 
 import (
@@ -11,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -37,15 +40,12 @@ func main() {
 		cmd, args = args[0], args[1:]
 	}
 	var err error
-	switch cmd {
-	case "serve":
-		err = serve(args)
-	case "discover":
-		err = discover(args)
-	case "probe":
-		err = probe(args)
-	default:
-		err = fmt.Errorf("unknown command %q (use serve, discover or probe)", cmd)
+	if cmd == "serve" && runningAsService() {
+		// Started by the Windows service manager, which stops it through
+		// the service control handler rather than a signal.
+		err = runService(args)
+	} else {
+		err = run(cmd, args)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amaxvms:", err)
@@ -53,7 +53,28 @@ func main() {
 	}
 }
 
-func serve(args []string) error {
+func run(cmd string, args []string) error {
+	var err error
+	switch cmd {
+	case "serve":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = serve(ctx, args)
+	case "install":
+		err = install(args)
+	case "uninstall":
+		err = uninstall()
+	case "discover":
+		err = discover(args)
+	case "probe":
+		err = probe(args)
+	default:
+		err = fmt.Errorf("unknown command %q (use serve, discover, probe, install or uninstall)", cmd)
+	}
+	return err
+}
+
+func serve(ctx context.Context, args []string) error {
 	cfg := config.Default()
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "HTTPS listen address")
@@ -61,9 +82,19 @@ func serve(args []string) error {
 	mediamtxPath := fs.String("mediamtx", "", "path to the mediamtx binary (default: next to amaxvms, then PATH)")
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk, deleting the oldest recordings early if needed (0: 5% of the disk, 1 to 50 GB)")
+	logFile := fs.String("log", "", "append the log to this file instead of the console, as the service does on Windows and macOS")
 	fs.Parse(args)
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var out io.Writer = os.Stderr
+	if *logFile != "" {
+		f, err := openLog(*logFile)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		out = f
+	}
+	log := slog.New(slog.NewTextHandler(out, nil))
 
 	cert, created, err := tlsutil.EnsureCertificate(cfg.DataDir, tlsutil.LocalHosts())
 	if err != nil {
@@ -79,8 +110,13 @@ func serve(args []string) error {
 		return err
 	}
 	if created {
-		// Shown once so the installer can copy it; it stays in <data>/admin.token.
-		fmt.Fprintf(os.Stderr, "\nAdmin API token (also saved in %s/admin.token):\n  %s\n\n", cfg.DataDir, token)
+		if *logFile == "" && os.Getenv("INVOCATION_ID") == "" {
+			// Shown once so the installer can copy it; it stays in <data>/admin.token.
+			fmt.Fprintf(out, "\nAdmin API token (also saved in %s/admin.token):\n  %s\n\n", cfg.DataDir, token)
+		} else {
+			// As a service the log is kept, so the token stays in its file only.
+			log.Info("created the admin API token", "file", filepath.Join(cfg.DataDir, "admin.token"))
+		}
 	}
 
 	db, err := store.Open(cfg.DataDir)
@@ -88,9 +124,6 @@ func serve(args []string) error {
 		return err
 	}
 	defer db.Close()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	bus := &events.Bus{}
 	// Alarms open when the server stopped can't be known to have ended; close them now.
