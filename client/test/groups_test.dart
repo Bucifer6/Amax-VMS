@@ -129,6 +129,7 @@ void main() {
       group: 'Head office/Gate house',
       recordingOff: false,
       retentionDays: 0,
+      keepAllDays: 0,
     ));
   });
 
@@ -164,9 +165,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('1 week').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('For the whole time'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('For 2 days, then only events').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save camera'));
     await tester.pumpAndSettle();
     expect(result?.recordingOff, isTrue);
     expect(result?.retentionDays, 7);
+    expect(result?.keepAllDays, 2);
   });
 }

@@ -272,17 +272,27 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 		if err != nil {
 			return media.Retention{}, err
 		}
-		days := map[int64]int{}
+		r := media.Retention{DefaultDays: defaultDays, CameraDays: map[int64]int{}, Protected: marked, KeepAllDays: map[int64]int{}}
 		for _, c := range cams {
 			if c.RetentionDays > 0 {
-				days[c.ID] = c.RetentionDays
+				r.CameraDays[c.ID] = c.RetentionDays
+			}
+			if c.KeepAllDays > 0 {
+				r.KeepAllDays[c.ID] = c.KeepAllDays
 			}
 		}
-		return media.Retention{DefaultDays: defaultDays, CameraDays: days, Protected: marked}, nil
+		if len(r.KeepAllDays) > 0 {
+			if r.Events, err = db.AlarmRanges(ctx); err != nil {
+				return media.Retention{}, err
+			}
+		}
+		return r, nil
 	}
 }
 
-// pruneAlarms deletes alarm history older than the recordings retention, daily.
+// pruneAlarms deletes alarm history older than the longest recordings
+// retention, daily. Alarms are kept as long as any camera keeps video,
+// since a camera that keeps only its events needs them.
 func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *slog.Logger) {
 	if retentionDays <= 0 {
 		return
@@ -290,7 +300,13 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 	t := time.NewTicker(24 * time.Hour)
 	defer t.Stop()
 	for {
-		if n, err := db.PruneAlarms(ctx, time.Now().AddDate(0, 0, -retentionDays)); err != nil {
+		days := retentionDays
+		if cams, err := db.Cameras(ctx); err == nil {
+			for _, c := range cams {
+				days = max(days, c.RetentionDays)
+			}
+		}
+		if n, err := db.PruneAlarms(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
 			log.Warn("cannot prune alarm history", "err", err)
 		} else if n > 0 {
 			log.Info("pruned old alarm history", "alarms", n)

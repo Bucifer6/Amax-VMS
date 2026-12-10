@@ -97,7 +97,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
 | `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door", "group": "Head office/Car park"}` (name and group optional). The server reads its model and streams over ONVIF |
-| `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}` and `{"retention_days": 7}` |
+| `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}`, `{"retention_days": 7}` and `{"keep_all_days": 2}` (keep all video 2 days, then only the minutes around alarms, motion, detections and bookmarks) |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
 | `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}` |
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled`; `{"two_factor": false}` turns off a user's two-factor sign-in (for a lost phone) |

@@ -52,9 +52,13 @@ type Camera struct {
 	RecordingOff bool `json:"recording_off"`
 	// RetentionDays keeps this camera's recordings for a different time
 	// than the server's default; 0 uses the default.
-	RetentionDays int       `json:"retention_days"`
-	Streams       []Stream  `json:"streams"`
-	CreatedAt     time.Time `json:"created_at"`
+	RetentionDays int `json:"retention_days"`
+	// KeepAllDays, when more than 0, keeps all of the camera's video only
+	// that many days; after that only the recording around its events
+	// (alarms, detections, motion) and bookmarks is kept.
+	KeepAllDays int       `json:"keep_all_days"`
+	Streams     []Stream  `json:"streams"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // Store is the database handle.
@@ -122,6 +126,7 @@ func Open(dataDir string) (*Store, error) {
 		{"cameras", "grp", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "recording_off", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "retention_days", "INTEGER NOT NULL DEFAULT 0"},
+		{"cameras", "keep_all_days", "INTEGER NOT NULL DEFAULT 0"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
@@ -196,6 +201,7 @@ type CameraUpdate struct {
 	Group         *string
 	RecordingOff  *bool
 	RetentionDays *int
+	KeepAllDays   *int
 }
 
 // MaxRetentionDays is the longest a camera's recordings can be kept.
@@ -223,9 +229,13 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 	if u.RetentionDays != nil && (*u.RetentionDays < 0 || *u.RetentionDays > MaxRetentionDays) {
 		return Camera{}, ErrBadRetention
 	}
+	if u.KeepAllDays != nil && (*u.KeepAllDays < 0 || *u.KeepAllDays > MaxRetentionDays) {
+		return Camera{}, ErrBadRetention
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET name = COALESCE(?, name), grp = COALESCE(?, grp),
-		recording_off = COALESCE(?, recording_off), retention_days = COALESCE(?, retention_days) WHERE id = ?`,
-		u.Name, u.Group, u.RecordingOff, u.RetentionDays, id)
+		recording_off = COALESCE(?, recording_off), retention_days = COALESCE(?, retention_days),
+		keep_all_days = COALESCE(?, keep_all_days) WHERE id = ?`,
+		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, id)
 	if err != nil {
 		return Camera{}, err
 	}
@@ -309,7 +319,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, created_at
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, created_at
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -319,7 +329,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 		var c Camera
 		var enc string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}

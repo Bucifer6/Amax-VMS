@@ -684,6 +684,7 @@ class ApiClient
     String? group,
     bool? recordingOff,
     int? retentionDays,
+    int? keepAllDays,
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -693,6 +694,7 @@ class ApiClient
         'group': ?group,
         'recording_off': ?recordingOff,
         'retention_days': ?retentionDays,
+        'keep_all_days': ?keepAllDays,
       },
     ) as Map<String, dynamic>,
   );

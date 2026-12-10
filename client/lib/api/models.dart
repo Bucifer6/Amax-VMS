@@ -75,6 +75,7 @@ class Camera {
     this.group = '',
     this.recordingOff = false,
     this.retentionDays = 0,
+    this.keepAllDays = 0,
   });
 
   final int id;
@@ -93,6 +94,10 @@ class Camera {
   /// How many days its recordings are kept; 0 uses the server's default.
   final int retentionDays;
 
+  /// When more than 0, all video is kept this many days; after that only
+  /// the recording around events and bookmarks.
+  final int keepAllDays;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
@@ -101,6 +106,7 @@ class Camera {
     group: j['group'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
+    keepAllDays: (j['keep_all_days'] as num?)?.toInt() ?? 0,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),
