@@ -1,0 +1,50 @@
+name: ai-models
+
+# Exports the footage search model (SigLIP 2, Apache License 2.0) to ONNX
+# and publishes it as the release the server downloads it from. Run it by
+# hand (Actions > ai-models > Run workflow) when the model changes, with a
+# new tag. A release made with this workflow's token starts no other
+# workflow, so it never builds the apps.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag for the model files
+        default: ai-models-siglip2-1
+        required: true
+  push:
+    branches-ignore: [main]
+    paths: [".github/workflows/ai-models.yml", "packaging/models/**"]
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || 'ai-models-siglip2-1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+      - run: pip install "transformers==4.56.2" sentencepiece protobuf onnx onnxruntime==1.23.2 numpy pillow scikit-image
+      - run: python packaging/models/export_siglip2.py out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          rm -rf tok
+          sha256sum siglip2-* > SHA256SUMS
+          cat SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" siglip2-* SHA256SUMS --clobber
+          else
+            gh release create "$TAG" siglip2-* SHA256SUMS --prerelease --target "$GITHUB_SHA" \
+              --title "AI search model: SigLIP 2 (not an app release)" \
+              --notes "Model files the Amax VMS server downloads for free-text footage search. SigLIP 2 base (google/siglip2-base-patch16-224) by Google, Apache License 2.0, exported to ONNX and quantised to 8 bits. Not an app release: the apps are in the v* releases."
+          fi

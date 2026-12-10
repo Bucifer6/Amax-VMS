@@ -25,6 +25,13 @@ contents:
     dst: /opt/amaxvms/MEDIAMTX-LICENSE
   - src: ${PKG}/YOLOX-LICENSE
     dst: /opt/amaxvms/YOLOX-LICENSE
+  - src: ${PKG}/libonnxruntime.so
+    dst: /opt/amaxvms/libonnxruntime.so
+    file_info: {mode: 0644}
+  - src: ${PKG}/ONNXRUNTIME-LICENSE
+    dst: /opt/amaxvms/ONNXRUNTIME-LICENSE
+  - src: ${PKG}/ONNXRUNTIME-NOTICES.txt
+    dst: /opt/amaxvms/ONNXRUNTIME-NOTICES.txt
   - src: ${PKG}/README.md
     dst: /opt/amaxvms/README.md
   - src: /opt/amaxvms/amaxvms

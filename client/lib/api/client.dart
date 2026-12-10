@@ -107,6 +107,37 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// The footage search over people and vehicles the server has seen.
+abstract interface class ObjectSource {
+  /// Searches in plain words, such as "red car" or "person with a
+  /// backpack"; an empty query lists everything.
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  });
+
+  /// A small JPEG of the object at its clearest.
+  Future<Uint8List> objectPicture(int id);
+
+  /// The classes users taught, by name.
+  Future<List<TaughtClass>> classes();
+
+  /// Teaches a class from example pictures (admins): at least three of
+  /// it, and optionally some of what it isn't.
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  });
+
+  /// Forgets a class (admins).
+  Future<void> deleteClass(int id);
+}
+
 /// Bookmarks on recordings: anyone can read them, operators add them.
 abstract interface class BookmarkSource {
   Future<List<Bookmark>> bookmarks({
@@ -211,6 +242,12 @@ abstract interface class DoorSource {
 
 /// Server settings for admins: users, webhooks and the audit log.
 abstract interface class AdminSource {
+  /// Whether free-text footage search is ready.
+  Future<SearchModelStatus> searchModel();
+
+  /// Starts downloading the free-text search model.
+  Future<SearchModelStatus> downloadSearchModel();
+
   Future<List<UserAccount>> users();
   Future<UserAccount> addUser(String username, String password, String role);
   Future<UserAccount> updateUser(
@@ -300,6 +337,7 @@ class ApiClient
         MapSource,
         PtzSource,
         BookmarkSource,
+        ObjectSource,
         DoorSource,
         ExportSource,
         AdminSource,
@@ -769,6 +807,18 @@ class ApiClient
   }
 
   @override
+  Future<SearchModelStatus> searchModel() async => SearchModelStatus.fromJson(
+    await _request('GET', '/api/v1/ai/search-model') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<SearchModelStatus> downloadSearchModel() async =>
+      SearchModelStatus.fromJson(
+        await _request('POST', '/api/v1/ai/search-model/download')
+            as Map<String, dynamic>,
+      );
+
+  @override
   Future<SystemInfo> systemInfo() async => SystemInfo.fromJson(
     await _request('GET', '/api/v1/system') as Map<String, dynamic>,
   );
@@ -844,6 +894,74 @@ class ApiClient
     await _request('POST', '/api/v1/alarms/$alarmId/ack')
         as Map<String, dynamic>,
   );
+
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  }) async {
+    final q = {
+      if (query.isNotEmpty) 'q': query,
+      if (like != null) 'like': '$like',
+      if (cameraId != null) 'camera': '$cameraId',
+      if (after != null) 'after': after.toUtc().toIso8601String(),
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/objects', queryParameters: q).toString(),
+    ) as Map<String, dynamic>;
+    return ObjectResults(
+      objects: [
+        for (final o in (j['objects'] as List? ?? const []))
+          SeenObject.fromJson(o as Map<String, dynamic>),
+      ],
+      understood: j['understood'] as String? ?? '',
+      ignored: [for (final w in (j['ignored'] as List? ?? const [])) '$w'],
+      freeText: j['free_text'] as bool? ?? false,
+      ranked: j['ranked'] as bool? ?? false,
+    );
+  }
+
+  @override
+  Future<Uint8List> objectPicture(int id) =>
+      _bytes('/api/v1/objects/$id/picture');
+
+  @override
+  Future<List<TaughtClass>> classes() async {
+    final j =
+        await _request('GET', '/api/v1/ai/classes') as Map<String, dynamic>;
+    return [
+      for (final c in (j['classes'] as List? ?? const []))
+        TaughtClass.fromJson(c as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) async => TaughtClass.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/ai/classes',
+      body: {
+        'name': name,
+        'kind': kind,
+        'positives': positives,
+        'negatives': negatives,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteClass(int id) =>
+      _request('DELETE', '/api/v1/ai/classes/$id');
 
   @override
   Future<List<Bookmark>> bookmarks({

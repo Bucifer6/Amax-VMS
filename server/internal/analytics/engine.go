@@ -33,8 +33,10 @@ type Detector interface {
 
 // Detection is an object found in a picture.
 type Detection struct {
-	// Kind is person or vehicle.
-	Kind  string
+	// Kind is person or vehicle, or empty for things people carry.
+	Kind string
+	// Class is the detector's own class, such as car, truck or backpack.
+	Class string
 	Score float64
 	// Box is x0, y0, x1, y1 as fractions of the picture.
 	Box [4]float64
@@ -51,6 +53,9 @@ type Engine struct {
 	Frames FrameSource
 	// Detector finds people and vehicles; nil turns that off.
 	Detector Detector
+	// Found, when set, is given each person and vehicle once it has left
+	// a camera's view, described, for searching footage.
+	Found func(ctx context.Context, o store.Object)
 	// Interval is the time between frames; default 1 s.
 	Interval time.Duration
 	// Reconcile is how often settings are read again; default 15 s.
@@ -156,6 +161,15 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 	m := &Motion{Sensitivity: a.Sensitivity, Zones: a.Zones}
 	report := a.Motion
 	objects := newObjects(a, e.Detector)
+	var tr *tracker
+	if objects != nil && e.Found != nil {
+		tr = newTracker(cam.ID)
+	}
+	found := func(ctx context.Context, list []store.Object) {
+		for _, o := range list {
+			e.Found(ctx, o)
+		}
+	}
 	defer func() {
 		// Settings changed or the camera went: end what was going on.
 		end := context.WithoutCancel(ctx)
@@ -164,6 +178,9 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		}
 		for _, kind := range objects.active() {
 			e.Emit(end, cam.ID, onvif.Alarm{Kind: kind, Source: Source, Active: false, Time: e.Now()})
+		}
+		if tr != nil {
+			found(end, tr.flush())
 		}
 	}()
 	backoff := 5 * time.Second
@@ -215,9 +232,15 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if objects != nil && (m.Active() || objects.anyActive()) {
 			// Only look for objects while something moves, which keeps the
 			// detector's work to the moments that matter.
-			for _, ch := range objects.feed(ctx, img, e.Log, cam.ID) {
+			changes, dets := objects.feed(ctx, img, e.Log, cam.ID)
+			for _, ch := range changes {
 				e.Emit(ctx, cam.ID, onvif.Alarm{Kind: ch.kind, Source: Source, Active: ch.active, Time: now})
 			}
+			if tr != nil {
+				found(ctx, tr.update(dets, img, now))
+			}
+		} else if tr != nil {
+			found(ctx, tr.expire(now))
 		}
 	}
 }
