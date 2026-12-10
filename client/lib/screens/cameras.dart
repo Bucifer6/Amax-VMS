@@ -5,6 +5,12 @@ import '../state/board.dart';
 
 /// Builds the video for a camera stream; the app uses a WebRTC player.
 /// [full] is true in the full-screen view.
+typedef RecordingsOpener = void Function(
+  BuildContext context,
+  Camera camera,
+  StreamPath stream,
+);
+
 typedef VideoBuilder = Widget Function(
   BuildContext context,
   StreamPath stream,
@@ -19,10 +25,14 @@ class CamerasScreen extends StatelessWidget {
     required this.user,
     required this.onLogout,
     this.videoBuilder,
+    this.onRecordings,
   });
 
   final Board board;
   final User user;
+
+  /// Opens a camera's recordings; null hides the button.
+  final RecordingsOpener? onRecordings;
   final VoidCallback onLogout;
 
   /// Null shows a placeholder instead of video, as in tests.
@@ -108,6 +118,7 @@ class CamerasScreen extends StatelessWidget {
               board: board,
               cameraId: tiles[i].camera.id,
               videoBuilder: videoBuilder,
+              onRecordings: onRecordings,
             ),
           ),
         ),
@@ -128,11 +139,13 @@ class CameraPage extends StatelessWidget {
     required this.board,
     required this.cameraId,
     this.videoBuilder,
+    this.onRecordings,
   });
 
   final Board board;
   final int cameraId;
   final VideoBuilder? videoBuilder;
+  final RecordingsOpener? onRecordings;
 
   @override
   Widget build(BuildContext context) {
@@ -149,6 +162,12 @@ class CameraPage extends StatelessWidget {
           appBar: AppBar(
             title: Text(cam == null ? 'Camera removed' : _name(cam)),
             actions: [
+              if (cam != null && stream != null && onRecordings != null)
+                TextButton.icon(
+                  onPressed: () => onRecordings!(context, cam, stream),
+                  icon: const Icon(Icons.history),
+                  label: const Text('Recordings'),
+                ),
               if (tile != null)
                 Padding(
                   padding: const EdgeInsets.only(right: 16),

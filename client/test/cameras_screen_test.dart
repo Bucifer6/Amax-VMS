@@ -10,6 +10,7 @@ void main() {
   testWidgets('tiles play the small stream; opening one plays the best', (
     tester,
   ) async {
+    String? opened;
     final board = Board(FakeSource());
     await board.refresh();
     await tester.pumpWidget(
@@ -18,6 +19,7 @@ void main() {
           board: board,
           user: const User(id: 1, username: 'john', role: 'admin'),
           onLogout: () {},
+          onRecordings: (context, camera, stream) => opened = stream.path,
           videoBuilder: (context, stream, full) =>
               Text('${full ? 'full' : 'tile'}:${stream.path}'),
         ),
@@ -32,6 +34,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('full:cam1_hi'), findsOneWidget);
     expect(find.text('H264 2048x1536'), findsOneWidget);
+    await tester.tap(find.text('Recordings'));
+    expect(opened, 'cam1_hi');
     board.dispose();
   });
 }

@@ -174,11 +174,17 @@ class MediaInfo {
   const MediaInfo({
     required this.available,
     this.webrtcPort = 8889,
+    this.playbackPort = 9996,
+    this.retentionDays = 0,
     this.streams = const [],
   });
 
   final bool available;
   final int webrtcPort;
+  final int playbackPort;
+
+  /// How many days of recordings the server keeps.
+  final int retentionDays;
   final List<StreamPath> streams;
 
   /// The stream for a small tile: the camera's smallest, else its only one.
@@ -203,5 +209,26 @@ class MediaInfo {
       for (final s in (j['streams'] as List? ?? const []))
         StreamPath.fromJson(s as Map<String, dynamic>),
     ],
+  );
+}
+
+/// A stretch of continuous recording.
+class RecordingSpan {
+  const RecordingSpan(this.start, this.duration);
+
+  final DateTime start;
+  final Duration duration;
+
+  DateTime get end => start.add(duration);
+
+  bool contains(DateTime t) => !t.isBefore(start) && t.isBefore(end);
+
+  factory RecordingSpan.fromJson(Map<String, dynamic> j) => RecordingSpan(
+    DateTime.parse(j['start'] as String).toUtc(),
+    Duration(
+      microseconds:
+          ((j['duration'] as num? ?? 0) * Duration.microsecondsPerSecond)
+              .round(),
+    ),
   );
 }
