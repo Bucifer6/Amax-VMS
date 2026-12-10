@@ -5,6 +5,7 @@ import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/groups.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
+import 'package:amax_vms/ui/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -90,12 +91,12 @@ void main() {
   });
 
   testWidgets('edit dialog returns the cleaned name and group', (tester) async {
-    (String, String)? result;
+    CameraEdit? result;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (context) => TextButton(
-            onPressed: () async => result = await showDialog<(String, String)>(
+            onPressed: () async => result = await showDialog<CameraEdit>(
               context: context,
               builder: (_) => const EditCameraDialog(
                 name: 'Gate',
@@ -123,6 +124,49 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save camera'));
     await tester.pumpAndSettle();
-    expect(result, ('North gate', 'Head office/Gate house'));
+    expect(result, (
+      name: 'North gate',
+      group: 'Head office/Gate house',
+      recordingOff: false,
+      retentionDays: 0,
+    ));
+  });
+
+  testWidgets('edit dialog turns recording off and sets retention', (
+    tester,
+  ) async {
+    CameraEdit? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => result = await showDialog<CameraEdit>(
+              context: context,
+              builder: (_) => const EditCameraDialog(
+                name: 'Gate',
+                group: '',
+                groups: [],
+                defaultRetentionDays: 30,
+              ),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('Server default (30 days)'), findsOneWidget);
+    await tester.tap(find.text('Record'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not recording; live video still works'), findsOneWidget);
+    await tester.tap(find.text('Server default (30 days)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 week').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save camera'));
+    await tester.pumpAndSettle();
+    expect(result?.recordingOff, isTrue);
+    expect(result?.retentionDays, 7);
   });
 }

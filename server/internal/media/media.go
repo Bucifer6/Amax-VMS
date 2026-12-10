@@ -224,7 +224,9 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	w("  recordFormat: fmp4")
 	w("  recordPartDuration: 1s")
 	w("  recordSegmentDuration: 10m")
-	w("  recordDeleteAfter: %dh", set.RetentionDays*24)
+	w("  # Amax VMS deletes old recordings itself, applying each camera's")
+	w("  # retention and keeping bookmarked recordings.")
+	w("  recordDeleteAfter: 0s")
 	w("")
 	w("paths:")
 	n := 0
@@ -246,7 +248,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 				w("    record: false")
 			} else {
 				w("    sourceOnDemand: false")
-				w("    record: true")
+				w("    record: %t", !c.RecordingOff)
 			}
 			n++
 		}

@@ -133,3 +133,29 @@ func TestUpgradeAddsGroupColumn(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCameraRecordingSettings(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	c := &Camera{Name: "Gate", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	if err := st.AddCamera(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Camera(ctx, c.ID); got.RecordingOff || got.RetentionDays != 0 {
+		t.Fatalf("new camera: %+v", got)
+	}
+	off, days := true, 7
+	got, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{RecordingOff: &off, RetentionDays: &days})
+	if err != nil || !got.RecordingOff || got.RetentionDays != 7 || got.Name != "Gate" {
+		t.Fatalf("update = %+v, %v", got, err)
+	}
+	for _, bad := range []int{-1, MaxRetentionDays + 1} {
+		if _, err := st.UpdateCamera(ctx, c.ID, CameraUpdate{RetentionDays: &bad}); !errors.Is(err, ErrBadRetention) {
+			t.Errorf("%d days: %v", bad, err)
+		}
+	}
+}

@@ -7,11 +7,9 @@ import (
 	"time"
 )
 
-func TestSweepOrphans(t *testing.T) {
+func TestApplyRetention(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	old := now.Add(-40 * 24 * time.Hour)
-	recent := now.Add(-2 * 24 * time.Hour)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
 	write := func(rel string, mod time.Time) string {
 		p := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -25,38 +23,62 @@ func TestSweepOrphans(t *testing.T) {
 		}
 		return p
 	}
-	const seg = "2026-10-01_09-00-00-000000.mp4"
-	activeOld := write("cam1_hi/"+seg, old)      // camera still configured: MediaMTX's job
-	goneOld := write("cam2_hi/"+seg, old)        // removed camera, past retention
-	goneRecent := write("cam3_hi/"+seg, recent)  // removed camera, still within retention
-	otherFile := write("cam2_hi/notes.txt", old) // not a segment: never touched
-	otherDir := write("backup/"+seg, old)        // not a camera folder: never touched
-	allGoneOld := write("cam4_lo/"+seg, old)     // whole folder can go
+	seg := func(at time.Time) string { return at.Format("2006-01-02_15-04-05") + "-000000.mp4" }
+	day := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
 
-	n, err := SweepOrphans(dir, map[string]bool{"cam1_hi": true}, 30*24*time.Hour, now)
+	// Camera 1 keeps the default 30 days; camera 2 keeps 7; camera 3 was
+	// removed (default too); a bookmark protects 40 days ago on camera 1.
+	old1 := write("cam1_hi/"+seg(day(41)), day(41).Add(10*time.Minute))
+	marked := write("cam1_hi/"+seg(day(40)), day(40).Add(10*time.Minute))
+	keep1 := write("cam1_hi/"+seg(day(2)), day(2).Add(10*time.Minute))
+	old2 := write("cam2_lo/"+seg(day(10)), day(10).Add(10*time.Minute))
+	recent2 := write("cam2_lo/"+seg(day(5)), day(5).Add(10*time.Minute))
+	old3 := write("cam3_hi/"+seg(day(35)), day(35))
+	notes := write("cam3_hi/notes.txt", day(90))       // not a segment
+	other := write("backup/"+seg(day(90)), day(90))    // not a camera folder
+	allOld := write("cam4_lo/"+seg(day(50)), day(50))  // newest of its folder, so it stays
+	allOld2 := write("cam4_lo/"+seg(day(60)), day(60)) // goes
+
+	r := Retention{
+		DefaultDays: 30,
+		CameraDays:  map[int64]int{2: 7},
+		Protected:   map[int64][][2]time.Time{1: {{day(40).Add(5 * time.Minute), day(40).Add(6 * time.Minute)}}},
+	}
+	n, err := ApplyRetention(dir, r, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Fatalf("deleted %d files, want 2", n)
-	}
 	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
 	for p, want := range map[string]bool{
-		activeOld: true, goneOld: false, goneRecent: true, otherFile: true, otherDir: true, allGoneOld: false,
+		old1: false, marked: true, keep1: true, old2: false, recent2: true,
+		old3: false, notes: true, other: true, allOld: false, allOld2: false,
 	} {
 		if exists(p) != want {
 			t.Errorf("%s exists = %v, want %v", p, !want, want)
 		}
 	}
-	if exists(filepath.Join(dir, "cam4_lo")) {
-		t.Error("empty folder of a removed camera was kept")
+	if n != 5 {
+		t.Errorf("deleted %d files, want 5", n)
 	}
-	if !exists(filepath.Join(dir, "cam2_hi")) {
+	if exists(filepath.Join(dir, "cam4_lo")) {
+		t.Error("empty folder was kept")
+	}
+	if !exists(filepath.Join(dir, "cam3_hi")) {
 		t.Error("folder with a non-segment file was removed")
 	}
 
+	// With no default, only cameras with their own retention lose anything.
+	if n, _ := ApplyRetention(dir, Retention{}, now.Add(1000*24*time.Hour)); n != 0 {
+		t.Errorf("unlimited retention deleted %d", n)
+	}
 	// A missing recordings folder is not an error.
-	if n, err := SweepOrphans(filepath.Join(dir, "none"), nil, time.Hour, now); n != 0 || err != nil {
+	if n, err := ApplyRetention(filepath.Join(dir, "none"), r, now); n != 0 || err != nil {
 		t.Fatalf("missing dir: %d, %v", n, err)
+	}
+}
+
+func TestPathCamera(t *testing.T) {
+	if pathCamera("cam12_hi") != 12 || pathCamera("cam3_lo") != 3 || pathCamera("x") != 0 {
+		t.Error("pathCamera")
 	}
 }

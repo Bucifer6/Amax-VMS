@@ -55,3 +55,29 @@ func TestBookmarks(t *testing.T) {
 		t.Errorf("after delete: %v", err)
 	}
 }
+
+func TestBookmarkedRanges(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	end := at.Add(5 * time.Minute)
+	st.AddBookmark(ctx, &Bookmark{CameraID: 1, Start: at, Note: "moment"})
+	st.AddBookmark(ctx, &Bookmark{CameraID: 1, Start: at, End: &end, Note: "stretch"})
+	st.AddBookmark(ctx, &Bookmark{CameraID: 2, Start: at, Note: "other"})
+	r, err := st.BookmarkedRanges(ctx)
+	if err != nil || len(r[1]) != 2 || len(r[2]) != 1 {
+		t.Fatalf("%v %v", r, err)
+	}
+	for _, x := range r[1] {
+		if !x[0].Equal(at.Add(-time.Minute)) {
+			t.Errorf("start %v", x[0])
+		}
+	}
+	if !r[1][1][1].Equal(end.Add(time.Minute)) && !r[1][0][1].Equal(end.Add(time.Minute)) {
+		t.Errorf("no range ends after the stretch: %v", r[1])
+	}
+}

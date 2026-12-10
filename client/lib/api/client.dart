@@ -623,14 +623,24 @@ class ApiClient
       _request('DELETE', '/api/v1/cameras/$id');
 
   /// Renames a camera or moves it to another group (admins).
-  Future<Camera> updateCamera(int id, {String? name, String? group}) async =>
-      Camera.fromJson(
-        await _request(
-          'PATCH',
-          '/api/v1/cameras/$id',
-          body: {'name': ?name, 'group': ?group},
-        ) as Map<String, dynamic>,
-      );
+  Future<Camera> updateCamera(
+    int id, {
+    String? name,
+    String? group,
+    bool? recordingOff,
+    int? retentionDays,
+  }) async => Camera.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/cameras/$id',
+      body: {
+        'name': ?name,
+        'group': ?group,
+        'recording_off': ?recordingOff,
+        'retention_days': ?retentionDays,
+      },
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<PtzInfo> ptzInfo(int cameraId) async => PtzInfo.fromJson(

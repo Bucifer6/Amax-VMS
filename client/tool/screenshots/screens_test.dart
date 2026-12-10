@@ -291,6 +291,54 @@ class _Admin implements AdminSource {
   }
 }
 
+class _Bookmarks implements BookmarkSource {
+  final list = [
+    Bookmark(
+      id: 3,
+      cameraId: 5,
+      start: _now.subtract(const Duration(minutes: 37)),
+      end: _now.subtract(const Duration(minutes: 33)),
+      note: 'White van unloading without a booking',
+      by: 'sam',
+    ),
+    Bookmark(
+      id: 2,
+      cameraId: 1,
+      start: _now.subtract(const Duration(hours: 5, minutes: 12)),
+      note: 'Gate left open after delivery',
+      by: 'priya',
+    ),
+    Bookmark(
+      id: 1,
+      cameraId: 3,
+      start: _now.subtract(const Duration(days: 2, hours: 3)),
+      note: 'Visitor without a badge',
+      by: 'sam',
+    ),
+  ];
+
+  @override
+  Future<List<Bookmark>> bookmarks({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    String query = '',
+    int limit = 200,
+  }) async => [
+    for (final b in list)
+      if (b.note.toLowerCase().contains(query.toLowerCase())) b,
+  ];
+  @override
+  Future<Bookmark> addBookmark(
+    int cameraId,
+    DateTime start,
+    String note, {
+    DateTime? end,
+  }) => throw UnimplementedError();
+  @override
+  Future<void> deleteBookmark(int id) async {}
+}
+
 const _john = User(id: 1, username: 'john', role: 'admin');
 
 Future<void> _loadFonts() async {
@@ -336,7 +384,7 @@ VmsActions _actions() => VmsActions(
   recordings: (context, camera, stream, {at}) {},
   addCamera: (_) {},
   removeCamera: (_) async {},
-  editCamera: (_, _, _) async {},
+  editCamera: (_, _) async {},
 );
 
 Future<void> _precache(WidgetTester tester) async {
@@ -389,6 +437,7 @@ void main() {
           onLogout: () {},
           actions: _actions(),
           maps: _Maps(),
+          bookmarks: _Bookmarks(),
           admin: _Admin(),
           onChangePassword: (_, _) async {},
         ),
@@ -414,7 +463,7 @@ void main() {
         views: nine(),
       );
       await _shot(tester, 'desktop-live-${b.name}');
-      for (final page in ['Focus', 'Alarms', 'Maps']) {
+      for (final page in ['Focus', 'Alarms', 'Search', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();
         if (page == 'Alarms') await tester.tap(find.text('History'));

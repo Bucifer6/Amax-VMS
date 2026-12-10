@@ -13,6 +13,7 @@ import '../state/timeline.dart';
 import '../ui/bookmarks.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/zoom.dart';
 import '../video/playback_proxy.dart';
 
 /// Recorded video for one camera: pick a day, see what was recorded, and
@@ -472,7 +473,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Video(controller: _video, controls: NoVideoControls),
+                ZoomableVideo(
+                  child: Video(controller: _video, controls: NoVideoControls),
+                ),
                 if (_loading)
                   const Center(child: CircularProgressIndicator())
                 else if (_error != null)

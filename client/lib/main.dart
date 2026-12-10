@@ -110,8 +110,14 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         await board.refresh();
       },
       ptz: client,
-      editCamera: (camera, name, group) async {
-        await client.updateCamera(camera.id, name: name, group: group);
+      editCamera: (camera, e) async {
+        await client.updateCamera(
+          camera.id,
+          name: e.name,
+          group: e.group,
+          recordingOff: e.recordingOff,
+          retentionDays: e.retentionDays,
+        );
         await board.refresh();
       },
       recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
@@ -171,6 +177,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 onLogout: _logout,
                 actions: _actions(),
                 maps: _client,
+                bookmarks: _client,
                 admin: _client,
                 onChangePassword: _client!.changePassword,
               ),

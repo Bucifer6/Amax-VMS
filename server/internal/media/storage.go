@@ -29,7 +29,7 @@ type Disk struct {
 
 type segment struct {
 	path, file string
-	start      time.Time
+	start, end time.Time
 	size       int64
 }
 
@@ -71,7 +71,7 @@ func segments(dir string) ([]segment, error) {
 			if err != nil {
 				continue
 			}
-			out = append(out, segment{path: e.Name(), file: f.Name(), start: start, size: info.Size()})
+			out = append(out, segment{path: e.Name(), file: f.Name(), start: start, end: info.ModTime(), size: info.Size()})
 		}
 	}
 	return out, nil
@@ -108,9 +108,10 @@ func MinFree(d Disk) uint64 {
 
 // FreeUp deletes the oldest recording segments under dir until space
 // reports at least minFree bytes free. The newest segment of each path is
-// never deleted, since MediaMTX may still be writing it. It returns how
-// many files it deleted and how many bytes they held.
-func FreeUp(dir string, minFree uint64, space func() (Disk, error)) (int, int64, error) {
+// never deleted, since MediaMTX may still be writing it, and neither is
+// recording that keep protects with a bookmark. It returns how many files
+// it deleted and how many bytes they held.
+func FreeUp(dir string, minFree uint64, space func() (Disk, error), keep Retention) (int, int64, error) {
 	d, err := space()
 	if err != nil || d.Free >= minFree {
 		return 0, 0, err
@@ -133,7 +134,7 @@ func FreeUp(dir string, minFree uint64, space func() (Disk, error)) (int, int64,
 	})
 	files, freed := 0, int64(0)
 	for _, s := range segs {
-		if s.start.Equal(newest[s.path]) {
+		if s.start.Equal(newest[s.path]) || keep.protected(pathCamera(s.path), s.start, s.end) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, s.path, s.file)); err != nil {
@@ -149,9 +150,10 @@ func FreeUp(dir string, minFree uint64, space func() (Disk, error)) (int, int64,
 }
 
 // RunStorageGuard keeps free space on the recordings disk, checking every
-// interval until ctx ends. minFree of 0 uses MinFree. report is called
-// after old recordings were deleted.
-func (m *Manager) RunStorageGuard(ctx context.Context, interval time.Duration, minFree uint64, report func(files int, bytes int64, d Disk)) {
+// interval until ctx ends. minFree of 0 uses MinFree. policy gives the
+// bookmarked recordings to keep. report is called after old recordings
+// were deleted.
+func (m *Manager) RunStorageGuard(ctx context.Context, interval time.Duration, minFree uint64, policy func(context.Context) (Retention, error), report func(files int, bytes int64, d Disk)) {
 	dir := m.RecordingsDir()
 	space := func() (Disk, error) { return DiskSpace(dir) }
 	t := time.NewTicker(interval)
@@ -164,7 +166,14 @@ func (m *Manager) RunStorageGuard(ctx context.Context, interval time.Duration, m
 			if want == 0 {
 				want = MinFree(d)
 			}
-			files, bytes, err := FreeUp(dir, want, space)
+			var files int
+			var bytes int64
+			if d.Free < want {
+				var keep Retention
+				if keep, err = policy(ctx); err == nil {
+					files, bytes, err = FreeUp(dir, want, space, keep)
+				}
+			}
 			if files > 0 {
 				d, _ = space()
 				m.log.Warn("disk nearly full: deleted the oldest recordings", "files", files, "bytes", bytes, "free", d.Free)
