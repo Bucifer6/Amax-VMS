@@ -100,7 +100,7 @@ func serve(args []string) error {
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {

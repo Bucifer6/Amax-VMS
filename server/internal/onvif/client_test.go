@@ -24,6 +24,8 @@ type fakeCamera struct {
 	srv      *httptest.Server
 	authSeen int
 	pulls    int
+	ptz      bool     // offers a PTZ service on its first profile
+	ptzCalls []string // PTZ request bodies, in order
 }
 
 var (
@@ -80,7 +82,21 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.Contains(body, "GetCapabilities"):
 		// The camera reports an internal address; the client must keep using the one it reached.
-		reply(`<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Events><tt:XAddr>http://10.99.99.99/onvif/event_service</tt:XAddr></tt:Events><tt:Media><tt:XAddr>http://10.99.99.99/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities></tds:GetCapabilitiesResponse>`)
+		ptz := ""
+		if f.ptz {
+			ptz = `<tt:PTZ><tt:XAddr>http://10.99.99.99/onvif/ptz_service</tt:XAddr></tt:PTZ>`
+		}
+		reply(`<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Events><tt:XAddr>http://10.99.99.99/onvif/event_service</tt:XAddr></tt:Events><tt:Media><tt:XAddr>http://10.99.99.99/onvif/media_service</tt:XAddr></tt:Media>` + ptz + `</tds:Capabilities></tds:GetCapabilitiesResponse>`)
+	case strings.Contains(body, "<tptz:"):
+		if r.URL.Path != "/onvif/ptz_service" {
+			f.t.Errorf("PTZ request sent to %s", r.URL.Path)
+		}
+		f.ptzCalls = append(f.ptzCalls, body[strings.Index(body, "<s:Body>")+8:strings.Index(body, "</s:Body>")])
+		if strings.Contains(body, "GetPresets") {
+			reply(`<tptz:GetPresetsResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"><tptz:Preset token="1"><tt:Name>Gate</tt:Name></tptz:Preset><tptz:Preset token="2"></tptz:Preset></tptz:GetPresetsResponse>`)
+			return
+		}
+		reply(`<tptz:OkResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"/>`)
 	case strings.Contains(body, "CreatePullPointSubscription"):
 		if !strings.HasSuffix(r.URL.Path, "/event_service") {
 			f.t.Errorf("subscription sent to %s", r.URL.Path)
@@ -102,8 +118,12 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/media_service") {
 			f.t.Errorf("GetProfiles sent to %s, want the media service", r.URL.Path)
 		}
+		ptzConf := ""
+		if f.ptz {
+			ptzConf = `<tt:PTZConfiguration token="ptz0"><tt:Name>PTZ</tt:Name></tt:PTZConfiguration>`
+		}
 		reply(`<trt:GetProfilesResponse>` +
-			`<trt:Profiles token="profile_1_h265" fixed="true"><tt:Name>High</tt:Name><tt:VideoEncoderConfiguration token="v1"><tt:Name>v1</tt:Name><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>3840</tt:Width><tt:Height>2160</tt:Height></tt:Resolution><tt:RateControl><tt:FrameRateLimit>25</tt:FrameRateLimit><tt:BitrateLimit>8000</tt:BitrateLimit></tt:RateControl></tt:VideoEncoderConfiguration></trt:Profiles>` +
+			`<trt:Profiles token="profile_1_h265" fixed="true">` + ptzConf + `<tt:Name>High</tt:Name><tt:VideoEncoderConfiguration token="v1"><tt:Name>v1</tt:Name><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>3840</tt:Width><tt:Height>2160</tt:Height></tt:Resolution><tt:RateControl><tt:FrameRateLimit>25</tt:FrameRateLimit><tt:BitrateLimit>8000</tt:BitrateLimit></tt:RateControl></tt:VideoEncoderConfiguration></trt:Profiles>` +
 			`<trt:Profiles token="profile_2_h264" fixed="true"><tt:Name>Low</tt:Name><tt:VideoEncoderConfiguration token="v2"><tt:Name>v2</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution><tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl></tt:VideoEncoderConfiguration></trt:Profiles>` +
 			`<trt:Profiles token="audio_only"><tt:Name>Audio</tt:Name></trt:Profiles>` +
 			`</trt:GetProfilesResponse>`)

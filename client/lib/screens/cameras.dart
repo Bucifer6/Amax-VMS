@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/theme.dart';
+import '../ui/ptz.dart';
 import '../ui/widgets.dart';
 
 /// Every camera as a card, for phones and narrow windows.
@@ -268,6 +269,8 @@ class CameraPage extends StatelessWidget {
                             )
                           : actions.video!(context, stream, true),
                     ),
+                    if (user.canAcknowledge && actions.ptz != null)
+                      PtzPanel(source: actions.ptz!, cameraId: cameraId),
                     if (stream != null)
                       Padding(
                         padding: const EdgeInsets.all(8),

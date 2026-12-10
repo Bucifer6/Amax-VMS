@@ -109,6 +109,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         await client.deleteCamera(camera.id);
         await board.refresh();
       },
+      ptz: client,
       recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => PlaybackPage(

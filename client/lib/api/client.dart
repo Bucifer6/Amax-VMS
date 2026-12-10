@@ -97,9 +97,25 @@ abstract interface class MapSource {
   Future<SiteMap> uploadMapImage(int id, List<int> image);
 }
 
+/// Pan, tilt and zoom (operators and admins).
+abstract interface class PtzSource {
+  Future<PtzInfo> ptzInfo(int cameraId);
+
+  /// Starts moving at speeds from -1 to 1. The camera stops by itself
+  /// about a second after the last call, so repeat it while moving.
+  Future<void> ptzMove(
+    int cameraId, {
+    double pan = 0,
+    double tilt = 0,
+    double zoom = 0,
+  });
+  Future<void> ptzStop(int cameraId);
+  Future<void> ptzPreset(int cameraId, String token);
+}
+
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
 /// whose fingerprint was pinned.
-class ApiClient implements VmsSource, MapSource {
+class ApiClient implements VmsSource, MapSource, PtzSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -404,6 +420,35 @@ class ApiClient implements VmsSource, MapSource {
   /// Removes a camera. Its recordings are kept until the retention period ends.
   Future<void> deleteCamera(int id) =>
       _request('DELETE', '/api/v1/cameras/$id');
+
+  @override
+  Future<PtzInfo> ptzInfo(int cameraId) async => PtzInfo.fromJson(
+    await _request('GET', '/api/v1/cameras/$cameraId/ptz')
+        as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> ptzMove(
+    int cameraId, {
+    double pan = 0,
+    double tilt = 0,
+    double zoom = 0,
+  }) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/ptz/move',
+    body: {'pan': pan, 'tilt': tilt, 'zoom': zoom},
+  );
+
+  @override
+  Future<void> ptzStop(int cameraId) =>
+      _request('POST', '/api/v1/cameras/$cameraId/ptz/stop');
+
+  @override
+  Future<void> ptzPreset(int cameraId, String token) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/ptz/preset',
+    body: {'token': token},
+  );
 
   @override
   Future<MediaInfo> mediaInfo() async =>
