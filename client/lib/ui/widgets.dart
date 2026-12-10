@@ -1,0 +1,338 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../api/models.dart';
+import '../state/board.dart';
+import 'theme.dart';
+
+/// Builds the video for a camera stream; the app uses a WebRTC player.
+/// [full] is true in the full-screen view.
+typedef VideoBuilder = Widget Function(
+  BuildContext context,
+  StreamPath stream,
+  bool full,
+);
+
+/// Opens a camera's recordings, at [at] if given, else the latest.
+typedef RecordingsOpener = void Function(
+  BuildContext context,
+  Camera camera,
+  StreamPath stream, {
+  DateTime? at,
+});
+
+/// What screens can ask the app to do. A null entry hides that action.
+class VmsActions {
+  const VmsActions({
+    this.video,
+    this.recordings,
+    this.addCamera,
+    this.removeCamera,
+  });
+
+  /// Null shows a placeholder instead of video, as in tests.
+  final VideoBuilder? video;
+  final RecordingsOpener? recordings;
+
+  /// Opens the add-camera page; offered to admins only.
+  final void Function(BuildContext context)? addCamera;
+
+  /// Removes a camera; offered to admins only.
+  final Future<void> Function(Camera camera)? removeCamera;
+}
+
+/// A state shown as a coloured icon with its name, never colour alone.
+class StateLabel extends StatelessWidget {
+  const StateLabel(this.attention, {super.key, this.count = 0});
+
+  final Attention attention;
+
+  /// For alarms, how many are waiting.
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = StateColors.read(context).of(attention);
+    final label = attention == Attention.alarm && count > 1
+        ? '$count alarms'
+        : attentionLabel(attention);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(attentionIcon(attention), size: 16, color: color),
+        const SizedBox(width: 4),
+        Text(label, style: Theme.of(context).textTheme.labelMedium),
+      ],
+    );
+  }
+}
+
+/// The small "Rec" mark shown while a camera records.
+class RecordingMark extends StatelessWidget {
+  const RecordingMark({super.key, this.onVideo = false});
+
+  /// True when drawn over video, so it uses light text.
+  final bool onVideo;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Recording',
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.fiber_manual_record,
+          size: 12,
+          color: StateColors.read(context).recording,
+        ),
+        const SizedBox(width: 4),
+        ExcludeSemantics(
+          child: Text(
+            'Rec',
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: onVideo ? Colors.white : null),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Live video of one camera with its name and state over the picture.
+/// Used by the view grid and the preview panel.
+class VideoTile extends StatelessWidget {
+  const VideoTile({
+    super.key,
+    required this.tile,
+    this.video,
+    this.selected = false,
+    this.menu,
+    this.labels = true,
+  });
+
+  final CameraTile tile;
+  final Widget? video;
+  final bool selected;
+
+  /// False hides the name and state over the video, where the page
+  /// already shows them.
+  final bool labels;
+
+  /// Actions for this tile, always visible (not only on hover).
+  final Widget? menu;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = StateColors.read(context);
+    final scheme = Theme.of(context).colorScheme;
+    final a = tile.attention;
+    final edge = switch (a) {
+      Attention.alarm => colors.alarm,
+      Attention.motion => colors.motion,
+      _ => selected ? scheme.primary : Colors.transparent,
+    };
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        border: Border.all(
+          color: edge,
+          width: a == Attention.alarm || a == Attention.motion || selected
+              ? 3
+              : 0,
+        ),
+      ),
+      child: ColoredBox(
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (tile.online != false && video != null)
+              video!
+            else
+              Center(
+                child: Icon(
+                  tile.online == false ? Icons.videocam_off : Icons.videocam,
+                  color: Colors.white38,
+                  size: 40,
+                ),
+              ),
+            if (labels)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xB3000000), Color(0x00000000)],
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 0, 16),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            tile.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelLarge
+                                ?.copyWith(color: Colors.white),
+                          ),
+                        ),
+                        if (tile.recording) ...[
+                          const RecordingMark(onVideo: true),
+                          const SizedBox(width: 8),
+                        ],
+                        if (a != Attention.normal) _OverlayState(tile),
+                        ?menu,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OverlayState extends StatelessWidget {
+  const _OverlayState(this.tile);
+
+  final CameraTile tile;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = StateColors.dark.of(tile.attention);
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(attentionIcon(tile.attention), size: 16, color: color),
+          const SizedBox(width: 4),
+          Text(
+            tile.attention == Attention.alarm && tile.alarms > 1
+                ? '${tile.alarms} alarms'
+                : attentionLabel(tile.attention),
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: Colors.white),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A clear message with an optional action, for empty and error states.
+class EmptyState extends StatelessWidget {
+  const EmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.message,
+    this.action,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? message;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 48, color: theme.colorScheme.onSurfaceVariant),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                style: theme.textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              if (message != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  message!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+              if (action != null) ...[const SizedBox(height: 16), action!],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String formatWhen(BuildContext context, DateTime t) {
+  final loc = MaterialLocalizations.of(context);
+  final now = DateTime.now();
+  final time = loc.formatTimeOfDay(
+    TimeOfDay.fromDateTime(t),
+    alwaysUse24HourFormat: true,
+  );
+  final sameDay =
+      t.year == now.year && t.month == now.month && t.day == now.day;
+  return sameDay ? time : '${loc.formatShortMonthDay(t)}, $time';
+}
+
+String formatLength(Duration d) {
+  if (d.inSeconds < 60) return '${d.inSeconds} s';
+  if (d.inMinutes < 60) return '${d.inMinutes} min';
+  final m = d.inMinutes % 60;
+  return m == 0 ? '${d.inHours} h' : '${d.inHours} h $m min';
+}
+
+/// Acknowledges an alarm, showing progress and any failure.
+class AckButton extends StatefulWidget {
+  const AckButton({super.key, required this.onAck, this.filled = true});
+
+  final Future<void> Function() onAck;
+
+  /// Filled where it is the main action, outlined in lists.
+  final bool filled;
+
+  @override
+  State<AckButton> createState() => _AckButtonState();
+}
+
+class _AckButtonState extends State<AckButton> {
+  bool _busy = false;
+
+  Future<void> _go() async {
+    setState(() => _busy = true);
+    try {
+      await widget.onAck();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not acknowledge it: $e')));
+      }
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Text(_busy ? 'Acknowledging...' : 'Acknowledge');
+    return widget.filled
+        ? FilledButton(onPressed: _busy ? null : _go, child: label)
+        : OutlinedButton(onPressed: _busy ? null : _go, child: label);
+  }
+}

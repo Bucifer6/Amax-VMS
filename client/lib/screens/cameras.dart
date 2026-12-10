@@ -2,174 +2,171 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/theme.dart';
+import '../ui/widgets.dart';
 
-/// Builds the video for a camera stream; the app uses a WebRTC player.
-/// [full] is true in the full-screen view.
-typedef RecordingsOpener = void Function(
-  BuildContext context,
-  Camera camera,
-  StreamPath stream,
-);
-
-typedef VideoBuilder = Widget Function(
-  BuildContext context,
-  StreamPath stream,
-  bool full,
-);
-
-/// The camera wall: one tile per camera with its live state.
-class CamerasScreen extends StatelessWidget {
-  const CamerasScreen({
+/// Every camera as a card, for phones and narrow windows.
+class CameraWall extends StatelessWidget {
+  const CameraWall({
     super.key,
     required this.board,
     required this.user,
-    required this.onLogout,
-    this.videoBuilder,
-    this.onRecordings,
-    this.onAddCamera,
-    this.onRemoveCamera,
+    required this.actions,
   });
 
   final Board board;
   final User user;
-
-  /// Opens a camera's recordings; null hides the button.
-  final RecordingsOpener? onRecordings;
-
-  /// Opens the add-camera page; shown to admins only.
-  final void Function(BuildContext context)? onAddCamera;
-
-  /// Removes a camera; offered to admins only.
-  final Future<void> Function(Camera camera)? onRemoveCamera;
-  final VoidCallback onLogout;
-
-  /// Null shows a placeholder instead of video, as in tests.
-  final VideoBuilder? videoBuilder;
+  final VmsActions actions;
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: board,
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(
-          title: const Text('Cameras'),
-          actions: [
-            Tooltip(
-              message: board.live
-                  ? 'Live updates on'
-                  : 'Reconnecting for live updates',
-              child: Icon(
-                board.live ? Icons.sensors : Icons.sensors_off,
-                size: 20,
-              ),
-            ),
-            IconButton(
-              tooltip: 'Refresh',
-              icon: const Icon(Icons.refresh),
-              onPressed: board.refresh,
-            ),
-            PopupMenuButton<String>(
-              tooltip: user.username,
-              icon: const Icon(Icons.account_circle),
-              onSelected: (_) => onLogout(),
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  enabled: false,
-                  child: Text('${user.username} (${user.role})'),
-                ),
-                const PopupMenuItem(value: 'logout', child: Text('Log out')),
-              ],
-            ),
-          ],
-        ),
-        body: _body(context),
-        floatingActionButton: user.isAdmin && onAddCamera != null
-            ? FloatingActionButton.extended(
-                onPressed: () => onAddCamera!(context),
-                icon: const Icon(Icons.add),
-                label: const Text('Add camera'),
-              )
-            : null,
-      ),
-    );
-  }
-
-  Widget _body(BuildContext context) {
-    if (board.loading) return const Center(child: CircularProgressIndicator());
     final tiles = board.tiles;
-    if (board.error != null && tiles.isEmpty) {
-      return Center(child: Text('Cannot load cameras: ${board.error}'));
-    }
-    if (tiles.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'No cameras yet. An admin adds them on the server.',
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
-    }
     return GridView.builder(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(16),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 420,
         childAspectRatio: 4 / 3.3,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
+        mainAxisSpacing: 16,
+        crossAxisSpacing: 16,
       ),
       itemCount: tiles.length,
-      itemBuilder: (context, i) => _Tile(
-        tiles[i],
-        video: _video(
-          context,
-          board.media.tileStream(tiles[i].camera.id),
-          false,
-        ),
-        onOpen: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (context) => CameraPage(
-              board: board,
-              cameraId: tiles[i].camera.id,
-              videoBuilder: videoBuilder,
-              onRecordings: onRecordings,
-              onRemove: user.isAdmin ? onRemoveCamera : null,
+      itemBuilder: (context, i) {
+        final t = tiles[i];
+        final stream = board.media.tileStream(t.camera.id);
+        return _Card(
+          t,
+          video: stream == null || actions.video == null
+              ? null
+              : actions.video!(context, stream, false),
+          onOpen: () => openCamera(context, board, user, actions, t.camera.id),
+        );
+      },
+    );
+  }
+}
+
+/// Opens one camera full size.
+void openCamera(
+  BuildContext context,
+  Board board,
+  User user,
+  VmsActions actions,
+  int cameraId,
+) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (context) => CameraPage(
+      board: board,
+      user: user,
+      cameraId: cameraId,
+      actions: actions,
+    ),
+  ),
+);
+
+class _Card extends StatelessWidget {
+  const _Card(this.tile, {this.video, required this.onOpen});
+
+  final CameraTile tile;
+  final Widget? video;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final cam = tile.camera;
+    final theme = Theme.of(context);
+    final best = cam.streams.isEmpty ? null : cam.streams.first;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        onTap: onOpen,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: VideoTile(tile: tile, video: video, labels: false),
             ),
-          ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tile.name,
+                    style: theme.textTheme.titleMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      '${cam.manufacturer} ${cam.model}'.trim(),
+                      if (best != null) best.summary,
+                    ].where((s) => s.isNotEmpty).join(' · '),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 8),
+                  StateRow(tile),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
-
-  Widget? _video(BuildContext context, StreamPath? stream, bool full) =>
-      stream == null || videoBuilder == null
-      ? null
-      : videoBuilder!(context, stream, full);
 }
 
-/// One camera, full size, at its best quality.
+/// A camera's state in words: alarm or motion, online or offline, recording.
+class StateRow extends StatelessWidget {
+  const StateRow(this.tile, {super.key});
+
+  final CameraTile tile;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 16,
+    runSpacing: 4,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      StateLabel(tile.attention, count: tile.alarms),
+      // Show online or offline too when an alarm or motion hides it.
+      if (tile.attention == Attention.alarm ||
+          tile.attention == Attention.motion)
+        StateLabel(switch (tile.online) {
+          true => Attention.normal,
+          false => Attention.offline,
+          null => Attention.unknown,
+        }),
+      if (tile.recording) const RecordingMark(),
+    ],
+  );
+}
+
+/// One camera, full size, at its best quality, with its alarms.
 class CameraPage extends StatelessWidget {
   const CameraPage({
     super.key,
     required this.board,
+    required this.user,
     required this.cameraId,
-    this.videoBuilder,
-    this.onRecordings,
-    this.onRemove,
+    this.actions = const VmsActions(),
   });
 
   final Board board;
+  final User user;
   final int cameraId;
-  final VideoBuilder? videoBuilder;
-  final RecordingsOpener? onRecordings;
-  final Future<void> Function(Camera camera)? onRemove;
+  final VmsActions actions;
 
-  Future<void> _confirmRemove(BuildContext context, Camera cam) async {
+  Future<void> _confirmRemove(BuildContext context, CameraTile tile) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Remove ${_name(cam)}?'),
+        title: Text('Remove ${tile.name}?'),
         content: const Text(
           'The server stops recording this camera. Its recordings are kept '
           'until the retention period ends, then deleted.',
@@ -177,18 +174,22 @@ class CameraPage extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: const Text('Keep camera'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
+            child: const Text('Remove camera'),
           ),
         ],
       ),
     );
     if (ok != true || !context.mounted) return;
     try {
-      await onRemove!(cam);
+      await actions.removeCamera!(tile.camera);
       if (context.mounted) Navigator.of(context).pop();
     } catch (e) {
       if (context.mounted) {
@@ -203,26 +204,33 @@ class CameraPage extends StatelessWidget {
     return ListenableBuilder(
       listenable: board,
       builder: (context, _) {
-        final tile = board.tiles
-            .where((t) => t.camera.id == cameraId)
-            .firstOrNull;
+        final tile = board.tile(cameraId);
         final stream = board.media.fullStream(cameraId);
-        final cam = tile?.camera;
+        final waiting = board.unacknowledged
+            .where((a) => a.cameraId == cameraId)
+            .toList();
+        final canRemove = user.isAdmin && actions.removeCamera != null;
         return Scaffold(
           backgroundColor: Colors.black,
           appBar: AppBar(
-            title: Text(cam == null ? 'Camera removed' : _name(cam)),
+            title: Text(tile?.name ?? 'Camera removed'),
             actions: [
-              if (cam != null && stream != null && onRecordings != null)
+              if (tile != null)
+                Padding(
+                  padding: const EdgeInsets.only(right: 16),
+                  child: StateRow(tile),
+                ),
+              if (tile != null && stream != null && actions.recordings != null)
                 TextButton.icon(
-                  onPressed: () => onRecordings!(context, cam, stream),
+                  onPressed: () =>
+                      actions.recordings!(context, tile.camera, stream),
                   icon: const Icon(Icons.history),
                   label: const Text('Recordings'),
                 ),
-              if (cam != null && onRemove != null)
+              if (tile != null && canRemove)
                 PopupMenuButton<String>(
                   tooltip: 'More',
-                  onSelected: (_) => _confirmRemove(context, cam),
+                  onSelected: (_) => _confirmRemove(context, tile),
                   itemBuilder: (_) => const [
                     PopupMenuItem(
                       value: 'remove',
@@ -230,36 +238,47 @@ class CameraPage extends StatelessWidget {
                     ),
                   ],
                 ),
-              if (tile != null)
-                Padding(
-                  padding: const EdgeInsets.only(right: 16),
-                  child: _StateBadges(tile),
-                ),
             ],
           ),
           body: tile == null
-              ? const Center(
-                  child: Text(
-                    'This camera was removed.',
-                    style: TextStyle(color: Colors.white70),
-                  ),
-                )
-              : stream == null || videoBuilder == null
-              ? const _NoVideo()
+              ? const _Dark('This camera was removed.')
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(child: videoBuilder!(context, stream, true)),
-                    Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: Text(
-                        '${stream.encoding} ${stream.width}x${stream.height}',
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 12,
+                    for (final a in waiting)
+                      _AlarmBanner(
+                        alarm: a,
+                        canAck: user.canAcknowledge,
+                        onAck: () => board.acknowledge(a),
+                        onReplay: stream == null || actions.recordings == null
+                            ? null
+                            : () => actions.recordings!(
+                                context,
+                                tile.camera,
+                                stream,
+                                at: a.started,
+                              ),
+                      ),
+                    Expanded(
+                      child: stream == null || actions.video == null
+                          ? const _Dark(
+                              'Video is not available: the server has no '
+                              'media service running, or this camera has no '
+                              'streams.',
+                            )
+                          : actions.video!(context, stream, true),
+                    ),
+                    if (stream != null)
+                      Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Text(
+                          '${stream.encoding} ${stream.width}x${stream.height}',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
         );
@@ -268,115 +287,45 @@ class CameraPage extends StatelessWidget {
   }
 }
 
-String _name(Camera cam) => cam.name.isEmpty ? 'Camera ${cam.id}' : cam.name;
+class _AlarmBanner extends StatelessWidget {
+  const _AlarmBanner({
+    required this.alarm,
+    required this.canAck,
+    required this.onAck,
+    this.onReplay,
+  });
 
-class _NoVideo extends StatelessWidget {
-  const _NoVideo();
-
-  @override
-  Widget build(BuildContext context) => const Center(
-    child: Padding(
-      padding: EdgeInsets.all(24),
-      child: Text(
-        'Video is not available: the server has no media service running, '
-        'or this camera has no streams.',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: Colors.white70),
-      ),
-    ),
-  );
-}
-
-class _StateBadges extends StatelessWidget {
-  const _StateBadges(this.tile);
-
-  final CameraTile tile;
+  final Alarm alarm;
+  final bool canAck;
+  final Future<void> Function() onAck;
+  final VoidCallback? onReplay;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Wrap(
-      spacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        _Badge(
-          label: switch (tile.online) {
-            true => 'Online',
-            false => 'Offline',
-            null => 'Status unknown',
-          },
-          color: switch (tile.online) {
-            true => Colors.green,
-            false => theme.colorScheme.error,
-            null => Colors.grey,
-          },
-        ),
-        if (tile.recording) const _Badge(label: 'Recording', color: Colors.red),
-      ],
-    );
-  }
-}
-
-class _Tile extends StatelessWidget {
-  const _Tile(this.tile, {this.video, required this.onOpen});
-
-  final CameraTile tile;
-  final Widget? video;
-  final VoidCallback onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    final cam = tile.camera;
-    final theme = Theme.of(context);
-    final best = cam.streams.isEmpty ? null : cam.streams.first;
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onOpen,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    final scheme = Theme.of(context).colorScheme;
+    final source = alarm.source.isEmpty ? '' : ' (${alarm.source})';
+    return Material(
+      color: scheme.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
           children: [
+            Icon(alarmKindIcon(alarm.kind), color: scheme.onErrorContainer),
+            const SizedBox(width: 8),
             Expanded(
-              child: ColoredBox(
-                color: Colors.black,
-                child: tile.online != false && video != null
-                    ? video
-                    : Center(
-                        child: Icon(
-                          tile.online == false
-                              ? Icons.videocam_off
-                              : Icons.videocam,
-                          color: Colors.white38,
-                          size: 40,
-                        ),
-                      ),
+              child: Text(
+                '${alarmKindLabel(alarm.kind)}$source at '
+                '${formatWhen(context, alarm.started)}'
+                '${alarm.active ? ', still active' : ''}',
+                style: TextStyle(color: scheme.onErrorContainer),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    cam.name.isEmpty ? 'Camera ${cam.id}' : cam.name,
-                    style: theme.textTheme.titleMedium,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    [
-                      '${cam.manufacturer} ${cam.model}'.trim(),
-                      if (best != null) best.summary,
-                    ].where((s) => s.isNotEmpty).join(' · '),
-                    style: theme.textTheme.bodySmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 8),
-                  _StateBadges(tile),
-                ],
+            if (onReplay != null)
+              TextButton(
+                onPressed: onReplay,
+                child: const Text('Play recording'),
               ),
-            ),
+            if (canAck) ...[const SizedBox(width: 8), AckButton(onAck: onAck)],
           ],
         ),
       ),
@@ -384,19 +333,20 @@ class _Tile extends StatelessWidget {
   }
 }
 
-class _Badge extends StatelessWidget {
-  const _Badge({required this.label, required this.color});
+class _Dark extends StatelessWidget {
+  const _Dark(this.text);
 
-  final String label;
-  final Color color;
+  final String text;
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(Icons.circle, size: 10, color: color),
-      const SizedBox(width: 4),
-      Text(label, style: Theme.of(context).textTheme.labelMedium),
-    ],
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: Colors.white70),
+      ),
+    ),
   );
 }

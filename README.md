@@ -9,7 +9,7 @@ The design is in the spec: https://claude.ai/artifact/5nyjZkDVwnKZCTWS58XJyS
 | Folder | What it is |
 | --- | --- |
 | `server/` | The Go server: camera discovery, recording, streaming and the HTTPS API |
-| `client/` | The Flutter client app (coming in step 3) |
+| `client/` | The Flutter client app (see client/README.md) |
 
 ## Running the server
 
@@ -47,7 +47,7 @@ Login returns a session `token` (valid 30 days) to send as `Authorization: Beare
 | Role | Can |
 | --- | --- |
 | `viewer` | Watch live video and recordings, list cameras |
-| `operator` | Everything a viewer can, plus exports and alarm handling (coming) |
+| `operator` | Everything a viewer can, plus acknowledging alarms (exports coming) |
 | `admin` | Everything: cameras, users, audit log |
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
@@ -73,7 +73,8 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
-| `GET /api/v1/alarms?camera=1&before=...&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
+| `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
+| `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
@@ -118,6 +119,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
 | `alarm.started`, `alarm.ended` | A camera reported motion, tampering or an input change. `data.kind` is `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
+| `alarm.acknowledged` | Someone acknowledged an alarm. `data.by` is their username |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
 | `webhook.test` | The test button was pressed |

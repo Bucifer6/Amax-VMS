@@ -71,6 +71,18 @@ abstract interface class VmsSource {
   Future<ServerStatus> status();
   Future<MediaInfo> mediaInfo();
   Stream<VmsEvent> events();
+
+  /// Alarms that started between [after] and [before], newest first.
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    bool unacked = false,
+    int limit = 200,
+  });
+
+  /// Records that the user has seen an alarm (operators and admins).
+  Future<Alarm> acknowledge(int alarmId);
 }
 
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
@@ -185,6 +197,37 @@ class ApiClient implements VmsSource {
       }
     }
   }
+
+  @override
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    bool unacked = false,
+    int limit = 200,
+  }) async {
+    final q = {
+      if (cameraId != null) 'camera': '$cameraId',
+      if (after != null) 'after': after.toUtc().toIso8601String(),
+      if (before != null) 'before': before.toUtc().toIso8601String(),
+      if (unacked) 'unacked': 'true',
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/alarms', queryParameters: q).toString(),
+    );
+    return [
+      for (final a in (j['alarms'] as List? ?? const []))
+        Alarm.fromJson(a as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<Alarm> acknowledge(int alarmId) async => Alarm.fromJson(
+    await _request('POST', '/api/v1/alarms/$alarmId/ack')
+        as Map<String, dynamic>,
+  );
 
   /// Asks the server to scan its network for ONVIF cameras (admins only).
   Future<List<DiscoveredDevice>> discover() async {

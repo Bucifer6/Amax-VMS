@@ -65,7 +65,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended":
+		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked:
 		return true
 	}
 	return false
@@ -186,29 +186,55 @@ func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bo
 // before (RFC 3339, for paging), limit (up to 1000, default 200).
 func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	var cam int64
+	f := store.AlarmFilter{Before: time.Now().Add(time.Minute), Unacked: q.Get("unacked") == "true"}
 	if v := q.Get("camera"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera"})
 			return
 		}
-		cam = n
+		f.CameraID = n
 	}
-	before := time.Now().Add(time.Minute)
-	if v := q.Get("before"); v != "" {
-		t, err := time.Parse(time.RFC3339Nano, v)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "before must be an RFC 3339 time"})
-			return
+	for name, dst := range map[string]*time.Time{"before": &f.Before, "after": &f.After} {
+		if v := q.Get(name); v != "" {
+			t, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": name + " must be an RFC 3339 time"})
+				return
+			}
+			*dst = t
 		}
-		before = t
 	}
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	list, err := s.Store.Alarms(r.Context(), cam, before, limit)
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	list, err := s.Store.Alarms(r.Context(), f)
 	if err != nil {
 		s.internalError(w, "list alarms", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"alarms": list})
 }
+
+// ackAlarm records that the user has seen an alarm and is dealing with it.
+func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid alarm id"})
+		return
+	}
+	user := who(r).Name
+	a, ok, err := s.Store.AckAlarm(r.Context(), id, user, time.Now())
+	if err != nil {
+		s.internalError(w, "acknowledge alarm", err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
+		return
+	}
+	s.audit(r, user, "alarm.acknowledge", strconv.FormatInt(id, 10))
+	s.publish(AlarmAcked, a.CameraID, map[string]any{"alarm_id": a.ID, "kind": a.Kind, "by": user})
+	writeJSON(w, http.StatusOK, a)
+}
+
+// AlarmAcked is the event sent when someone acknowledges an alarm.
+const AlarmAcked = "alarm.acknowledged"

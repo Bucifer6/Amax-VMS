@@ -14,6 +14,9 @@ type Alarm struct {
 	Source   string     `json:"source,omitempty"`
 	Started  time.Time  `json:"started_at"`
 	Ended    *time.Time `json:"ended_at,omitempty"`
+	// Acked is when someone acknowledged it, and AckedBy who.
+	Acked   *time.Time `json:"acked_at,omitempty"`
+	AckedBy string     `json:"acked_by,omitempty"`
 }
 
 const alarmsSchema = `
@@ -23,7 +26,9 @@ CREATE TABLE IF NOT EXISTS alarms (
 	kind       TEXT NOT NULL,
 	source     TEXT NOT NULL DEFAULT '',
 	started_at INTEGER NOT NULL,
-	ended_at   INTEGER
+	ended_at   INTEGER,
+	acked_at   INTEGER,
+	acked_by   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS alarms_started ON alarms (started_at);
 CREATE INDEX IF NOT EXISTS alarms_open ON alarms (camera_id, kind, source) WHERE ended_at IS NULL;
@@ -89,15 +94,30 @@ func (s *Store) CloseOpenAlarms(ctx context.Context, at time.Time) error {
 	return err
 }
 
-// Alarms lists alarms that started before 'before', newest first.
-// cameraID 0 means every camera.
-func (s *Store) Alarms(ctx context.Context, cameraID int64, before time.Time, limit int) ([]Alarm, error) {
+// AlarmFilter picks which alarms Alarms lists. CameraID 0 means every camera.
+type AlarmFilter struct {
+	CameraID int64
+	// After and Before bound the start time; zero After means no bound.
+	After, Before time.Time
+	// Unacked lists only alarms nobody has acknowledged.
+	Unacked bool
+	Limit   int
+}
+
+// Alarms lists alarms that started before f.Before, newest first.
+func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
+	limit := f.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, kind, source, started_at, ended_at FROM alarms
-		WHERE (? = 0 OR camera_id = ?) AND started_at < ? ORDER BY started_at DESC, id DESC LIMIT ?`,
-		cameraID, cameraID, before.UTC().UnixMilli(), limit)
+	var after int64
+	if !f.After.IsZero() {
+		after = f.After.UTC().UnixMilli()
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by FROM alarms
+		WHERE (? = 0 OR camera_id = ?) AND started_at < ? AND started_at >= ? AND (? = 0 OR acked_at IS NULL)
+		ORDER BY started_at DESC, id DESC LIMIT ?`,
+		f.CameraID, f.CameraID, f.Before.UTC().UnixMilli(), after, f.Unacked, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -106,9 +126,13 @@ func (s *Store) Alarms(ctx context.Context, cameraID int64, before time.Time, li
 	for rows.Next() {
 		var a Alarm
 		var started int64
-		var ended sql.NullInt64
-		if err := rows.Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended); err != nil {
+		var ended, acked sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended, &acked, &a.AckedBy); err != nil {
 			return nil, err
+		}
+		if acked.Valid {
+			t := time.UnixMilli(acked.Int64).UTC()
+			a.Acked = &t
 		}
 		a.Started = time.UnixMilli(started).UTC()
 		if ended.Valid {
@@ -118,6 +142,35 @@ func (s *Store) Alarms(ctx context.Context, cameraID int64, before time.Time, li
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// AckAlarm records that a user acknowledged an alarm. It returns false when
+// there is no such alarm or it was already acknowledged.
+func (s *Store) AckAlarm(ctx context.Context, id int64, by string, at time.Time) (Alarm, bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE alarms SET acked_at = ?, acked_by = ? WHERE id = ? AND acked_at IS NULL`,
+		at.UTC().UnixMilli(), by, id)
+	if err != nil {
+		return Alarm{}, false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return Alarm{}, false, err
+	}
+	var a Alarm
+	var started int64
+	var ended, acked sql.NullInt64
+	err = s.db.QueryRowContext(ctx, `SELECT id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by FROM alarms WHERE id = ?`, id).
+		Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended, &acked, &a.AckedBy)
+	if err != nil {
+		return Alarm{}, false, err
+	}
+	a.Started = time.UnixMilli(started).UTC()
+	if ended.Valid {
+		t := time.UnixMilli(ended.Int64).UTC()
+		a.Ended = &t
+	}
+	t := time.UnixMilli(acked.Int64).UTC()
+	a.Acked = &t
+	return a, true, nil
 }
 
 // PruneAlarms deletes alarms that started before 'before'.

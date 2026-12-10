@@ -193,7 +193,28 @@ func TestAlarmsAPI(t *testing.T) {
 	if strings.Contains(string(body), `"camera_id":2`) || !strings.Contains(string(body), `"camera_id":1`) {
 		t.Fatalf("before: %s", body)
 	}
-	for _, bad := range []string{"?camera=x", "?before=yesterday"} {
+	_, body = doAs(t, ts, guard, "GET", "/api/v1/alarms?after="+t0.Add(30*time.Second).Format(time.RFC3339), nil)
+	if strings.Contains(string(body), `"camera_id":1`) || !strings.Contains(string(body), `"camera_id":2`) {
+		t.Fatalf("after: %s", body)
+	}
+
+	// Viewers can't acknowledge; operators can, once.
+	if res, _ := doAs(t, ts, guard, "POST", "/api/v1/alarms/2/ack", nil); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer ack: %d", res.StatusCode)
+	}
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "op", "password": "operator password 1", "role": "operator"})
+	op := loginAs(t, ts, "op", "operator password 1")
+	if res, body := doAs(t, ts, op, "POST", "/api/v1/alarms/2/ack", nil); res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"acked_by":"op"`) {
+		t.Fatalf("ack: %d %s", res.StatusCode, body)
+	}
+	if res, _ := doAs(t, ts, op, "POST", "/api/v1/alarms/2/ack", nil); res.StatusCode != http.StatusConflict {
+		t.Fatalf("second ack: %d", res.StatusCode)
+	}
+	_, body = doAs(t, ts, guard, "GET", "/api/v1/alarms?unacked=true", nil)
+	if strings.Contains(string(body), `"camera_id":2`) || !strings.Contains(string(body), `"camera_id":1`) {
+		t.Fatalf("unacked: %s", body)
+	}
+	for _, bad := range []string{"?camera=x", "?before=yesterday", "?after=soon"} {
 		if res, _ := doAs(t, ts, guard, "GET", "/api/v1/alarms"+bad, nil); res.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, res.StatusCode)
 		}

@@ -46,3 +46,51 @@ String clock(DateTime t) {
   String two(int n) => n.toString().padLeft(2, '0');
   return '${two(l.hour)}:${two(l.minute)}:${two(l.second)}';
 }
+
+/// How much of the day the timeline shows at once.
+enum TimelineZoom {
+  day('24 h', Duration(hours: 24), Duration(hours: 3)),
+  quarter('6 h', Duration(hours: 6), Duration(hours: 1)),
+  hour('1 h', Duration(hours: 1), Duration(minutes: 10));
+
+  const TimelineZoom(this.label, this.span, this.labelEvery);
+
+  final String label;
+  final Duration span;
+
+  /// How far apart the time labels are.
+  final Duration labelEvery;
+}
+
+/// The part of [day] the timeline shows: [span] long, centred on [focus]
+/// when given, and kept inside the day.
+(DateTime, DateTime) timelineWindow(
+  DateTime day,
+  Duration span,
+  DateTime? focus,
+) {
+  final (start, end) = dayBounds(day);
+  if (span >= end.difference(start)) return (start, end);
+  final centre = focus == null || focus.isBefore(start) || !focus.isBefore(end)
+      ? start.add(end.difference(start) ~/ 2)
+      : focus;
+  var from = centre.subtract(span ~/ 2);
+  if (from.isBefore(start)) from = start;
+  if (from.add(span).isAfter(end)) from = end.subtract(span);
+  return (from, from.add(span));
+}
+
+/// The times to label between [from] and [to], every [step] from midnight.
+List<DateTime> timelineLabels(DateTime from, DateTime to, Duration step) {
+  final midnight = DateTime(from.year, from.month, from.day);
+  final into = from.difference(midnight).inMinutes;
+  final stepMin = step.inMinutes;
+  var m = (into + stepMin - 1) ~/ stepMin * stepMin;
+  final out = <DateTime>[];
+  for (; ; m += stepMin) {
+    final t = DateTime(midnight.year, midnight.month, midnight.day, 0, m);
+    if (t.isAfter(to)) break;
+    out.add(t);
+  }
+  return out;
+}

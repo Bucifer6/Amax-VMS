@@ -86,7 +86,46 @@ class FakeSource implements VmsSource {
 
   @override
   Stream<VmsEvent> events() => feed.stream;
+
+  List<Alarm> alarmList = [];
+  final acked = <int>[];
+
+  @override
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    bool unacked = false,
+    int limit = 200,
+  }) async => [
+    for (final a in alarmList)
+      if ((!unacked || a.acked == null) &&
+          (before == null || a.started.isBefore(before)) &&
+          (cameraId == null || a.cameraId == cameraId))
+        a,
+  ];
+
+  @override
+  Future<Alarm> acknowledge(int alarmId) async {
+    acked.add(alarmId);
+    final a = alarmList.firstWhere((a) => a.id == alarmId);
+    return a.copyWith(acked: DateTime.now(), ackedBy: 'john');
+  }
 }
+
+VmsEvent alarmEv(
+  String type,
+  int cam,
+  int id,
+  String kind, {
+  Map<String, dynamic> extra = const {},
+}) => VmsEvent(
+  id: 'a$id$type',
+  type: type,
+  at: DateTime.now(),
+  cameraId: cam,
+  data: {'alarm_id': id, 'kind': kind, ...extra},
+);
 
 VmsEvent ev(String type, int cam, [String role = 'hi']) => VmsEvent(
   id: 'x',
@@ -156,4 +195,51 @@ void main() {
     expect(src.cameraLoads, greaterThanOrEqualTo(2));
     board.dispose();
   });
+
+  test(
+    'alarms: motion lights a camera, tampering waits for acknowledgement',
+    () async {
+      final src = FakeSource()
+        ..alarmList = [
+          Alarm(
+            id: 1,
+            cameraId: 2,
+            kind: 'input',
+            source: 'DI_1',
+            started: DateTime.now().subtract(const Duration(hours: 1)),
+            ended: DateTime.now().subtract(const Duration(minutes: 59)),
+          ),
+        ];
+      final board = Board(src);
+      await board.start();
+      // An ended alarm nobody acknowledged still needs attention.
+      expect(board.unacknowledged.map((a) => a.id), [1]);
+      expect(board.tiles[1].attention, Attention.alarm);
+      expect(board.tiles[0].attention, Attention.normal);
+
+      src.feed.add(alarmEv('alarm.started', 1, 2, 'motion'));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.tiles[0].attention, Attention.motion);
+      expect(board.unacknowledged, hasLength(1), reason: 'motion needs no ack');
+
+      src.feed.add(alarmEv('alarm.ended', 1, 2, 'motion'));
+      src.feed.add(alarmEv('alarm.started', 1, 3, 'tamper'));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.tiles[0].attention, Attention.alarm);
+      expect(board.unacknowledged.map((a) => a.id), [3, 1]);
+
+      // Someone else acknowledges 3; we acknowledge 1.
+      src.feed.add(
+        alarmEv('alarm.acknowledged', 1, 3, 'tamper', extra: {'by': 'op'}),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(board.tiles[0].attention, Attention.normal);
+      await board.acknowledge(board.unacknowledged.single);
+      expect(src.acked, [1]);
+      expect(board.unacknowledged, isEmpty);
+      expect(board.tiles[1].attention, Attention.offline);
+      expect(board.alarms.map((a) => a.id), [3, 2, 1]);
+      board.dispose();
+    },
+  );
 }

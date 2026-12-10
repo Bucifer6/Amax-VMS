@@ -6,13 +6,15 @@ What it does so far:
 
 - Logs in to an Amax VMS server with a username and password.
 - Trusts the server's own certificate only after you compare its fingerprint with the `TLS certificate` line the server prints at start, then refuses any other certificate for that server.
-- Shows a camera wall with each camera's online and recording state, kept up to date from the server's live events.
-- Plays live video in every tile over WebRTC, using each camera's smallest stream. Tapping a tile opens the camera full size at its best stream. Players reconnect by themselves if a stream drops.
+- Has three pages, on a side rail in wide windows and a bottom bar on phones:
+  - **Live**: in a wide window, a searchable camera list beside a grid of tiles. Drag a camera onto a tile, or select a tile and then a camera. Pick 1×1, 2×2, 3×3 or 4×4 tiles, and keep several named views; the app remembers them per server. On a phone, every camera shows as a card. Tiles show live video over WebRTC (the small stream in 3×3 and 4×4, the best stream in larger tiles), with the camera's name, state and a tile menu.
+  - **Focus**: every camera as a cell of a honeycomb, coloured and labelled by what needs attention: alarm, motion, offline or online. In a wide window, pointing at a cell previews its live video beside the honeycomb; selecting it keeps the preview there with its alarms.
+  - **Alarms**: tampering and input alarms wait here until an operator or admin acknowledges them; motion shows on the cameras without needing it. The history lists every alarm, filtered by kind, with a button that plays the recording from just before it started.
+- Tapping a camera card, or Open in a tile menu or preview, shows the camera full size with its alarms. Admins can remove a camera there, and add cameras from the Live page.
+- Plays recordings: pick a day, then tap the timeline to play from any moment. Zoom it to 24 hours, 6 hours or 1 hour. Recorded time is shaded, with alarms and motion marked in a lane underneath.
+- Light and dark themes, or follow the system, from the account menu.
 
-- Admins can add cameras from the app: it shows the ONVIF cameras the server finds on its network, or takes an address, then the camera's ONVIF login. Admins can also remove a camera from its full-size view.
-- Plays recordings: open a camera, choose Recordings, pick a day, and tap the 24-hour timeline to play from any moment. Shaded parts of the timeline were recorded.
-
-Not yet: exporting clips, maps and alarms. Those come next.
+Not yet: exporting clips, maps and drawings. Those come next.
 
 Live video needs the server's ports 8889 (TCP) and 8189 (UDP) reachable from the app. Browsers and apps can't always play H.265 over WebRTC; if a tile stays black for an H.265 camera, set that stream to H.264 on the camera.
 

@@ -5,15 +5,42 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 
+/// What most needs an operator's attention on a camera, most urgent first.
+enum Attention { alarm, motion, offline, normal, unknown }
+
 /// A camera with its live state, for one tile.
 class CameraTile {
-  const CameraTile(this.camera, {this.online, this.recording = false});
+  const CameraTile(
+    this.camera, {
+    this.online,
+    this.recording = false,
+    this.motion = false,
+    this.alarms = 0,
+  });
 
   final Camera camera;
 
   /// Null when the server has no media server, so the state is unknown.
   final bool? online;
   final bool recording;
+
+  /// True while the camera reports motion.
+  final bool motion;
+
+  /// Alarms on this camera that nobody has acknowledged yet.
+  final int alarms;
+
+  Attention get attention => alarms > 0
+      ? Attention.alarm
+      : motion
+      ? Attention.motion
+      : switch (online) {
+          false => Attention.offline,
+          true => Attention.normal,
+          null => Attention.unknown,
+        };
+
+  String get name => camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name;
 }
 
 /// Keeps the camera list and each camera's state up to date from the
@@ -39,18 +66,40 @@ class Board extends ChangeNotifier {
   /// The latest events, newest first.
   final List<VmsEvent> recent = [];
 
+  /// Recent alarms and every unacknowledged one, by id.
+  final Map<int, Alarm> _alarms = {};
+
+  /// Recent alarms, newest first.
+  List<Alarm> get alarms =>
+      _alarms.values.toList()..sort((a, b) => b.started.compareTo(a.started));
+
+  /// Alarms waiting for someone to acknowledge them, newest first.
+  List<Alarm> get unacknowledged => alarms.where((a) => a.needsAck).toList();
+
   StreamSubscription<VmsEvent>? _sub;
   Timer? _retry;
   bool _disposed = false;
 
-  List<CameraTile> get tiles => [
-    for (final c in _cameras)
-      CameraTile(
-        c,
-        online: _mediaAvailable ? _online(c.id) : null,
-        recording: _status.values.any((s) => s.cameraId == c.id && s.recording),
-      ),
-  ];
+  List<CameraTile> get tiles {
+    final open = _alarms.values.where((a) => a.active || a.needsAck);
+    return [
+      for (final c in _cameras)
+        CameraTile(
+          c,
+          online: _mediaAvailable ? _online(c.id) : null,
+          recording: _status.values.any(
+            (s) => s.cameraId == c.id && s.recording,
+          ),
+          motion: open.any(
+            (a) => a.cameraId == c.id && a.kind == 'motion' && a.active,
+          ),
+          alarms: open.where((a) => a.cameraId == c.id && a.needsAck).length,
+        ),
+    ];
+  }
+
+  CameraTile? tile(int cameraId) =>
+      tiles.where((t) => t.camera.id == cameraId).firstOrNull;
 
   bool _online(int id) =>
       _status.values.any((s) => s.cameraId == id && s.online);
@@ -81,7 +130,29 @@ class Board extends ChangeNotifier {
     } catch (e) {
       error = e.toString();
     }
+    await _loadAlarms();
     loading = false;
+    _notify();
+  }
+
+  Future<void> _loadAlarms() async {
+    try {
+      final results = await Future.wait([
+        source.alarms(limit: 200),
+        source.alarms(unacked: true, limit: 500),
+      ]);
+      _alarms
+        ..clear()
+        ..addEntries(results.expand((l) => l).map((a) => MapEntry(a.id, a)));
+    } catch (_) {
+      // An older server has no alarms; the rest of the board still works.
+    }
+  }
+
+  /// Acknowledges an alarm; the server tells every client.
+  Future<void> acknowledge(Alarm a) async {
+    final done = await source.acknowledge(a.id);
+    _alarms[a.id] = done;
     _notify();
   }
 
@@ -140,8 +211,59 @@ class Board extends ChangeNotifier {
         _status[key] = update(recording: true);
       case 'recording.stopped':
         _status[key] = update(recording: false);
+      case 'alarm.started':
+      case 'alarm.ended':
+      case 'alarm.acknowledged':
+        _alarmEvent(e);
     }
     _notify();
+  }
+
+  void _alarmEvent(VmsEvent e) {
+    final id = (e.data['alarm_id'] as num?)?.toInt();
+    if (id == null) return;
+    final was = _alarms[id];
+    switch (e.type) {
+      case 'alarm.started':
+        _alarms[id] =
+            was ??
+            Alarm(
+              id: id,
+              cameraId: e.cameraId,
+              kind: e.data['kind'] as String? ?? '',
+              source: e.data['source'] as String? ?? '',
+              started: e.at.toLocal(),
+            );
+      case 'alarm.ended':
+        _alarms[id] =
+            (was ??
+                    Alarm(
+                      id: id,
+                      cameraId: e.cameraId,
+                      kind: e.data['kind'] as String? ?? '',
+                      source: e.data['source'] as String? ?? '',
+                      started:
+                          DateTime.tryParse(
+                            e.data['started_at'] as String? ?? '',
+                          )?.toLocal() ??
+                          e.at.toLocal(),
+                    ))
+                .copyWith(ended: e.at.toLocal());
+      case 'alarm.acknowledged':
+        if (was != null) {
+          _alarms[id] = was.copyWith(
+            acked: e.at.toLocal(),
+            ackedBy: e.data['by'] as String? ?? '',
+          );
+        }
+    }
+    // Keep memory bounded: drop the oldest acknowledged or motion alarms.
+    if (_alarms.length > 1000) {
+      final old = alarms.reversed.where((a) => !a.needsAck && !a.active);
+      for (final a in old.take(_alarms.length - 1000).toList()) {
+        _alarms.remove(a.id);
+      }
+    }
   }
 
   void _notify() {

@@ -1,0 +1,510 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../api/models.dart';
+import '../state/board.dart';
+import '../state/views.dart';
+import '../ui/theme.dart';
+import '../ui/widgets.dart';
+import 'cameras.dart';
+
+/// Live video. In a wide window: a camera list beside a grid of tiles that
+/// the user arranges into saved views. On a phone: every camera as a card.
+class LivePage extends StatelessWidget {
+  const LivePage({
+    super.key,
+    required this.board,
+    required this.views,
+    required this.user,
+    required this.actions,
+    required this.wide,
+    this.onAddCamera,
+  });
+
+  final Board board;
+  final Views views;
+
+  /// Shown under the camera list in wide windows; admins only.
+  final void Function(BuildContext context)? onAddCamera;
+  final User user;
+  final VmsActions actions;
+
+  /// True when there is room for the camera list and the grid.
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!wide) return CameraWall(board: board, user: user, actions: actions);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: 280,
+          child: CameraList(
+            board: board,
+            onPick: (id) => views.place(views.selectedCell, id),
+            footer: onAddCamera == null
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: OutlinedButton.icon(
+                      onPressed: () => onAddCamera!(context),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add camera'),
+                    ),
+                  ),
+          ),
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(
+          child: ListenableBuilder(
+            listenable: views,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _ViewBar(views: views),
+                const Divider(height: 1),
+                Expanded(
+                  child: ViewGrid(
+                    board: board,
+                    views: views,
+                    user: user,
+                    actions: actions,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Every camera, searchable, with its state. Drag one onto a tile, or
+/// select it to put it in the selected tile.
+class CameraList extends StatefulWidget {
+  const CameraList({
+    super.key,
+    required this.board,
+    required this.onPick,
+    this.footer,
+  });
+
+  final Board board;
+  final ValueChanged<int> onPick;
+  final Widget? footer;
+
+  @override
+  State<CameraList> createState() => _CameraListState();
+}
+
+class _CameraListState extends State<CameraList> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  bool _matches(CameraTile t, String q) {
+    if (q.isEmpty) return true;
+    final c = t.camera;
+    return [
+      t.name,
+      c.manufacturer,
+      c.model,
+    ].any((s) => s.toLowerCase().contains(q));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surfaceContainerLow,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(fontSize: 16),
+              decoration: const InputDecoration(
+                labelText: 'Find a camera',
+                hintText: 'Name or model',
+                prefixIcon: Icon(Icons.search),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              'Drag a camera onto a tile, or select it to fill the selected '
+              'tile.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: widget.board,
+              builder: (context, _) {
+                final q = _search.text.trim().toLowerCase();
+                final tiles = widget.board.tiles
+                    .where((t) => _matches(t, q))
+                    .toList();
+                if (tiles.isEmpty) {
+                  return EmptyState(
+                    icon: Icons.videocam_off,
+                    title: q.isEmpty ? 'No cameras yet' : 'No cameras match',
+                  );
+                }
+                return ListView.builder(
+                  itemCount: tiles.length,
+                  itemBuilder: (context, i) => _CameraRow(
+                    tiles[i],
+                    onPick: () => widget.onPick(tiles[i].camera.id),
+                  ),
+                );
+              },
+            ),
+          ),
+          if (widget.footer != null) ...[
+            const Divider(height: 1),
+            widget.footer!,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CameraRow extends StatelessWidget {
+  const _CameraRow(this.tile, {required this.onPick});
+
+  final CameraTile tile;
+  final VoidCallback onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = StateColors.read(context).of(tile.attention);
+    final row = ListTile(
+      minTileHeight: 48,
+      leading: Icon(attentionIcon(tile.attention), color: color),
+      title: Text(tile.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        [
+          tile.attention == Attention.alarm && tile.alarms > 1
+              ? '${tile.alarms} alarms'
+              : attentionLabel(tile.attention),
+          if (tile.recording) 'Rec',
+        ].join(' · '),
+      ),
+      onTap: onPick,
+    );
+    return Draggable<int>(
+      data: tile.camera.id,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Material(
+        elevation: 4,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Text(tile.name),
+        ),
+      ),
+      child: row,
+    );
+  }
+}
+
+class _ViewBar extends StatelessWidget {
+  const _ViewBar({required this.views});
+
+  final Views views;
+
+  Future<void> _rename(BuildContext context, int index) async {
+    final ctl = TextEditingController(text: views.views[index].name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Rename view'),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          style: const TextStyle(fontSize: 16),
+          decoration: const InputDecoration(labelText: 'View name'),
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, ctl.text),
+            child: const Text('Rename'),
+          ),
+        ],
+      ),
+    );
+    ctl.dispose();
+    if (name != null) views.rename(index, name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = views.current;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var i = 0; i < views.views.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(views.views[i].name),
+                        selected: i == views.selected,
+                        onSelected: (_) => views.select(i),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: 'New view',
+                    icon: const Icon(Icons.add),
+                    onPressed: views.add,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          SegmentedButton<int>(
+            showSelectedIcon: false,
+            segments: [
+              for (final n in viewSizes)
+                ButtonSegment(
+                  value: n,
+                  label: Text('$n×$n'),
+                  tooltip: '${n * n} ${n == 1 ? 'tile' : 'tiles'}',
+                ),
+            ],
+            selected: {current.columns},
+            onSelectionChanged: (s) => views.setColumns(s.first),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'View options',
+            onSelected: (v) => switch (v) {
+              'rename' => _rename(context, views.selected),
+              'remove' => views.remove(views.selected),
+              _ => null,
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'rename', child: Text('Rename view')),
+              if (views.views.length > 1)
+                const PopupMenuItem(value: 'remove', child: Text('Close view')),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The open view's tiles.
+class ViewGrid extends StatelessWidget {
+  const ViewGrid({
+    super.key,
+    required this.board,
+    required this.views,
+    required this.user,
+    required this.actions,
+  });
+
+  final Board board;
+  final Views views;
+  final User user;
+  final VmsActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final view = views.current;
+    final n = view.columns;
+    return ListenableBuilder(
+      listenable: board,
+      builder: (context, _) => Padding(
+        padding: const EdgeInsets.all(4),
+        child: Column(
+          children: [
+            for (var r = 0; r < n; r++)
+              Expanded(
+                child: Row(
+                  children: [
+                    for (var c = 0; c < n; c++)
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: _Cell(
+                            index: r * n + c,
+                            board: board,
+                            views: views,
+                            user: user,
+                            actions: actions,
+                            // The small stream is enough for 3x3 and 4x4.
+                            full: n <= 2,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Cell extends StatelessWidget {
+  const _Cell({
+    required this.index,
+    required this.board,
+    required this.views,
+    required this.user,
+    required this.actions,
+    required this.full,
+  });
+
+  final int index;
+  final Board board;
+  final Views views;
+  final User user;
+  final VmsActions actions;
+  final bool full;
+
+  @override
+  Widget build(BuildContext context) {
+    final id = views.current.cells[index];
+    final tile = id == null ? null : board.tile(id);
+    final selected = views.selectedCell == index;
+    return DragTarget<int>(
+      onAcceptWithDetails: (d) => views.place(index, d.data),
+      builder: (context, candidates, _) {
+        final hovering = candidates.isNotEmpty;
+        final Widget body;
+        if (tile == null) {
+          body = _EmptyCell(selected: selected || hovering);
+        } else {
+          final stream = full
+              ? board.media.fullStream(tile.camera.id)
+              : board.media.tileStream(tile.camera.id);
+          body = VideoTile(
+            tile: tile,
+            selected: selected || hovering,
+            video: stream == null || actions.video == null
+                ? null
+                : actions.video!(context, stream, false),
+            menu: _TileMenu(
+              tile: tile,
+              onOpen: () =>
+                  openCamera(context, board, user, actions, tile.camera.id),
+              onRecordings: actions.recordings == null
+                  ? null
+                  : () {
+                      final s = board.media.fullStream(tile.camera.id);
+                      if (s != null) {
+                        actions.recordings!(context, tile.camera, s);
+                      }
+                    },
+              onClear: () => views.clear(index),
+            ),
+          );
+        }
+        return Semantics(
+          button: true,
+          selected: selected,
+          label: tile == null ? 'Empty tile ${index + 1}' : tile.name,
+          child: GestureDetector(
+            onTap: () => views.selectCell(index),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: body,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _EmptyCell extends StatelessWidget {
+  const _EmptyCell({required this.selected});
+
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainer,
+        border: Border.all(
+          color: selected ? scheme.primary : scheme.outlineVariant,
+          width: selected ? 3 : 1,
+        ),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text(
+            selected
+                ? 'Pick a camera from the list, or drag one here'
+                : 'Empty tile',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TileMenu extends StatelessWidget {
+  const _TileMenu({
+    required this.tile,
+    required this.onOpen,
+    required this.onClear,
+    this.onRecordings,
+  });
+
+  final CameraTile tile;
+  final VoidCallback onOpen;
+  final VoidCallback onClear;
+  final VoidCallback? onRecordings;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<String>(
+    tooltip: 'Tile options for ${tile.name}',
+    iconColor: Colors.white,
+    onSelected: (v) => switch (v) {
+      'open' => onOpen(),
+      'recordings' => onRecordings?.call(),
+      'clear' => onClear(),
+      _ => null,
+    },
+    itemBuilder: (_) => [
+      const PopupMenuItem(value: 'open', child: Text('Open full size')),
+      if (onRecordings != null)
+        const PopupMenuItem(value: 'recordings', child: Text('Recordings')),
+      const PopupMenuItem(value: 'clear', child: Text('Take off this view')),
+    ],
+  );
+}
