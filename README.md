@@ -47,7 +47,7 @@ Login returns a session `token` (valid 30 days) to send as `Authorization: Beare
 | Role | Can |
 | --- | --- |
 | `viewer` | Watch live video and recordings, list cameras |
-| `operator` | Everything a viewer can, plus acknowledging alarms (exports coming) |
+| `operator` | Everything a viewer can, plus acknowledging alarms and exporting clips |
 | `admin` | Everything: cameras, users, audit log |
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
@@ -75,6 +75,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
 | `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (motion, tamper, inputs), newest first |
 | `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
+| `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |

@@ -48,7 +48,12 @@ func TestUsersAndSessions(t *testing.T) {
 	if got, _, err := s.UserForToken(ctx, tok); err != nil || got.Username != "john" {
 		t.Fatalf("UserForToken: %v %+v", err, got)
 	}
-	if _, _, err := s.UserForToken(ctx, tok[:63]+"0"); err == nil {
+	// Change the last character; 1 time in 16 it is already "0".
+	last := "0"
+	if tok[63] == '0' {
+		last = "1"
+	}
+	if _, _, err := s.UserForToken(ctx, tok[:63]+last); err == nil {
 		t.Error("altered token accepted")
 	}
 

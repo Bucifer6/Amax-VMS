@@ -117,6 +117,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
             stream: stream,
             title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
             startAt: at,
+            canExport: _user!.canAcknowledge,
             loadAlarms: (from, to) => client.alarms(
               cameraId: camera.id,
               after: from,

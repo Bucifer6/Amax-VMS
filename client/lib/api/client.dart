@@ -327,6 +327,51 @@ class ApiClient implements VmsSource, MapSource {
     return b.takeBytes();
   }
 
+  /// Downloads a recorded clip of [cameraId] from [start] to [end] into
+  /// [out] (operators and admins). Calls [onBytes] as data arrives and
+  /// returns the file's SHA-256, which the server also writes to its audit
+  /// log.
+  Future<String> exportClip(
+    int cameraId,
+    DateTime start,
+    DateTime end,
+    IOSink out, {
+    void Function(int bytes)? onBytes,
+  }) async {
+    final url = base.replace(
+      path: '/api/v1/cameras/$cameraId/export',
+      queryParameters: {
+        'start': start.toUtc().toIso8601String(),
+        'end': end.toUtc().toIso8601String(),
+      },
+    );
+    final req = await _http.getUrl(url);
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    final res = await req.close();
+    if (res.statusCode != HttpStatus.ok) {
+      final text = await res.transform(utf8.decoder).join();
+      String msg;
+      try {
+        msg = (jsonDecode(text) as Map)['error'] as String;
+      } catch (_) {
+        msg = 'The server answered ${res.statusCode}.';
+      }
+      throw ApiException(res.statusCode, msg);
+    }
+    final digest = _DigestSink();
+    final hash = sha256.startChunkedConversion(digest);
+    var n = 0;
+    await for (final chunk in res) {
+      out.add(chunk);
+      hash.add(chunk);
+      n += chunk.length;
+      onBytes?.call(n);
+    }
+    hash.close();
+    await out.flush();
+    return digest.value.toString();
+  }
+
   /// Asks the server to scan its network for ONVIF cameras (admins only).
   Future<List<DiscoveredDevice>> discover() async {
     final j = await _request('POST', '/api/v1/cameras/discover');
@@ -475,4 +520,14 @@ class ApiClient implements VmsSource, MapSource {
       'Basic ${base64Encode(utf8.encode('${username ?? ''}:${token ?? ''}'))}';
 
   void close() => _http.close(force: true);
+}
+
+class _DigestSink implements Sink<Digest> {
+  late Digest value;
+
+  @override
+  void add(Digest data) => value = data;
+
+  @override
+  void close() {}
 }
