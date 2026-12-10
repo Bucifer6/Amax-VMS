@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
+	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))
 
 	mux.Handle("GET /api/v1/webhooks", s.require(admin, s.listWebhooks))
 	mux.Handle("POST /api/v1/webhooks", s.require(admin, s.addWebhook))

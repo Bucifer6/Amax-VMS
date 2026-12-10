@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/alarms"
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
@@ -91,6 +92,12 @@ func serve(args []string) error {
 	defer stop()
 
 	bus := &events.Bus{}
+	// Alarms open when the server stopped can't be known to have ended; close them now.
+	if err := db.CloseOpenAlarms(ctx, time.Now()); err != nil {
+		log.Warn("cannot close old alarms", "err", err)
+	}
+	go (&alarms.Watcher{Store: db, Bus: bus, Log: log}).Run(ctx)
+	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
 	apiServer := &api.Server{AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, Store: db, Log: log, Bus: bus, Webhooks: hooks}
@@ -212,4 +219,25 @@ func probe(args []string) error {
 		fmt.Printf("  %-20s %-5s %4dx%-4d %2d fps %5d kbps  %s\n", p.Name, p.Encoding, p.Width, p.Height, p.FrameRate, p.Bitrate, p.StreamURI)
 	}
 	return nil
+}
+
+// pruneAlarms deletes alarm history older than the recordings retention, daily.
+func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *slog.Logger) {
+	if retentionDays <= 0 {
+		return
+	}
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		if n, err := db.PruneAlarms(ctx, time.Now().AddDate(0, 0, -retentionDays)); err != nil {
+			log.Warn("cannot prune alarm history", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old alarm history", "alarms", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

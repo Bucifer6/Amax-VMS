@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -165,5 +166,36 @@ func TestStatusWithoutMediaMTX(t *testing.T) {
 	// Without a bus the stream says so instead of hanging.
 	if res, _ := do(t, ts, "GET", "/api/v1/events", nil); res.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("events without bus: %d", res.StatusCode)
+	}
+}
+
+func TestAlarmsAPI(t *testing.T) {
+	api := newCameraAPI(t)
+	ts := httptest.NewTLSServer(api.Handler())
+	t.Cleanup(ts.Close)
+	ctx := context.Background()
+	t0 := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	api.Store.StartAlarm(ctx, 1, "motion", "", t0)
+	api.Store.StartAlarm(ctx, 2, "input", "DI_1", t0.Add(time.Minute))
+
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "guard", "password": "viewer password 1", "role": "viewer"})
+	guard := loginAs(t, ts, "guard", "viewer password 1")
+	res, body := doAs(t, ts, guard, "GET", "/api/v1/alarms", nil)
+	i1, i2 := strings.Index(string(body), `"camera_id":1`), strings.Index(string(body), `"camera_id":2`)
+	if res.StatusCode != http.StatusOK || i1 < 0 || i2 < 0 || i2 > i1 {
+		t.Fatalf("all alarms, newest first: %d %s", res.StatusCode, body)
+	}
+	_, body = doAs(t, ts, guard, "GET", "/api/v1/alarms?camera=1", nil)
+	if strings.Contains(string(body), `"camera_id":2`) || !strings.Contains(string(body), `"kind":"motion"`) {
+		t.Fatalf("camera 1: %s", body)
+	}
+	_, body = doAs(t, ts, guard, "GET", "/api/v1/alarms?before="+t0.Add(30*time.Second).Format(time.RFC3339), nil)
+	if strings.Contains(string(body), `"camera_id":2`) || !strings.Contains(string(body), `"camera_id":1`) {
+		t.Fatalf("before: %s", body)
+	}
+	for _, bad := range []string{"?camera=x", "?before=yesterday"} {
+		if res, _ := doAs(t, ts, guard, "GET", "/api/v1/alarms"+bad, nil); res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d", bad, res.StatusCode)
+		}
 	}
 }
