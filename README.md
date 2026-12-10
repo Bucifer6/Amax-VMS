@@ -131,10 +131,10 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
 | `POST /api/v1/cameras/{id}/ptz/stop`, `POST /api/v1/cameras/{id}/ptz/preset` `{"token"}` | operator | Stop, or go to a preset (audited) |
-| `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan) and drawings (lines, rectangles, zones, labels) |
+| `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan), drawings (lines, arrows, rectangles, circles, zones, labels) and icons (`devices`: a symbol such as `smoke` or `fire_exit`, a label and size, an optional `point_id` or `door_id` whose state it shows, and the `cameras` it opens) |
 | `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
-| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, up to 15 MB |
+| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. The app draws PDF plans itself and sends the first page as a PNG |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |

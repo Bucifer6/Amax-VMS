@@ -27,13 +27,19 @@ func TestMaps(t *testing.T) {
 	if err != nil || m.Name != "Ground" || m.Layout.Cameras[0].Angle != 90 || m.Layout.Shapes[0].Text != "Reception" {
 		t.Fatalf("update: %+v %v", m, err)
 	}
+	layout.Devices = []MapDevice{{X: 0.2, Y: 0.3, Icon: "smoke", Label: "Kitchen", PointID: 4, Cameras: []int64{1}}}
+	if m, err = s.UpdateMap(ctx, m.ID, "Ground", layout); err != nil || m.Layout.Devices[0].PointID != 4 {
+		t.Fatalf("devices: %+v %v", m.Layout, err)
+	}
 	if m, _ = s.UpdateMap(ctx, m.ID, "Ground floor", nil); len(m.Layout.Cameras) != 1 {
 		t.Fatal("rename lost the layout")
 	}
 	for name, bad := range map[string]*MapLayout{
 		"off map": {Cameras: []MapCamera{{CameraID: 1, X: 1.5}}},
 		"twice":   {Cameras: []MapCamera{{CameraID: 1}, {CameraID: 1}}},
-		"type":    {Shapes: []MapShape{{Type: "circle", Points: [][2]float64{{0, 0}}}}},
+		"type":    {Shapes: []MapShape{{Type: "star", Points: [][2]float64{{0, 0}}}}},
+		"icon":    {Devices: []MapDevice{{Icon: "../x", X: 0.5, Y: 0.5}}},
+		"size":    {Devices: []MapDevice{{Icon: "smoke", X: 0.5, Y: 0.5, Size: 9}}},
 		"colour":  {Shapes: []MapShape{{Type: "line", Points: [][2]float64{{0, 0}}, Color: "red"}}},
 		"empty":   {Shapes: []MapShape{{Type: "line"}}},
 	} {

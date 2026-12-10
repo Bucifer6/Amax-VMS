@@ -137,6 +137,10 @@ abstract interface class MapSource {
   Future<void> deleteMap(int id);
   Future<Uint8List> mapImage(int id);
   Future<SiteMap> uploadMapImage(int id, List<int> image);
+
+  /// Points and doors that map icons can show.
+  Future<List<Point>> points();
+  Future<List<Door>> doors();
 }
 
 /// Pan, tilt and zoom (operators and admins).
