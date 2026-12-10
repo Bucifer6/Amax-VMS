@@ -236,6 +236,35 @@ abstract interface class AdminSource {
   /// Sends a test email; returns null when it went, or what went wrong.
   Future<String?> testMail(String to);
 
+  /// Panels, MQTT brokers and other systems that report points.
+  Future<List<Integration>> integrations();
+
+  /// Starting line patterns for fire panels.
+  Future<List<LinePattern>> firePanelPatterns();
+
+  /// What [patterns] make of a panel line: null if none matches, else a
+  /// short description such as "Z7 active (fire)" or "reset".
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  );
+
+  /// Adds the integration when its id is 0, or replaces it; an empty
+  /// [password] keeps the saved one unless [clearPassword].
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  });
+  Future<void> deleteIntegration(int id);
+
+  /// Replaces an HTTP integration's token, returned in the result.
+  Future<Integration> newIntegrationToken(int id);
+  Future<List<Point>> points();
+  Future<Point> updatePoint(Point p);
+  Future<void> deletePoint(int id);
+
   /// Remote access through a relay.
   Future<RemoteAccess> remote();
 
@@ -524,6 +553,88 @@ class ApiClient
           },
         ) as Map<String, dynamic>,
       );
+
+  @override
+  Future<List<Integration>> integrations() async => [
+    for (final j in await _request('GET', '/api/v1/integrations') as List)
+      Integration.fromJson(j as Map<String, dynamic>),
+  ];
+
+  @override
+  Future<List<LinePattern>> firePanelPatterns() async {
+    final j = await _request(
+      'GET',
+      '/api/v1/integrations/presets',
+    ) as Map<String, dynamic>;
+    return [
+      for (final p in j['fire_panel_patterns'] as List? ?? const [])
+        LinePattern.fromJson(p as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  ) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/integrations/test-line',
+      body: {
+        'patterns': [for (final p in patterns) p.toJson()],
+        'kind': kind,
+        'line': line,
+      },
+    ) as Map<String, dynamic>;
+    if (j['matched'] != true) return null;
+    if (j['reset'] == true) return 'reset';
+    return '${j['point']} ${j['state']} (${j['kind']})';
+  }
+
+  @override
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  }) async => Integration.fromJson(
+    await _request(
+      i.id == 0 ? 'POST' : 'PUT',
+      i.id == 0 ? '/api/v1/integrations' : '/api/v1/integrations/${i.id}',
+      body: {
+        ...i.toJson(password: password),
+        'clear_password': clearPassword,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deleteIntegration(int id) =>
+      _request('DELETE', '/api/v1/integrations/$id');
+
+  @override
+  Future<Integration> newIntegrationToken(int id) async => Integration.fromJson(
+    await _request('POST', '/api/v1/integrations/$id/token')
+        as Map<String, dynamic>,
+  );
+
+  @override
+  Future<List<Point>> points() async => [
+    for (final j in await _request('GET', '/api/v1/points') as List)
+      Point.fromJson(j as Map<String, dynamic>),
+  ];
+
+  @override
+  Future<Point> updatePoint(Point p) async => Point.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/points/${p.id}',
+      body: {'name': p.name, 'kind': p.kind, 'cameras': p.cameras},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> deletePoint(int id) => _request('DELETE', '/api/v1/points/$id');
 
   @override
   Future<RemoteAccess> remote() async => RemoteAccess.fromJson(

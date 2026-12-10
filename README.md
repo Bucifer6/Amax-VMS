@@ -286,6 +286,35 @@ the cameras that watch it.
 Live clients and webhooks get a `door.event` for each event. Users limited
 to some cameras only see the doors of those cameras.
 
+## Integrations
+
+Server settings → Integrations links other systems that report **points**
+(detectors, zones, inputs). An active point raises an alarm of its kind on
+the cameras it is linked to (or with no camera), a fault raises a "fault"
+alarm, and both end when the point returns to normal. Rules can act on
+these alarms like any other. Points appear as `point.changed` events.
+
+- **Fire or intruder panel**: most panels have a printer port (RS232). Wire
+  it to an IP serial converter (Moxa NPort, USR-TCP232 and similar) set to
+  TCP server mode at the panel's baud rate, and give its `host:port`. The
+  server reads each printed line and tries the line patterns in order: Go
+  regular expressions whose named groups `loop` and `device` (key `L1D12`),
+  `zone` (`Z3`) or `point` name the detector, with an action of active,
+  normal, fault or reset. A fire panel preset covers common English
+  printouts; the dialog can try a line, and the menu shows the last lines
+  received to tune patterns against.
+- **MQTT**: subscribes to topic filters on a broker (TLS and sign-in
+  optional). Each topic is a point; payloads `ON`/`OFF`, `1`/`0`, `alarm`,
+  `fault` or JSON `{"state": "active", "text": "...", "kind": "smoke"}` set
+  it. With a publish prefix, every server event is also sent to
+  `<prefix>/<event type>` as JSON.
+- **HTTP**: other systems call `POST /api/v1/points/events` with
+  `Authorization: Bearer int_...` and `{"point": "...", "state": "active"}`
+  or `{"reset": true}`.
+
+New points are named after their key; name them, set what they are and link
+cameras by tapping them in the list.
+
 ## Remote access
 
 Sites can be reached from anywhere without port forwarding, a VPN or

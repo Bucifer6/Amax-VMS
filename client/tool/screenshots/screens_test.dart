@@ -289,6 +289,78 @@ class _Admin implements AdminSource {
     bool clearJoinKey = false,
   }) async => remote();
 
+  var integrations_ = <Integration>[];
+  var points_ = <Point>[];
+
+  @override
+  Future<List<Integration>> integrations() async => integrations_;
+
+  @override
+  Future<List<LinePattern>> firePanelPatterns() async => const [
+    LinePattern(
+      match: r'(?i)fire.*?zone (?P<zone>\d+)',
+      action: 'active',
+      kind: 'fire',
+    ),
+  ];
+
+  @override
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  ) async => line.contains('FIRE') ? 'Z3 active (fire)' : null;
+
+  @override
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  }) async {
+    final saved = Integration(
+      id: i.id == 0 ? integrations_.length + 1 : i.id,
+      type: i.type,
+      name: i.name,
+      enabled: i.enabled,
+      address: i.address,
+      topics: i.topics,
+      patterns: i.patterns,
+      kind: i.kind,
+      token: i.id == 0 && i.type == 'http' ? 'int_secret' : '',
+    );
+    integrations_ = [
+      for (final x in integrations_)
+        if (x.id != saved.id) x,
+      saved,
+    ];
+    return saved;
+  }
+
+  @override
+  Future<void> deleteIntegration(int id) async => integrations_ = [
+    for (final x in integrations_)
+      if (x.id != id) x,
+  ];
+
+  @override
+  Future<Integration> newIntegrationToken(int id) async =>
+      Integration(id: id, type: 'http', name: 'x', token: 'int_new');
+
+  @override
+  Future<List<Point>> points() async => points_;
+
+  @override
+  Future<Point> updatePoint(Point p) async {
+    points_ = [for (final x in points_) x.id == p.id ? p : x];
+    return p;
+  }
+
+  @override
+  Future<void> deletePoint(int id) async => points_ = [
+    for (final x in points_)
+      if (x.id != id) x,
+  ];
+
   @override
   Future<String?> testMail(String to) async => null;
   @override

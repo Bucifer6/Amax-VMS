@@ -125,6 +125,78 @@ class FakeAdmin implements AdminSource {
           );
   }
 
+  var integrations_ = <Integration>[];
+  var points_ = <Point>[];
+
+  @override
+  Future<List<Integration>> integrations() async => integrations_;
+
+  @override
+  Future<List<LinePattern>> firePanelPatterns() async => const [
+    LinePattern(
+      match: r'(?i)fire.*?zone (?P<zone>\d+)',
+      action: 'active',
+      kind: 'fire',
+    ),
+  ];
+
+  @override
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  ) async => line.contains('FIRE') ? 'Z3 active (fire)' : null;
+
+  @override
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  }) async {
+    final saved = Integration(
+      id: i.id == 0 ? integrations_.length + 1 : i.id,
+      type: i.type,
+      name: i.name,
+      enabled: i.enabled,
+      address: i.address,
+      topics: i.topics,
+      patterns: i.patterns,
+      kind: i.kind,
+      token: i.id == 0 && i.type == 'http' ? 'int_secret' : '',
+    );
+    integrations_ = [
+      for (final x in integrations_)
+        if (x.id != saved.id) x,
+      saved,
+    ];
+    return saved;
+  }
+
+  @override
+  Future<void> deleteIntegration(int id) async => integrations_ = [
+    for (final x in integrations_)
+      if (x.id != id) x,
+  ];
+
+  @override
+  Future<Integration> newIntegrationToken(int id) async =>
+      Integration(id: id, type: 'http', name: 'x', token: 'int_new');
+
+  @override
+  Future<List<Point>> points() async => points_;
+
+  @override
+  Future<Point> updatePoint(Point p) async {
+    points_ = [for (final x in points_) x.id == p.id ? p : x];
+    return p;
+  }
+
+  @override
+  Future<void> deletePoint(int id) async => points_ = [
+    for (final x in points_)
+      if (x.id != id) x,
+  ];
+
   @override
   Future<String?> testMail(String to) async => null;
   @override
@@ -432,5 +504,97 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Off'), findsOneWidget);
     await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('admins add a fire panel, try a line and link a detector', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: SettingsPage(
+          source: a,
+          me: me,
+          cameras: const [
+            Camera(
+              id: 4,
+              name: 'Kitchen',
+              manufacturer: '',
+              model: '',
+              streams: [],
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Integrations'));
+    await tester.pumpAndSettle();
+    expect(find.text('No integrations yet.'), findsOneWidget);
+
+    await tester.tap(find.text('Add integration'));
+    await tester.pumpAndSettle();
+    // The fire panel preset is loaded for a new panel.
+    expect(find.text('Pattern 1'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Fire panel',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Serial converter address'),
+      '10.0.0.50:4001',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Try a line from the panel'),
+      'FIRE Zone 3',
+    );
+    await tester.tap(find.text('Try'));
+    await tester.pumpAndSettle();
+    expect(find.text('Gives: Z3 active (fire)'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Add integration'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(a.integrations_.single.address, '10.0.0.50:4001');
+    expect(a.integrations_.single.patterns, hasLength(1));
+    expect(find.textContaining('Fire or intruder panel'), findsOneWidget);
+
+    // The panel reports a detector; the admin names it and links a camera.
+    a.points_ = [
+      const Point(
+        id: 9,
+        integrationId: 1,
+        key: 'Z3',
+        name: 'Z3',
+        kind: 'fire',
+        state: 'active',
+        text: 'FIRE Zone 3',
+      ),
+    ];
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Active · FIRE Zone 3 · no camera'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Z3'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Kitchen smoke',
+    );
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Kitchen'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(a.points_.single.name, 'Kitchen smoke');
+    expect(a.points_.single.cameras, [4]);
+    expect(find.text('Kitchen smoke (Z3)'), findsOneWidget);
   });
 }

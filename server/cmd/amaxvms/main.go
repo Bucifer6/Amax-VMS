@@ -29,6 +29,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/detect"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/integrations"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/relay"
@@ -152,6 +153,9 @@ func serve(ctx context.Context, args []string) error {
 	go hooks.Run(ctx, bus)
 	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	host, _ := os.Hostname()
+	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
+	links.Start(ctx)
+	apiServer.Integrations = links
 	go (&rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}).Run(ctx)
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
