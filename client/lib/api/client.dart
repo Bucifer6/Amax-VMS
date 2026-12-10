@@ -759,6 +759,10 @@ class ApiClient
     bool? recordingOff,
     int? retentionDays,
     int? keepAllDays,
+
+    /// When true, sets the recording schedule to [schedule] (null: always).
+    bool setSchedule = false,
+    RuleSchedule? schedule,
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -769,6 +773,7 @@ class ApiClient
         'recording_off': ?recordingOff,
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
+        if (setSchedule) 'record_schedule': schedule?.toJson(),
       },
     ) as Map<String, dynamic>,
   );

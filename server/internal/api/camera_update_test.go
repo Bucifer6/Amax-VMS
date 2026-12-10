@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
@@ -73,5 +74,30 @@ func TestUpdateCameraRecording(t *testing.T) {
 	cfg, _ = os.ReadFile(mgr.ConfigPath())
 	if !strings.Contains(string(cfg), "record: true") {
 		t.Errorf("recording not back on:\n%s", cfg)
+	}
+
+	// A schedule that never includes now (a window on no matching day is
+	// not possible, so use one minute that has just passed) stops recording.
+	now := time.Now()
+	past := now.Add(-2 * time.Minute)
+	window := map[string]any{"from": past.Format("15:04"), "to": past.Add(time.Minute).Format("15:04"), "days": []int{}}
+	res, body = do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"record_schedule": window})
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"record_schedule":{"days":[]`) {
+		t.Fatalf("schedule: %d %s", res.StatusCode, body)
+	}
+	cfg, _ = os.ReadFile(mgr.ConfigPath())
+	if strings.Contains(string(cfg), "record: true") {
+		t.Errorf("recording on outside its schedule:\n%s", cfg)
+	}
+	if res, _ := do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"record_schedule": map[string]any{"from": "9am", "to": "5pm"}}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad schedule: %d", res.StatusCode)
+	}
+	res, body = do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"record_schedule": nil})
+	if !strings.Contains(string(body), `"record_schedule":null`) {
+		t.Errorf("clear schedule: %s", body)
+	}
+	cfg, _ = os.ReadFile(mgr.ConfigPath())
+	if !strings.Contains(string(cfg), "record: true") {
+		t.Errorf("recording not on after clearing the schedule:\n%s", cfg)
 	}
 }

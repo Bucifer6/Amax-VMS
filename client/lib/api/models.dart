@@ -76,6 +76,7 @@ class Camera {
     this.recordingOff = false,
     this.retentionDays = 0,
     this.keepAllDays = 0,
+    this.recordSchedule,
   });
 
   final int id;
@@ -98,6 +99,9 @@ class Camera {
   /// the recording around events and bookmarks.
   final int keepAllDays;
 
+  /// When set, the camera records only in this weekly window.
+  final RuleSchedule? recordSchedule;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
@@ -107,6 +111,11 @@ class Camera {
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     keepAllDays: (j['keep_all_days'] as num?)?.toInt() ?? 0,
+    recordSchedule: j['record_schedule'] is Map
+        ? RuleSchedule.fromJson(
+            (j['record_schedule'] as Map).cast<String, dynamic>(),
+          )
+        : null,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),

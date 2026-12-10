@@ -130,6 +130,7 @@ void main() {
       recordingOff: false,
       retentionDays: 0,
       keepAllDays: 0,
+      recordSchedule: null,
     ));
   });
 
@@ -174,5 +175,44 @@ void main() {
     expect(result?.recordingOff, isTrue);
     expect(result?.retentionDays, 7);
     expect(result?.keepAllDays, 2);
+  });
+
+  testWidgets('edit dialog sets a recording schedule', (tester) async {
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    CameraEdit? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => result = await showDialog<CameraEdit>(
+              context: context,
+              builder: (_) =>
+                  const EditCameraDialog(name: 'Gate', group: '', groups: []),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('Recording all the time'), findsOneWidget);
+    await tester.tap(find.text('Only at set times'));
+    await tester.pumpAndSettle();
+    // Weeknights by default; add Saturday.
+    expect(
+      find.text('Recording Mon Tue Wed Thu Fri 18:00–07:00'),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(FilterChip, 'Sat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save camera'));
+    await tester.pumpAndSettle();
+    expect(result?.recordingOff, isFalse);
+    expect(result?.recordSchedule?.days, [1, 2, 3, 4, 5, 6]);
+    expect(result?.recordSchedule?.from, '18:00');
+    expect(result?.recordSchedule?.to, '07:00');
   });
 }

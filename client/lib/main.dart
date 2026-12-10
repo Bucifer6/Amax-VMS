@@ -118,6 +118,8 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           recordingOff: e.recordingOff,
           retentionDays: e.retentionDays,
           keepAllDays: e.keepAllDays,
+          setSchedule: true,
+          schedule: e.recordSchedule,
         );
         await board.refresh();
       },

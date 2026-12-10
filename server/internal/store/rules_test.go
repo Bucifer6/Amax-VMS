@@ -62,16 +62,16 @@ func TestRuleSchedule(t *testing.T) {
 		{at(time.Saturday, "20:00"), false},
 		{at(time.Monday, "03:00"), false}, // Sunday night
 	} {
-		if got := night.contains(c.t); got != c.want {
+		if got := night.Contains(c.t); got != c.want {
 			t.Errorf("%s: %v", c.t.Format("Mon 15:04"), got)
 		}
 	}
 	day := &RuleSchedule{From: "08:00", To: "17:00"}
-	if !day.contains(at(time.Sunday, "12:00")) || day.contains(at(time.Sunday, "17:00")) {
+	if !day.Contains(at(time.Sunday, "12:00")) || day.Contains(at(time.Sunday, "17:00")) {
 		t.Error("day window")
 	}
 	allDay := &RuleSchedule{Days: []int{0, 6}, From: "00:00", To: "00:00"}
-	if !allDay.contains(at(time.Saturday, "23:59")) || allDay.contains(at(time.Friday, "12:00")) {
+	if !allDay.Contains(at(time.Saturday, "23:59")) || allDay.Contains(at(time.Friday, "12:00")) {
 		t.Error("weekend window")
 	}
 }

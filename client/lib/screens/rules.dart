@@ -3,17 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../ui/theme.dart';
+import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
 
 String _message(Object e) => e is ApiException ? e.message : e.toString();
 
 void _snack(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
-
-const _dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-/// The days Monday first, as people read a week.
-const _week = [1, 2, 3, 4, 5, 6, 0];
 
 const _cooldowns = {
   0: 'Every time',
@@ -45,12 +41,7 @@ String describeRule(Rule r, List<Camera> cameras) {
     parts.add(names.join(', '));
   }
   final s = r.schedule;
-  if (s != null) {
-    final days = s.days.isEmpty || s.days.length == 7
-        ? ''
-        : '${_week.where(s.days.contains).map((d) => _dayNames[d]).join(' ')} ';
-    parts.add(s.from == s.to ? '${days}all day' : '$days${s.from}–${s.to}');
-  }
+  if (s != null) parts.add(describeSchedule(s));
   return parts.join(' · ');
 }
 
@@ -359,9 +350,7 @@ class _RuleDialogState extends State<RuleDialog> {
       widget.rule == null ||
       (widget.rule!.cameras.isEmpty && widget.rule!.groups.isEmpty);
   late bool _scheduled = widget.rule?.schedule != null;
-  late final Set<int> _days = {...?widget.rule?.schedule?.days};
-  late String _from = widget.rule?.schedule?.from ?? '18:00';
-  late String _to = widget.rule?.schedule?.to ?? '06:00';
+  late RuleSchedule _schedule = widget.rule?.schedule ?? const RuleSchedule();
   late int _cooldown = widget.rule?.cooldown ?? 60;
   late final List<_ActionDraft> _actions = [
     for (final a in widget.rule?.actions ?? const <RuleAction>[])
@@ -391,22 +380,6 @@ class _RuleDialogState extends State<RuleDialog> {
     return out.toList()..sort();
   }
 
-  Future<void> _pickTime(bool from) async {
-    final cur = from ? _from : _to;
-    final picked = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(
-        hour: int.parse(cur.substring(0, 2)),
-        minute: int.parse(cur.substring(3)),
-      ),
-    );
-    if (picked == null) return;
-    final s =
-        '${picked.hour.toString().padLeft(2, '0')}:'
-        '${picked.minute.toString().padLeft(2, '0')}';
-    setState(() => from ? _from = s : _to = s);
-  }
-
   Future<void> _save() async {
     if (_name.text.trim().isEmpty) {
       setState(() => _nameError = 'Give the rule a name.');
@@ -424,9 +397,7 @@ class _RuleDialogState extends State<RuleDialog> {
       kinds: _kinds.toList()..sort(),
       cameras: _anyCamera ? const [] : (_cams.toList()..sort()),
       groups: _anyCamera ? const [] : (_groups.toList()..sort()),
-      schedule: _scheduled
-          ? RuleSchedule(days: _days.toList()..sort(), from: _from, to: _to)
-          : null,
+      schedule: _scheduled ? _schedule : null,
       actions: [for (final a in _actions) a.action],
       cooldown: _cooldown,
     );
@@ -557,52 +528,14 @@ class _RuleDialogState extends State<RuleDialog> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Only at some times'),
-              subtitle: const Text('In the server’s time zone'),
               value: _scheduled,
               onChanged: (v) => setState(() => _scheduled = v),
             ),
-            if (_scheduled) ...[
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final d in _week)
-                    FilterChip(
-                      label: Text(_dayNames[d]),
-                      selected: _days.contains(d),
-                      onSelected: (v) =>
-                          setState(() => v ? _days.add(d) : _days.remove(d)),
-                    ),
-                ],
+            if (_scheduled)
+              ScheduleEditor(
+                schedule: _schedule,
+                onChanged: (v) => setState(() => _schedule = v),
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () => _pickTime(true),
-                    icon: const Icon(Icons.schedule),
-                    label: Text('From $_from'),
-                  ),
-                  const SizedBox(width: 12),
-                  OutlinedButton.icon(
-                    onPressed: () => _pickTime(false),
-                    icon: const Icon(Icons.schedule),
-                    label: Text('To $_to'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                [
-                  _days.isEmpty
-                      ? 'Every day.'
-                      : 'On the days picked; a night window counts from the '
-                            'day it starts.',
-                  if (_from == _to) 'The same times mean all day.',
-                ].join(' '),
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
             const SizedBox(height: 12),
             DropdownButtonFormField<int>(
               isExpanded: true,

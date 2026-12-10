@@ -134,6 +134,7 @@ void main() {
     expect(find.text('From 18:00'), findsOneWidget);
     for (final d in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']) {
       await tester.tap(find.widgetWithText(FilterChip, d));
+      await tester.pump();
     }
     await tester.pumpAndSettle();
 

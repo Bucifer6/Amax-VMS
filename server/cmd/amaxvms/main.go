@@ -173,6 +173,8 @@ func serve(ctx context.Context, args []string) error {
 		}
 		apiServer.Media = mgr
 		go mgr.Run(ctx)
+		// Recording schedules start and stop recording on the minute.
+		go mgr.RunSchedule(ctx, 20*time.Second, db.Cameras)
 		// The server deletes recordings past each camera's retention, keeping
 		// bookmarked ones; when the disk is nearly full, the oldest go first.
 		policy := retentionPolicy(db, *retention)

@@ -80,6 +80,8 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		RecordingOff  *bool   `json:"recording_off"`
 		RetentionDays *int    `json:"retention_days"`
 		KeepAllDays   *int    `json:"keep_all_days"`
+		// RecordSchedule is null to record all the time, or a weekly window.
+		RecordSchedule json.RawMessage `json:"record_schedule"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -94,30 +96,45 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "read camera", err)
 		return
 	}
-	cam, err := s.Store.UpdateCamera(r.Context(), id, store.CameraUpdate{
+	up := store.CameraUpdate{
 		Name: req.Name, Group: req.Group, RecordingOff: req.RecordingOff, RetentionDays: req.RetentionDays,
 		KeepAllDays: req.KeepAllDays,
-	})
+	}
+	if req.RecordSchedule != nil {
+		up.SetSchedule = true
+		if string(req.RecordSchedule) != "null" {
+			up.Schedule = &store.RuleSchedule{}
+			if err := json.Unmarshal(req.RecordSchedule, up.Schedule); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrBadSchedule.Error()})
+				return
+			}
+		}
+	}
+	cam, err := s.Store.UpdateCamera(r.Context(), id, up)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
 		return
-	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadRetention):
+	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadSchedule):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	case err != nil:
 		s.internalError(w, "update camera", err)
 		return
 	}
-	if cam.RecordingOff != before.RecordingOff {
+	if cam.RecordingOff != before.RecordingOff || up.SetSchedule {
 		// MediaMTX starts or stops recording when its configuration changes.
 		s.syncMedia(r.Context())
 	}
-	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, recording off %t, retention %d days, keep all %d days",
-		cam.ID, cam.Name, cam.Group, cam.RecordingOff, cam.RetentionDays, cam.KeepAllDays))
+	schedule := "always"
+	if sc := cam.RecordSchedule; sc != nil {
+		schedule = fmt.Sprintf("days %v %s-%s", sc.Days, sc.From, sc.To)
+	}
+	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, recording off %t, schedule %s, retention %d days, keep all %d days",
+		cam.ID, cam.Name, cam.Group, cam.RecordingOff, schedule, cam.RetentionDays, cam.KeepAllDays))
 	s.publish(events.CameraChanged, cam.ID, map[string]any{
 		"name": cam.Name, "group": cam.Group, "recording_off": cam.RecordingOff, "retention_days": cam.RetentionDays,
-		"keep_all_days": cam.KeepAllDays,
+		"keep_all_days": cam.KeepAllDays, "record_schedule": cam.RecordSchedule,
 	})
 	writeJSON(w, http.StatusOK, cam)
 }

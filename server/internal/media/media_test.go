@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -143,5 +144,26 @@ func TestSelectStreamsForLiveVideo(t *testing.T) {
 	paths := Paths([]store.Camera{axis})
 	if len(paths) != 3 || paths[2].Role != "web" || paths[2].Encoding != "H264" {
 		t.Errorf("paths = %+v", paths)
+	}
+}
+
+func TestRenderConfigRecordSchedule(t *testing.T) {
+	defer func(c func() time.Time) { clock = c }(clock)
+	cam := []store.Camera{{ID: 4, Streams: []store.Stream{{Width: 1920, Height: 1080, RTSPURL: "rtsp://10.0.0.7/main"}},
+		RecordSchedule: &store.RuleSchedule{From: "18:00", To: "06:00"}}}
+	recording := func(at string) bool {
+		clock = func() time.Time { tm, _ := time.Parse("15:04", at); return tm }
+		cfg, err := RenderConfig(Settings{}, cam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(cfg), "cam4_hi:\n    source: \"rtsp://10.0.0.7/main\"\n    sourceOnDemand: false\n    record: true")
+	}
+	if !recording("23:00") || !recording("05:59") || recording("12:00") {
+		t.Error("schedule not applied")
+	}
+	cam[0].RecordingOff = true
+	if recording("23:00") {
+		t.Error("recording off wins over the schedule")
 	}
 }

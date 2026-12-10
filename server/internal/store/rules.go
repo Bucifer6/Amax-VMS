@@ -131,18 +131,8 @@ func (r *Rule) Validate() error {
 		r.When.Kinds = []string{}
 	}
 	if sc := r.When.Schedule; sc != nil {
-		if !hhmm.MatchString(sc.From) || !hhmm.MatchString(sc.To) {
-			return badRule("schedule times are HH:MM")
-		}
-		for _, d := range sc.Days {
-			if d < 0 || d > 6 {
-				return badRule("schedule days are 0 (Sunday) to 6")
-			}
-		}
-		slices.Sort(sc.Days)
-		sc.Days = slices.Compact(sc.Days)
-		if sc.Days == nil {
-			sc.Days = []int{}
+		if err := sc.Validate(); err != nil {
+			return fmt.Errorf("%w: %s", ErrBadRule, err.Error())
 		}
 	}
 	if len(r.Actions) == 0 || len(r.Actions) > 10 {
@@ -216,7 +206,28 @@ func (r *Rule) Matches(typ string, cam Camera, kind string, t time.Time) bool {
 			return false
 		}
 	}
-	return r.When.Schedule.contains(t)
+	return r.When.Schedule.Contains(t)
+}
+
+// ErrBadSchedule is returned for a schedule with bad times or days.
+var ErrBadSchedule = errors.New("a schedule has times as HH:MM and days from 0 (Sunday) to 6")
+
+// Validate checks the schedule and sorts its days.
+func (sc *RuleSchedule) Validate() error {
+	if !hhmm.MatchString(sc.From) || !hhmm.MatchString(sc.To) {
+		return ErrBadSchedule
+	}
+	for _, d := range sc.Days {
+		if d < 0 || d > 6 {
+			return ErrBadSchedule
+		}
+	}
+	slices.Sort(sc.Days)
+	sc.Days = slices.Compact(sc.Days)
+	if sc.Days == nil {
+		sc.Days = []int{}
+	}
+	return nil
 }
 
 func minutes(hm string) int {
@@ -225,8 +236,9 @@ func minutes(hm string) int {
 	return h*60 + m
 }
 
-// contains reports whether t (in its own location) is inside the window.
-func (sc *RuleSchedule) contains(t time.Time) bool {
+// Contains reports whether t (in its own location) is inside the window;
+// a nil schedule contains every time.
+func (sc *RuleSchedule) Contains(t time.Time) bool {
 	if sc == nil {
 		return true
 	}
