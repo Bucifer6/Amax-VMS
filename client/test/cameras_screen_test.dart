@@ -38,4 +38,42 @@ void main() {
     expect(opened, 'cam1_hi');
     board.dispose();
   });
+
+  testWidgets('only admins can add and remove cameras', (tester) async {
+    final board = Board(FakeSource());
+    await board.refresh();
+    int? removed;
+    Widget screen(String role) => MaterialApp(
+      home: CamerasScreen(
+        board: board,
+        user: User(id: 1, username: 'u', role: role),
+        onLogout: () {},
+        onAddCamera: (_) {},
+        onRemoveCamera: (cam) async => removed = cam.id,
+      ),
+    );
+
+    await tester.pumpWidget(screen('viewer'));
+    expect(find.text('Add camera'), findsNothing);
+    await tester.tap(find.text('Front'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('More'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(screen('admin'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add camera'), findsOneWidget);
+    await tester.tap(find.text('Front'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove camera'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove Front?'), findsOneWidget);
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(removed, 1);
+    board.dispose();
+  });
 }

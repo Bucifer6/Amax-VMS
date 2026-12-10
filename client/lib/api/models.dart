@@ -232,3 +232,39 @@ class RecordingSpan {
     ),
   );
 }
+
+/// An ONVIF device that answered the server's network scan.
+class DiscoveredDevice {
+  const DiscoveredDevice({
+    required this.addresses,
+    this.name = '',
+    this.hardware = '',
+    this.location = '',
+  });
+
+  /// ONVIF device service URLs, such as http://192.168.1.20/onvif/device_service.
+  final List<String> addresses;
+  final String name;
+  final String hardware;
+  final String location;
+
+  /// The address to add it by: its first service URL.
+  String get address => addresses.isEmpty ? '' : addresses.first;
+
+  /// Just the host, for display.
+  String get host => Uri.tryParse(address)?.host ?? address;
+
+  String get label {
+    final parts = [name, hardware].where((s) => s.isNotEmpty).toSet();
+    return parts.isEmpty ? 'ONVIF device' : parts.join(' · ');
+  }
+
+  factory DiscoveredDevice.fromJson(Map<String, dynamic> j) => DiscoveredDevice(
+    addresses: [
+      for (final a in (j['xaddrs'] as List? ?? const [])) a as String,
+    ],
+    name: j['name'] as String? ?? '',
+    hardware: j['hardware'] as String? ?? '',
+    location: j['location'] as String? ?? '',
+  );
+}

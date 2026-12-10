@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'api/client.dart';
 import 'api/models.dart';
 import 'screens/cameras.dart';
+import 'screens/add_camera.dart';
 import 'screens/connect.dart';
 import 'screens/playback.dart';
 import 'state/board.dart';
@@ -84,6 +85,18 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
               board: _board!,
               user: _user!,
               onLogout: _logout,
+              onAddCamera: (context) async {
+                final added = await Navigator.of(context).push(
+                  MaterialPageRoute<Camera>(
+                    builder: (_) => AddCameraPage(admin: cameraAdmin(_client!)),
+                  ),
+                );
+                if (added != null) _board?.refresh();
+              },
+              onRemoveCamera: (camera) async {
+                await _client!.deleteCamera(camera.id);
+                await _board?.refresh();
+              },
               onRecordings: (context, camera, stream) =>
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(

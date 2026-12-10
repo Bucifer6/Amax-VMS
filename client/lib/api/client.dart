@@ -113,7 +113,7 @@ class ApiClient implements VmsSource {
         req.headers.contentType = ContentType.json;
         req.write(jsonEncode(body));
       }
-      final res = await req.close().timeout(const Duration(seconds: 30));
+      final res = await req.close().timeout(const Duration(seconds: 45));
       final text = await res.transform(utf8.decoder).join();
       final json = text.isEmpty ? null : jsonDecode(text);
       if (res.statusCode >= 400) {
@@ -185,6 +185,39 @@ class ApiClient implements VmsSource {
       }
     }
   }
+
+  /// Asks the server to scan its network for ONVIF cameras (admins only).
+  Future<List<DiscoveredDevice>> discover() async {
+    final j = await _request('POST', '/api/v1/cameras/discover');
+    return [
+      for (final d in (j['devices'] as List? ?? const []))
+        DiscoveredDevice.fromJson(d as Map<String, dynamic>),
+    ];
+  }
+
+  /// Adds a camera; the server logs in to it over ONVIF and reads its
+  /// streams, which can take up to 30 seconds (admins only).
+  Future<Camera> addCamera({
+    required String address,
+    required String username,
+    required String password,
+    String name = '',
+  }) async => Camera.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/cameras',
+      body: {
+        'address': address,
+        'username': username,
+        'password': password,
+        'name': name,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  /// Removes a camera. Recordings already made stay on the server's disk.
+  Future<void> deleteCamera(int id) =>
+      _request('DELETE', '/api/v1/cameras/$id');
 
   @override
   Future<MediaInfo> mediaInfo() async =>

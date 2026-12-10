@@ -26,6 +26,8 @@ class CamerasScreen extends StatelessWidget {
     required this.onLogout,
     this.videoBuilder,
     this.onRecordings,
+    this.onAddCamera,
+    this.onRemoveCamera,
   });
 
   final Board board;
@@ -33,6 +35,12 @@ class CamerasScreen extends StatelessWidget {
 
   /// Opens a camera's recordings; null hides the button.
   final RecordingsOpener? onRecordings;
+
+  /// Opens the add-camera page; shown to admins only.
+  final void Function(BuildContext context)? onAddCamera;
+
+  /// Removes a camera; offered to admins only.
+  final Future<void> Function(Camera camera)? onRemoveCamera;
   final VoidCallback onLogout;
 
   /// Null shows a placeholder instead of video, as in tests.
@@ -75,6 +83,13 @@ class CamerasScreen extends StatelessWidget {
           ],
         ),
         body: _body(context),
+        floatingActionButton: user.isAdmin && onAddCamera != null
+            ? FloatingActionButton.extended(
+                onPressed: () => onAddCamera!(context),
+                icon: const Icon(Icons.add),
+                label: const Text('Add camera'),
+              )
+            : null,
       ),
     );
   }
@@ -119,6 +134,7 @@ class CamerasScreen extends StatelessWidget {
               cameraId: tiles[i].camera.id,
               videoBuilder: videoBuilder,
               onRecordings: onRecordings,
+              onRemove: user.isAdmin ? onRemoveCamera : null,
             ),
           ),
         ),
@@ -140,12 +156,47 @@ class CameraPage extends StatelessWidget {
     required this.cameraId,
     this.videoBuilder,
     this.onRecordings,
+    this.onRemove,
   });
 
   final Board board;
   final int cameraId;
   final VideoBuilder? videoBuilder;
   final RecordingsOpener? onRecordings;
+  final Future<void> Function(Camera camera)? onRemove;
+
+  Future<void> _confirmRemove(BuildContext context, Camera cam) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove ${_name(cam)}?'),
+        content: const Text(
+          'The server stops recording this camera. Recordings already made '
+          'stay on the server\'s disk.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    try {
+      await onRemove!(cam);
+      if (context.mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Could not remove it: $e')));
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -167,6 +218,17 @@ class CameraPage extends StatelessWidget {
                   onPressed: () => onRecordings!(context, cam, stream),
                   icon: const Icon(Icons.history),
                   label: const Text('Recordings'),
+                ),
+              if (cam != null && onRemove != null)
+                PopupMenuButton<String>(
+                  tooltip: 'More',
+                  onSelected: (_) => _confirmRemove(context, cam),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'remove',
+                      child: Text('Remove camera'),
+                    ),
+                  ],
                 ),
               if (tile != null)
                 Padding(
