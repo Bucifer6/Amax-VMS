@@ -40,6 +40,15 @@ class CameraTile {
           null => Attention.unknown,
         };
 
+  bool matchesSearch(String lowerCaseQuery) =>
+      lowerCaseQuery.isEmpty ||
+      [
+        name,
+        camera.manufacturer,
+        camera.model,
+        camera.group,
+      ].any((value) => value.toLowerCase().contains(lowerCaseQuery));
+
   String get name => camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name;
 }
 

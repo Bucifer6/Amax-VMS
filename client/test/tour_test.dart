@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:amax_vms/state/views.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +26,8 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Tile options for Front'));
+    // A tile opens full size on a double tap, so a single tap waits.
+    await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Camera tour'));
     await tester.pumpAndSettle();
@@ -46,12 +49,16 @@ void main() {
     expect(find.text('Tour 2/2'), findsOneWidget, reason: 'held');
 
     await tester.tap(find.byTooltip('Tile options for Yard'));
+    // A tile opens full size on a double tap, so a single tap waits.
+    await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Replay last 30 seconds'));
     await tester.pumpAndSettle();
     expect(replayed, startsWith('cam2_hi@'));
 
     await tester.tap(find.byTooltip('Tile options for Yard'));
+    // A tile opens full size on a double tap, so a single tap waits.
+    await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Change camera tour'));
     await tester.pumpAndSettle();

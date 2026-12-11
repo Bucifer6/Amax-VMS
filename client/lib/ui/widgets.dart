@@ -28,6 +28,8 @@ class VmsActions {
   const VmsActions({
     this.video,
     this.recordings,
+    this.reviewPlayer,
+    this.recordedSpans,
     this.addCamera,
     this.removeCamera,
     this.editCamera,
@@ -49,7 +51,20 @@ class VmsActions {
 
   /// Null shows a placeholder instead of video, as in tests.
   final VideoBuilder? video;
+  final Future<List<RecordingSpan>> Function(
+    StreamPath stream,
+    DateTime from,
+    DateTime to,
+  )?
+  recordedSpans;
   final RecordingsOpener? recordings;
+  final Widget Function(
+    Camera camera,
+    StreamPath stream,
+    DateTime? at,
+    ValueChanged<DateTime> onPosition,
+  )?
+  reviewPlayer;
 
   /// Opens the add-camera page; offered to admins only.
   final void Function(BuildContext context)? addCamera;

@@ -91,6 +91,37 @@ enum _Page {
 
 class _HomeShellState extends State<HomeShell> {
   _Page _current = _Page.live;
+  ({int id, DateTime? at, int serial})? _review;
+  int _serial = 0;
+
+  void _openReview(int id, DateTime? at) {
+    setState(() {
+      _current = _Page.live;
+      _review = (id: id, at: at, serial: ++_serial);
+    });
+  }
+
+  VmsActions _desktopActions() {
+    final source = widget.actions;
+    if (source.reviewPlayer == null) return source;
+    return VmsActions(
+      video: source.video,
+      reviewPlayer: source.reviewPlayer,
+      recordedSpans: source.recordedSpans,
+      ptz: source.ptz,
+      editCamera: source.editCamera,
+      removeCamera: source.removeCamera,
+      addCamera: source.addCamera,
+      recordings: (context, camera, stream, {at}) {
+        if (ModalRoute.of(context)?.isFirst == false &&
+            source.recordings != null) {
+          source.recordings!(context, camera, stream, at: at);
+        } else {
+          _openReview(camera.id, at?.subtract(const Duration(seconds: 10)));
+        }
+      },
+    );
+  }
 
   List<_Page> get _pages => [
     _Page.live,
@@ -331,6 +362,13 @@ class _HomeShellState extends State<HomeShell> {
       return EmptyState(
         icon: Icons.videocam_outlined,
         title: 'No cameras yet',
+        action: wide && widget.user.isAdmin && widget.actions.addCamera != null
+            ? FilledButton.icon(
+                onPressed: () => widget.actions.addCamera!(context),
+                icon: const Icon(Icons.add),
+                label: const Text('Add camera'),
+              )
+            : null,
         message: widget.user.isAdmin
             ? 'Add the cameras on this network to start watching and '
                   'recording them.'
@@ -338,25 +376,30 @@ class _HomeShellState extends State<HomeShell> {
                   'soon as they are added.',
       );
     }
+    final actions = wide ? _desktopActions() : widget.actions;
     return switch (_current) {
       _Page.live => LivePage(
+        review: wide ? _review : null,
+        openReview: _openReview,
+        openAlarms: () => _go(_Page.alarms),
+        returnLive: () => setState(() => _review = null),
         onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
         board: board,
         views: widget.views,
         user: widget.user,
-        actions: widget.actions,
+        actions: actions,
         wide: wide,
       ),
       _Page.focus => FocusPage(
         board: board,
         user: widget.user,
-        actions: widget.actions,
+        actions: actions,
         wide: wide,
       ),
       _Page.alarms => AlarmsPage(
         board: board,
         user: widget.user,
-        actions: widget.actions,
+        actions: actions,
       ),
       _Page.search => SearchPage(
         board: board,
@@ -377,7 +420,7 @@ class _HomeShellState extends State<HomeShell> {
         board: board,
         user: widget.user,
         source: widget.maps!,
-        actions: widget.actions,
+        actions: actions,
       ),
     };
   }

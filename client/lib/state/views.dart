@@ -37,6 +37,7 @@ class CameraView {
   CameraView({
     required this.name,
     this.columns = 2,
+    this.spotlight = false,
     List<int?>? cells,
     Map<int, CameraTour>? tours,
   }) : cells = List.of(cells ?? List.filled(columns * columns, null)),
@@ -44,6 +45,7 @@ class CameraView {
 
   String name;
   int columns;
+  bool spotlight;
 
   /// Which camera each tile shows, row by row; null is an empty tile.
   List<int?> cells;
@@ -54,6 +56,7 @@ class CameraView {
   Map<String, Object?> toJson() => {
     'name': name,
     'columns': columns,
+    if (spotlight) 'spotlight': true,
     'cells': cells,
     if (tours.isNotEmpty)
       'tours': {for (final e in tours.entries) '${e.key}': e.value.toJson()},
@@ -64,6 +67,7 @@ class CameraView {
     final view = CameraView(
       name: j['name'] as String? ?? 'View',
       columns: viewSizes.contains(cols) ? cols : 2,
+      spotlight: cols == 2 && j['spotlight'] == true,
       cells: [
         for (final c in (j['cells'] as List? ?? const [])) (c as num?)?.toInt(),
       ],
@@ -135,9 +139,10 @@ class Views extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setColumns(int columns) {
+  void setColumns(int columns, {bool spotlight = false}) {
     if (!viewSizes.contains(columns)) return;
     current
+      ..spotlight = columns == 2 && spotlight
       ..columns = columns
       .._fit();
     // Point at the first empty tile, so picking a camera adds rather than
@@ -175,6 +180,7 @@ class Views extends ChangeNotifier {
     );
     current.tours.clear();
     current
+      ..spotlight = false
       ..columns = cols
       ..cells = [
         for (var i = 0; i < cols * cols; i++)

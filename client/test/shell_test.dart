@@ -71,6 +71,14 @@ void main() {
     expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Add camera'), findsNothing);
 
+    await tester.enterText(find.byType(TextField), 'Yard');
+    await tester.pumpAndSettle();
+    expect(find.text('Front'), findsNothing);
+    expect(find.widgetWithText(Card, 'Yard'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Front'));
     await tester.pumpAndSettle();
     expect(find.text('full:cam1_hi'), findsOneWidget);
@@ -117,12 +125,131 @@ void main() {
     expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
     expect(find.widgetWithText(ListTile, 'Yard'), findsOneWidget);
 
+    await tester.tap(find.byTooltip('Hide camera list'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Show camera list'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Yard'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
+
     await tester.tap(find.byTooltip('New view'));
     await tester.pumpAndSettle();
     expect(views.views, hasLength(2));
     expect(find.text('View 2'), findsOneWidget);
     board.dispose();
   });
+
+  testWidgets('desktop: play recordings from the selected tile', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1200, 800));
+    final (board, views, _) = await setUpBoard();
+    String? replay;
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        viewer,
+        actions: videoActions(onRecordings: (s) => replay = s),
+      ),
+    );
+    await tester.tap(find.text('Recordings'));
+    expect(replay, 'cam1_hi@null');
+    await tester.tap(find.text('2×2'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Recordings'))
+          .onPressed,
+      isNull,
+    );
+    board.dispose();
+  });
+
+  testWidgets(
+    'review an event, follow another camera at the playhead, and restore the wall',
+    (tester) async {
+      setSize(tester, const Size(1600, 1000));
+      final time = DateTime(2026, 10, 5, 12);
+      final (board, views, _) = await setUpBoard(
+        alarms: [Alarm(id: 12, cameraId: 1, kind: 'tamper', started: time)],
+      );
+      final wall = views.encode();
+      DateTime? requested;
+      ValueChanged<DateTime>? report;
+      await tester.pumpWidget(
+        app(
+          board,
+          views,
+          viewer,
+          actions: VmsActions(
+            reviewPlayer: (camera, stream, at, onPosition) {
+              requested = at;
+              report = onPosition;
+              return Text('Review camera ${camera.id}');
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('Tampering'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review camera 1'), findsOneWidget);
+      expect(requested, time.subtract(const Duration(seconds: 10)));
+      report!(time.add(const Duration(seconds: 15)));
+      await tester.tap(find.widgetWithText(ListTile, 'Yard'));
+      await tester.pumpAndSettle();
+      expect(find.text('Review camera 2'), findsOneWidget);
+      expect(requested, time.add(const Duration(seconds: 15)));
+      await tester.tap(find.text('Return to live'));
+      await tester.pumpAndSettle();
+      expect(views.encode(), wall);
+      expect(find.text('Review camera 2'), findsNothing);
+      board.dispose();
+    },
+  );
+
+  testWidgets(
+    'live history opens recorded footage and survives board rebuilds',
+    (tester) async {
+      setSize(tester, const Size(1400, 900));
+      final (board, views, _) = await setUpBoard();
+      var loads = 0;
+      DateTime? requested;
+      await tester.pumpWidget(
+        app(
+          board,
+          views,
+          viewer,
+          actions: VmsActions(
+            recordedSpans: (stream, from, to) async {
+              loads++;
+              return [RecordingSpan(from, to.difference(from))];
+            },
+            reviewPlayer: (camera, stream, at, report) {
+              requested = at;
+              return const Text('Archive playback');
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final timeline = find.bySemanticsLabel(RegExp('Recordings timeline'));
+      expect(timeline, findsOneWidget);
+      await board.refresh();
+      await tester.pumpAndSettle();
+      // Refreshing the board can briefly replace the workspace while loading.
+      final afterRefresh = loads;
+      views.selectCell(0);
+      await tester.pumpAndSettle();
+      expect(loads, afterRefresh);
+      await tester.tap(timeline);
+      await tester.pumpAndSettle();
+      expect(find.text('Archive playback'), findsOneWidget);
+      expect(requested, isNotNull);
+      board.dispose();
+    },
+  );
 
   testWidgets('desktop: drag a camera onto a tile', (tester) async {
     setSize(tester, const Size(1400, 900));

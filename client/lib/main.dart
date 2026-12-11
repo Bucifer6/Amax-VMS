@@ -92,7 +92,37 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
   VmsActions _actions() {
     final client = _client!;
     final board = _board!;
+    PlaybackPage player(
+      Camera camera,
+      StreamPath stream,
+      DateTime? at, {
+      required bool embedded,
+      ValueChanged<DateTime>? onPosition,
+    }) => PlaybackPage(
+      embedded: embedded,
+      onPosition: onPosition,
+      client: client,
+      media: board.media,
+      stream: stream,
+      privacy: appPrivacyZones(camera),
+      title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
+      startAt: at,
+      canExport: _user!.canAcknowledge,
+      bookmarks: client,
+      userName: _user!.username,
+      isAdmin: _user!.isAdmin,
+      loadAlarms: (from, to) => client.alarms(
+        cameraId: camera.id,
+        after: from,
+        before: to,
+        limit: 1000,
+      ),
+    );
     return VmsActions(
+      recordedSpans: (stream, from, to) =>
+          client.recordings(board.media.playbackPort, stream.path, from, to),
+      reviewPlayer: (camera, stream, at, onPosition) =>
+          player(camera, stream, at, embedded: true, onPosition: onPosition),
       addCamera: (context) async {
         final added = await Navigator.of(context).push(
           MaterialPageRoute<Camera>(
@@ -170,24 +200,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       },
       recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => PlaybackPage(
-            client: client,
-            media: board.media,
-            stream: stream,
-            privacy: appPrivacyZones(camera),
-            title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
-            startAt: at,
-            canExport: _user!.canAcknowledge,
-            bookmarks: client,
-            userName: _user!.username,
-            isAdmin: _user!.isAdmin,
-            loadAlarms: (from, to) => client.alarms(
-              cameraId: camera.id,
-              after: from,
-              before: to,
-              limit: 1000,
-            ),
-          ),
+          builder: (_) => player(camera, stream, at, embedded: false),
         ),
       ),
       video: (context, stream, full) {

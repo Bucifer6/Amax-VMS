@@ -1,3 +1,5 @@
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+
 // Renders the app's main screens to PNG files with made-up data, for
 // documentation. Not part of the test suite; run it with:
 //
@@ -763,6 +765,10 @@ final _scenes = {
 };
 
 VmsActions _actions() => VmsActions(
+  recordedSpans: (stream, from, to) async => [
+    for (final hour in [0, 4, 8, 13, 18])
+      RecordingSpan(from.add(Duration(hours: hour)), const Duration(hours: 3)),
+  ],
   video: (context, stream, full) => Image.memory(
     _scenes[stream.cameraId]!,
     fit: BoxFit.cover,
@@ -860,6 +866,11 @@ void main() {
         views: nine(),
       );
       await _shot(tester, 'desktop-live-${b.name}');
+      await tester.tap(find.byTooltip('View options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Spotlight layout · 1 + 3'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-spotlight-${b.name}');
       for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();
@@ -943,6 +954,8 @@ void main() {
       views: nine(),
     );
     await tester.tap(find.byTooltip('Tile options for Perimeter east'));
+    // A tile opens full size on a double tap, so a single tap waits.
+    await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open full size'));
     await tester.pumpAndSettle();
@@ -982,7 +995,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-system-light');
-    await tester.tap(find.text('Users'));
+    await tester.tap(find.text('Users').last);
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-users-light');
     await tester.tap(find.byTooltip('Change front-desk'));
