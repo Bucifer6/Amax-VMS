@@ -3,34 +3,42 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
 
-func TestEnsureAdminToken(t *testing.T) {
+func TestSetupCode(t *testing.T) {
 	dir := t.TempDir()
-	tok, created, err := EnsureAdminToken(dir)
-	if err != nil || !created || len(tok) != 64 {
-		t.Fatalf("first run: tok=%q created=%v err=%v", tok, created, err)
+	code, created, err := EnsureSetupCode(dir)
+	if err != nil || !created || !regexp.MustCompile(`^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$`).MatchString(code) {
+		t.Fatalf("first run: code=%q created=%v err=%v", code, created, err)
 	}
-	again, created, err := EnsureAdminToken(dir)
-	if err != nil || created || again != tok {
-		t.Fatalf("second run: tok=%q created=%v err=%v", again, created, err)
+	again, created, err := EnsureSetupCode(dir)
+	if err != nil || created || again != code {
+		t.Fatalf("second run: code=%q created=%v err=%v", again, created, err)
 	}
-	info, err := os.Stat(filepath.Join(dir, "admin.token"))
+	info, err := os.Stat(filepath.Join(dir, SetupCodeFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
-		t.Errorf("token file is readable by others: %v", info.Mode())
+		t.Errorf("code file is readable by others: %v", info.Mode())
+	}
+	if err := RemoveSetupCode(dir); err != nil || ReadSetupCode(dir) != "" {
+		t.Fatalf("remove: %v, left %q", err, ReadSetupCode(dir))
+	}
+	if err := RemoveSetupCode(dir); err != nil {
+		t.Fatalf("second remove: %v", err)
 	}
 }
 
-func TestEnsureAdminTokenRejectsShortToken(t *testing.T) {
+func TestRemoveOldAdminToken(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "admin.token"), []byte("short"), 0o600); err != nil {
-		t.Fatal(err)
+	if had, err := RemoveOldAdminToken(dir); had || err != nil {
+		t.Fatalf("none: %v %v", had, err)
 	}
-	if _, _, err := EnsureAdminToken(dir); err == nil {
-		t.Fatal("expected an error for a short token")
+	os.WriteFile(filepath.Join(dir, "admin.token"), []byte("x"), 0o600)
+	if had, err := RemoveOldAdminToken(dir); !had || err != nil {
+		t.Fatalf("one: %v %v", had, err)
 	}
 }

@@ -127,7 +127,7 @@ func TestAdminTool(t *testing.T) {
 	if err := s.AddCamera(ctx, &store.Camera{Name: "Gate", DeviceURL: "http://192.0.2.1/onvif/device_service"}); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(dataDir, "admin.token"), []byte("tok123\n"), 0o600)
+	os.WriteFile(filepath.Join(dataDir, "setup.code"), []byte("ABCD-EFGH-JKMN\n"), 0o600)
 	os.WriteFile(filepath.Join(dataDir, "amaxvms.log"), []byte("one\ntwo\nthree\n"), 0o600)
 
 	svc := &fakeService{exe: "/opt/amaxvms/amaxvms", running: true,
@@ -140,7 +140,7 @@ func TestAdminTool(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || w.Code != 200 {
 		t.Fatalf("status %d %s", w.Code, w.Body)
 	}
-	if !st.Service.Running || st.Config.DataDir != dataDir || st.Config.RetentionDays != 30 || st.Token != "tok123" {
+	if !st.Service.Running || st.Config.DataDir != dataDir || st.Config.RetentionDays != 30 || st.SetupCode != "ABCD-EFGH-JKMN" {
 		t.Errorf("status %+v", st)
 	}
 	if st.Data.Total == 0 || st.Ports[0].Port != "7443" || st.Cert.Error == "" {

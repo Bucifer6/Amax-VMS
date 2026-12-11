@@ -31,9 +31,9 @@ func newCameraAPI(t *testing.T) *Server {
 	}
 	t.Cleanup(func() { st.Close() })
 	s := &Server{
-		AdminToken: token,
-		Store:      st,
-		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		testToken: token,
+		Store:     st,
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Probe: func(_ context.Context, deviceURL, user, pass string) (onvif.DeviceInfo, []onvif.Profile, error) {
 			if pass != "right" {
 				return onvif.DeviceInfo{}, nil, onvif.ErrUnauthorized

@@ -208,7 +208,7 @@ function render(s) {
   $('version').textContent = s.version + ' (' + s.os + ')';
   $('program').textContent = s.config.program || 'not installed';
   $('data').textContent = s.config.data_dir;
-  $('token').textContent = s.admin_token ? 'Admin API token for the first sign-in: ' + s.admin_token : '';
+  $('token').textContent = s.setup_code ? 'Not set up yet. Open the Amax VMS app on this computer to set it up, or on another computer with the setup code ' + s.setup_code + '.' : '';
 
   const disks = $('disks');
   disks.replaceChildren();

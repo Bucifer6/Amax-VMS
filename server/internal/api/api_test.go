@@ -15,8 +15,8 @@ import (
 
 func newTestServer() *httptest.Server {
 	s := &Server{
-		AdminToken: "secret-token-secret-token-secret-token",
-		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		testToken: "secret-token-secret-token-secret-token",
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Discover: func(context.Context, time.Duration) ([]onvif.Device, error) {
 			return []onvif.Device{{EndpointID: "urn:uuid:1", Name: "Test cam", XAddrs: []string{"http://10.0.0.2/onvif/device_service"}}}, nil
 		},
