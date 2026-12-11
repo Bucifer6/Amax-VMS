@@ -27,7 +27,7 @@ void main() {
 
   // An end-to-end check against a running relay and server, for a
   // developer: RELAY_E2E=host:port/site RELAY_CA=relay-cert.pem
-  // RELAY_TOKEN=<admin token> flutter test test/relay_test.dart
+  // RELAY_TOKEN=<session token> flutter test test/relay_test.dart
   test(
     'a server answers through a relay',
     () async {

@@ -33,17 +33,27 @@ Font Licence, `client/assets/fonts/Inter-OFL.txt`).
 
 ### Installers
 
-Each release has installers that set everything up, as Avigilon and Axis software does:
+Each release has one installer per computer, which asks which parts to install:
 
-| | Server | App |
+| | File | Parts |
 |---|---|---|
-| Windows | `amaxvms-server-…-windows-x64-setup.exe`: installs in Program Files\Amax VMS, sets up and starts the `amaxvms` service and opens the firewall. Start menu has the admin token and data folder. Uninstall from Settings, Apps | `amaxvms-client-…-windows-x64-setup.exe`: Start menu and optional desktop shortcut; for everyone or just you |
-| macOS | `amaxvms-server-…-macos.pkg` (Intel and Apple silicon): installs in /usr/local/amaxvms and starts the service. Remove with `sudo /usr/local/amaxvms/amaxvms uninstall` | `amaxvms-client-…-macos.dmg`: drag Amax VMS to Applications |
-| Linux | `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, RHEL), amd64 and arm64: installs in /opt/amaxvms and starts the systemd service. `sudo apt remove amaxvms` or `sudo dnf remove amaxvms` removes it | `.deb` or `.rpm` (x64), with a menu entry |
+| Windows | `amaxvms-…-windows-x64-setup.exe` | Server and app, app only, server only, or choose. The server goes in Program Files\Amax VMS as the `amaxvms` service, with the firewall opened; the app in Program Files\Amax VMS\App. Uninstall from Settings, Apps |
+| macOS | `amaxvms-…-macos.pkg` (Intel and Apple silicon) | Server and app; **Customize** picks one. The server goes in /usr/local/amaxvms (remove with `sudo /usr/local/amaxvms/amaxvms uninstall`), the app in Applications |
+| Linux | `amaxvms-…-linux-amd64-installer.run`, `…-linux-arm64-installer.run` | `sudo sh amaxvms-…-installer.run` asks for the server, the app (x64) and the relay, and installs them with apt, dnf or zypper. `--components server,client --yes` installs without asking. The `.deb` and `.rpm` packages are also downloads of their own |
 
-Upgrading is installing the new version over the old one: the service restarts with the settings it had. Removing the server keeps its data (database, certificate and recordings).
+Then the app opens on that computer, finds the server and sets it up (see [First-run setup](#first-run-setup)). Upgrading is installing the new version over the old one: the service restarts with the settings it had, and the parts installed before are offered again. Removing the server keeps its data (database, certificate and recordings).
 
 The installers are not yet code-signed, so Windows SmartScreen says "Windows protected your PC" (choose **More info**, **Run anyway**) and macOS says the developer can't be verified (right-click the file, **Open**). Signing needs a code-signing certificate and an Apple Developer ID.
+
+### First-run setup
+
+A new server has no accounts. When the app starts it looks for servers on its own computer and, by a UDP broadcast on port 7443, on the local network, and lists them under the Server box. A new server opens the setup, in three steps:
+
+1. **Administrator account**: the first admin's username and password. From another computer the app also asks for the server's **setup code**, which only the server computer shows: at the end of the install, in the Admin Tool, or by `sudo amaxvms setup-code`. So nobody else on the network can claim a new server.
+2. **Where to keep video**: the server's disks, with their free space; a disk of its own is picked when there is a big one. The server marks the folder and restarts to record there.
+3. **Cameras**: the cameras that answered the network-wide ONVIF search, ticked; **Scan an address range** (`192.168.1.0/24` or `192.168.1.10-60`) finds cameras on another subnet or with discovery off; a camera can be added by its address. One camera login adds every camera ticked; ones that refuse it stay ticked to try again.
+
+After that the app is signed in. Setup can't be run again once an account exists; there is no admin token any more (one left by an older version is deleted).
 
 Download the binary for your platform from the Releases page, or build it with Go 1.26 or newer:
 
@@ -55,12 +65,15 @@ go build ./cmd/amaxvms
 ./amaxvms probe -user admin -pass PASSWORD 192.168.1.20   # read one camera's streams
 ```
 
-On first run the server creates a self-signed TLS certificate and an admin API token in its data folder, and prints the token once. Pass it as `Authorization: Bearer <token>`:
+On first run the server creates a self-signed TLS certificate in its data folder and prints its setup code. Set it up from the app, or with the API from the same computer:
 
 ```sh
-curl -k https://localhost:7443/api/v1/health
-curl -k -X POST -H "Authorization: Bearer $(cat data/admin.token)" https://localhost:7443/api/v1/cameras/discover
+curl -k https://localhost:7443/api/v1/setup
+curl -k -X POST https://localhost:7443/api/v1/setup \
+  -d '{"username":"john","password":"at least 10 characters","recordings":""}'
 ```
+
+From another computer add `"code":"XXXX-XXXX-XXXX"`. The answer holds a session token to send as `Authorization: Bearer <token>`.
 
 ONVIF discovery uses UDP multicast, so the server must be on the same network segment as the cameras, and the firewall must allow UDP port 3702.
 
@@ -74,7 +87,7 @@ To start the server with the computer and restart it if it stops, unpack the rel
 | macOS | `sudo ./amaxvms install` | `/usr/local/amaxvms` | `/Library/Application Support/Amax VMS` | `amaxvms.log` in the data folder |
 | Windows | `amaxvms.exe install` in a command prompt opened with Run as administrator | `C:\Program Files\Amax VMS` | `C:\ProgramData\Amax VMS` | `amaxvms.log` in the data folder |
 
-`install` takes `-data`, `-recordings`, `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. `-recordings` puts video on a disk of its own (for example `-recordings D:\AmaxRecordings` or `-recordings /mnt/video/amaxvms`) while settings, the database and keys stay in `-data` on the system disk. Install marks that folder with a `.amaxvms-recordings` file; the server only records into a folder that has it, so a disk that is not connected stops recording with a clear error instead of filling the system disk. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. The admin token for the first sign-in is in `admin.token` in the data folder; as a service it is not printed. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
+`install` takes `-data`, `-recordings`, `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. `-recordings` puts video on a disk of its own (for example `-recordings D:\AmaxRecordings` or `-recordings /mnt/video/amaxvms`) while settings, the database and keys stay in `-data` on the system disk. Install marks that folder with a `.amaxvms-recordings` file; the server only records into a folder that has it, so a disk that is not connected stops recording with a clear error instead of filling the system disk. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. `install` prints the setup code of a new server; `amaxvms setup-code` shows it later. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
 
 ### Amax Server Admin Tool
 
@@ -89,16 +102,16 @@ The Admin Tool looks after the service on the server computer itself, and works 
 - looking for a newer release, only when asked;
 - the end of the server log.
 
-Open it from the Start menu (**Amax VMS Server, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in the browser; the link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
+Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in the browser; the link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
 
 ## Users and roles
 
-On first run the server prints a bootstrap **admin API token** (kept in `data/admin.token`). Use it once to create real users, then log in as them:
+The first admin is made at [first-run setup](#first-run-setup); admins add other users in the app (Settings, Users) or with the API:
 
 ```sh
-curl -k -X POST -H "Authorization: Bearer $(cat data/admin.token)" https://localhost:7443/api/v1/users \
-  -d '{"username":"john","password":"at least 10 characters","role":"admin"}'
-curl -k https://localhost:7443/api/v1/auth/login -d '{"username":"john","password":"at least 10 characters"}'
+curl -k -X POST -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/v1/users \
+  -d '{"username":"amy","password":"at least 10 characters","role":"operator"}'
+curl -k https://localhost:7443/api/v1/auth/login -d '{"username":"amy","password":"at least 10 characters"}'
 ```
 
 Login returns a session `token` (valid 30 days) to send as `Authorization: Bearer <token>`.
@@ -518,8 +531,13 @@ amaxrelay new-key > /etc/amaxrelay/key
 amaxrelay -domain relay.example.com -join-key-file /etc/amaxrelay/key
 ```
 
-Releases include `amaxrelay-<version>-linux-<arch>.tar.gz` with a systemd
-unit (`amaxrelay.service`; set your domain in it). `-domain` gets a Let's
+The easiest way is the Linux installer (`sudo sh amaxvms-…-installer.run
+--components relay --relay-domain relay.example.com`), or the
+`amaxrelay-<version>-linux-<arch>.deb`/`.rpm` package: it makes the join key
+in /etc/amaxrelay/key and runs the relay as the `amaxrelay` service once
+`AMAXRELAY_DOMAIN=` is set in /etc/amaxrelay/relay.conf. Releases also
+include `amaxrelay-<version>-linux-<arch>.tar.gz` with a systemd unit
+(`amaxrelay.service`; set your domain in it). `-domain` gets a Let's
 Encrypt certificate by itself; `-cert`/`-key` use your
 own instead. Without a join key, any server could use the relay, so `-open`
 must be passed to allow that.

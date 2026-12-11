@@ -3,12 +3,16 @@ name: client
 on:
   push:
     branches: [main]
-    paths: ["client/**", "packaging/**", ".github/workflows/client.yml"]
+    paths: ["client/**", "packaging/**", "server/**", ".github/workflows/client.yml"]
   pull_request:
-    paths: ["client/**", "packaging/**", ".github/workflows/client.yml"]
+    paths: ["client/**", "packaging/**", "server/**", ".github/workflows/client.yml"]
 
 permissions:
   contents: read
+
+env:
+  # MediaMTX bundled in the installers; the same as release.yml.
+  MEDIAMTX_VERSION: v1.22.1
 
 jobs:
   test:
@@ -90,19 +94,35 @@ jobs:
           esac
           ls -l ../dist
       - if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      # One installer with the server and the app (and on Linux the relay)
+      # to choose from: setup.exe, .pkg or .run.
+      - if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos'
         name: Installer
         shell: bash
         working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tag="pr${{ github.event.pull_request.number || github.run_number }}"
           case "${{ matrix.target }}" in
             linux) GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.1
-                   export PATH="$(go env GOPATH)/bin:$PATH" ;;
+                   export PATH="$(go env GOPATH)/bin:$PATH"
+                   packaging/stage-server.sh linux amd64 "$tag" "$MEDIAMTX_VERSION" work
+                   packaging/installer.sh linux "$tag" dist "work/amaxvms-$tag-linux-amd64" amd64 yes ;;
             windows) choco install innosetup -y --no-progress
                      iscc=$(ls -d "/c/Program Files (x86)"/Inno\ Setup*/ | head -1)
-                     export PATH="$iscc:$PATH" ;;
+                     export PATH="$iscc:$PATH"
+                     packaging/stage-server.sh windows amd64 "$tag" "$MEDIAMTX_VERSION" work
+                     packaging/installer.sh windows "$tag" dist "work/amaxvms-$tag-windows-amd64" ;;
+            macos) packaging/stage-server.sh darwin amd64 "$tag" "$MEDIAMTX_VERSION" work
+                   packaging/stage-server.sh darwin arm64 "$tag" "$MEDIAMTX_VERSION" work
+                   packaging/installer.sh macos "$tag" dist "work/amaxvms-$tag-darwin-amd64" "work/amaxvms-$tag-darwin-arm64" ;;
           esac
-          packaging/client-installers.sh ${{ matrix.target }} "pr${{ github.event.pull_request.number || github.run_number }}" dist
       - uses: actions/upload-artifact@v4
         with:
           name: client-${{ matrix.target }}

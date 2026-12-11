@@ -82,10 +82,11 @@ jobs:
           else
             gh release create "$TAG" dist/* --generate-notes \
               --title "Amax VMS $TAG" \
-              --notes "Each download contains the amaxvms server and MediaMTX $MEDIAMTX_VERSION (MIT licence) for live view and recording. Installers set the server up as a service: setup.exe on Windows, .pkg on macOS, .deb or .rpm on Linux. The .zip and .tar.gz downloads hold the same files for running ./amaxvms serve by hand. The apps have installers too. amaxrelay is the relay for remote access without port forwarding; see the README."
+              --notes "Install with one file per computer, which asks which parts to install (the server, the app, and on Linux the relay): amaxvms-…-windows-x64-setup.exe, amaxvms-…-macos.pkg or amaxvms-…-linux-…-installer.run. After installing, the app finds the server and sets it up: administrator account, recordings disk and cameras. The server bundles MediaMTX $MEDIAMTX_VERSION (MIT licence). The .deb and .rpm packages hold the same parts for apt or dnf; the .zip and .tar.gz downloads hold the server for running ./amaxvms serve by hand. Android and iOS apps are separate downloads."
           fi
 
-  # Server installers (.deb, .rpm, setup.exe, .pkg), once the release exists.
+  # Server and relay packages for 64-bit ARM Linux, once the release exists.
+  # The installers for Windows, macOS and x64 Linux are made with the app.
   installers:
     needs: build
     uses: ./.github/workflows/installers.yml
@@ -147,19 +148,35 @@ jobs:
           esac
           ls -l ../dist
       - if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      # One installer with the server and the app (and on Linux the relay)
+      # to choose from: setup.exe, .pkg or .run.
+      - if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos'
         name: Installer
         shell: bash
         working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tag="$TAG"
           case "${{ matrix.target }}" in
             linux) GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.1
-                   export PATH="$(go env GOPATH)/bin:$PATH" ;;
+                   export PATH="$(go env GOPATH)/bin:$PATH"
+                   packaging/stage-server.sh linux amd64 "$tag" "$MEDIAMTX_VERSION" work
+                   packaging/installer.sh linux "$tag" dist "work/amaxvms-$tag-linux-amd64" amd64 yes ;;
             windows) choco install innosetup -y --no-progress
                      iscc=$(ls -d "/c/Program Files (x86)"/Inno\ Setup*/ | head -1)
-                     export PATH="$iscc:$PATH" ;;
+                     export PATH="$iscc:$PATH"
+                     packaging/stage-server.sh windows amd64 "$tag" "$MEDIAMTX_VERSION" work
+                     packaging/installer.sh windows "$tag" dist "work/amaxvms-$tag-windows-amd64" ;;
+            macos) packaging/stage-server.sh darwin amd64 "$tag" "$MEDIAMTX_VERSION" work
+                   packaging/stage-server.sh darwin arm64 "$tag" "$MEDIAMTX_VERSION" work
+                   packaging/installer.sh macos "$tag" dist "work/amaxvms-$tag-darwin-amd64" "work/amaxvms-$tag-darwin-arm64" ;;
           esac
-          packaging/client-installers.sh ${{ matrix.target }} "$TAG" dist
       - name: Attach to the release
         shell: bash
         env:

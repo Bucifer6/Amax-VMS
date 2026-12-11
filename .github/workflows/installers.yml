@@ -1,9 +1,11 @@
 name: installers
 
-# Server installers: .deb and .rpm (Linux), setup.exe (Windows) and .pkg
-# (macOS). release.yml calls this to attach them to a release; on a pull
-# request that changes the packaging it builds them as artifacts to check.
-# The app's installers are made in the client build jobs.
+# The installer for 64-bit ARM Linux (such as a small server for the relay,
+# or a Raspberry Pi class recorder): the server and the relay, as a .run
+# installer and as .deb and .rpm packages. release.yml calls this; on a pull
+# request that changes the packaging it builds them to check. The
+# installers for Windows, macOS and x64 Linux, which also hold the app, are
+# made in the app's build jobs (client.yml and release.yml).
 on:
   pull_request:
     paths: ["packaging/**", ".github/workflows/installers.yml", "server/cmd/**"]
@@ -25,21 +27,8 @@ env:
   MEDIAMTX_VERSION: v1.22.1
 
 jobs:
-  server:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: linux
-          - os: windows-latest
-            target: windows
-          - os: macos-latest
-            target: darwin
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+  linux-arm64:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,41 +37,21 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: Install packaging tools
-        run: |
-          set -euo pipefail
-          case "${{ matrix.target }}" in
-            linux) GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.1
-                   echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH" ;;
-            windows) choco install innosetup -y --no-progress
-                     iscc=$(ls -d "/c/Program Files (x86)"/Inno\ Setup*/ | head -1)
-                     echo "$(cygpath -w "$iscc")" >> "$GITHUB_PATH" ;;
-          esac
-      - name: Build the server
+      - name: Make the installer
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mtx=$MEDIAMTX_VERSION
-          if [ "$mtx" = latest ]; then
-            mtx=$(gh api repos/bluenviron/mediamtx/releases/latest --jq .tag_name)
-          fi
-          case "${{ matrix.target }}" in
-            windows) archs="amd64" ;;
-            *) archs="amd64 arm64" ;;
-          esac
-          for a in $archs; do
-            packaging/stage-server.sh ${{ matrix.target }} "$a" "$TAG" "$mtx" work
-          done
-      - name: Make the installers
+          GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.1
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          packaging/stage-server.sh linux arm64 "$TAG" "$MEDIAMTX_VERSION" work
+          packaging/installer.sh linux "$TAG" dist "work/amaxvms-$TAG-linux-arm64" arm64 no
+      - name: Check the installer unpacks
         run: |
           set -euo pipefail
-          t=${{ matrix.target }}
-          if [ "$t" = windows ]; then
-            packaging/server-installers.sh windows "$TAG" "work/amaxvms-$TAG-windows-amd64" dist
-          else
-            packaging/server-installers.sh "$t" "$TAG" "work/amaxvms-$TAG-$t-amd64" "work/amaxvms-$TAG-$t-arm64" dist
-          fi
+          sh dist/*-installer.run --extract check
+          ls check/server.deb check/relay.deb check/server.rpm check/relay.rpm
+          rm -rf check
       - if: inputs.tag != ''
         name: Attach to the release
         env:
@@ -91,6 +60,6 @@ jobs:
       - if: inputs.tag == ''
         uses: actions/upload-artifact@v4
         with:
-          name: server-installers-${{ matrix.target }}
+          name: installers-linux-arm64
           path: dist/*
           retention-days: 14

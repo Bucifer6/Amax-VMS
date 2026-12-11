@@ -698,7 +698,7 @@ class _CameraSetupStepState extends State<CameraSetupStep> {
           key: const Key('more-ways'),
           tilePadding: EdgeInsets.zero,
           title: const Text('Scan an address range, or add by address'),
-          childrenPadding: const EdgeInsets.only(bottom: 8),
+          childrenPadding: const EdgeInsets.only(top: 8, bottom: 8),
           children: [
             Row(
               children: [

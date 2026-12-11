@@ -1,0 +1,28 @@
+# Amax VMS relay, as installed by the amaxrelay package. Set the relay's
+# domain in /etc/amaxrelay/relay.conf, then
+#   sudo systemctl enable --now amaxrelay
+# Open 443/tcp and 3478/udp. Port 443 is also used to get the certificate.
+[Unit]
+Description=Amax VMS relay
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/amaxrelay/relay.conf
+
+[Service]
+EnvironmentFile=/etc/amaxrelay/relay.conf
+# The join key stays readable by root only; systemd hands the service a copy.
+LoadCredential=key:/etc/amaxrelay/key
+ExecStart=/usr/bin/amaxrelay -domain ${AMAXRELAY_DOMAIN} -join-key-file %d/key -data /var/lib/amaxrelay
+DynamicUser=yes
+StateDirectory=amaxrelay
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

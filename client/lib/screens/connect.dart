@@ -75,7 +75,18 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
   Future<void> _find() async {
     setState(() => _found = null);
-    final found = await widget.finder!();
+    var found = await widget.finder!();
+    // Just installed, the server may still be starting: on a first run,
+    // look a few more times before saying none answered.
+    for (
+      var i = 0;
+      i < 4 && found.isEmpty && widget.saved.address.isEmpty;
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!mounted) return;
+      found = await widget.finder!();
+    }
     if (!mounted) return;
     setState(() => _found = found);
     // A fresh install: fill in the server found, and set it up if it is new.
