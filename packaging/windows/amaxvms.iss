@@ -40,9 +40,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
-; Remember the parts chosen, so an upgrade offers the same ones.
+; Remember the type and parts chosen, so an upgrade offers the same ones.
 UsePreviousSetupType=yes
-UsePreviousComponents=yes
 
 [Types]
 Name: "full"; Description: "Server and app (this computer records the cameras)"
