@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -280,6 +281,52 @@ type Manager struct {
 	// MediaMTX will notice, after a change it would have ignored.
 	wroteAt time.Time
 	again   *time.Timer
+	// extra is when each camera made to record by a rule may stop; cams
+	// is the last list Sync had, to apply such a change at once.
+	extra map[int64]time.Time
+	cams  []store.Camera
+}
+
+// RecordFor makes a camera record for d from now, whatever its switch and
+// schedule say; a later call can lengthen it. The recording stops at the
+// next schedule check after that (every 20 seconds).
+func (m *Manager) RecordFor(cameraID int64, d time.Duration) error {
+	m.mu.Lock()
+	if m.extra == nil {
+		m.extra = map[int64]time.Time{}
+	}
+	until := time.Now().Add(d)
+	if until.After(m.extra[cameraID]) {
+		m.extra[cameraID] = until
+	}
+	cams := m.cams
+	m.mu.Unlock()
+	if cams == nil {
+		return nil // the first schedule check will start it
+	}
+	return m.Sync(cams)
+}
+
+// withExtra returns cams with those a rule made record switched on.
+// Call with m.mu held.
+func (m *Manager) withExtra(cams []store.Camera) []store.Camera {
+	if len(m.extra) == 0 {
+		return cams
+	}
+	now := time.Now()
+	out := slices.Clone(cams)
+	for i, c := range out {
+		until, ok := m.extra[c.ID]
+		if !ok {
+			continue
+		}
+		if !now.Before(until) {
+			delete(m.extra, c.ID)
+			continue
+		}
+		out[i].RecordingOff, out[i].RecordSchedule = false, nil
+	}
+	return out
 }
 
 // reloadGap is how long MediaMTX ignores changes to its file after
@@ -322,7 +369,8 @@ func (m *Manager) SetICEServers(urls []string) {
 func (m *Manager) Sync(cams []store.Camera) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cfg, err := RenderConfig(m.set, cams)
+	m.cams = cams
+	cfg, err := RenderConfig(m.set, m.withExtra(cams))
 	if err != nil {
 		return err
 	}

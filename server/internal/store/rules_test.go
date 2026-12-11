@@ -28,7 +28,7 @@ func TestRuleValidate(t *testing.T) {
 		"no actions":   func(r *Rule) { r.Actions = nil },
 		"bad email":    func(r *Rule) { r.Actions[0].To = []string{"nope"} },
 		"bad url":      func(r *Rule) { r.Actions[1].URL = "file:///etc/passwd" },
-		"bad method":   func(r *Rule) { r.Actions[1].Method = "DELETE" },
+		"bad method":   func(r *Rule) { r.Actions[1].Method = "PATCH" },
 		"no preset":    func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionPTZPreset} },
 		"bad time":     func(r *Rule) { r.When.Schedule = &RuleSchedule{From: "25:00", To: "06:00"} },
 		"bad day":      func(r *Rule) { r.When.Schedule = &RuleSchedule{From: "18:00", To: "06:00", Days: []int{7}} },

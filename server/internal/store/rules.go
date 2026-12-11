@@ -36,11 +36,23 @@ const (
 	// classes by name. It comes a few seconds after the object leaves
 	// the camera's view, once the search model has looked at it.
 	RuleObjectClass = "object.class"
+	// RuleButton is an operator pressing the rule's action button in the
+	// app. The rule's cameras say which camera tiles show the button; a
+	// rule with no cameras is a site-wide button.
+	RuleButton = "button.pressed"
+	// RuleTime starts the rule at set times (Times) on the schedule's
+	// days.
+	RuleTime = "time.of_day"
+	// RuleData is a record of external data, such as a number plate or a
+	// till receipt, sent by another system; Sources limits the HTTP
+	// integrations it comes from and Match the text it contains.
+	RuleData = "data.received"
 )
 
 // RuleEvents lists what can start a rule.
 var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline,
-	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass}
+	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass,
+	RuleButton, RuleTime, RuleData}
 
 // Rule actions.
 const (
@@ -57,7 +69,27 @@ const (
 	// ActionChat posts a message to a Teams, Slack or Google Chat
 	// incoming webhook (Chat names which, URL is the webhook).
 	ActionChat = "chat"
+	// ActionMQTT publishes Body to Topic on the broker of MQTT
+	// integration IntegrationID.
+	ActionMQTT = "mqtt"
+	// ActionRecord makes a camera (CameraID, 0 for the event's) record for
+	// Seconds even when its switch or schedule says not to.
+	ActionRecord = "record"
+	// ActionSetPoint sets point PointID, of an HTTP integration, to State:
+	// a virtual input other rules can use as a condition.
+	ActionSetPoint = "set_point"
 )
+
+// HTTPMethods are the methods the http action can call a URL with.
+var HTTPMethods = []string{"GET", "POST", "PUT", "DELETE"}
+
+// MaxRecordSeconds is the longest a record action makes a camera record:
+// an hour.
+const MaxRecordSeconds = 3600
+
+// Placeholders are what action texts (URL, body, MQTT topic and message)
+// can contain; the rules engine fills them in for each event.
+var Placeholders = []string{"{rule}", "{event}", "{text}", "{camera}", "{camera_id}", "{kind}", "{time}", "{server}"}
 
 // ChatServices are the chat systems a rule can post to.
 var ChatServices = []string{"teams", "slack", "google_chat", "discord"}
@@ -105,6 +137,13 @@ type RuleTrigger struct {
 	// Conditions must all hold when the event happens, such as "only
 	// while the intruder alarm is set" (a point that is active when set).
 	Conditions []RuleCondition `json:"conditions,omitempty"`
+	// Times, for time.of_day rules, are "HH:MM" in the server's zone; the
+	// schedule's days, if any, pick the days.
+	Times []string `json:"times,omitempty"`
+	// Sources and Match limit data.received rules to these HTTP
+	// integrations and to records whose text contains Match (any case).
+	Sources []int64 `json:"sources,omitempty"`
+	Match   string  `json:"match,omitempty"`
 }
 
 // RuleCondition is something that must be true for a rule to run.
@@ -149,6 +188,16 @@ type RuleAction struct {
 	// Chat is teams, slack, google_chat or discord, with URL the
 	// incoming webhook.
 	Chat string `json:"chat,omitempty"`
+	// Body and Headers go with an http call; Body is also the MQTT
+	// message. Both may hold placeholders.
+	Body    string            `json:"body,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	// IntegrationID and Topic say where an mqtt action publishes.
+	IntegrationID int64  `json:"integration_id,omitempty"`
+	Topic         string `json:"topic,omitempty"`
+	// PointID and State are what set_point sets.
+	PointID int64  `json:"point_id,omitempty"`
+	State   string `json:"state,omitempty"`
 }
 
 // MaxRelaySeconds is the longest an output is switched on: 10 minutes.
@@ -234,6 +283,9 @@ func (r *Rule) Validate() error {
 			return fmt.Errorf("%w: %s", ErrBadRule, err.Error())
 		}
 	}
+	if err := r.When.validateExtra(); err != nil {
+		return err
+	}
 	if len(r.Actions) == 0 || len(r.Actions) > 10 {
 		return badRule("a rule needs 1 to 10 actions")
 	}
@@ -276,14 +328,66 @@ func (a *RuleAction) validate() error {
 		if a.Method == "" {
 			a.Method = "POST"
 		}
-		if a.Method != "GET" && a.Method != "POST" {
-			return badRule("a URL is called with GET or POST")
+		if !slices.Contains(HTTPMethods, a.Method) {
+			return badRule("a URL is called with %s", strings.Join(HTTPMethods, ", "))
 		}
-		u, err := url.Parse(strings.TrimSpace(a.URL))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(a.URL) > 2000 {
+		// The URL may hold placeholders, so it is checked with them
+		// filled in with plain words.
+		raw := strings.TrimSpace(a.URL)
+		u, err := url.Parse(fillSample(raw))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(raw) > 2000 {
 			return badRule("calling a URL needs an http(s) URL")
 		}
-		*a = RuleAction{Type: a.Type, Method: a.Method, URL: u.String()}
+		// The address itself is fixed: placeholders, which can carry text
+		// other systems sent, only go in its path and query.
+		authority := raw[strings.Index(raw, "://")+3:]
+		if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+			authority = authority[:i]
+		}
+		if strings.Contains(authority, "{") {
+			return badRule("placeholders can't be in the URL's host; put them in its path or query")
+		}
+		if len(a.Body) > 8000 {
+			return badRule("a body is at most 8000 characters")
+		}
+		if a.Method == "GET" {
+			a.Body = ""
+		}
+		headers, err := cleanHeaders(a.Headers)
+		if err != nil {
+			return err
+		}
+		*a = RuleAction{Type: a.Type, Method: a.Method, URL: raw, Body: a.Body, Headers: headers}
+	case ActionMQTT:
+		a.Topic = strings.TrimSpace(a.Topic)
+		if a.IntegrationID <= 0 {
+			return badRule("publishing to MQTT needs one of the MQTT integrations")
+		}
+		if a.Topic == "" || len(a.Topic) > 200 || strings.ContainsAny(a.Topic, "+#") {
+			return badRule("publishing to MQTT needs a topic, without + or #")
+		}
+		if len(a.Body) > 8000 {
+			return badRule("a message is at most 8000 characters")
+		}
+		*a = RuleAction{Type: a.Type, IntegrationID: a.IntegrationID, Topic: a.Topic, Body: a.Body}
+	case ActionRecord:
+		if a.Seconds == 0 {
+			a.Seconds = 60
+		}
+		if a.Seconds < 10 || a.Seconds > MaxRecordSeconds || a.CameraID < 0 {
+			return badRule("recording runs for 10 to %d seconds", MaxRecordSeconds)
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Seconds: a.Seconds}
+	case ActionSetPoint:
+		if a.PointID <= 0 {
+			return badRule("setting a point needs the point")
+		}
+		switch a.State {
+		case PointActive, PointNormal:
+		default:
+			return badRule("a point is set to active or normal")
+		}
+		*a = RuleAction{Type: a.Type, PointID: a.PointID, State: a.State}
 	case ActionRelay:
 		a.Relay = strings.TrimSpace(a.Relay)
 		if a.Seconds == 0 {
@@ -344,6 +448,16 @@ func (r *Rule) MatchesSubject(typ string, cam Camera, kind string, door, point i
 	if len(r.When.Points) > 0 && !slices.Contains(r.When.Points, point) {
 		return false
 	}
+	switch typ {
+	case RuleTime:
+		// Times and days are checked by AtTime; the rule's cameras say
+		// which camera the actions use.
+		return true
+	case RuleButton:
+		// The rule's cameras say where the button shows; the app checks
+		// the pressed tile is one of them.
+		return r.When.Schedule.Contains(t)
+	}
 	if len(r.When.Cameras)+len(r.When.Groups) > 0 {
 		acc := CameraAccess{Cameras: r.When.Cameras, Groups: r.When.Groups}
 		if cam.ID == 0 || !acc.Allows(cam) {
@@ -351,6 +465,91 @@ func (r *Rule) MatchesSubject(typ string, cam Camera, kind string, door, point i
 		}
 	}
 	return r.When.Schedule.Contains(t)
+}
+
+// validateExtra checks the fields of button, time and data triggers.
+func (w *RuleTrigger) validateExtra() error {
+	if w.Event != RuleTime {
+		w.Times = nil
+	} else {
+		if len(w.Times) == 0 || len(w.Times) > 24 {
+			return badRule("a timed rule runs at 1 to 24 times a day")
+		}
+		for _, t := range w.Times {
+			if !hhmm.MatchString(t) {
+				return badRule("times are HH:MM")
+			}
+		}
+		slices.Sort(w.Times)
+		w.Times = slices.Compact(w.Times)
+	}
+	if w.Event != RuleData {
+		w.Sources, w.Match = nil, ""
+		return nil
+	}
+	w.Match = strings.TrimSpace(w.Match)
+	if len(w.Sources) > 50 || len([]rune(w.Match)) > 200 {
+		return badRule("too many sources, or matching text over 200 characters")
+	}
+	slices.Sort(w.Sources)
+	w.Sources = slices.Compact(w.Sources)
+	return nil
+}
+
+// AtTime reports whether a time.of_day rule is due at t (to the minute,
+// in t's location): one of its times on one of its days.
+func (r *Rule) AtTime(t time.Time) bool {
+	if r.When.Event != RuleTime {
+		return false
+	}
+	if sc := r.When.Schedule; sc != nil && len(sc.Days) > 0 && !slices.Contains(sc.Days, int(t.Weekday())) {
+		return false
+	}
+	return slices.Contains(r.When.Times, t.Format("15:04"))
+}
+
+// MatchesData reports whether a data record from source with text starts
+// a data.received rule.
+func (r *Rule) MatchesData(source int64, text string) bool {
+	if r.When.Event != RuleData {
+		return false
+	}
+	if len(r.When.Sources) > 0 && !slices.Contains(r.When.Sources, source) {
+		return false
+	}
+	return r.When.Match == "" || strings.Contains(strings.ToLower(text), strings.ToLower(r.When.Match))
+}
+
+// fillSample puts plain words in place of placeholders, to check a URL.
+func fillSample(s string) string {
+	for _, p := range Placeholders {
+		s = strings.ReplaceAll(s, p, "x")
+	}
+	return s
+}
+
+var headerName = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]{1,64}$`)
+
+func cleanHeaders(h map[string]string) (map[string]string, error) {
+	if len(h) == 0 {
+		return nil, nil
+	}
+	if len(h) > 20 {
+		return nil, badRule("at most 20 headers")
+	}
+	out := make(map[string]string, len(h))
+	for k, v := range h {
+		k = strings.TrimSpace(k)
+		if !headerName.MatchString(k) || len(v) > 2000 || strings.ContainsAny(v, "\r\n") {
+			return nil, badRule("header %q is not valid", k)
+		}
+		switch strings.ToLower(k) {
+		case "host", "content-length", "transfer-encoding", "connection":
+			return nil, badRule("header %q is set by the server", k)
+		}
+		out[k] = v
+	}
+	return out, nil
 }
 
 // ErrBadSchedule is returned for a schedule with bad times or days.

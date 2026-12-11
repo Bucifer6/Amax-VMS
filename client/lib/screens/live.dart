@@ -7,6 +7,7 @@ import '../state/board.dart';
 import '../state/groups.dart';
 import '../state/views.dart';
 import '../ui/theme.dart';
+import '../ui/action_buttons.dart';
 import '../ui/widgets.dart';
 import 'cameras.dart';
 
@@ -65,7 +66,12 @@ class LivePage extends StatelessWidget {
             builder: (context, _) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _ViewBar(views: views),
+                _ViewBar(
+                  views: views,
+                  onButtons: actions.buttons == null || !user.canAcknowledge
+                      ? null
+                      : () => showActionButtons(context, actions.buttons!),
+                ),
                 const Divider(height: 1),
                 Expanded(
                   child: ViewGrid(
@@ -316,9 +322,12 @@ class _CameraRow extends StatelessWidget {
 }
 
 class _ViewBar extends StatelessWidget {
-  const _ViewBar({required this.views});
+  const _ViewBar({required this.views, this.onButtons});
 
   final Views views;
+
+  /// Shows the action buttons; null hides the button.
+  final VoidCallback? onButtons;
 
   Future<void> _rename(BuildContext context, int index) async {
     final ctl = TextEditingController(text: views.views[index].name);
@@ -393,6 +402,12 @@ class _ViewBar extends StatelessWidget {
             selected: {current.columns},
             onSelectionChanged: (s) => views.setColumns(s.first),
           ),
+          if (onButtons != null)
+            IconButton(
+              tooltip: 'Action buttons',
+              icon: const Icon(Icons.touch_app_outlined),
+              onPressed: onButtons,
+            ),
           PopupMenuButton<String>(
             tooltip: 'View options',
             onSelected: (v) => switch (v) {
@@ -532,6 +547,14 @@ class _Cell extends StatelessWidget {
                     ),
               onTour: () => _editTour(context, tile.camera.id),
               onClear: () => views.clear(index),
+              onButtons: actions.buttons == null || !user.canAcknowledge
+                  ? null
+                  : () => showActionButtons(
+                      context,
+                      actions.buttons!,
+                      cameraId: tile.camera.id,
+                      cameraName: tile.name,
+                    ),
             ),
           );
         }
@@ -875,8 +898,11 @@ class _TileMenu extends StatelessWidget {
     this.touring = false,
     this.onRecordings,
     this.onReplay,
+    this.onButtons,
   });
 
+  /// Shows the action buttons for this camera.
+  final VoidCallback? onButtons;
   final CameraTile tile;
   final VoidCallback onOpen;
   final VoidCallback onClear;
@@ -896,6 +922,7 @@ class _TileMenu extends StatelessWidget {
       'recordings' => onRecordings?.call(),
       'replay' => onReplay?.call(),
       'tour' => onTour(),
+      'buttons' => onButtons?.call(),
       'clear' => onClear(),
       _ => null,
     },
@@ -908,6 +935,8 @@ class _TileMenu extends StatelessWidget {
         ),
       if (onRecordings != null)
         const PopupMenuItem(value: 'recordings', child: Text('Recordings')),
+      if (onButtons != null)
+        const PopupMenuItem(value: 'buttons', child: Text('Action buttons')),
       PopupMenuItem(
         value: 'tour',
         child: Text(touring ? 'Change camera tour' : 'Camera tour'),

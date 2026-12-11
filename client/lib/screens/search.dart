@@ -80,7 +80,7 @@ List<SearchHit> mergeHits({
 }
 
 /// What the search page looks through.
-enum SearchMode { events, objects }
+enum SearchMode { events, objects, data }
 
 /// Finds bookmarks and alarms across every camera, or people and vehicles
 /// the server's analytics saw, and plays from them.
@@ -91,8 +91,12 @@ class SearchPage extends StatefulWidget {
     required this.bookmarks,
     required this.actions,
     this.objects,
+    this.data,
     this.canTeach = false,
   });
+
+  /// External data sent by other systems (plates, tills…); null hides it.
+  final ActionSource? data;
 
   final Board board;
 
@@ -116,6 +120,9 @@ class _SearchPageState extends State<SearchPage> {
   List<SearchHit>? _hits;
   SearchMode _mode = SearchMode.events;
   ObjectResults? _found;
+  List<DataRecord>? _records;
+  List<DataSource> _sources = const [];
+  int? _source;
 
   /// The object whose look-alikes are listed, if any.
   SeenObject? _like;
@@ -156,6 +163,34 @@ class _SearchPageState extends State<SearchPage> {
       _error = null;
     });
     final after = DateTime.now().subtract(_period.span);
+    final data = widget.data;
+    if (_mode == SearchMode.data && data != null) {
+      try {
+        final (records, sources) = await (
+          data.data(
+            query: _query.text.trim(),
+            sourceId: _source,
+            cameraId: _camera,
+            after: after,
+            limit: 500,
+          ),
+          data.dataSources().catchError((_) => _sources),
+        ).wait;
+        if (!mounted || run != _run) return;
+        setState(() {
+          _records = records;
+          _sources = sources;
+          _busy = false;
+        });
+      } catch (e) {
+        if (!mounted || run != _run) return;
+        setState(() {
+          _busy = false;
+          _error = errorText(e);
+        });
+      }
+      return;
+    }
     final objects = widget.objects;
     if (_mode == SearchMode.objects && objects != null) {
       try {
@@ -627,6 +662,62 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  Widget _dataResults(BuildContext context, List<DataRecord> list) {
+    final theme = Theme.of(context);
+    if (list.isEmpty) {
+      return EmptyState(
+        icon: Icons.search_off,
+        title: 'Nothing found',
+        message:
+            'No data in the last ${_period.label}. Other systems, such as '
+            'number plate cameras or tills, send data with an HTTP '
+            'integration’s token (Settings > Integrations).',
+      );
+    }
+    return ListView.separated(
+      itemCount: list.length + 1,
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (context, i) {
+        if (i == 0) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text(
+              list.length == 1 ? '1 result' : '${list.length} results',
+              style: theme.textTheme.labelLarge,
+            ),
+          );
+        }
+        final r = list[i - 1];
+        final fields = [
+          for (final e in r.fields.entries)
+            if (!r.text.contains(e.value)) '${e.key}: ${e.value}',
+        ];
+        return ListTile(
+          leading: Icon(
+            Icons.dataset_outlined,
+            color: theme.colorScheme.primary,
+          ),
+          title: Text(r.text),
+          subtitle: Text(
+            [
+              formatWhen(context, r.at),
+              if (r.source.isNotEmpty) r.source,
+              for (final c in r.cameras) _name(c),
+              ...fields,
+            ].join(' · '),
+          ),
+          trailing: r.cameras.isEmpty ? null : const Icon(Icons.play_arrow),
+          onTap: r.cameras.isEmpty
+              ? null
+              : () => _play(
+                  r.cameras.first,
+                  r.at.subtract(const Duration(seconds: 5)),
+                ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -644,20 +735,27 @@ class _SearchPageState extends State<SearchPage> {
             runSpacing: 12,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (widget.objects != null)
+              if (widget.objects != null || widget.data != null)
                 SegmentedButton<SearchMode>(
                   showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
+                  segments: [
+                    const ButtonSegment(
                       value: SearchMode.events,
                       icon: Icon(Icons.event_note),
                       label: Text('Events'),
                     ),
-                    ButtonSegment(
-                      value: SearchMode.objects,
-                      icon: Icon(Icons.person_search),
-                      label: Text('People and vehicles'),
-                    ),
+                    if (widget.objects != null)
+                      const ButtonSegment(
+                        value: SearchMode.objects,
+                        icon: Icon(Icons.person_search),
+                        label: Text('People and vehicles'),
+                      ),
+                    if (widget.data != null)
+                      const ButtonSegment(
+                        value: SearchMode.data,
+                        icon: Icon(Icons.dataset_outlined),
+                        label: Text('Data'),
+                      ),
                   ],
                   selected: {_mode},
                   onSelectionChanged: (s) {
@@ -677,9 +775,12 @@ class _SearchPageState extends State<SearchPage> {
                   },
                   decoration: InputDecoration(
                     labelText: 'Search',
-                    hintText: _mode == SearchMode.objects
-                        ? 'Such as "red car" or "person with a backpack"'
-                        : 'A note, such as "van", or person, motion',
+                    hintText: switch (_mode) {
+                      SearchMode.objects =>
+                        'Such as "red car" or "person with a backpack"',
+                      SearchMode.data => 'A plate, receipt number or any text',
+                      _ => 'A note, such as "van", or person, motion',
+                    },
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: IconButton(
                       tooltip: 'Search now',
@@ -727,6 +828,33 @@ class _SearchPageState extends State<SearchPage> {
                   _search();
                 },
               ),
+              if (_mode == SearchMode.data && _sources.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: DropdownButtonFormField<int?>(
+                    initialValue: _source,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'From'),
+                    items: [
+                      const DropdownMenuItem(
+                        value: null,
+                        child: Text('Every system'),
+                      ),
+                      for (final src in _sources)
+                        DropdownMenuItem(
+                          value: src.id,
+                          child: Text(
+                            src.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      _source = v;
+                      _search();
+                    },
+                  ),
+                ),
               if (_mode == SearchMode.events) ...[
                 FilterChip(
                   label: const Text('Bookmarks'),
@@ -763,6 +891,10 @@ class _SearchPageState extends State<SearchPage> {
                     child: const Text('Try again'),
                   ),
                 )
+              : _mode == SearchMode.data
+              ? (_records == null
+                    ? const SizedBox.shrink()
+                    : _dataResults(context, _records!))
               : _mode == SearchMode.objects
               ? (_found == null
                     ? const SizedBox.shrink()
