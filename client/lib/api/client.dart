@@ -311,6 +311,43 @@ abstract interface class DoorSource {
   Future<void> deleteDoor(int id);
 }
 
+/// The Setup page's admin tools: cameras as devices, email groups and
+/// settings backups.
+abstract interface class SetupSource {
+  /// Scans the server's network for ONVIF cameras.
+  Future<List<DiscoveredDevice>> discover();
+
+  /// Reads a camera's network details from the camera itself.
+  Future<DeviceDetails> deviceDetails(int cameraId);
+  Future<void> rebootCamera(int cameraId);
+
+  /// Changes the camera's own password, and the one the server uses.
+  Future<void> setCameraPassword(int cameraId, String password);
+
+  /// Moves a camera onto another device, keeping its name, settings and
+  /// recordings.
+  Future<Camera> replaceCamera(
+    int cameraId, {
+    required String address,
+    required String username,
+    required String password,
+  });
+
+  Future<List<EmailGroup>> emailGroups();
+  Future<List<EmailGroup>> setEmailGroups(List<EmailGroup> groups);
+
+  /// An encrypted settings backup file.
+  Future<Uint8List> backup(String passphrase);
+
+  /// Checks a backup and has the server use it from its next start;
+  /// [restart] restarts the server at once.
+  Future<({BackupManifest manifest, bool restarting})> restore(
+    List<int> file,
+    String passphrase, {
+    bool restart = false,
+  });
+}
+
 /// Action buttons and external data: everyone lists them, operators press
 /// buttons.
 abstract interface class ActionSource {
@@ -437,6 +474,7 @@ class ApiClient
         TwoFactorSource,
         AlarmResponseSource,
         CameraDeviceSource,
+        SetupSource,
         ActionSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
@@ -1414,6 +1452,7 @@ class ApiClient
   }
 
   /// Asks the server to scan its network for ONVIF cameras (admins only).
+  @override
   Future<List<DiscoveredDevice>> discover() async {
     final j = await _request('POST', '/api/v1/cameras/discover');
     return [
@@ -1441,6 +1480,120 @@ class ApiClient
       },
     ) as Map<String, dynamic>,
   );
+
+  @override
+  Future<DeviceDetails> deviceDetails(int cameraId) async =>
+      DeviceDetails.fromJson(
+        await _request('GET', '/api/v1/cameras/$cameraId/device')
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<void> rebootCamera(int cameraId) =>
+      _request('POST', '/api/v1/cameras/$cameraId/reboot');
+
+  @override
+  Future<void> setCameraPassword(int cameraId, String password) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/password',
+    body: {'password': password},
+  );
+
+  @override
+  Future<Camera> replaceCamera(
+    int cameraId, {
+    required String address,
+    required String username,
+    required String password,
+  }) async => Camera.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/cameras/$cameraId/replace',
+      body: {'address': address, 'username': username, 'password': password},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<List<EmailGroup>> emailGroups() async {
+    final j = await _request('GET', '/api/v1/email-groups');
+    return [
+      for (final g in (j['groups'] as List? ?? const []))
+        EmailGroup.fromJson((g as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<List<EmailGroup>> setEmailGroups(List<EmailGroup> groups) async {
+    final j = await _request(
+      'PUT',
+      '/api/v1/email-groups',
+      body: {
+        'groups': [for (final g in groups) g.toJson()],
+      },
+    );
+    return [
+      for (final g in (j['groups'] as List? ?? const []))
+        EmailGroup.fromJson((g as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<Uint8List> backup(String passphrase) async {
+    final req = await _http.openUrl('POST', base.resolve('/api/v1/backup'));
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode({'passphrase': passphrase}));
+    final res = await req.close().timeout(const Duration(seconds: 120));
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      String msg = 'The server answered ${res.statusCode}.';
+      try {
+        final j = jsonDecode(utf8.decode(bytes));
+        if (j is Map && j['error'] is String) msg = j['error'] as String;
+      } catch (_) {}
+      throw ApiException(res.statusCode, msg);
+    }
+    return bytes;
+  }
+
+  @override
+  Future<({BackupManifest manifest, bool restarting})> restore(
+    List<int> file,
+    String passphrase, {
+    bool restart = false,
+  }) async {
+    final req = await _http.openUrl(
+      'POST',
+      base.resolve('/api/v1/restore${restart ? '?restart=1' : ''}'),
+    );
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    // Base64, so any passphrase fits in a header.
+    req.headers.set(
+      'X-Backup-Passphrase',
+      base64Url.encode(utf8.encode(passphrase)),
+    );
+    req.headers.contentType = ContentType('application', 'octet-stream');
+    req.contentLength = file.length;
+    req.add(file);
+    final res = await req.close().timeout(const Duration(seconds: 120));
+    final text = utf8.decode(await consolidateBytes(res));
+    final j = text.isEmpty ? null : jsonDecode(text);
+    if (res.statusCode != HttpStatus.ok) {
+      throw ApiException(
+        res.statusCode,
+        j is Map && j['error'] is String
+            ? j['error'] as String
+            : 'The server answered ${res.statusCode}.',
+      );
+    }
+    final m = (j as Map).cast<String, dynamic>();
+    return (
+      manifest: BackupManifest.fromJson(
+        (m['manifest'] as Map).cast<String, dynamic>(),
+      ),
+      restarting: m['restarting'] == true,
+    );
+  }
 
   /// A still picture from a camera, JPEG or PNG.
   Future<Uint8List> snapshot(int cameraId) =>

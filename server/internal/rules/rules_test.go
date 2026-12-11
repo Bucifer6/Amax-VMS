@@ -3,12 +3,14 @@ package rules
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,7 +31,36 @@ type fakeStore struct {
 	alarms    []string
 	// alarmRule is the rule each alarm's plan comes from.
 	alarmRule map[int64]int64
+	open      []store.Alarm // unacknowledged alarms
+	acked     []int64
+	groups    []store.EmailGroup
 }
+
+func (f *fakeStore) Alarms(_ context.Context, fl store.AlarmFilter) ([]store.Alarm, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.Alarm
+	for _, a := range f.open {
+		if a.CameraID == fl.CameraID {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) AckAlarm(_ context.Context, id int64, by string, at time.Time) (store.Alarm, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.open {
+		if a.ID == id {
+			f.acked = append(f.acked, id)
+			return a, true, nil
+		}
+	}
+	return store.Alarm{}, false, nil
+}
+
+func (f *fakeStore) EmailGroups(context.Context) ([]store.EmailGroup, error) { return f.groups, nil }
 
 func (f *fakeStore) SetAlarmRule(_ context.Context, id, ruleID int64) error {
 	f.mu.Lock()
@@ -489,5 +520,143 @@ func TestTaughtClass(t *testing.T) {
 	b := st.bookmarks[0]
 	if b.CameraID != 1 || !b.Start.Equal(seenAt.Add(-10*time.Second)) || !strings.Contains(b.Note, "Hi-vis vest seen on Loading bay") {
 		t.Errorf("bookmark = %+v", b)
+	}
+}
+
+type fakeDevices struct {
+	mu       sync.Mutex
+	reboots  []int64
+	homes    []int64
+	presets  []string
+	failMail bool
+}
+
+func (d *fakeDevices) Reboot(_ context.Context, cam store.Camera) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.reboots = append(d.reboots, cam.ID)
+	return nil
+}
+
+func (d *fakeDevices) GotoPreset(_ context.Context, cam store.Camera, token string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.presets = append(d.presets, token)
+	return nil
+}
+
+func (d *fakeDevices) GotoHome(_ context.Context, cam store.Camera) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.homes = append(d.homes, cam.ID)
+	return nil
+}
+
+// The events and actions added from the ACC comparison: device, server
+// and user events; sound, view, restart, PTZ home and acknowledge
+// actions; email groups; and "email not sent" rules.
+func TestCatalogue(t *testing.T) {
+	st := &fakeStore{
+		cams:   map[int64]store.Camera{1: {ID: 1, Name: "Gate"}, 2: {ID: 2, Name: "Yard PTZ"}},
+		mail:   store.MailSettings{Host: "smtp.example.com", Port: 587, Security: "starttls", From: "vms@example.com"},
+		open:   []store.Alarm{{ID: 7, CameraID: 1, Kind: "motion"}, {ID: 8, CameraID: 2, Kind: "motion"}},
+		groups: []store.EmailGroup{{Name: "Monitoring", To: []string{"arc@example.com", "guard@example.com"}}},
+		rules: []store.Rule{
+			{ID: 1, Name: "Camera restarted", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleRecordingStopped},
+				Actions: []store.RuleAction{{Type: store.ActionReboot}, {Type: store.ActionSound, Note: "Recording stopped"}}},
+			{ID: 2, Name: "Settings watch", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleUserAction, Kinds: []string{"settings"}},
+				Actions: []store.RuleAction{{Type: store.ActionEmail, Groups: []string{"Monitoring", "Gone"}, To: []string{"guard@example.com"}}}},
+			{ID: 3, Name: "Door opened", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleCameraChanged, Cameras: []int64{1}},
+				Actions: []store.RuleAction{{Type: store.ActionAckAlarm}, {Type: store.ActionPTZHome, CameraID: 2}, {Type: store.ActionView, View: "Gatehouse"}}},
+			{ID: 4, Name: "Removed", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleCameraRemoved},
+				Actions: []store.RuleAction{{Type: store.ActionEmail, To: []string{"boss@example.com"}}}},
+			{ID: 5, Name: "Mail down", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleMailFailed},
+				Actions: []store.RuleAction{{Type: store.ActionEmail, To: []string{"it@example.com"}}}},
+		},
+	}
+	for i := range st.rules {
+		if err := st.rules[i].Validate(); err != nil {
+			t.Fatalf("rule %d: %v", i, err)
+		}
+	}
+	dev := &fakeDevices{}
+	bus := &events.Bus{}
+	seen, stop := bus.Subscribe(32)
+	defer stop()
+	var mu sync.Mutex
+	var mails []string
+	e := &Engine{
+		Store: st, PTZ: dev, Devices: dev, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Mail: func(_ context.Context, m store.MailSettings, to []string, subject, body string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			mails = append(mails, strings.Join(to, ","))
+			if slices.Contains(to, "boss@example.com") || slices.Contains(to, "it@example.com") {
+				return errors.New("smtp down")
+			}
+			return nil
+		},
+	}
+	ctx := context.Background()
+	e.Handle(ctx, events.New(store.RuleRecordingStopped, 1, map[string]any{"role": "lo"})) // second stream: ignored
+	e.Handle(ctx, events.New(store.RuleRecordingStopped, 1, map[string]any{"role": "hi"}))
+	e.Handle(ctx, events.New(store.RuleUserAction, 0, map[string]any{"kind": "login", "action": "login", "actor": "amy"}))
+	e.Handle(ctx, events.New(store.RuleUserAction, 0, map[string]any{"kind": "settings", "action": "rule.update", "actor": "amy"}))
+	e.Handle(ctx, events.New(store.RuleCameraChanged, 1, nil))
+	e.Handle(ctx, events.New(store.RuleCameraRemoved, 9, map[string]any{"name": "Old cam"}))
+	e.Wait()
+	// The failed email to the boss starts "Mail down", whose own failure
+	// starts nothing more.
+	first := drain(seen)
+	for _, ev := range first {
+		if ev.Type == MailFailed {
+			e.Handle(ctx, ev)
+		}
+	}
+	e.Wait()
+
+	if fmt.Sprint(dev.reboots) != "[1]" || fmt.Sprint(dev.homes) != "[2]" {
+		t.Errorf("reboots %v, homes %v", dev.reboots, dev.homes)
+	}
+	if fmt.Sprint(st.acked) != "[7]" {
+		t.Errorf("acked %v, want only camera 1's alarm", st.acked)
+	}
+	slices.Sort(mails)
+	if got := strings.Join(mails, " "); got != "boss@example.com guard@example.com,arc@example.com it@example.com" {
+		t.Errorf("mails = %q", got)
+	}
+	var sounds, views, failed int
+	for _, ev := range append(first, drain(seen)...) {
+		switch ev.Type {
+		case Sound:
+			sounds++
+		case View:
+			views++
+			if ev.Data["view"] != "Gatehouse" {
+				t.Errorf("view event %v", ev.Data)
+			}
+		case MailFailed:
+			failed++
+		}
+	}
+	if sounds != 1 || views != 1 || failed != 1 {
+		t.Errorf("sounds %d views %d mail failures %d", sounds, views, failed)
+	}
+}
+
+func drain(ch <-chan events.Event) []events.Event {
+	var out []events.Event
+	for {
+		select {
+		case ev := <-ch:
+			out = append(out, ev)
+		default:
+			return out
+		}
 	}
 }

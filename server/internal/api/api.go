@@ -68,6 +68,8 @@ type Server struct {
 	Settings CameraSettings
 	// Relays switches camera outputs; nil means none can be.
 	Relays RelayController
+	// Devices restarts cameras and changes their passwords; nil uses ONVIF.
+	Devices DeviceAdmin
 	// Integrations runs panel, MQTT and other links; nil runs none.
 	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
@@ -84,6 +86,12 @@ type Server struct {
 	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
 	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
 	DoorClient *http.Client
+	// DataDir is the server's data directory, where a restored backup
+	// waits for a restart; empty turns restoring off.
+	DataDir string
+	// Restart stops the server so its service manager starts it again,
+	// to finish a restore; nil means it can't.
+	Restart func()
 	// Started is when the server started, for the system page.
 	Started time.Time
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
@@ -136,6 +144,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras/{id}/settings", s.require(admin, s.getCameraSettings))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/picture", s.require(admin, s.setCameraPicture))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
+	mux.Handle("GET /api/v1/cameras/{id}/device", s.require(admin, s.getDevice))
+	mux.Handle("POST /api/v1/cameras/{id}/reboot", s.require(admin, s.rebootDevice))
+	mux.Handle("POST /api/v1/cameras/{id}/password", s.require(admin, s.setDevicePassword))
+	mux.Handle("POST /api/v1/cameras/{id}/replace", s.require(admin, s.replaceDevice))
 	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
 	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
@@ -205,6 +217,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))
 	mux.Handle("PUT /api/v1/mail", s.require(admin, s.putMail))
 	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
+	mux.Handle("GET /api/v1/email-groups", s.require(admin, s.listEmailGroups))
+	mux.Handle("PUT /api/v1/email-groups", s.require(admin, s.putEmailGroups))
+	mux.Handle("POST /api/v1/backup", s.require(admin, s.backup))
+	mux.Handle("POST /api/v1/restore", s.require(admin, s.restore))
 
 	mux.Handle("GET /api/v1/access/systems", s.require(admin, s.listAccessSystems))
 	mux.Handle("POST /api/v1/access/systems", s.require(admin, s.addAccessSystem))

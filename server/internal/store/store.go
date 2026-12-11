@@ -72,6 +72,7 @@ type Camera struct {
 type Store struct {
 	db   *sql.DB
 	aead cipher.AEAD
+	dir  string // the data directory
 }
 
 const schema = `
@@ -153,7 +154,7 @@ func Open(dataDir string) (*Store, error) {
 			return nil, fmt.Errorf("upgrade schema: %w", err)
 		}
 	}
-	return &Store{db: db, aead: aead}, nil
+	return &Store{db: db, aead: aead, dir: dataDir}, nil
 }
 
 // addColumn adds a column to a table unless it is there already.
@@ -494,4 +495,57 @@ func (s *Store) SetStreamFormat(ctx context.Context, cameraID int64, profileToke
 		 WHERE camera_id = ? AND profile_token = ?`,
 		width, width, height, height, frameRate, frameRate, bitrateKbps, bitrateKbps, cameraID, profileToken)
 	return err
+}
+
+// ReplaceCameraDevice points a camera at another device (a replacement
+// for a broken one), with its login, make, model and streams. The camera
+// keeps its id, name, group, settings, recordings and rules.
+func (s *Store) ReplaceCameraDevice(ctx context.Context, c *Camera) error {
+	enc, err := s.encrypt(c.Password)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE cameras SET device_url = ?, username = ?, password_enc = ?, manufacturer = ?, model = ?, firmware = ?, serial = ? WHERE id = ?`,
+		c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM streams WHERE camera_id = ?`, c.ID); err != nil {
+		return err
+	}
+	for i, st := range c.Streams {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO streams (camera_id, position, profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.ID, i, st.ProfileToken, st.Name, st.Encoding, st.Width, st.Height, st.FrameRate, st.BitrateKbps, st.RTSPURL); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetCameraLogin changes the username and password the server signs in to
+// a camera with, for ONVIF and its video streams.
+func (s *Store) SetCameraLogin(ctx context.Context, id int64, username, password string) error {
+	enc, err := s.encrypt(password)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET username = ?, password_enc = ? WHERE id = ?`, username, enc, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

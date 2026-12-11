@@ -95,6 +95,10 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 	if err := s.Store.Audit(r.Context(), actor, action, target, clientIP(r)); err != nil {
 		s.Log.Error("cannot write audit log", "err", err)
 	}
+	// Rules can follow what users do. The event goes to admins only.
+	if kind := store.UserActionKind(action); kind != "" {
+		s.publish(store.RuleUserAction, 0, map[string]any{"kind": kind, "action": action, "actor": actor, "target": target, "ip": clientIP(r)})
+	}
 }
 
 // loginLimiter slows password guessing: after 5 failures from one IP in

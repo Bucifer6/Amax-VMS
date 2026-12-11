@@ -16,6 +16,7 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -122,6 +123,7 @@ var (
 	reCreated = regexp.MustCompile(`<Created[^>]*>([^<]*)</Created>`)
 	reToken   = regexp.MustCompile(`<trt:ProfileToken>([^<]*)</trt:ProfileToken>`)
 	reRelay   = regexp.MustCompile(`<tds:RelayOutputToken>([^<]*)</tds:RelayOutputToken>\s*<tds:LogicalState>([^<]*)</tds:LogicalState>`)
+	reNewPass = regexp.MustCompile(`<tt:Password>([^<]*)</tt:Password>`)
 	reNumber  = regexp.MustCompile(`<tt:(Brightness|ColorSaturation|Contrast|Sharpness)>([^<]*)</tt:`)
 )
 
@@ -161,6 +163,21 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
+	case strings.Contains(body, "GetNetworkInterfaces"):
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		reply(w, fmt.Sprintf(`<tds:GetNetworkInterfacesResponse><tds:NetworkInterfaces token="eth0"><tt:Enabled>true</tt:Enabled><tt:Info><tt:Name>eth0</tt:Name><tt:HwAddress>02:00:5e:00:00:%02x</tt:HwAddress></tt:Info><tt:IPv4><tt:Enabled>true</tt:Enabled><tt:Config><tt:Manual><tt:Address>%s</tt:Address><tt:PrefixLength>24</tt:PrefixLength></tt:Manual><tt:DHCP>false</tt:DHCP></tt:Config></tt:IPv4></tds:NetworkInterfaces></tds:GetNetworkInterfacesResponse>`, c.n, host))
+	case strings.Contains(body, "SystemReboot"):
+		reply(w, `<tds:SystemRebootResponse><tds:Message>Rebooting (simulated)</tds:Message></tds:SystemRebootResponse>`)
+	case strings.Contains(body, "GetUsers"):
+		reply(w, `<tds:GetUsersResponse><tds:User><tt:Username>`+c.user+`</tt:Username><tt:UserLevel>Administrator</tt:UserLevel></tds:User></tds:GetUsersResponse>`)
+	case strings.Contains(body, "SetUser"):
+		if m := reNewPass.FindStringSubmatch(body); m != nil {
+			c.pass = html.UnescapeString(m[1])
+		}
+		reply(w, `<tds:SetUserResponse/>`)
 	case strings.Contains(body, "GetCapabilities"):
 		ptz := ""
 		if c.ptz {

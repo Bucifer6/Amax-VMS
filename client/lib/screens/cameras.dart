@@ -252,6 +252,10 @@ class CameraPage extends StatelessWidget {
             ? null
             : () => actions.snapshot!(tile.camera),
         defaultRetentionDays: board.media.retentionDays,
+        others: [
+          for (final c in board.cameras)
+            if (c.id != tile.camera.id) c,
+        ],
       ),
     );
     if (saved == null || !context.mounted) return;
@@ -395,7 +399,11 @@ class EditCameraDialog extends StatefulWidget {
     this.picture,
     this.objectDetection = false,
     this.defaultRetentionDays = 0,
+    this.others = const [],
   });
+
+  /// Other cameras the settings can also be applied to.
+  final List<Camera> others;
 
   /// Offers looking for people and vehicles, when the server can.
   final bool objectDetection;
@@ -440,7 +448,17 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
   late bool _objects = widget.analytics?.objects ?? false;
   late int _sensitivity = widget.analytics?.sensitivity ?? 5;
   late List<Zone> _zones = widget.analytics?.zones ?? const [];
+  Set<int> _copyTo = {};
   String? _error;
+
+  Future<void> _pickOthers() async {
+    final got = await showDialog<Set<int>>(
+      context: context,
+      builder: (_) =>
+          ApplyToCamerasDialog(cameras: widget.others, chosen: _copyTo),
+    );
+    if (got != null) setState(() => _copyTo = got);
+  }
 
   Future<void> _drawZones() async {
     final got = await showDialog<List<Zone>>(
@@ -485,6 +503,7 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
               objects: _objects,
             )
           : null,
+      copyTo: _copyTo.isEmpty ? const <int>[] : (_copyTo.toList()..sort()),
     ));
   }
 
@@ -670,6 +689,18 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       ),
     ),
     actions: [
+      if (widget.others.isNotEmpty)
+        TextButton.icon(
+          key: const ValueKey('apply-to-others'),
+          onPressed: _pickOthers,
+          icon: const Icon(Icons.copy_all_outlined),
+          label: Text(
+            _copyTo.isEmpty
+                ? 'Also apply to…'
+                : 'Also apply to ${_copyTo.length} '
+                      '${_copyTo.length == 1 ? 'camera' : 'cameras'}',
+          ),
+        ),
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancel'),
@@ -677,6 +708,110 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       FilledButton(onPressed: _save, child: const Text('Save camera')),
     ],
   );
+}
+
+/// Picks other cameras to copy a camera's recording and analytics
+/// settings to.
+class ApplyToCamerasDialog extends StatefulWidget {
+  const ApplyToCamerasDialog({
+    super.key,
+    required this.cameras,
+    this.chosen = const {},
+  });
+
+  final List<Camera> cameras;
+  final Set<int> chosen;
+
+  @override
+  State<ApplyToCamerasDialog> createState() => _ApplyToCamerasDialogState();
+}
+
+class _ApplyToCamerasDialogState extends State<ApplyToCamerasDialog> {
+  late final Set<int> _chosen = {...widget.chosen};
+  String _q = '';
+
+  String _label(Camera c) => c.name.isEmpty ? 'Camera ${c.id}' : c.name;
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _q.toLowerCase();
+    final shown =
+        [
+          for (final c in widget.cameras)
+            if (q.isEmpty ||
+                _label(c).toLowerCase().contains(q) ||
+                c.group.toLowerCase().contains(q))
+              c,
+        ]..sort(
+          (a, b) => _label(a).toLowerCase().compareTo(_label(b).toLowerCase()),
+        );
+    final all = shown.isNotEmpty && shown.every((c) => _chosen.contains(c.id));
+    return AlertDialog(
+      title: const Text('Apply to other cameras'),
+      content: SizedBox(
+        width: 400,
+        height: 420,
+        child: Column(
+          children: [
+            const Text(
+              'They get the same recording, retention, schedule and '
+              'analytics settings. Each keeps its own name, group and zones.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: 'Find a camera',
+              ),
+              onChanged: (v) => setState(() => _q = v.trim()),
+            ),
+            CheckboxListTile(
+              value: all,
+              title: const Text('All shown'),
+              controlAffinity: ListTileControlAffinity.leading,
+              onChanged: shown.isEmpty
+                  ? null
+                  : (v) => setState(() {
+                      for (final c in shown) {
+                        v == true ? _chosen.add(c.id) : _chosen.remove(c.id);
+                      }
+                    }),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(
+                children: [
+                  for (final c in shown)
+                    CheckboxListTile(
+                      key: ValueKey('apply-${c.id}'),
+                      value: _chosen.contains(c.id),
+                      title: Text(_label(c)),
+                      subtitle: c.group.isEmpty ? null : Text(c.group),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      onChanged: (v) => setState(
+                        () => v == true
+                            ? _chosen.add(c.id)
+                            : _chosen.remove(c.id),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _chosen),
+          child: Text('Choose ${_chosen.length}'),
+        ),
+      ],
+    );
+  }
 }
 
 String _daysText(int d) => switch (d) {

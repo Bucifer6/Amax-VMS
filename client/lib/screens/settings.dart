@@ -8,9 +8,12 @@ import '../api/models.dart';
 import '../ui/widgets.dart';
 import 'integrations.dart';
 import 'rules.dart';
+import 'setup.dart';
 import 'training.dart';
 
-/// Server settings for admins: users, webhooks and the audit log.
+/// Server settings for admins: a Setup page of tiles, then devices,
+/// users, rules, email groups, integrations, webhooks, backups and the
+/// audit log.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
@@ -18,6 +21,8 @@ class SettingsPage extends StatelessWidget {
     required this.me,
     this.cameras = const [],
     this.ptz,
+    this.setup,
+    this.online,
   });
 
   final AdminSource source;
@@ -28,40 +33,156 @@ class SettingsPage extends StatelessWidget {
   /// Lists PTZ presets for rules; null means presets are typed.
   final PtzSource? ptz;
 
+  /// Devices, email groups and backups; null hides those tabs.
+  final SetupSource? setup;
+
+  /// Whether a camera's video is coming in; null when unknown.
+  final bool? Function(int cameraId)? online;
+
   /// The signed-in admin, who can't remove or disable themselves here.
   final User me;
 
   @override
-  Widget build(BuildContext context) => DefaultTabController(
-    length: 6,
-    child: Scaffold(
-      appBar: AppBar(
-        title: const Text('Server settings'),
-        bottom: const TabBar(
-          isScrollable: true,
-          tabAlignment: TabAlignment.start,
-          tabs: [
-            Tab(icon: Icon(Icons.monitor_heart_outlined), text: 'System'),
-            Tab(icon: Icon(Icons.people_outline), text: 'Users'),
-            Tab(icon: Icon(Icons.rule), text: 'Rules'),
-            Tab(icon: Icon(Icons.hub_outlined), text: 'Integrations'),
-            Tab(icon: Icon(Icons.webhook), text: 'Webhooks'),
-            Tab(icon: Icon(Icons.receipt_long_outlined), text: 'Audit log'),
-          ],
+  Widget build(BuildContext context) {
+    final s = setup;
+    final tabs = <(Tab, Widget)>[];
+    int add(IconData icon, String text, Widget body) {
+      tabs.add((Tab(icon: Icon(icon), text: text), body));
+      return tabs.length - 1;
+    }
+
+    // The hub goes first; its tiles point at the tabs added after it.
+    final groups = <String, List<SetupTile>>{};
+    tabs.add((
+      const Tab(icon: Icon(Icons.apps), text: 'Setup'),
+      const SizedBox(),
+    ));
+    final system = add(
+      Icons.monitor_heart_outlined,
+      'System',
+      SystemTab(source: source, cameras: cameras),
+    );
+    final devices = s == null
+        ? null
+        : add(
+            Icons.videocam_outlined,
+            'Devices',
+            DevicesTab(setup: s, cameras: cameras, online: online),
+          );
+    final users = add(
+      Icons.people_outline,
+      'Users',
+      UsersTab(source: source, me: me, cameras: cameras),
+    );
+    final rules = add(
+      Icons.rule,
+      'Rules',
+      RulesTab(source: source, cameras: cameras, ptz: ptz, setup: s),
+    );
+    final email = s == null
+        ? null
+        : add(Icons.group_outlined, 'Email groups', EmailGroupsTab(setup: s));
+    final integrations = add(
+      Icons.hub_outlined,
+      'Integrations',
+      IntegrationsTab(source: source, cameras: cameras),
+    );
+    final webhooks = add(
+      Icons.webhook,
+      'Webhooks',
+      WebhooksTab(source: source),
+    );
+    final backup = s == null
+        ? null
+        : add(Icons.settings_backup_restore, 'Backup', BackupTab(setup: s));
+    final audit = add(
+      Icons.receipt_long_outlined,
+      'Audit log',
+      AuditTab(source: source),
+    );
+
+    groups['Site'] = [
+      SetupTile(
+        system,
+        Icons.monitor_heart_outlined,
+        'Server health',
+        'Storage, retention, email server and how the server is running',
+      ),
+      if (backup != null)
+        SetupTile(
+          backup,
+          Icons.settings_backup_restore,
+          'Backup and restore',
+          'Save every setting to an encrypted file, or load one back',
         ),
+      SetupTile(
+        audit,
+        Icons.receipt_long_outlined,
+        'Audit log',
+        'Who signed in and what they changed',
       ),
-      body: TabBarView(
-        children: [
-          SystemTab(source: source, cameras: cameras),
-          UsersTab(source: source, me: me, cameras: cameras),
-          RulesTab(source: source, cameras: cameras, ptz: ptz),
-          IntegrationsTab(source: source, cameras: cameras),
-          WebhooksTab(source: source),
-          AuditTab(source: source),
-        ],
+    ];
+    groups['Cameras'] = [
+      if (devices != null)
+        SetupTile(
+          devices,
+          Icons.videocam_outlined,
+          'Devices',
+          'Find, replace, restart and change passwords of cameras',
+        ),
+      SetupTile(
+        integrations,
+        Icons.hub_outlined,
+        'Integrations',
+        'Doors, detectors, alarm panels and outputs',
       ),
-    ),
-  );
+    ];
+    groups['People'] = [
+      SetupTile(
+        users,
+        Icons.people_outline,
+        'Users',
+        'Who can sign in, their role and which cameras they see',
+      ),
+      if (email != null)
+        SetupTile(
+          email,
+          Icons.group_outlined,
+          'Email groups',
+          'Named lists of people that rules can email',
+        ),
+    ];
+    groups['Automation'] = [
+      SetupTile(
+        rules,
+        Icons.rule,
+        'Rules',
+        'When something happens, tell people or act on it',
+      ),
+      SetupTile(
+        webhooks,
+        Icons.webhook,
+        'Webhooks',
+        'Send events to other systems over HTTPS',
+      ),
+    ];
+    tabs[0] = (tabs[0].$1, SetupHub(groups: groups));
+
+    return DefaultTabController(
+      length: tabs.length,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Server settings'),
+          bottom: TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [for (final t in tabs) t.$1],
+          ),
+        ),
+        body: TabBarView(children: [for (final t in tabs) t.$2]),
+      ),
+    );
+  }
 }
 
 /// How long the free disk lasts, in words: "less than a day", "about

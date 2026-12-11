@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
@@ -109,7 +110,41 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     _popupSeen = widget.board.popupVersion;
+    _noticeSeen = widget.board.noticeVersion;
     widget.board.addListener(_onBoard);
+  }
+
+  int _noticeSeen = 0;
+
+  /// Plays the alert sound or opens the saved view a rule asked for.
+  void _onNotice() {
+    final board = widget.board;
+    if (board.noticeVersion == _noticeSeen || !mounted) return;
+    _noticeSeen = board.noticeVersion;
+    final n = board.notice;
+    if (n == null) return;
+    var text = n.message;
+    if (n.sound) {
+      SystemSound.play(SystemSoundType.alert);
+    } else {
+      final views = widget.views.views;
+      final i = views.indexWhere(
+        (v) => v.name.trim().toLowerCase() == n.view.trim().toLowerCase(),
+      );
+      if (i < 0) return; // this app has no view by that name
+      widget.views.select(i);
+      _go(_Page.live);
+      text = 'Opened “${views[i].name}”${text.isEmpty ? '' : ' · $text'}';
+    }
+    if (text.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(text),
+          duration: const Duration(seconds: 15),
+          showCloseIcon: true,
+        ),
+      );
+    }
   }
 
   @override
@@ -119,6 +154,7 @@ class _HomeShellState extends State<HomeShell> {
       old.board.removeListener(_onBoard);
       widget.board.addListener(_onBoard);
       _popupSeen = widget.board.popupVersion;
+      _noticeSeen = widget.board.noticeVersion;
     }
   }
 
@@ -131,6 +167,7 @@ class _HomeShellState extends State<HomeShell> {
   /// Opens the camera a rule asked to show, in place of the one a rule
   /// opened before, with the rule's message.
   void _onBoard() {
+    _onNotice();
     final board = widget.board;
     if (board.popupVersion == _popupSeen || !mounted) return;
     _popupSeen = board.popupVersion;
@@ -520,6 +557,10 @@ class _HomeShellState extends State<HomeShell> {
         me: widget.user,
         cameras: widget.board.cameras,
         ptz: widget.admin is PtzSource ? widget.admin! as PtzSource : null,
+        setup: widget.admin is SetupSource
+            ? widget.admin! as SetupSource
+            : null,
+        online: (id) => widget.board.tile(id)?.online,
       ),
     ),
   );

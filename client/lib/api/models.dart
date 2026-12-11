@@ -80,6 +80,10 @@ class Camera {
     this.keepAllDays = 0,
     this.recordSchedule,
     this.analytics,
+    this.deviceUrl = '',
+    this.username = '',
+    this.firmware = '',
+    this.serial = '',
   });
 
   final int id;
@@ -87,6 +91,14 @@ class Camera {
   final String manufacturer;
   final String model;
   final List<VideoStream> streams;
+
+  /// The camera's ONVIF device service address.
+  final String deviceUrl;
+
+  /// The account the server signs in to the camera with.
+  final String username;
+  final String firmware;
+  final String serial;
 
   /// Where the camera sits in the camera list, as "Site/Area"; empty for
   /// none.
@@ -113,6 +125,10 @@ class Camera {
     name: j['name'] as String? ?? '',
     manufacturer: j['manufacturer'] as String? ?? '',
     model: j['model'] as String? ?? '',
+    deviceUrl: j['device_url'] as String? ?? '',
+    username: j['username'] as String? ?? '',
+    firmware: j['firmware'] as String? ?? '',
+    serial: j['serial'] as String? ?? '',
     group: j['group'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
@@ -1126,9 +1142,61 @@ const ruleEvents = {
   'security.login_failed': 'Someone fails to sign in',
   'storage.pruned': 'The disk fills up',
   'object.class': 'Someone or something taught to the search is seen',
+  'camera.added': 'A camera is added',
+  'camera.removed': 'A camera is removed',
+  'camera.changed': 'A camera\'s settings, login or device change',
+  'recording.started': 'A camera starts recording',
+  'recording.stopped': 'A camera stops recording',
+  'server.started': 'The server starts',
+  'server.stopping': 'The server shuts down',
+  'mail.failed': 'An email from a rule can\'t be sent',
+  'user.action': 'A user does something (sign-in, settings, export...)',
   'button.pressed': 'An operator presses its button',
   'time.of_day': 'At set times of day',
   'data.received': 'Another system sends data (plates, tills…)',
+};
+
+/// [ruleEvents] in the groups the rule editor shows them in.
+const ruleEventGroups = {
+  'Video and detection': ['alarm.started', 'alarm.ended', 'object.class'],
+  'Cameras': [
+    'camera.offline',
+    'camera.online',
+    'recording.started',
+    'recording.stopped',
+    'camera.added',
+    'camera.removed',
+    'camera.changed',
+  ],
+  'Doors and detectors': [
+    'door.event',
+    'point.active',
+    'point.fault',
+    'point.normal',
+  ],
+  'Server': [
+    'server.started',
+    'server.stopping',
+    'storage.pruned',
+    'mail.failed',
+  ],
+  'Users': ['user.action', 'security.login_failed'],
+  'Buttons, times and data': ['button.pressed', 'time.of_day', 'data.received'],
+};
+
+/// What users do that rules can follow, for 'user.action' rules.
+const userActionKinds = {
+  'login': 'Signs in',
+  'logout': 'Signs out',
+  'password': 'Changes their password',
+  'settings': 'Changes a setting',
+  'camera': 'Adds, removes, replaces or restarts a camera',
+  'bookmark': 'Adds or removes a bookmark',
+  'export': 'Exports video',
+  'ptz': 'Moves a PTZ camera',
+  'output': 'Switches a camera output',
+  'door': 'Unlocks a door',
+  'alarm': 'Acknowledges or notes an alarm',
 };
 
 /// What rule texts (URL, body, MQTT topic and message) can contain, with
@@ -1182,6 +1250,7 @@ class Rule {
     this.points = const [],
     this.conditions = const [],
     this.plan = const [],
+    this.description = '',
     this.times = const [],
     this.sources = const [],
     this.match = '',
@@ -1190,6 +1259,9 @@ class Rule {
   final int id;
   final String name;
   final bool enabled;
+
+  /// What the rule is for, for other admins.
+  final String description;
 
   /// For timed rules: "HH:MM" times; the schedule's days pick the days.
   final List<String> times;
@@ -1235,17 +1307,24 @@ class Rule {
   /// the classes' names.
   bool get isTaught => event == 'object.class';
 
+  /// Something a user did; [kinds] are [userActionKinds]' keys.
+  bool get isUserAction => event == 'user.action';
+
   /// An action button in live view; its cameras are where it shows.
   bool get isButton => event == 'button.pressed';
   bool get isTime => event == 'time.of_day';
   bool get isData => event == 'data.received';
 
   /// Whether [kinds] means something for the event.
-  bool get hasKinds => isAlarm || isDoor || isPoint || isTaught;
+  bool get hasKinds => isAlarm || isDoor || isPoint || isTaught || isUserAction;
 
   /// Whether the event can come from cameras, so the camera filter counts.
   bool get hasCameras =>
-      !event.startsWith('security.') && event != 'storage.pruned';
+      !event.startsWith('security.') &&
+      !event.startsWith('server.') &&
+      !event.startsWith('user.') &&
+      event != 'storage.pruned' &&
+      event != 'mail.failed';
 
   Rule copyWith({bool? enabled}) => Rule(
     id: id,
@@ -1262,6 +1341,7 @@ class Rule {
     points: points,
     conditions: conditions,
     plan: plan,
+    description: description,
     times: times,
     sources: sources,
     match: match,
@@ -1307,6 +1387,7 @@ class Rule {
           RuleCondition.fromJson((c as Map).cast<String, dynamic>()),
       ],
       plan: [for (final p in (j['plan'] as List? ?? const [])) p as String],
+      description: j['description'] as String? ?? '',
       times: [
         for (final t in (when['times'] as List? ?? const [])) t as String,
       ],
@@ -1320,6 +1401,7 @@ class Rule {
 
   Map<String, dynamic> toJson() => {
     'name': name,
+    'description': description,
     'plan': plan,
     'enabled': enabled,
     'cooldown': cooldown,
@@ -1374,9 +1456,22 @@ const ruleActions = {
   'alarm': 'Raise an alarm',
   'popup': 'Show a camera to operators',
   'chat': 'Post to Teams, Slack or other chat',
+  'sound': 'Play an alert sound in the app',
+  'view': 'Open a saved view in the app',
+  'reboot': 'Restart a camera',
+  'ptz_home': 'Turn a PTZ camera to its home position',
+  'ack_alarm': 'Acknowledge a camera\'s alarms',
   'mqtt': 'Publish an MQTT message',
   'record': 'Record a camera for a while',
   'set_point': 'Set a virtual input on or off',
+};
+
+/// [ruleActions] in the groups the rule editor shows them in.
+const ruleActionGroups = {
+  'Tell people': ['email', 'chat', 'sound', 'popup'],
+  'Operators': ['alarm', 'ack_alarm', 'view', 'bookmark'],
+  'Cameras': ['ptz_preset', 'ptz_home', 'relay', 'reboot', 'record'],
+  'Other systems': ['http', 'mqtt', 'set_point'],
 };
 
 /// Chat systems a rule can post to, with how the app names them.
@@ -1400,6 +1495,8 @@ class RuleAction {
     this.relay = '',
     this.seconds = 5,
     this.chat = 'teams',
+    this.groups = const [],
+    this.view = '',
     this.body = '',
     this.headers = const {},
     this.integrationId = 0,
@@ -1409,6 +1506,12 @@ class RuleAction {
   });
 
   final String type;
+
+  /// For email: email groups, by name, as well as [to].
+  final List<String> groups;
+
+  /// For view: the saved view's name.
+  final String view;
 
   /// For http: the request body and headers; for mqtt, [body] is the
   /// message. Both may hold [rulePlaceholders].
@@ -1448,6 +1551,8 @@ class RuleAction {
     relay: j['relay'] as String? ?? '',
     seconds: (j['seconds'] as num?)?.toInt() ?? 5,
     chat: j['chat'] as String? ?? 'teams',
+    groups: [for (final g in (j['groups'] as List? ?? const [])) g as String],
+    view: j['view'] as String? ?? '',
     body: j['body'] as String? ?? '',
     headers: {
       for (final e in ((j['headers'] as Map?) ?? const {}).entries)
@@ -1461,8 +1566,16 @@ class RuleAction {
 
   Map<String, dynamic> toJson() => switch (type) {
     'ptz_preset' => {'type': type, 'camera_id': cameraId, 'preset': preset},
-    'bookmark' => {'type': type, 'note': note},
-    'email' => {'type': type, 'to': to},
+    'bookmark' || 'sound' => {'type': type, 'note': note},
+    'email' => {
+      'type': type,
+      'to': to,
+      if (groups.isNotEmpty) 'groups': groups,
+    },
+    'view' => {'type': type, 'view': view},
+    'reboot' ||
+    'ptz_home' ||
+    'ack_alarm' => {'type': type, 'camera_id': cameraId},
     'http' => {
       'type': type,
       'method': method,
@@ -2303,6 +2416,103 @@ class SiteDetector {
       error: j['error'] as String? ?? '',
     );
   }
+}
+
+/// A named list of people rules can email, such as "Monitoring".
+class EmailGroup {
+  const EmailGroup({required this.name, this.to = const []});
+
+  final String name;
+  final List<String> to;
+
+  factory EmailGroup.fromJson(Map<String, dynamic> j) => EmailGroup(
+    name: j['name'] as String? ?? '',
+    to: [for (final t in (j['to'] as List? ?? const [])) t as String],
+  );
+
+  Map<String, dynamic> toJson() => {'name': name, 'to': to};
+}
+
+/// What a settings backup holds.
+class BackupManifest {
+  const BackupManifest({
+    required this.created,
+    this.version = '',
+    this.host = '',
+    this.cameras = 0,
+    this.users = 0,
+    this.rules = 0,
+  });
+
+  final DateTime created;
+  final String version, host;
+  final int cameras, users, rules;
+
+  factory BackupManifest.fromJson(Map<String, dynamic> j) => BackupManifest(
+    created:
+        DateTime.tryParse(j['created'] as String? ?? '')?.toLocal() ??
+        DateTime.fromMillisecondsSinceEpoch(0),
+    version: j['version'] as String? ?? '',
+    host: j['host'] as String? ?? '',
+    cameras: (j['cameras'] as num?)?.toInt() ?? 0,
+    users: (j['users'] as num?)?.toInt() ?? 0,
+    rules: (j['rules'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// One of a camera's network ports.
+class NetworkPort {
+  const NetworkPort({
+    this.name = '',
+    this.mac = '',
+    this.ipv4 = '',
+    this.dhcp = false,
+  });
+
+  final String name, mac, ipv4;
+  final bool dhcp;
+
+  factory NetworkPort.fromJson(Map<String, dynamic> j) => NetworkPort(
+    name: j['name'] as String? ?? '',
+    mac: j['mac'] as String? ?? '',
+    ipv4: j['ipv4'] as String? ?? '',
+    dhcp: j['dhcp'] as bool? ?? false,
+  );
+}
+
+/// How the server reaches a camera, read live from it.
+class DeviceDetails {
+  const DeviceDetails({
+    required this.cameraId,
+    this.address = '',
+    this.secure = false,
+    this.network = const [],
+    this.error = '',
+  });
+
+  final int cameraId;
+  final String address;
+
+  /// True when the server talks to the camera over HTTPS.
+  final bool secure;
+  final List<NetworkPort> network;
+
+  /// Why the camera could not be read; empty when it could.
+  final String error;
+
+  String get mac =>
+      network.map((n) => n.mac).where((m) => m.isNotEmpty).firstOrNull ?? '';
+
+  factory DeviceDetails.fromJson(Map<String, dynamic> j) => DeviceDetails(
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    address: j['address'] as String? ?? '',
+    secure: j['secure'] as bool? ?? false,
+    network: [
+      for (final n in (j['network'] as List? ?? const []))
+        NetworkPort.fromJson((n as Map).cast<String, dynamic>()),
+    ],
+    error: j['error'] as String? ?? '',
+  );
 }
 
 /// A button in live view that runs a rule.

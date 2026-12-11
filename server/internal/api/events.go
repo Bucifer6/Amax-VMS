@@ -95,7 +95,8 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if !admin && !forViewers(e.Type) {
+			if (!admin && !forViewers(e.Type)) || e.Type == store.RuleUserAction {
+				// What users do is in the audit log; apps don't need it live.
 				continue
 			}
 			if allowed != nil {
@@ -131,11 +132,18 @@ var streamRecheck = 10 * time.Second
 // RulePopup is a rule asking open apps to show a camera (rules.Popup).
 const RulePopup = "rule.popup"
 
+// RuleSound and RuleView ask open apps to play an alert sound and to open
+// a saved view (rules.Sound and rules.View).
+const (
+	RuleSound = "rule.sound"
+	RuleView  = "rule.view"
+)
+
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
 		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
-		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, store.RuleObjectClass:
+		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass:
 		return true
 	}
 	return false

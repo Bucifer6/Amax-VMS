@@ -57,6 +57,23 @@ class RulePopup {
       [if (rule.isNotEmpty) rule, if (note.isNotEmpty) note].join(': ');
 }
 
+/// A rule asking the app to play an alert sound or open a saved view.
+class RuleNotice {
+  const RuleNotice({
+    required this.sound,
+    this.view = '',
+    this.rule = '',
+    this.note = '',
+  });
+
+  /// True to play a sound; false to open [view].
+  final bool sound;
+  final String view, rule, note;
+
+  String get message =>
+      [if (rule.isNotEmpty) rule, if (note.isNotEmpty) note].join(': ');
+}
+
 class Board extends ChangeNotifier {
   Board(this.source, {this.retryDelay = const Duration(seconds: 5)});
 
@@ -92,6 +109,11 @@ class Board extends ChangeNotifier {
   /// each such request so the app can open it.
   RulePopup? popup;
   int popupVersion = 0;
+
+  /// The latest sound or saved view a rule asked for, and a count that
+  /// goes up with each.
+  RuleNotice? notice;
+  int noticeVersion = 0;
 
   /// The latest events, newest first.
   final List<VmsEvent> recent = [];
@@ -277,6 +299,14 @@ class Board extends ChangeNotifier {
       case 'point.changed':
         final p = Point.fromJson(e.data);
         if (p.id != 0) pointUpdates[p.id] = p;
+      case 'rule.sound' || 'rule.view':
+        notice = RuleNotice(
+          sound: e.type == 'rule.sound',
+          view: e.data['view'] as String? ?? '',
+          rule: e.data['name'] as String? ?? '',
+          note: e.data['note'] as String? ?? '',
+        );
+        noticeVersion++;
       case 'rule.popup':
         if (e.cameraId != 0) {
           popup = RulePopup(

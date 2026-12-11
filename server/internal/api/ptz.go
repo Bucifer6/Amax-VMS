@@ -109,6 +109,11 @@ func (p *ONVIFPTZ) GotoPreset(ctx context.Context, cam store.Camera, token strin
 	return p.do(ctx, cam, func(c *ptzConn) error { return c.client.GotoPreset(ctx, c.profile, token) })
 }
 
+// GotoHome turns the camera to its home position.
+func (p *ONVIFPTZ) GotoHome(ctx context.Context, cam store.Camera) error {
+	return p.do(ctx, cam, func(c *ptzConn) error { return c.client.GotoHome(ctx, c.profile) })
+}
+
 // ptzCamera loads the camera named in the path, writing the error if it
 // can't.
 func (s *Server) ptzCamera(w http.ResponseWriter, r *http.Request) (store.Camera, bool) {
