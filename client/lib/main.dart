@@ -124,7 +124,39 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           setAnalytics: true,
           analytics: e.analytics,
         );
+        // The same recording and analytics settings for the cameras
+        // chosen; each keeps its own name, group and zones.
+        final failed = <String>[];
+        for (final id in e.copyTo) {
+          final other = board.cameras.where((c) => c.id == id).firstOrNull;
+          if (other == null) continue;
+          final a = e.analytics;
+          try {
+            await client.updateCamera(
+              id,
+              recordingOff: e.recordingOff,
+              retentionDays: e.retentionDays,
+              keepAllDays: e.keepAllDays,
+              setSchedule: true,
+              schedule: e.recordSchedule,
+              setAnalytics: true,
+              analytics: a == null
+                  ? null
+                  : Analytics(
+                      motion: a.motion,
+                      sensitivity: a.sensitivity,
+                      objects: a.objects,
+                      zones: other.analytics?.zones ?? const [],
+                    ),
+            );
+          } catch (_) {
+            failed.add(other.name.isEmpty ? 'Camera $id' : other.name);
+          }
+        }
         await board.refresh();
+        if (failed.isNotEmpty) {
+          throw Exception('not copied to ${failed.join(', ')}');
+        }
       },
       recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
         MaterialPageRoute<void>(

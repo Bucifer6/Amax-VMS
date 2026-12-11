@@ -262,6 +262,8 @@ void main() {
     final a = FakeAdmin();
     await tester.pumpWidget(app(a));
     await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'System'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('600 GB free of 2.0 TB'), findsOneWidget);
     expect(find.textContaining('kept for 30 days'), findsOneWidget);
     // (1200 + 600 - 50) GB at 40 GB a day.
@@ -300,7 +302,7 @@ void main() {
     final a = FakeAdmin();
     await tester.pumpWidget(app(a));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Users'));
+    await tester.tap(find.widgetWithText(Tab, 'Users'));
     await tester.pumpAndSettle();
     expect(find.text('john (you)'), findsOneWidget);
     expect(find.byTooltip('Change john'), findsNothing);
@@ -349,7 +351,9 @@ void main() {
     final a = FakeAdmin();
     await tester.pumpWidget(app(a));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Webhooks'));
+    await tester.ensureVisible(find.widgetWithText(Tab, 'Webhooks'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Webhooks'));
     await tester.pumpAndSettle();
     expect(find.text('No webhooks'), findsOneWidget);
 
@@ -384,7 +388,9 @@ void main() {
   testWidgets('audit log filters', (tester) async {
     await tester.pumpWidget(app(FakeAdmin()));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Audit log'));
+    await tester.ensureVisible(find.widgetWithText(Tab, 'Audit log'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Audit log'));
     await tester.pumpAndSettle();
     expect(find.text('john: camera.add, camera 1 Gate'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, 'Filter'), 'guard');
@@ -451,7 +457,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Users'));
+    await tester.tap(find.widgetWithText(Tab, 'Users'));
     await tester.pumpAndSettle();
     expect(find.textContaining('All cameras'), findsWidgets);
 
@@ -484,6 +490,8 @@ void main() {
     addTearDown(tester.view.reset);
     final a = FakeAdmin();
     await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'System'));
     await tester.pumpAndSettle();
     expect(find.text('Off'), findsOneWidget);
 
@@ -537,7 +545,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Integrations'));
+    await tester.ensureVisible(find.widgetWithText(Tab, 'Integrations'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Integrations'));
     await tester.pumpAndSettle();
     expect(find.text('No integrations yet.'), findsOneWidget);
 

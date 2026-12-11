@@ -70,6 +70,10 @@ typedef CameraEdit = ({
 
   /// The server's own analytics; null turns them off.
   Analytics? analytics,
+
+  /// Other cameras to give the same recording and analytics settings;
+  /// each keeps its own name, group and zones.
+  List<int> copyTo,
 });
 
 /// A state shown as a coloured icon with its name, never colour alone.

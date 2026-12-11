@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,7 +42,7 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 }
 
 // restore checks an uploaded backup (the body) with the passphrase in the
-// X-Backup-Passphrase header, and keeps it to replace this server's
+// X-Backup-Passphrase header (base64url), and keeps it to replace this server's
 // settings when the server restarts. With ?restart=1 the server then
 // restarts by itself, if it can.
 func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +55,13 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the file is too big for a settings backup"})
 		return
 	}
-	m, err := store.StageRestore(r.Context(), s.DataDir, data, r.Header.Get("X-Backup-Passphrase"))
+	// The passphrase comes base64url-encoded, so any text fits in a header.
+	phrase, err := base64.URLEncoding.DecodeString(r.Header.Get("X-Backup-Passphrase"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the passphrase header is not base64"})
+		return
+	}
+	m, err := store.StageRestore(r.Context(), s.DataDir, data, string(phrase))
 	if errors.Is(err, store.ErrBadPassphrase) || errors.Is(err, store.ErrBadBackup) {
 		s.audit(r, "", "settings.restore_failed", "")
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})

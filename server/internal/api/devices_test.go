@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -145,7 +146,7 @@ func TestBackupRestore(t *testing.T) {
 	upload := func(phrase, query string) (*http.Response, []byte) {
 		req, _ := http.NewRequest("POST", ts.URL+"/api/v1/restore"+query, bytes.NewReader(file))
 		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("X-Backup-Passphrase", phrase)
+		req.Header.Set("X-Backup-Passphrase", base64.URLEncoding.EncodeToString([]byte(phrase)))
 		res, err := ts.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
