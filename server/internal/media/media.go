@@ -32,8 +32,13 @@ type Settings struct {
 	// Binary is the path to the mediamtx executable.
 	Binary string
 	// DataDir is the server data folder; config goes in DataDir/media and
-	// recordings in DataDir/recordings.
+	// recordings in DataDir/recordings unless RecordingsDir is set.
 	DataDir string
+	// RecordingsDir puts recordings in a folder of their own, such as a
+	// separate disk, so the system disk only holds settings. It must hold
+	// the RecordingsMarker file, so that a disk that is not connected is
+	// noticed rather than filling the folder it is mounted on.
+	RecordingsDir string
 	// CertFile and KeyFile are the server's TLS certificate, reused for every media listener.
 	CertFile, KeyFile string
 	// RetentionDays is how long recordings are kept.
@@ -51,6 +56,9 @@ type Settings struct {
 func (s *Settings) defaults() {
 	if s.RetentionDays <= 0 {
 		s.RetentionDays = 30
+	}
+	if s.RecordingsDir == "" {
+		s.RecordingsDir = filepath.Join(s.DataDir, "recordings")
 	}
 	def := func(p *int, v int) {
 		if *p == 0 {
@@ -176,7 +184,7 @@ func q(s string) string {
 // Every viewer is checked by the server at set.AuthURL.
 func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	set.defaults()
-	rec := filepath.ToSlash(filepath.Join(set.DataDir, "recordings")) + "/%path/%Y-%m-%d_%H-%M-%S-%f"
+	rec := filepath.ToSlash(set.RecordingsDir) + "/%path/%Y-%m-%d_%H-%M-%S-%f"
 	cert, key := filepath.ToSlash(set.CertFile), filepath.ToSlash(set.KeyFile)
 
 	var b bytes.Buffer
@@ -335,11 +343,16 @@ var reloadGap = 1500 * time.Millisecond
 
 // NewManager prepares the media and recordings folders.
 func NewManager(set Settings, log *slog.Logger) (*Manager, error) {
+	own := set.RecordingsDir != ""
 	set.defaults()
 	if err := os.MkdirAll(filepath.Join(set.DataDir, "media"), 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(set.DataDir, "recordings"), 0o700); err != nil {
+	if own {
+		if err := PrepareRecordingsDir(set.RecordingsDir); err != nil {
+			return nil, err
+		}
+	} else if err := os.MkdirAll(set.RecordingsDir, 0o700); err != nil {
 		return nil, err
 	}
 	return &Manager{set: set, log: log}, nil

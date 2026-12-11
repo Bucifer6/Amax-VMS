@@ -20,3 +20,10 @@ func TestSystemdUnit(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemdUnitRecordingsDisk(t *testing.T) {
+	unit := systemdUnit("/opt/amaxvms/amaxvms", "/var/lib/amaxvms", nil, "/mnt/video")
+	if !strings.Contains(unit, "ReadWritePaths=/var/lib/amaxvms /mnt/video\n") {
+		t.Errorf("recordings disk not writable:\n%s", unit)
+	}
+}

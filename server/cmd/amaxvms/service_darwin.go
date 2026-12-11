@@ -40,9 +40,14 @@ func stopService() error {
 	return nil
 }
 
-func installService(exe, dataDir string, args []string) error {
-	if err := os.Chmod(dataDir, 0o700); err != nil {
-		return err
+func installService(exe, dataDir, recDir string, args []string) error {
+	for _, d := range []string{dataDir, recDir} {
+		if d == "" {
+			continue
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
 	}
 	args = append(args, "-log", filepath.Join(dataDir, "amaxvms.log"))
 	if err := os.WriteFile(plistPath, []byte(launchdPlist(exe, dataDir, args)), 0o644); err != nil {

@@ -41,14 +41,19 @@ func stopService() error {
 	return nil
 }
 
-func installService(exe, dataDir string, args []string) error {
+func installService(exe, dataDir, recDir string, args []string) error {
 	if err := ensureUser(dataDir); err != nil {
 		return err
 	}
-	if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, dataDir); err != nil {
-		return err
+	for _, d := range []string{dataDir, recDir} {
+		if d == "" {
+			continue
+		}
+		if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, d); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(unitPath, []byte(systemdUnit(exe, dataDir, args)), 0o644); err != nil {
+	if err := os.WriteFile(unitPath, []byte(systemdUnit(exe, dataDir, args, recDir)), 0o644); err != nil {
 		return err
 	}
 	if err := runCmd("systemctl", "daemon-reload"); err != nil {
@@ -85,10 +90,16 @@ func ensureUser(home string) error {
 
 // systemdUnit is the service definition. The server runs as its own
 // account and writes only to its data directory.
-func systemdUnit(exe, dataDir string, args []string) string {
+func systemdUnit(exe, dataDir string, args []string, recDir ...string) string {
 	words := append([]string{exe}, args...)
 	for i, w := range words {
 		words[i] = systemdQuote(w)
+	}
+	rw := []string{systemdQuote(dataDir)}
+	for _, d := range recDir {
+		if d != "" {
+			rw = append(rw, systemdQuote(d))
+		}
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Amax VMS server
@@ -114,7 +125,7 @@ ReadWritePaths=%[4]s
 
 [Install]
 WantedBy=multi-user.target
-`, serviceUser, strings.Join(words, " "), strings.ReplaceAll(dataDir, "%", "%%"), systemdQuote(dataDir))
+`, serviceUser, strings.Join(words, " "), strings.ReplaceAll(dataDir, "%", "%%"), strings.Join(rw, " "))
 }
 
 // systemdQuote quotes a word for a unit file when it needs it.
