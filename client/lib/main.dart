@@ -14,6 +14,7 @@ import 'state/views.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
 import 'video/live_view.dart';
+import 'ui/privacy.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -112,9 +113,13 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       ptz: client,
       buttons: client,
       snapshot: (camera) => client.snapshot(camera.id),
+      recordTemplates: () async => [
+        for (final t in await client.recordingTemplates()) t.name,
+      ],
       editCamera: (camera, e) async {
         await client.updateCamera(
           camera.id,
+          recordTemplate: e.recordTemplate,
           name: e.name,
           group: e.group,
           recordingOff: e.recordingOff,
@@ -125,6 +130,9 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           setAnalytics: true,
           analytics: e.analytics,
         );
+        if (e.privacy case final zones?) {
+          await client.setPrivacy(camera.id, zones);
+        }
         // The same recording and analytics settings for the cameras
         // chosen; each keeps its own name, group and zones.
         final failed = <String>[];
@@ -135,6 +143,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           try {
             await client.updateCamera(
               id,
+              recordTemplate: e.recordTemplate,
               recordingOff: e.recordingOff,
               retentionDays: e.retentionDays,
               keepAllDays: e.keepAllDays,
@@ -165,6 +174,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
             client: client,
             media: board.media,
             stream: stream,
+            privacy: appPrivacyZones(camera),
             title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
             startAt: at,
             canExport: _user!.canAcknowledge,
@@ -180,16 +190,32 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           ),
         ),
       ),
-      video: (context, stream, full) => LiveView(
-        key: ValueKey(stream.path),
-        client: client,
-        port: board.media.webrtcPort,
-        iceServers: board.media.iceServers,
-        path: stream.path,
-        fit: full
-            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-      ),
+      video: (context, stream, full) {
+        final view = LiveView(
+          key: ValueKey(stream.path),
+          client: client,
+          port: board.media.webrtcPort,
+          iceServers: board.media.iceServers,
+          path: stream.path,
+          fit: full
+              ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+              : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+        );
+        final hide = appPrivacyZones(board.tile(stream.cameraId)?.camera);
+        if (hide.isEmpty) return view;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            view,
+            PrivacyOverlay(
+              zones: hide,
+              videoWidth: stream.width,
+              videoHeight: stream.height,
+              cover: !full,
+            ),
+          ],
+        );
+      },
     );
   }
 

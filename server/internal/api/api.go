@@ -146,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
 	mux.Handle("GET /api/v1/cameras/{id}/device", s.require(admin, s.getDevice))
 	mux.Handle("POST /api/v1/cameras/{id}/reboot", s.require(admin, s.rebootDevice))
+	mux.Handle("PUT /api/v1/cameras/{id}/privacy", s.require(admin, s.putPrivacy))
 	mux.Handle("POST /api/v1/cameras/{id}/password", s.require(admin, s.setDevicePassword))
 	mux.Handle("POST /api/v1/cameras/{id}/replace", s.require(admin, s.replaceDevice))
 	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
@@ -219,6 +220,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
 	mux.Handle("GET /api/v1/email-groups", s.require(admin, s.listEmailGroups))
 	mux.Handle("PUT /api/v1/email-groups", s.require(admin, s.putEmailGroups))
+	mux.Handle("GET /api/v1/recording-templates", s.require(admin, s.listRecordingTemplates))
+	mux.Handle("PUT /api/v1/recording-templates", s.require(admin, s.putRecordingTemplates))
 	mux.Handle("POST /api/v1/backup", s.require(admin, s.backup))
 	mux.Handle("POST /api/v1/restore", s.require(admin, s.restore))
 

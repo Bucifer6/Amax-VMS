@@ -19,3 +19,11 @@ func TestLaunchdPlist(t *testing.T) {
 		}
 	}
 }
+
+func TestPlistArgsReadBack(t *testing.T) {
+	args := []string{"serve", "-data", "/Library/Application Support/Amax VMS", "-listen", ":7443", "-log", "a&b's.log"}
+	got, err := plistArgs([]byte(launchdPlist("/usr/local/amaxvms/amaxvms", "/x", args)))
+	if err != nil || len(got) != len(args)+1 || got[0] != "/usr/local/amaxvms/amaxvms" || got[len(got)-1] != "a&b's.log" {
+		t.Errorf("%q %v", got, err)
+	}
+}

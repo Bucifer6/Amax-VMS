@@ -23,6 +23,9 @@ type DeviceAdmin interface {
 	// SetPassword changes the camera's password for the user the server
 	// signs in as.
 	SetPassword(ctx context.Context, cam store.Camera, password string) error
+	// SetPrivacyMasks has the camera hide areas itself, replacing the
+	// masks it made before (old), and returns the new masks' ids.
+	SetPrivacyMasks(ctx context.Context, cam store.Camera, old []string, zones []store.Zone) ([]string, error)
 }
 
 // ONVIFDevices is the DeviceAdmin for ONVIF cameras.
@@ -59,6 +62,19 @@ func (o ONVIFDevices) SetPassword(ctx context.Context, cam store.Camera, passwor
 		return err
 	}
 	return c.SetPassword(ctx, password)
+}
+
+// SetPrivacyMasks draws privacy masks on the camera.
+func (o ONVIFDevices) SetPrivacyMasks(ctx context.Context, cam store.Camera, old []string, zones []store.Zone) ([]string, error) {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return nil, err
+	}
+	areas := make([]onvif.MaskArea, len(zones))
+	for i, z := range zones {
+		areas[i] = z.Points
+	}
+	return c.SetPrivacyMasks(ctx, old, areas)
 }
 
 func (s *Server) devices() DeviceAdmin {

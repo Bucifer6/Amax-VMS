@@ -80,7 +80,7 @@ func UserActionKind(action string) string {
 	case action == "password.change":
 		return "password"
 	case strings.HasPrefix(action, "camera."):
-		if action == "camera.update" || action == "camera.picture" || action == "camera.stream" {
+		if action == "camera.update" || action == "camera.picture" || action == "camera.stream" || action == "camera.privacy" {
 			return "settings"
 		}
 		return "camera" // added, removed, replaced, restarted, password
@@ -100,7 +100,7 @@ func UserActionKind(action string) string {
 		strings.HasPrefix(action, "webhook."), strings.HasPrefix(action, "remote."), strings.HasPrefix(action, "integration."),
 		strings.HasPrefix(action, "point."), strings.HasPrefix(action, "map."), strings.HasPrefix(action, "access."),
 		action == "door.update", action == "door.delete", strings.HasPrefix(action, "ai.class."),
-		strings.HasPrefix(action, "ai.detector."), strings.HasPrefix(action, "email_groups."), strings.HasPrefix(action, "settings."):
+		strings.HasPrefix(action, "ai.detector."), strings.HasPrefix(action, "email_groups."), strings.HasPrefix(action, "recording_templates."), strings.HasPrefix(action, "settings."):
 		return "settings"
 	}
 	return ""

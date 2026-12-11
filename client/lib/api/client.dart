@@ -336,6 +336,12 @@ abstract interface class SetupSource {
   Future<List<EmailGroup>> emailGroups();
   Future<List<EmailGroup>> setEmailGroups(List<EmailGroup> groups);
 
+  /// Named weekly recording plans cameras pick.
+  Future<List<RecordingTemplate>> recordingTemplates();
+  Future<List<RecordingTemplate>> setRecordingTemplates(
+    List<RecordingTemplate> templates,
+  );
+
   /// An encrypted settings backup file.
   Future<Uint8List> backup(String passphrase);
 
@@ -1514,6 +1520,32 @@ class ApiClient
   );
 
   @override
+  Future<List<RecordingTemplate>> recordingTemplates() async {
+    final j = await _request('GET', '/api/v1/recording-templates');
+    return [
+      for (final t in (j['templates'] as List? ?? const []))
+        RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<List<RecordingTemplate>> setRecordingTemplates(
+    List<RecordingTemplate> templates,
+  ) async {
+    final j = await _request(
+      'PUT',
+      '/api/v1/recording-templates',
+      body: {
+        'templates': [for (final t in templates) t.toJson()],
+      },
+    );
+    return [
+      for (final t in (j['templates'] as List? ?? const []))
+        RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  @override
   Future<List<EmailGroup>> emailGroups() async {
     final j = await _request('GET', '/api/v1/email-groups');
     return [
@@ -1603,6 +1635,19 @@ class ApiClient
   Future<void> deleteCamera(int id) =>
       _request('DELETE', '/api/v1/cameras/$id');
 
+  /// Sets a camera's privacy zones (admins); the camera is asked to hide
+  /// them itself.
+  Future<Camera> setPrivacy(int cameraId, List<Zone> zones) async =>
+      Camera.fromJson(
+        await _request(
+          'PUT',
+          '/api/v1/cameras/$cameraId/privacy',
+          body: {
+            'zones': [for (final z in zones) z.toJson()],
+          },
+        ) as Map<String, dynamic>,
+      );
+
   /// Renames a camera or moves it to another group (admins).
   Future<Camera> updateCamera(
     int id, {
@@ -1619,6 +1664,9 @@ class ApiClient
     /// When true, sets the server's analytics to [analytics] (null: off).
     bool setAnalytics = false,
     Analytics? analytics,
+
+    /// A recording schedule by name; "" uses the camera's own.
+    String? recordTemplate,
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -1631,6 +1679,7 @@ class ApiClient
         'keep_all_days': ?keepAllDays,
         if (setSchedule) 'record_schedule': schedule?.toJson(),
         if (setAnalytics) 'analytics': analytics?.toJson(),
+        'record_template': ?recordTemplate,
       },
     ) as Map<String, dynamic>,
   );

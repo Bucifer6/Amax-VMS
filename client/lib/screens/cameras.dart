@@ -236,6 +236,13 @@ class CameraPage extends StatelessWidget {
   }
 
   Future<void> _edit(BuildContext context, CameraTile tile) async {
+    var templates = const <String>[];
+    try {
+      templates = await actions.recordTemplates?.call() ?? const [];
+    } catch (_) {
+      // The dialog still works without schedules to pick.
+    }
+    if (!context.mounted) return;
     final saved = await showDialog<CameraEdit>(
       context: context,
       builder: (_) => EditCameraDialog(
@@ -256,6 +263,9 @@ class CameraPage extends StatelessWidget {
           for (final c in board.cameras)
             if (c.id != tile.camera.id) c,
         ],
+        templates: templates,
+        recordTemplate: tile.camera.recordTemplate,
+        privacy: tile.camera.privacy,
       ),
     );
     if (saved == null || !context.mounted) return;
@@ -400,7 +410,19 @@ class EditCameraDialog extends StatefulWidget {
     this.objectDetection = false,
     this.defaultRetentionDays = 0,
     this.others = const [],
+    this.templates = const [],
+    this.recordTemplate = '',
+    this.privacy,
   });
+
+  /// The camera's privacy zones; null when none.
+  final Privacy? privacy;
+
+  /// Names of the server's recording schedules.
+  final List<String> templates;
+
+  /// The schedule the camera records by; empty for its own setting.
+  final String recordTemplate;
 
   /// Other cameras the settings can also be applied to.
   final List<Camera> others;
@@ -441,6 +463,9 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
   late int _days = widget.retentionDays;
   late int _keepAll = widget.keepAllDays;
   late bool _scheduled = widget.recordSchedule != null;
+  late String _template = widget.templates.contains(widget.recordTemplate)
+      ? widget.recordTemplate
+      : '';
   late RuleSchedule _schedule =
       widget.recordSchedule ??
       const RuleSchedule(days: [1, 2, 3, 4, 5], from: '18:00', to: '07:00');
@@ -458,6 +483,23 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
           ApplyToCamerasDialog(cameras: widget.others, chosen: _copyTo),
     );
     if (got != null) setState(() => _copyTo = got);
+  }
+
+  late List<Zone> _privacy = widget.privacy?.zones ?? const [];
+  bool _privacyChanged = false;
+
+  Future<void> _drawPrivacy() async {
+    final got = await showDialog<List<Zone>>(
+      context: context,
+      builder: (_) =>
+          ZoneEditorDialog(zones: _privacy, picture: widget.picture),
+    );
+    if (got != null) {
+      setState(() {
+        _privacy = got;
+        _privacyChanged = true;
+      });
+    }
   }
 
   Future<void> _drawZones() async {
@@ -495,6 +537,7 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       retentionDays: _days,
       keepAllDays: _keepAll,
       recordSchedule: _recording && _scheduled ? _schedule : null,
+      recordTemplate: _recording ? _template : '',
       analytics: _motion || _objects
           ? Analytics(
               motion: _motion,
@@ -503,8 +546,25 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
               objects: _objects,
             )
           : null,
+      privacy: _privacyChanged ? _privacy : null,
       copyTo: _copyTo.isEmpty ? const <int>[] : (_copyTo.toList()..sort()),
     ));
+  }
+
+  String _privacyText() {
+    final n = _privacy.length;
+    if (n == 0) return 'Nothing hidden';
+    final areas = n == 1 ? '1 area hidden' : '$n areas hidden';
+    if (_privacyChanged) {
+      return '$areas. Saving asks the camera to hide them in its video';
+    }
+    final p = widget.privacy;
+    if (p != null && p.onCamera) {
+      return '$areas by the camera: in live video, recordings and exports';
+    }
+    final why = p == null || p.error.isEmpty ? '' : ' (${p.error})';
+    return '$areas in the app only: recordings and exports still show '
+        'them$why';
   }
 
   @override
@@ -552,6 +612,8 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             subtitle: Text(
               !_recording
                   ? 'Not recording; live video still works'
+                  : _template.isNotEmpty
+                  ? 'Recording by the schedule “$_template”'
                   : _scheduled
                   ? 'Recording ${describeSchedule(_schedule)}'
                   : 'Recording all the time',
@@ -559,7 +621,28 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             value: _recording,
             onChanged: (v) => setState(() => _recording = v),
           ),
-          if (_recording) ...[
+          if (_recording && widget.templates.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: DropdownButtonFormField<String>(
+                key: const ValueKey('record-template'),
+                initialValue: _template,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Recording schedule',
+                ),
+                items: [
+                  const DropdownMenuItem(
+                    value: '',
+                    child: Text('Its own setting'),
+                  ),
+                  for (final t in widget.templates)
+                    DropdownMenuItem(value: t, child: Text(t)),
+                ],
+                onChanged: (v) => setState(() => _template = v ?? ''),
+              ),
+            ),
+          if (_recording && _template.isEmpty) ...[
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,
@@ -685,6 +768,18 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
               ),
             ),
           ],
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.visibility_off_outlined),
+            title: const Text('Privacy zones'),
+            subtitle: Text(_privacyText()),
+            trailing: OutlinedButton(
+              key: const ValueKey('privacy-zones'),
+              onPressed: _drawPrivacy,
+              child: Text(_privacy.isEmpty ? 'Hide areas' : 'Change'),
+            ),
+          ),
         ],
       ),
     ),

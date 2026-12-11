@@ -48,6 +48,7 @@ Source: "{#Source}\ONNXRUNTIME-NOTICES.txt"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#Source}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
+Name: "{group}\Amax Server Admin Tool"; Filename: "{app}\amaxvms.exe"; Parameters: "admin"; IconFilename: "{app}\amaxvms.exe"
 Name: "{group}\Admin token (first sign-in)"; Filename: "{commonappdata}\Amax VMS\admin.token"
 Name: "{group}\Data folder"; Filename: "{commonappdata}\Amax VMS"
 Name: "{group}\Uninstall Amax VMS Server"; Filename: "{uninstallexe}"

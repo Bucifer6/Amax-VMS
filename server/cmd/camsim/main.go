@@ -102,6 +102,7 @@ func startVideo(ctx context.Context, dir, bin string, n, port int) error {
 
 type camera struct {
 	n          int
+	masks      int
 	user, pass string
 	rtsp       string
 	every      time.Duration
@@ -178,6 +179,18 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.pass = html.UnescapeString(m[1])
 		}
 		reply(w, `<tds:SetUserResponse/>`)
+	case strings.Contains(body, "GetServices"):
+		reply(w, `<tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/device/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/device_service</tds:XAddr></tds:Service><tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/media2_service</tds:XAddr></tds:Service></tds:GetServicesResponse>`)
+	case strings.Contains(body, "GetVideoSourceConfigurations"):
+		reply(w, `<tr2:GetVideoSourceConfigurationsResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Configurations token="vsc0"/></tr2:GetVideoSourceConfigurationsResponse>`)
+	case strings.Contains(body, "GetMaskOptions"):
+		reply(w, `<tr2:GetMaskOptionsResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Options MaxMasks="4" MaxPoints="8"><tt:Types>Color</tt:Types></tr2:Options></tr2:GetMaskOptionsResponse>`)
+	case strings.Contains(body, "CreateMask"):
+		c.masks++
+		log.Printf("camera %d: privacy mask %d drawn (simulated)", c.n, c.masks)
+		reply(w, fmt.Sprintf(`<tr2:CreateMaskResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Token>mask%d</tr2:Token></tr2:CreateMaskResponse>`, c.masks))
+	case strings.Contains(body, "DeleteMask"):
+		reply(w, `<tr2:DeleteMaskResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"/>`)
 	case strings.Contains(body, "GetCapabilities"):
 		ptz := ""
 		if c.ptz {

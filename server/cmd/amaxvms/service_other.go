@@ -18,3 +18,15 @@ func checkAdmin() error                                     { return errNoServic
 func stopService() error                                    { return errNoService }
 func installService(string, string, string, []string) error { return errNoService }
 func removeService() error                                  { return errNoService }
+
+type systemService struct{}
+
+func elevate([]string) (bool, error)                        { return false, nil }
+func (systemService) State() (svcState, error)              { return svcState{}, errNoService }
+func (systemService) Control(string) error                  { return errNoService }
+func (systemService) Definition() (string, []string, error) { return "", nil, errNoService }
+func (systemService) Apply(string, string, string, []string) error {
+	return errNoService
+}
+func (systemService) Logs(string, int) (string, error) { return "", errNoService }
+func (systemService) Own(string) error                 { return nil }

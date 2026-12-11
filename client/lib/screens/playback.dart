@@ -15,6 +15,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../ui/zoom.dart';
 import '../video/playback_proxy.dart';
+import '../ui/privacy.dart';
 
 /// Recorded video for one camera: pick a day, see what was recorded, and
 /// play from any moment.
@@ -31,7 +32,11 @@ class PlaybackPage extends StatefulWidget {
     this.bookmarks,
     this.userName = '',
     this.isAdmin = false,
+    this.privacy = const [],
   });
+
+  /// Areas to cover, for cameras that can't hide them themselves.
+  final List<Zone> privacy;
 
   /// Bookmarks on this camera's recordings; null hides them. Operators
   /// (who can export) can add them, and remove their own; admins any.
@@ -474,7 +479,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
               fit: StackFit.expand,
               children: [
                 ZoomableVideo(
-                  child: Video(controller: _video, controls: NoVideoControls),
+                  child: widget.privacy.isEmpty
+                      ? Video(controller: _video, controls: NoVideoControls)
+                      : Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Video(
+                              controller: _video,
+                              controls: NoVideoControls,
+                            ),
+                            PrivacyOverlay(
+                              zones: widget.privacy,
+                              videoWidth: widget.stream.width,
+                              videoHeight: widget.stream.height,
+                            ),
+                          ],
+                        ),
                 ),
                 if (_loading)
                   const Center(child: CircularProgressIndicator())

@@ -5,6 +5,7 @@
 //	amaxvms probe     read one camera's details and streams over ONVIF
 //	amaxvms install   install and start the server as a system service
 //	amaxvms uninstall stop and remove the service, keeping its data
+//	amaxvms admin     open the Amax Server Admin Tool on this computer
 package main
 
 import (
@@ -72,6 +73,8 @@ func run(cmd string, args []string) error {
 		err = install(args)
 	case "uninstall":
 		err = uninstall()
+	case "admin":
+		err = admin(args)
 	case "discover":
 		err = discover(args)
 	case "probe":
@@ -79,7 +82,7 @@ func run(cmd string, args []string) error {
 	case "ai-benchmark":
 		err = aiBenchmark(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve, discover, probe, ai-benchmark, install or uninstall)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, admin, discover, probe, ai-benchmark, install or uninstall)", cmd)
 	}
 	return err
 }

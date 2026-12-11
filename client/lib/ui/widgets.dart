@@ -34,7 +34,12 @@ class VmsActions {
     this.ptz,
     this.snapshot,
     this.buttons,
+    this.recordTemplates,
   });
+
+  /// Names of the server's recording schedules, for the camera dialog;
+  /// offered to admins only.
+  final Future<List<String>> Function()? recordTemplates;
 
   /// Action buttons that run rules; offered to operators and admins.
   final ActionSource? buttons;
@@ -74,6 +79,12 @@ typedef CameraEdit = ({
 
   /// The server's own analytics; null turns them off.
   Analytics? analytics,
+
+  /// The recording schedule it records by; empty uses [recordSchedule].
+  String recordTemplate,
+
+  /// New privacy zones; null leaves them as they are.
+  List<Zone>? privacy,
 
   /// Other cameras to give the same recording and analytics settings;
   /// each keeps its own name, group and zones.

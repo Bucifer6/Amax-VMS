@@ -84,7 +84,16 @@ class Camera {
     this.username = '',
     this.firmware = '',
     this.serial = '',
+    this.recordTemplate = '',
+    this.privacy,
   });
+
+  /// Areas hidden from operators; null when none.
+  final Privacy? privacy;
+
+  /// The recording schedule (template) it records by; empty uses
+  /// [recordSchedule].
+  final String recordTemplate;
 
   final int id;
   final String name;
@@ -129,6 +138,10 @@ class Camera {
     username: j['username'] as String? ?? '',
     firmware: j['firmware'] as String? ?? '',
     serial: j['serial'] as String? ?? '',
+    recordTemplate: j['record_template'] as String? ?? '',
+    privacy: j['privacy'] is Map
+        ? Privacy.fromJson((j['privacy'] as Map).cast<String, dynamic>())
+        : null,
     group: j['group'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
@@ -145,6 +158,33 @@ class Camera {
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),
     ],
+  );
+}
+
+/// A camera's privacy zones: areas hidden from operators.
+class Privacy {
+  const Privacy({
+    this.zones = const [],
+    this.onCamera = false,
+    this.error = '',
+  });
+
+  final List<Zone> zones;
+
+  /// True when the camera hides them itself, in recordings and exports
+  /// too; otherwise the app covers them in live view and playback only.
+  final bool onCamera;
+
+  /// Why the camera could not hide them.
+  final String error;
+
+  factory Privacy.fromJson(Map<String, dynamic> j) => Privacy(
+    zones: [
+      for (final z in (j['zones'] as List? ?? const []))
+        Zone.fromJson((z as Map).cast<String, dynamic>()),
+    ],
+    onCamera: j['on_camera'] as bool? ?? false,
+    error: j['error'] as String? ?? '',
   );
 }
 
@@ -1444,6 +1484,89 @@ class RuleSchedule {
   );
 
   Map<String, dynamic> toJson() => {'days': days, 'from': from, 'to': to};
+}
+
+/// A named weekly recording plan cameras pick, such as "Office hours".
+class RecordingTemplate {
+  const RecordingTemplate({required this.name, this.windows = const []});
+
+  final String name;
+
+  /// When it records; none means never.
+  final List<RuleSchedule> windows;
+
+  factory RecordingTemplate.fromJson(Map<String, dynamic> j) =>
+      RecordingTemplate(
+        name: j['name'] as String? ?? '',
+        windows: [
+          for (final w in (j['windows'] as List? ?? const []))
+            RuleSchedule.fromJson((w as Map).cast<String, dynamic>()),
+        ],
+      );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'windows': [for (final w in windows) w.toJson()],
+  };
+
+  /// The week as 7 days (0 Sunday) of 24 hours, true when recording.
+  List<List<bool>> get grid {
+    final g = List.generate(7, (_) => List.filled(24, false));
+    int hour(String hhmm, {bool up = false}) {
+      final p = hhmm.split(':');
+      final h = int.tryParse(p.first) ?? 0;
+      final m = p.length > 1 ? int.tryParse(p[1]) ?? 0 : 0;
+      return up && m > 0 ? h + 1 : h;
+    }
+
+    for (final w in windows) {
+      final days = w.days.isEmpty ? [0, 1, 2, 3, 4, 5, 6] : w.days;
+      final from = hour(w.from), to = hour(w.to, up: true);
+      for (final d in days) {
+        if (w.from == w.to) {
+          g[d].fillRange(0, 24, true);
+        } else if (from < to) {
+          g[d].fillRange(from, to.clamp(0, 24), true);
+        } else {
+          g[d].fillRange(from.clamp(0, 24), 24, true);
+          g[(d + 1) % 7].fillRange(0, to.clamp(0, 24), true);
+        }
+      }
+    }
+    return g;
+  }
+
+  /// Windows for a grid like [grid]'s: each day's runs of hours, days with
+  /// the same run sharing a window.
+  static List<RuleSchedule> windowsFor(List<List<bool>> grid) {
+    String hh(int h) => '${(h % 24).toString().padLeft(2, '0')}:00';
+    final byRun = <(int, int), List<int>>{};
+    for (var d = 0; d < 7; d++) {
+      var h = 0;
+      while (h < 24) {
+        if (!grid[d][h]) {
+          h++;
+          continue;
+        }
+        final start = h;
+        while (h < 24 && grid[d][h]) {
+          h++;
+        }
+        byRun.putIfAbsent((start, h), () => []).add(d);
+      }
+    }
+    return [
+      for (final e in byRun.entries)
+        RuleSchedule(
+          days: e.value.length == 7 ? const [] : e.value,
+          from: hh(e.key.$1),
+          to: hh(e.key.$2),
+        ),
+    ];
+  }
+
+  /// How many hours a week it records.
+  int get hoursAWeek => grid.fold(0, (n, d) => n + d.where((h) => h).length);
 }
 
 /// Kinds of rule action, with how the app names them.

@@ -86,6 +86,8 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		KeepAllDays   *int    `json:"keep_all_days"`
 		// RecordSchedule is null to record all the time, or a weekly window.
 		RecordSchedule json.RawMessage `json:"record_schedule"`
+		// RecordTemplate names a recording schedule; "" uses RecordSchedule.
+		RecordTemplate *string `json:"record_template"`
 		// Analytics is null to turn the server's analytics off.
 		Analytics json.RawMessage `json:"analytics"`
 	}
@@ -104,7 +106,7 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	up := store.CameraUpdate{
 		Name: req.Name, Group: req.Group, RecordingOff: req.RecordingOff, RetentionDays: req.RetentionDays,
-		KeepAllDays: req.KeepAllDays,
+		KeepAllDays: req.KeepAllDays, RecordTemplate: req.RecordTemplate,
 	}
 	if req.RecordSchedule != nil {
 		up.SetSchedule = true
@@ -131,20 +133,23 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
 		return
-	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics):
+	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics), errors.Is(err, store.ErrBadTemplate):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	case err != nil:
 		s.internalError(w, "update camera", err)
 		return
 	}
-	if cam.RecordingOff != before.RecordingOff || up.SetSchedule {
+	if cam.RecordingOff != before.RecordingOff || up.SetSchedule || cam.RecordTemplate != before.RecordTemplate {
 		// MediaMTX starts or stops recording when its configuration changes.
 		s.syncMedia(r.Context())
 	}
 	schedule := "always"
 	if sc := cam.RecordSchedule; sc != nil {
 		schedule = fmt.Sprintf("days %v %s-%s", sc.Days, sc.From, sc.To)
+	}
+	if cam.RecordTemplate != "" {
+		schedule = fmt.Sprintf("%q", cam.RecordTemplate)
 	}
 	analytics := "off"
 	if a := cam.Analytics; a != nil {
@@ -154,7 +159,7 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		cam.ID, cam.Name, cam.Group, cam.RecordingOff, schedule, cam.RetentionDays, cam.KeepAllDays, analytics))
 	s.publish(events.CameraChanged, cam.ID, map[string]any{
 		"name": cam.Name, "group": cam.Group, "recording_off": cam.RecordingOff, "retention_days": cam.RetentionDays,
-		"keep_all_days": cam.KeepAllDays, "record_schedule": cam.RecordSchedule, "analytics": cam.Analytics,
+		"keep_all_days": cam.KeepAllDays, "record_schedule": cam.RecordSchedule, "record_template": cam.RecordTemplate, "analytics": cam.Analytics,
 	})
 	writeJSON(w, http.StatusOK, cam)
 }

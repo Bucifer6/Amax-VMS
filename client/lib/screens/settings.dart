@@ -8,6 +8,7 @@ import '../api/models.dart';
 import '../ui/widgets.dart';
 import 'integrations.dart';
 import 'rules.dart';
+import 'recording_templates.dart';
 import 'setup.dart';
 import 'training.dart';
 
@@ -69,6 +70,13 @@ class SettingsPage extends StatelessWidget {
             'Devices',
             DevicesTab(setup: s, cameras: cameras, online: online),
           );
+    final schedules = s == null
+        ? null
+        : add(
+            Icons.event_repeat,
+            'Recording schedules',
+            RecordingTemplatesTab(setup: s),
+          );
     final users = add(
       Icons.people_outline,
       'Users',
@@ -129,6 +137,13 @@ class SettingsPage extends StatelessWidget {
           Icons.videocam_outlined,
           'Devices',
           'Find, replace, restart and change passwords of cameras',
+        ),
+      if (schedules != null)
+        SetupTile(
+          schedules,
+          Icons.event_repeat,
+          'Recording schedules',
+          'Weekly plans cameras record by, such as office hours',
         ),
       SetupTile(
         integrations,
