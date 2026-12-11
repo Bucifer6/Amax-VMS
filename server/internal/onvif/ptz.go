@@ -126,3 +126,13 @@ func speed(v float64) string {
 	v = max(-1, min(1, v))
 	return strconv.FormatFloat(v, 'f', 3, 64)
 }
+
+// GotoHome moves to the camera's home position.
+func (c *Client) GotoHome(ctx context.Context, profile string) error {
+	if c.ptzURL == "" {
+		return ErrNoPTZ
+	}
+	var r struct{}
+	return c.call(ctx, c.ptzURL, true, `<tptz:GotoHomePosition><tptz:ProfileToken>`+xmlEscape(profile)+
+		`</tptz:ProfileToken></tptz:GotoHomePosition>`, &r)
+}

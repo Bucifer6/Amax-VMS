@@ -36,11 +36,70 @@ const (
 	// classes by name. It comes a few seconds after the object leaves
 	// the camera's view, once the search model has looked at it.
 	RuleObjectClass = "object.class"
+	// Device events: a camera added, removed or changed (settings, login
+	// or a replacement device), and its main stream starting or
+	// stopping recording.
+	RuleCameraAdded      = "camera.added"
+	RuleCameraRemoved    = "camera.removed"
+	RuleCameraChanged    = "camera.changed"
+	RuleRecordingStarted = "recording.started"
+	RuleRecordingStopped = "recording.stopped"
+	// Server events: the server starting and stopping, and an email
+	// (from a rule) that could not be sent.
+	RuleServerStarted  = "server.started"
+	RuleServerStopping = "server.stopping"
+	RuleMailFailed     = "mail.failed"
+	// RuleUserAction is something a user did, from the audit log; Kinds
+	// picks which (see UserActionKinds).
+	RuleUserAction = "user.action"
 )
+
+// UserActionKinds are the kinds of user action a rule can pick, for
+// RuleUserAction.
+var UserActionKinds = []string{"login", "logout", "password", "settings", "camera", "bookmark", "export", "ptz", "output", "door", "alarm"}
+
+// UserActionKind sorts an audit log action into one of UserActionKinds,
+// or "" for actions rules don't see (such as reading the log).
+func UserActionKind(action string) string {
+	switch {
+	case action == "login":
+		return "login"
+	case action == "logout":
+		return "logout"
+	case action == "password.change":
+		return "password"
+	case strings.HasPrefix(action, "camera."):
+		if action == "camera.update" || action == "camera.picture" || action == "camera.stream" {
+			return "settings"
+		}
+		return "camera" // added, removed, replaced, restarted, password
+	case strings.HasPrefix(action, "bookmark."):
+		return "bookmark"
+	case action == "export", action == "export.incomplete":
+		return "export"
+	case strings.HasPrefix(action, "ptz."):
+		return "ptz"
+	case action == "relay.set":
+		return "output"
+	case action == "door.unlock":
+		return "door"
+	case strings.HasPrefix(action, "alarm."):
+		return "alarm"
+	case strings.HasPrefix(action, "user."), strings.HasPrefix(action, "rule."), strings.HasPrefix(action, "mail.update"),
+		strings.HasPrefix(action, "webhook."), strings.HasPrefix(action, "remote."), strings.HasPrefix(action, "integration."),
+		strings.HasPrefix(action, "point."), strings.HasPrefix(action, "map."), strings.HasPrefix(action, "access."),
+		action == "door.update", action == "door.delete", strings.HasPrefix(action, "ai.class."),
+		strings.HasPrefix(action, "ai.detector."), strings.HasPrefix(action, "email_groups."), strings.HasPrefix(action, "settings."):
+		return "settings"
+	}
+	return ""
+}
 
 // RuleEvents lists what can start a rule.
 var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline,
-	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass}
+	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass,
+	RuleCameraAdded, RuleCameraRemoved, RuleCameraChanged, RuleRecordingStarted, RuleRecordingStopped,
+	RuleServerStarted, RuleServerStopping, RuleMailFailed, RuleUserAction}
 
 // Rule actions.
 const (
@@ -57,6 +116,19 @@ const (
 	// ActionChat posts a message to a Teams, Slack or Google Chat
 	// incoming webhook (Chat names which, URL is the webhook).
 	ActionChat = "chat"
+	// ActionSound plays an alert sound on every open app, with Note shown.
+	ActionSound = "sound"
+	// ActionView opens the saved view named View on every open app that
+	// has one by that name.
+	ActionView = "view"
+	// ActionReboot restarts a camera (CameraID, 0 for the event's).
+	ActionReboot = "reboot"
+	// ActionPTZHome turns a PTZ camera to its home position.
+	ActionPTZHome = "ptz_home"
+	// ActionAckAlarm acknowledges the open alarms on a camera (CameraID,
+	// 0 for the event's), such as clearing a motion alarm a door opening
+	// explains.
+	ActionAckAlarm = "ack_alarm"
 )
 
 // ChatServices are the chat systems a rule can post to.
@@ -66,11 +138,13 @@ var ChatServices = []string{"teams", "slack", "google_chat", "discord"}
 // is seen on a car park camera at night, turn the PTZ camera to the gate
 // and email the guard".
 type Rule struct {
-	ID      int64        `json:"id"`
-	Name    string       `json:"name"`
-	Enabled bool         `json:"enabled"`
-	When    RuleTrigger  `json:"when"`
-	Actions []RuleAction `json:"actions"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	// Description says what the rule is for, for other admins.
+	Description string       `json:"description,omitempty"`
+	Enabled     bool         `json:"enabled"`
+	When        RuleTrigger  `json:"when"`
+	Actions     []RuleAction `json:"actions"`
 	// Cooldown is the least time, in seconds, between two runs of the rule
 	// for one camera, so a busy scene doesn't send a flood of emails.
 	Cooldown int `json:"cooldown"`
@@ -136,8 +210,11 @@ type RuleAction struct {
 	Preset string `json:"preset,omitempty"`
 	// Note is the bookmark's note.
 	Note string `json:"note,omitempty"`
-	// To lists email addresses.
-	To []string `json:"to,omitempty"`
+	// To lists email addresses, and Groups email groups by name.
+	To     []string `json:"to,omitempty"`
+	Groups []string `json:"groups,omitempty"`
+	// View is the saved view to open.
+	View string `json:"view,omitempty"`
 	// Method (GET or POST) and URL call another system, such as an I/O
 	// box or a siren.
 	Method string `json:"method,omitempty"`
@@ -171,6 +248,10 @@ func (r *Rule) Validate() error {
 	r.Name = strings.TrimSpace(r.Name)
 	if r.Name == "" || len([]rune(r.Name)) > 100 {
 		return badRule("a rule needs a name of up to 100 characters")
+	}
+	r.Description = strings.TrimSpace(r.Description)
+	if len([]rune(r.Description)) > 500 {
+		return badRule("a description is at most 500 characters")
 	}
 	if !slices.Contains(RuleEvents, r.When.Event) {
 		return badRule("unknown event %q", r.When.Event)
@@ -221,6 +302,13 @@ func (r *Rule) Validate() error {
 	}
 	slices.Sort(r.When.Kinds)
 	r.When.Kinds = slices.Compact(r.When.Kinds)
+	if r.When.Event == RuleUserAction {
+		for _, k := range r.When.Kinds {
+			if !slices.Contains(UserActionKinds, k) {
+				return badRule("unknown user action %q", k)
+			}
+		}
+	}
 	acc := CameraAccess{Cameras: r.When.Cameras, Groups: r.When.Groups}
 	if err := acc.clean(); err != nil {
 		return badRule("cameras are ids and groups")
@@ -260,8 +348,8 @@ func (a *RuleAction) validate() error {
 		}
 		*a = RuleAction{Type: a.Type, Note: a.Note}
 	case ActionEmail:
-		if len(a.To) == 0 || len(a.To) > 20 {
-			return badRule("an email goes to 1 to 20 addresses")
+		if len(a.To)+len(a.Groups) == 0 || len(a.To) > 20 || len(a.Groups) > 10 {
+			return badRule("an email goes to 1 to 20 addresses and up to 10 email groups")
 		}
 		for i, to := range a.To {
 			addr, err := mail.ParseAddress(strings.TrimSpace(to))
@@ -270,7 +358,37 @@ func (a *RuleAction) validate() error {
 			}
 			a.To[i] = addr.Address
 		}
-		*a = RuleAction{Type: a.Type, To: a.To}
+		groups := []string{}
+		for _, g := range a.Groups {
+			g = strings.Join(strings.Fields(g), " ")
+			if g == "" || len([]rune(g)) > 60 {
+				return badRule("an email group needs a name")
+			}
+			if !slices.Contains(groups, g) {
+				groups = append(groups, g)
+			}
+		}
+		if len(groups) == 0 {
+			groups = nil
+		}
+		*a = RuleAction{Type: a.Type, To: a.To, Groups: groups}
+	case ActionSound:
+		a.Note = strings.TrimSpace(a.Note)
+		if len([]rune(a.Note)) > 200 {
+			return badRule("a message is at most 200 characters")
+		}
+		*a = RuleAction{Type: a.Type, Note: a.Note}
+	case ActionView:
+		a.View = strings.TrimSpace(a.View)
+		if a.View == "" || len([]rune(a.View)) > 100 {
+			return badRule("opening a saved view needs the view's name")
+		}
+		*a = RuleAction{Type: a.Type, View: a.View}
+	case ActionReboot, ActionPTZHome, ActionAckAlarm:
+		if a.CameraID < 0 {
+			return badRule("bad camera")
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID}
 	case ActionHTTP:
 		a.Method = strings.ToUpper(strings.TrimSpace(a.Method))
 		if a.Method == "" {
@@ -418,10 +536,11 @@ CREATE TABLE IF NOT EXISTS settings (
 `
 
 type ruleBody struct {
-	When     RuleTrigger  `json:"when"`
-	Actions  []RuleAction `json:"actions"`
-	Cooldown int          `json:"cooldown"`
-	Plan     []string     `json:"plan,omitempty"`
+	Description string       `json:"description,omitempty"`
+	When        RuleTrigger  `json:"when"`
+	Actions     []RuleAction `json:"actions"`
+	Cooldown    int          `json:"cooldown"`
+	Plan        []string     `json:"plan,omitempty"`
 }
 
 // Rules lists every rule, by name.
@@ -463,6 +582,7 @@ func scanRule(row scanner) (Rule, error) {
 		return Rule{}, fmt.Errorf("rule %d: %w", r.ID, err)
 	}
 	r.Enabled, r.When, r.Actions, r.Cooldown, r.Plan = enabled != 0, b.When, b.Actions, b.Cooldown, b.Plan
+	r.Description = b.Description
 	r.Updated = time.UnixMilli(updated).UTC()
 	return r, nil
 }
@@ -472,7 +592,7 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
-	body, err := json.Marshal(ruleBody{When: r.When, Actions: r.Actions, Cooldown: r.Cooldown, Plan: r.Plan})
+	body, err := json.Marshal(ruleBody{Description: r.Description, When: r.When, Actions: r.Actions, Cooldown: r.Cooldown, Plan: r.Plan})
 	if err != nil {
 		return err
 	}

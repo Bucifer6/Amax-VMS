@@ -52,6 +52,10 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	name := ""
+	if cam, err := s.Store.Camera(r.Context(), id); err == nil {
+		name = cam.Name
+	}
 	err := s.Store.DeleteCamera(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
@@ -62,8 +66,8 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("camera deleted", "id", id)
-	s.audit(r, "", "camera.delete", "camera "+strconv.FormatInt(id, 10))
-	s.publish(events.CameraRemoved, id, nil)
+	s.audit(r, "", "camera.delete", "camera "+strconv.FormatInt(id, 10)+" "+name)
+	s.publish(events.CameraRemoved, id, map[string]any{"name": name})
 	s.syncMedia(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }

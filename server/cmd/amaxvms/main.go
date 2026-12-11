@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -83,6 +84,11 @@ func run(cmd string, args []string) error {
 	return err
 }
 
+// errRestart ends serve so the service manager starts the server again,
+// which finishes restoring a settings backup. Every platform's service
+// restarts the server when it stops with an error.
+var errRestart = errors.New("restarting to finish restoring a settings backup")
+
 func serve(ctx context.Context, args []string) error {
 	cfg := config.Default()
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
@@ -108,6 +114,14 @@ func serve(ctx context.Context, args []string) error {
 		out = f
 	}
 	log := slog.New(slog.NewTextHandler(out, nil))
+
+	// A settings backup restored from the app replaces the database, key
+	// and certificate before anything opens them.
+	if ok, err := store.ApplyRestore(cfg.DataDir); err != nil {
+		return fmt.Errorf("restore settings backup: %w", err)
+	} else if ok {
+		log.Info("restored a settings backup; the previous files are in a before-restore folder in the data directory")
+	}
 
 	cert, created, err := tlsutil.EnsureCertificate(cfg.DataDir, tlsutil.LocalHosts())
 	if err != nil {
@@ -137,6 +151,9 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	defer db.Close()
+	ctx, stopServing := context.WithCancel(ctx)
+	defer stopServing()
+	var restart atomic.Bool
 
 	bus := &events.Bus{}
 	// Alarms open when the server stopped can't be known to have ended; close them now.
@@ -175,7 +192,7 @@ func serve(ctx context.Context, args []string) error {
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	if site != nil {
 		apiServer.Site = site
 	}
@@ -183,7 +200,12 @@ func serve(ctx context.Context, args []string) error {
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)
 	apiServer.Integrations = links
-	go (&rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}).Run(ctx)
+	ruleEngine := &rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Devices: api.ONVIFDevices{}, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}
+	// Rules run until the server has stopped, so "server shutting down"
+	// rules can still act.
+	rulesCtx, stopRules := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRules()
+	go ruleEngine.Run(rulesCtx)
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
@@ -269,14 +291,29 @@ func serve(ctx context.Context, args []string) error {
 
 	go func() {
 		<-ctx.Done()
+		bus.Publish(events.New(store.RuleServerStopping, 0, nil))
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
 
 	log.Info("Amax VMS server listening", "addr", "https://"+cfg.Listen)
+	go func() {
+		time.Sleep(2 * time.Second) // let the rules engine subscribe
+		bus.Publish(events.New(store.RuleServerStarted, 0, map[string]any{"version": api.Version}))
+	}()
 	if err := srv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	// Give "server shutting down" rules a moment to email or call out.
+	done := make(chan struct{})
+	go func() { time.Sleep(200 * time.Millisecond); ruleEngine.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+	if restart.Load() {
+		return errRestart
 	}
 	return nil
 }

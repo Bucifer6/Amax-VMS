@@ -198,11 +198,16 @@ func TestDoors(t *testing.T) {
 
 func nextEvent(t *testing.T, ch <-chan events.Event) events.Event {
 	t.Helper()
-	select {
-	case e := <-ch:
-		return e
-	case <-time.After(2 * time.Second):
-		t.Fatal("no event")
+	for {
+		select {
+		case e := <-ch:
+			if e.Type == store.RuleUserAction {
+				continue // the audit log's feed for rules
+			}
+			return e
+		case <-time.After(2 * time.Second):
+			t.Fatal("no event")
+		}
+		return events.Event{}
 	}
-	return events.Event{}
 }
