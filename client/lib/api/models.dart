@@ -487,7 +487,11 @@ class DiscoveredDevice {
   String get address => addresses.isEmpty ? '' : addresses.first;
 
   /// Just the host, for display.
-  String get host => Uri.tryParse(address)?.host ?? address;
+  String get host {
+    // A typed address such as 10.0.0.5 has no scheme, so no URL host.
+    final h = Uri.tryParse(address)?.host ?? '';
+    return h.isEmpty ? address : h;
+  }
 
   String get label {
     final parts = [name, hardware].where((s) => s.isNotEmpty).toSet();
@@ -2711,4 +2715,82 @@ class DataSource {
     id: (j['id'] as num?)?.toInt() ?? 0,
     name: j['name'] as String? ?? '',
   );
+}
+
+/// A disk a new server can record onto.
+class Volume {
+  const Volume({
+    required this.path,
+    this.label = '',
+    this.total = 0,
+    this.free = 0,
+    this.folder = '',
+    this.system = false,
+  });
+
+  final String path, label;
+  final int total, free;
+
+  /// The recordings folder suggested on it; empty on the system disk,
+  /// where recordings stay in the server's data folder.
+  final String folder;
+  final bool system;
+
+  factory Volume.fromJson(Map<String, dynamic> j) => Volume(
+    path: j['path'] as String? ?? '',
+    label: j['label'] as String? ?? '',
+    total: (j['total'] as num?)?.toInt() ?? 0,
+    free: (j['free'] as num?)?.toInt() ?? 0,
+    folder: j['folder'] as String? ?? '',
+    system: j['system'] as bool? ?? false,
+  );
+}
+
+/// What a server says before its first-run setup.
+class SetupInfo {
+  const SetupInfo({
+    required this.needed,
+    this.thisComputer = false,
+    this.host = '',
+    this.version = '',
+    this.volumes = const [],
+    this.recordings = '',
+    this.recordingsFixed = false,
+  });
+
+  /// True until the first account exists.
+  final bool needed;
+
+  /// The app runs on the server computer, so no setup code is needed.
+  final bool thisComputer;
+  final String host, version;
+  final List<Volume> volumes;
+
+  /// Where recordings go now; empty means the server's data folder.
+  final String recordings;
+
+  /// The installer chose the recordings folder; setup can't change it.
+  final bool recordingsFixed;
+
+  factory SetupInfo.fromJson(Map<String, dynamic> j) => SetupInfo(
+    needed: j['needed'] as bool? ?? false,
+    thisComputer: j['this_computer'] as bool? ?? false,
+    host: j['host'] as String? ?? '',
+    version: j['version'] as String? ?? '',
+    volumes: [
+      for (final v in (j['volumes'] as List? ?? const []))
+        Volume.fromJson(v as Map<String, dynamic>),
+    ],
+    recordings: j['recordings'] as String? ?? '',
+    recordingsFixed: j['recordings_fixed'] as bool? ?? false,
+  );
+}
+
+/// The result of a first-run setup: the new admin, signed in.
+class SetupResult {
+  const SetupResult(this.user, {this.restarting = false});
+  final User user;
+
+  /// The server restarts to record onto the disk picked.
+  final bool restarting;
 }

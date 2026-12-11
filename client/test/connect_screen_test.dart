@@ -13,6 +13,14 @@ class FakeClient extends ApiClient {
       '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
   @override
+  Future<SetupInfo> setupInfo() async {
+    if (pinnedFingerprint != fp) {
+      throw const UntrustedCertificate(fp, changed: false);
+    }
+    return const SetupInfo(needed: false);
+  }
+
+  @override
   Future<User> login(String username, String password, {String? code}) async {
     if (pinnedFingerprint != fp) {
       throw const UntrustedCertificate(fp, changed: false);

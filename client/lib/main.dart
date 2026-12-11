@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'api/client.dart';
+import 'api/finder.dart';
 import 'api/models.dart';
 import 'screens/add_camera.dart';
 import 'screens/connect.dart';
@@ -247,6 +248,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 saved: _saved,
                 onConnected: _connected,
                 onSave: (s) => s.save(),
+                finder: findServers,
               )
             : HomeShell(
                 board: _board!,
