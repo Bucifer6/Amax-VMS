@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/media"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
 // MaxExport is the longest clip one export may cover.
@@ -109,6 +111,46 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, user.Name, "export", target)
+	rec := store.Export{CameraID: id, CameraName: cam.Name, Start: start, End: end, Stream: role,
+		Bytes: n, SHA256: hex.EncodeToString(sum.Sum(nil)), By: user.Name, At: time.Now()}
+	if err := s.Store.AddExport(context.WithoutCancel(r.Context()), &rec); err != nil {
+		s.Log.Error("cannot record export", "err", err)
+	}
+}
+
+// verifyExport says whether a file with this SHA-256 was exported by this
+// server, and which clip it is, so a copy handed on can be checked. Only
+// exports of cameras the user may see are listed.
+func (s *Server) verifyExport(w http.ResponseWriter, r *http.Request) {
+	sha := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sha256")))
+	if !store.ValidSHA256(sha) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sha256 must be 64 hexadecimal characters"})
+		return
+	}
+	list, err := s.Store.ExportsWithHash(r.Context(), sha)
+	if err != nil {
+		s.internalError(w, "verify export", err)
+		return
+	}
+	p := who(r)
+	if !p.allowsAll() {
+		visible, err := s.visibleSet(r.Context(), p)
+		if err != nil {
+			s.internalError(w, "verify export", err)
+			return
+		}
+		if visible != nil {
+			kept := list[:0]
+			for _, e := range list {
+				if visible[e.CameraID] {
+					kept = append(kept, e)
+				}
+			}
+			list = kept
+		}
+	}
+	s.audit(r, "", "export.verify", fmt.Sprintf("sha256 %s: %d match(es)", sha, len(list)))
+	writeJSON(w, http.StatusOK, map[string]any{"sha256": sha, "matches": list})
 }
 
 // playback returns the media server's playback address and a client that

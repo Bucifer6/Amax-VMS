@@ -15,6 +15,12 @@ Made with sample data and still pictures in place of video (`client/tool/screens
 | ![Site map](docs/screenshots/desktop-maps-light.png) | ![Alarm history](docs/screenshots/desktop-alarms-light.png) |
 | **Phone** | **Server settings** |
 | ![Phone, dark theme](docs/screenshots/phone-live-dark.png) | ![Users](docs/screenshots/settings-users-light.png) |
+| **Sign in** | |
+| ![Sign-in screen](docs/screenshots/sign-in-light.png) | |
+
+The app uses the Amax Projects look from the Amax Portal: charcoal and gold,
+the Amax Projects logo (`client/assets/brand`) and the Inter font (SIL Open
+Font Licence, `client/assets/fonts/Inter-OFL.txt`).
 
 ## Layout
 
@@ -24,6 +30,20 @@ Made with sample data and still pictures in place of video (`client/tool/screens
 | `client/` | The Flutter client app (see client/README.md) |
 
 ## Running the server
+
+### Installers
+
+Each release has installers that set everything up, as Avigilon and Axis software does:
+
+| | Server | App |
+|---|---|---|
+| Windows | `amaxvms-server-…-windows-x64-setup.exe`: installs in Program Files\Amax VMS, sets up and starts the `amaxvms` service and opens the firewall. Start menu has the admin token and data folder. Uninstall from Settings, Apps | `amaxvms-client-…-windows-x64-setup.exe`: Start menu and optional desktop shortcut; for everyone or just you |
+| macOS | `amaxvms-server-…-macos.pkg` (Intel and Apple silicon): installs in /usr/local/amaxvms and starts the service. Remove with `sudo /usr/local/amaxvms/amaxvms uninstall` | `amaxvms-client-…-macos.dmg`: drag Amax VMS to Applications |
+| Linux | `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, RHEL), amd64 and arm64: installs in /opt/amaxvms and starts the systemd service. `sudo apt remove amaxvms` or `sudo dnf remove amaxvms` removes it | `.deb` or `.rpm` (x64), with a menu entry |
+
+Upgrading is installing the new version over the old one: the service restarts with the settings it had. Removing the server keeps its data (database, certificate and recordings).
+
+The installers are not yet code-signed, so Windows SmartScreen says "Windows protected your PC" (choose **More info**, **Run anyway**) and macOS says the developer can't be verified (right-click the file, **Open**). Signing needs a code-signing certificate and an Apple Developer ID.
 
 Download the binary for your platform from the Releases page, or build it with Go 1.26 or newer:
 
@@ -54,7 +74,22 @@ To start the server with the computer and restart it if it stops, unpack the rel
 | macOS | `sudo ./amaxvms install` | `/usr/local/amaxvms` | `/Library/Application Support/Amax VMS` | `amaxvms.log` in the data folder |
 | Windows | `amaxvms.exe install` in a command prompt opened with Run as administrator | `C:\Program Files\Amax VMS` | `C:\ProgramData\Amax VMS` | `amaxvms.log` in the data folder |
 
-`install` takes `-data` (for example a large recordings disk), `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. The admin token for the first sign-in is in `admin.token` in the data folder; as a service it is not printed. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
+`install` takes `-data`, `-recordings`, `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. `-recordings` puts video on a disk of its own (for example `-recordings D:\AmaxRecordings` or `-recordings /mnt/video/amaxvms`) while settings, the database and keys stay in `-data` on the system disk. Install marks that folder with a `.amaxvms-recordings` file; the server only records into a folder that has it, so a disk that is not connected stops recording with a clear error instead of filling the system disk. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. The admin token for the first sign-in is in `admin.token` in the data folder; as a service it is not printed. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
+
+### Amax Server Admin Tool
+
+The Admin Tool looks after the service on the server computer itself, and works while the server is stopped:
+
+- whether the service runs and the server answers, with Start, Stop and Restart;
+- free space on the data and video disks;
+- the port apps connect to, days to keep recordings, free space to keep and the recordings folder (Save and restart rewrites the service);
+- the ports to open in the firewall;
+- the certificate's fingerprint, remote access site ID and expiry date;
+- encrypted settings backups saved in the data folder's `backups` folder, and restoring one (from that list or a file), which restarts the server;
+- looking for a newer release, only when asked;
+- the end of the server log.
+
+Open it from the Start menu (**Amax VMS Server, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in the browser; the link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
 
 ## Users and roles
 
@@ -113,13 +148,14 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
 | `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any |
 | `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
+| `GET /api/v1/exports/verify?sha256=...` | operator | Says whether this server exported a file with this SHA-256, and which clip, by whom and when. In the app: account menu, **Check an exported clip** (the file is hashed on the device, not uploaded) |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
 | `POST /api/v1/cameras/{id}/ptz/stop`, `POST /api/v1/cameras/{id}/ptz/preset` `{"token"}` | operator | Stop, or go to a preset (audited) |
-| `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan) and drawings (lines, rectangles, zones, labels) |
+| `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan), drawings (lines, arrows, rectangles, circles, zones, labels) and icons (`devices`: a symbol such as `smoke` or `fire_exit`, a label and size, an optional `point_id` or `door_id` whose state it shows, and the `cameras` it opens) |
 | `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
-| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, up to 15 MB |
+| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. The app draws PDF plans itself and sends the first page as a PNG |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
@@ -196,18 +232,304 @@ Receivers should recompute the signature, compare it in constant time and reject
 
 ## Rules
 
-Admins set rules in the app (Settings, Rules). A rule says **when** (an alarm or detection starts or ends, or a camera goes offline or comes back), optionally **which kinds** (person, vehicle, motion, ...), **which cameras** (cameras or groups), and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**:
+Admins set rules in the app (Settings, Rules). A rule says **when**, optionally **which kinds**, **which cameras** (cameras or groups), **only while** (conditions) and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**. A rule can do several things at once.
+
+When:
+
+- an alarm or detection starts or ends (person, vehicle, motion, a detector from an integration, ...);
+- a camera goes offline or comes back;
+- a door event from an access control system (access granted or denied, door forced or held open, ...), for any door or chosen doors;
+- a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
+- someone fails to sign in;
+- the disk fills up and the oldest recordings are deleted early;
+- something [taught to the footage search](#searching-footage-for-people-and-vehicles) is seen, such as a hi-vis vest or a forklift, for anything taught or chosen classes (event `object.class`). It comes a few seconds after the person or vehicle leaves the camera's view, once the search model has looked at its picture, and a bookmark from it starts just before it came into view.
+
+Only while: each condition names a detector or zone and the state it must be in, such as "only while the intruder alarm set point is active". All conditions must hold.
+
+Then:
 
 - turn a PTZ camera to a preset (the camera that raised it, or another one);
 - add a bookmark, so it is easy to find in Search;
 - send an email;
-- call a URL (GET or POST), for an I/O box, a siren or another system.
+- call a URL (GET or POST), for an I/O box, a siren or another system;
+- switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one;
+- **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message;
+- **show a camera**: every open app that can see the camera opens it full size, with the rule's message (event `rule.popup`);
+- **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS.
 
-A rule runs at most once per camera in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
+Events with no camera (a point with no linked camera, a failed sign-in, a full disk) still run rules that are not limited to cameras; actions that need a camera (PTZ, output, bookmark) then need one picked in the action. Alarms and popups a rule makes never start other rules, so rules cannot loop.
+
+A rule runs at most once per camera (and per door or point) in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 
+**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
+
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
+
+## Server analytics
+
+The server can look for motion itself, for cameras whose own motion
+detection is missing or poor. In the app, open a camera's settings and
+turn on **Motion detection on the server**, set the sensitivity (1 to 10)
+and, if needed, **Draw zones** on a picture from the camera: only movement
+inside the zones counts.
+
+The server takes a still picture from the camera's smallest profile about
+once a second (`-analytics-interval`), using the camera's ONVIF snapshot
+address, and compares it with a slowly learned background on a coarse
+grid. Changes across most of the picture at once (lights, the IR filter
+switching) are ignored. Motion it finds is an ordinary `motion` alarm with
+source `server`, so it shows on tiles, in Alarms and Search, counts for
+"keep only events", and can start rules. It is pure Go, with nothing extra
+to install.
+
+**Look for people and vehicles** (shown when the server has its model)
+checks moving things with a built-in YOLOX-nano detector (Apache 2.0, see
+`server/internal/detect/THIRD_PARTY.md`). It only runs while there is
+motion, and a person or vehicle standing in a zone is a `person` or
+`vehicle` alarm with source `server`. Turn it off with
+`-detect-objects=false`.
+
+### What runs the AI
+
+The downloads and installers include ONNX Runtime (MIT licence), which
+runs the models about ten times faster than the server's own Go engine.
+The server finds it beside `amaxvms` (or use `-onnxruntime PATH`). With
+`-ai-device auto` (the default) it uses a graphics card when the ONNX
+Runtime library supports one (`cuda` for NVIDIA, `openvino` for Intel
+graphics and NPUs, `coreml` on Macs), and the CPU otherwise. The bundled
+library is the CPU build; to use an NVIDIA card, replace it with ONNX
+Runtime's GPU build (and install CUDA 12 and cuDNN). If no ONNX Runtime
+library is found, the built-in Go engine still works, more slowly. The app's
+**Settings > System** page shows which is in use.
+
+`amaxvms ai-benchmark` times the detector on the machine and says about how
+many cameras with something moving it can check at once, for sizing a
+server before cameras are added. On a 4-core test machine: about 23
+pictures a second with ONNX Runtime on the CPU, about 2.6 with the built-in
+engine.
+
+### Searching footage for people and vehicles
+
+While it looks for people and vehicles, the server follows each one
+through the camera's view. When it leaves, the server saves a small
+picture of it at its clearest, with its colours (a vehicle's body, a
+person's top and bottoms) and anything a person was seen carrying
+(backpack, handbag, suitcase, umbrella). In the app, **Search > People and
+vehicles** finds them in plain words, such as `red car`, `white van`,
+`person with a backpack` or `man in a blue jacket and black jeans`, and
+plays the recording from just before each one was seen. Words the search
+does not know are listed as left out. Only cameras with **Look for people
+and vehicles** on are searched, and the entries are kept as long as the
+alarm history.
+
+![Searching for people and vehicles](docs/screenshots/desktop-search-objects-dark.png)
+
+**Free-text search and look-alikes.** An admin can turn on a second, larger
+model in **Settings > System** (one download of about 420 MB from this repository's releases, checked against its SHA-256 sums).
+It is SigLIP 2 base (Apache 2.0), which understands pictures and words
+together. The server then also describes every saved picture to itself in
+the background (about a tenth of a second each on a CPU), and the search
+takes any words, such as `astronaut in a white suit` or `man carrying a
+ladder`: the matches come best first. **Find look-alikes** on a picture
+lists the people or vehicles that look most like it, across all cameras.
+
+**Teaching it something new.** An admin taps **Teach it something new**,
+taps three or more pictures of the thing (twice for ones that look similar
+but aren't it), names it (`hi-vis vest`, `forklift`, `delivery driver`) and
+saves. A small classifier on top of the search model learns it in a
+fraction of a second, on the CPU, and the server labels every saved
+picture in the background. The name then works in searches like any other
+word (`person in a hi-vis vest on the loading bay camera`), the pictures it
+matches show it under their description, and **Taught** lists each class
+with how many pictures match it. More examples, including some of what it
+isn't, make it more accurate. A [rule](#rules) can start when one is seen.
+
+![Teaching the search a new class](docs/screenshots/desktop-search-teach-dark.png)
+
+| Endpoint | Role | Description |
+|---|---|---|
+| `GET /api/v1/objects?q=red+car&camera=1&after=...&before=...&limit=200` | viewer | People and vehicles seen, newest first, with `understood` (what was searched for, in words) and `ignored` (words left out). With the search model ready, words it doesn't know rank the results by the model instead (`free_text`, `ranked`, and each object's `match`) |
+| `GET /api/v1/objects?like={id}` | viewer | The people or vehicles that look most like that one, best first |
+| `GET /api/v1/objects/{id}/picture` | viewer | The object's picture (JPEG) |
+| `GET /api/v1/ai/search-model` | viewer | The search model's state (`off`, `missing`, `downloading`, `loading`, `ready`, `failed`) and how many pictures are described |
+| `POST /api/v1/ai/search-model/download` | admin | Downloads and loads the search model |
+| `GET /api/v1/ai/classes` | viewer | The taught classes, with how many pictures match each |
+| `POST /api/v1/ai/classes` | admin | Teaches a class: `{"name":"hi-vis vest","kind":"person","positives":[ids],"negatives":[ids]}`, at least 3 positives |
+| `PUT /api/v1/ai/classes/{id}` | admin | Teaches it again with other examples |
+| `DELETE /api/v1/ai/classes/{id}` | admin | Forgets a class |
+
+### Training the detector on your own pictures
+
+Taught classes recognise pictures the detector already found (people and
+vehicles). To find **new kinds of things**, such as forklifts, hard hats,
+pallets or a site's own vehicles, the detector itself can be trained on
+the site's pictures:
+
+1. In **Settings > System > Site detector**, an admin opens **Label
+   pictures**, takes pictures from the cameras and drags a box around each
+   thing to find, naming it (`forklift`). Aim for 100 or more boxes of each
+   class, in different places, light and weather; pictures with none of them
+   help too.
+2. **Download training kit** saves the labelled pictures as
+   `amaxvms-training.zip`.
+3. On a computer with an NVIDIA graphics card, run
+   [`packaging/models/train_detector.py`](packaging/models/train_detector.py)
+   on the kit (the script says what to install: PyTorch and YOLOX, both
+   Apache 2.0). It fine-tunes YOLOX-nano from its COCO weights, checks it
+   on every fifth picture, and writes `amaxvms-detector.zip`. A few hundred
+   pictures take minutes on a graphics card. The CPU works too, much more
+   slowly.
+4. **Install model** in the same place uploads it. The server runs it beside
+   the built-in detector, on the cameras that look for people and vehicles,
+   with the same GPU or CPU as the rest of the AI. What it finds raises
+   alarms of its own kind (`forklift`), so it shows in Alarms and Search and
+   [rules](#rules) can start on it. **Remove** goes back to the built-in
+   detector alone.
+
+| Endpoint | Role | Description |
+|---|---|---|
+| `GET /api/v1/ai/training` | admin | The training pictures (without the pictures) and how many boxes each class has |
+| `POST /api/v1/ai/training` | admin | `{"camera_id": 1}` takes a picture from the camera now. A JPEG or PNG body (`Content-Type: image/jpeg`, `?camera=1` optional) adds one |
+| `GET /api/v1/ai/training/{id}/picture` | admin | The picture |
+| `PUT /api/v1/ai/training/{id}` | admin | `{"boxes": [{"class": "forklift", "box": [x0, y0, x1, y1]}]}`, as fractions of the picture |
+| `DELETE /api/v1/ai/training/{id}` | admin | Removes a picture |
+| `GET /api/v1/ai/training/kit` | admin | The training kit (zip, YOLO layout) |
+| `GET /api/v1/ai/detector` | viewer | Whether a site detector is installed, its classes and how well it did in training |
+| `PUT /api/v1/ai/detector` | admin | Installs the script's `amaxvms-detector.zip` (the body is the zip) |
+| `DELETE /api/v1/ai/detector` | admin | Removes the site detector |
+
+`GET /api/v1/cameras/{id}/snapshot` returns a still picture from a camera.
+
+## Access control
+
+Access control systems send their door events to the server, so each door
+shows who came and went and every alarm at a door comes with the video of
+the cameras that watch it.
+
+1. In the app, an admin opens **Doors > Access control systems**, adds the
+   system and copies its token (shown once; **New token** replaces it).
+2. The system, or a small bridge script, sends each event:
+
+   ```sh
+   curl -X POST https://vms.example:7443/api/v1/access/events \
+     -H "Authorization: Bearer acs_..." \
+     -d '{"door":"12","door_name":"Front door","event":"granted","person":"Jane Smith","credential":"4411"}'
+   ```
+
+   `event` is one of `granted`, `denied`, `forced`, `held`, `opened`,
+   `closed`. `at` (RFC 3339) is optional; the default is now. A door the
+   server hasn't seen is added at its first event.
+3. The admin links each door to its cameras (**Edit door**). Then `forced`,
+   `held` and `denied` become alarms on those cameras (kinds `door_forced`,
+   `door_held`, `access_denied`), so they show in Alarms and Search, keep
+   their video under "keep only events", and can start rules.
+4. Optional: an **unlock address** the server calls with POST to open the
+   door, from the access control system's own API. Operators then get an
+   **Unlock** button; each unlock is recorded with who did it. The address
+   is stored encrypted and never shown again.
+
+Live clients and webhooks get a `door.event` for each event. Users limited
+to some cameras only see the doors of those cameras.
+
+## Integrations
+
+Server settings → Integrations links other systems that report **points**
+(detectors, zones, inputs). An active point raises an alarm of its kind on
+the cameras it is linked to (or with no camera), a fault raises a "fault"
+alarm, and both end when the point returns to normal. Rules can act on
+these alarms like any other. Points appear as `point.changed` events.
+
+- **Fire or intruder panel**: most panels have a printer port (RS232). Wire
+  it to an IP serial converter (Moxa NPort, USR-TCP232 and similar) set to
+  TCP server mode at the panel's baud rate, and give its `host:port`. The
+  server reads each printed line and tries the line patterns in order: Go
+  regular expressions whose named groups `loop` and `device` (key `L1D12`),
+  `zone` (`Z3`) or `point` name the detector, with an action of active,
+  normal, fault or reset. A fire panel preset covers common English
+  printouts; the dialog can try a line, and the menu shows the last lines
+  received to tune patterns against.
+- **MQTT**: subscribes to topic filters on a broker (TLS and sign-in
+  optional). Each topic is a point; payloads `ON`/`OFF`, `1`/`0`, `alarm`,
+  `fault` or JSON `{"state": "active", "text": "...", "kind": "smoke"}` set
+  it. With a publish prefix, every server event is also sent to
+  `<prefix>/<event type>` as JSON.
+- **HTTP**: other systems call `POST /api/v1/points/events` with
+  `Authorization: Bearer int_...` and `{"point": "...", "state": "active"}`
+  or `{"reset": true}`.
+
+New points are named after their key; name them, set what they are and link
+cameras by tapping them in the list.
+
+### External data
+
+Systems such as number plate cameras, tills or weighbridges can send text
+records linked to cameras with an HTTP integration's token:
+
+```
+POST /api/v1/data
+Authorization: Bearer int_...
+{"text": "AB12 CDE entering", "fields": {"plate": "AB12CDE", "lane": "1"},
+ "camera": "Gate", "at": "2026-12-11T09:30:00Z"}
+```
+
+`camera` is a camera's name, or `cameras` a list of ids; `at` is optional
+(now). Records are searchable in the app's **Search › Data** (by text, field,
+system, camera and time) and play the camera from that moment. Each record is
+a `data.received` event, which rules can act on, and is kept as long as the
+alarm history.
+
+## Rules: buttons, times and actions
+
+Besides camera, door, point and system events, a rule can start:
+
+- **When an operator presses its button.** The rule's name is the button;
+  it shows in the tile menu of the rule's cameras, or for the whole site in
+  the live toolbar. `GET /api/v1/buttons`, `POST /api/v1/buttons/{id}/press`.
+- **At set times of day** (`time.of_day`), on chosen days.
+- **When another system sends data** (`data.received`), from chosen systems
+  and containing some text.
+
+Actions include **Call a URL** with GET, POST, PUT or DELETE, a body and
+headers; **Publish an MQTT message** on one of the MQTT integrations;
+**Record a camera** for 10 seconds to an hour even when its schedule says
+not to (no pre-event recording); and **Set a virtual input**, a point of an
+HTTP integration other rules can use as a condition. URLs, bodies, topics
+and messages can hold `{rule}`, `{event}`, `{text}`, `{camera}`,
+`{camera_id}`, `{kind}`, `{time}` and `{server}`; in a JSON body they are
+escaped to fit inside quotes.
+
+## Remote access
+
+Sites can be reached from anywhere without port forwarding, a VPN or
+Tailscale. The server keeps a few outbound connections open to a small relay
+(`amaxrelay`); an app connects to the relay, which joins the two. TLS runs
+end to end inside that pipe, so the relay never sees the video or passwords:
+the app checks that the server's certificate matches the site ID in the
+address, and normal sign-in and two-factor still apply. Live video tries a
+direct peer-to-peer WebRTC path first (the relay answers STUN on UDP 3478 so
+both sides learn their public addresses).
+
+Run a relay on any small cloud server with ports 443/tcp and 3478/udp open:
+
+```
+amaxrelay new-key > /etc/amaxrelay/key
+amaxrelay -domain relay.example.com -join-key-file /etc/amaxrelay/key
+```
+
+Releases include `amaxrelay-<version>-linux-<arch>.tar.gz` with a systemd
+unit (`amaxrelay.service`; set your domain in it). `-domain` gets a Let's
+Encrypt certificate by itself; `-cert`/`-key` use your
+own instead. Without a join key, any server could use the relay, so `-open`
+must be passed to allow that.
+
+On the site, an admin opens Server settings → System → Set up remote access
+and enters the relay address and join key (or `PUT /api/v1/remote` with
+`{"address": "relay.example.com", "join_key": "..."}`). The page shows the
+remote address, such as `relay.example.com/5bdfc49c5df696a24cf8`, which people
+type in the app instead of the server's local address. The site ID is the
+first 20 hex digits of the SHA-256 of the server's certificate.
 
 ## Releasing
 

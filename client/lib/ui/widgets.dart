@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
@@ -32,7 +34,20 @@ class VmsActions {
     this.removeCamera,
     this.editCamera,
     this.ptz,
+    this.snapshot,
+    this.buttons,
+    this.recordTemplates,
   });
+
+  /// Names of the server's recording schedules, for the camera dialog;
+  /// offered to admins only.
+  final Future<List<String>> Function()? recordTemplates;
+
+  /// Action buttons that run rules; offered to operators and admins.
+  final ActionSource? buttons;
+
+  /// Takes a still picture from a camera, for drawing analytics zones.
+  final Future<Uint8List> Function(Camera camera)? snapshot;
 
   /// Null shows a placeholder instead of video, as in tests.
   final VideoBuilder? video;
@@ -76,6 +91,19 @@ typedef CameraEdit = ({
 
   /// Records only in this window; null records all the time.
   RuleSchedule? recordSchedule,
+
+  /// The server's own analytics; null turns them off.
+  Analytics? analytics,
+
+  /// The recording schedule it records by; empty uses [recordSchedule].
+  String recordTemplate,
+
+  /// New privacy zones; null leaves them as they are.
+  List<Zone>? privacy,
+
+  /// Other cameras to give the same recording and analytics settings;
+  /// each keeps its own name, group and zones.
+  List<int> copyTo,
 });
 
 /// A state shown as a coloured icon with its name, never colour alone.
@@ -161,16 +189,16 @@ class VideoTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = StateColors.read(context);
-    final scheme = Theme.of(context).colorScheme;
     final a = tile.attention;
     final edge = switch (a) {
       Attention.alarm => colors.alarm,
       Attention.motion => colors.motion,
-      _ => selected ? scheme.primary : Colors.transparent,
+      _ => selected ? AmaxBrand.gold : Colors.transparent,
     };
     return DecoratedBox(
       position: DecorationPosition.foreground,
       decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(
           color: edge,
           width: a == Attention.alarm || a == Attention.motion || selected
@@ -178,44 +206,40 @@ class VideoTile extends StatelessWidget {
               : 0,
         ),
       ),
-      child: ColoredBox(
-        color: Colors.black,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (tile.online != false && video != null)
-              video!
-            else
-              Center(
-                child: Icon(
-                  tile.online == false ? Icons.videocam_off : Icons.videocam,
-                  color: Colors.white38,
-                  size: 40,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: ColoredBox(
+          color: Colors.black,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (tile.online != false && video != null)
+                video!
+              else
+                Center(
+                  child: Icon(
+                    tile.online == false ? Icons.videocam_off : Icons.videocam,
+                    color: Colors.white38,
+                    size: 40,
+                  ),
                 ),
-              ),
-            if (labels)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: ColoredBox(
-                  color: const Color(0xDC101A21),
-                  child: LayoutBuilder(
-                    builder: (context, box) {
-                      final compact = box.maxWidth < 240;
-                      return Row(
+              if (labels)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0xB3000000), Color(0x00000000)],
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 0, 16),
+                      child: Row(
                         children: [
-                          const SizedBox(width: 6),
-                          if (tile.recording)
-                            Tooltip(
-                              message: 'Recording',
-                              child: Icon(
-                                Icons.fiber_manual_record,
-                                size: 9,
-                                color: StateColors.dark.recording,
-                              ),
-                            ),
-                          const SizedBox(width: 5),
                           Expanded(
                             child: Text(
                               tile.name,
@@ -225,26 +249,19 @@ class VideoTile extends StatelessWidget {
                                   ?.copyWith(color: Colors.white),
                             ),
                           ),
-                          if (a != Attention.normal)
-                            if (compact)
-                              Tooltip(
-                                message: attentionLabel(a),
-                                child: Icon(
-                                  attentionIcon(a),
-                                  size: 14,
-                                  color: StateColors.dark.of(a),
-                                ),
-                              )
-                            else
-                              _OverlayState(tile),
+                          if (tile.recording) ...[
+                            const RecordingMark(onVideo: true),
+                            const SizedBox(width: 8),
+                          ],
+                          if (a != Attention.normal) _OverlayState(tile),
                           ?menu,
                         ],
-                      );
-                    },
+                      ),
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -385,9 +402,9 @@ class _AckButtonState extends State<AckButton> {
       await widget.onAck();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Could not acknowledge it: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not acknowledge it: ${errorText(e)}')),
+        );
       }
     }
     if (mounted) setState(() => _busy = false);

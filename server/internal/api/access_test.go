@@ -197,3 +197,26 @@ func TestEventStreamCameraAccess(t *testing.T) {
 		t.Errorf("guard stream = %v", got)
 	}
 }
+
+func TestEventStreamEndsWhenUserIsDisabled(t *testing.T) {
+	old := streamRecheck
+	streamRecheck = 50 * time.Millisecond
+	t.Cleanup(func() { streamRecheck = old })
+	api := newCameraAPI(t)
+	api.Bus = &events.Bus{}
+	ts := httptest.NewTLSServer(api.Handler())
+	t.Cleanup(ts.Close)
+	ctx := context.Background()
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "guard", "password": "viewer password 1", "role": "viewer"})
+	guard := openStream(t, ts, loginAs(t, ts, "guard", "viewer password 1"))
+	u, _ := api.Store.Users(ctx)
+	off := true
+	if _, err := api.Store.UpdateUser(ctx, u[0].ID, store.UserUpdate{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	api.publish(events.CameraOnline, 0, nil)
+	if got := readEvents(t, guard, 1); len(got) != 0 {
+		t.Errorf("a disabled user still gets events: %v", got)
+	}
+}

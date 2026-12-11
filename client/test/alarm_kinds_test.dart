@@ -22,4 +22,20 @@ void main() {
     expect(alarmKindLabel('person'), 'Person');
     expect(alarmKindLabel('object'), 'Detection');
   });
+
+  test('technical video source tokens are not shown', () {
+    for (final s in [
+      'VideoSource_1',
+      'VideoSourceToken',
+      'vs1',
+      'Source',
+      'VideoSourceConfigurationToken_0',
+      '',
+    ]) {
+      expect(alarmSourceLabel(s), '', reason: s);
+    }
+    for (final s in ['Zone 7', 'Front door', 'Fence west', 'Z7']) {
+      expect(alarmSourceLabel(s), s);
+    }
+  });
 }

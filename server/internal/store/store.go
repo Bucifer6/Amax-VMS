@@ -62,14 +62,25 @@ type Camera struct {
 	// RecordSchedule limits recording to a weekly window; nil means
 	// always (unless RecordingOff).
 	RecordSchedule *RuleSchedule `json:"record_schedule"`
-	Streams        []Stream      `json:"streams"`
-	CreatedAt      time.Time     `json:"created_at"`
+	// RecordTemplate names a RecordingTemplate the camera records by, in
+	// place of RecordSchedule; "" uses RecordSchedule.
+	RecordTemplate string `json:"record_template"`
+	// template is RecordTemplate's plan, read with the camera; nil when
+	// the camera has none.
+	template *RecordingTemplate
+	// Analytics are the server's own analytics; nil means off.
+	Analytics *Analytics `json:"analytics"`
+	// Privacy holds areas hidden from operators; nil means none.
+	Privacy   *Privacy  `json:"privacy"`
+	Streams   []Stream  `json:"streams"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // Store is the database handle.
 type Store struct {
 	db   *sql.DB
 	aead cipher.AEAD
+	dir  string // the data directory
 }
 
 const schema = `
@@ -117,12 +128,12 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	dsn := "file:" + filepath.Join(dataDir, "amaxvms.db") + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	dsn := "file:" + filepath.Join(dataDir, "amaxvms.db") + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema); err != nil {
+	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema + doorsSchema + exportsSchema + pointsSchema + objectsSchema + classesSchema + trainingSchema + dataSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
@@ -133,6 +144,9 @@ func Open(dataDir string) (*Store, error) {
 		{"cameras", "retention_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "keep_all_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "record_schedule", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "analytics", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "record_template", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "privacy", "TEXT NOT NULL DEFAULT ''"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
@@ -140,13 +154,17 @@ func Open(dataDir string) (*Store, error) {
 		{"users", "totp_last", "INTEGER NOT NULL DEFAULT 0"},
 		// Cameras a user may see, as JSON; empty means all.
 		{"users", "camera_access", "TEXT NOT NULL DEFAULT ''"},
+		// Who is dealing with an alarm, and the rule whose plan applies.
+		{"alarms", "claimed_at", "INTEGER"},
+		{"alarms", "claimed_by", "TEXT NOT NULL DEFAULT ''"},
+		{"alarms", "rule_id", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2]); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("upgrade schema: %w", err)
 		}
 	}
-	return &Store{db: db, aead: aead}, nil
+	return &Store{db: db, aead: aead, dir: dataDir}, nil
 }
 
 // addColumn adds a column to a table unless it is there already.
@@ -213,6 +231,12 @@ type CameraUpdate struct {
 	// SetSchedule changes RecordSchedule to Schedule (nil: always).
 	SetSchedule bool
 	Schedule    *RuleSchedule
+	// RecordTemplate picks a recording template by name; "" goes back to
+	// the camera's own schedule.
+	RecordTemplate *string
+	// SetAnalytics changes Analytics (nil: off).
+	SetAnalytics bool
+	Analytics    *Analytics
 }
 
 // MaxRetentionDays is the longest a camera's recordings can be kept.
@@ -257,10 +281,36 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 		}
 		schedule = &enc
 	}
+	if u.RecordTemplate != nil && *u.RecordTemplate != "" {
+		ts, err := s.RecordingTemplates(ctx)
+		if err != nil {
+			return Camera{}, err
+		}
+		i := findTemplate(ts, *u.RecordTemplate)
+		if i < 0 {
+			return Camera{}, fmt.Errorf("%w: there is no schedule called %q", ErrBadTemplate, *u.RecordTemplate)
+		}
+		u.RecordTemplate = &ts[i].Name
+	}
+	var analytics *string
+	if u.SetAnalytics {
+		enc := ""
+		if u.Analytics != nil {
+			a := *u.Analytics
+			a.Zones = slices.Clone(a.Zones)
+			if err := a.Validate(); err != nil {
+				return Camera{}, err
+			}
+			b, _ := json.Marshal(a)
+			enc = string(b)
+		}
+		analytics = &enc
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET name = COALESCE(?, name), grp = COALESCE(?, grp),
 		recording_off = COALESCE(?, recording_off), retention_days = COALESCE(?, retention_days),
-		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule) WHERE id = ?`,
-		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, schedule, id)
+		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule),
+		record_template = COALESCE(?, record_template), analytics = COALESCE(?, analytics) WHERE id = ?`,
+		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, schedule, u.RecordTemplate, analytics, id)
 	if err != nil {
 		return Camera{}, err
 	}
@@ -344,7 +394,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, created_at
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -352,9 +402,9 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 	var cams []Camera
 	for rows.Next() {
 		var c Camera
-		var enc, schedule string
+		var enc, schedule, analytics, privacy string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -369,15 +419,39 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 				c.RecordSchedule = nil // unreadable: record rather than lose video
 			}
 		}
+		if privacy != "" {
+			c.Privacy = &Privacy{}
+			if json.Unmarshal([]byte(privacy), c.Privacy) != nil {
+				c.Privacy = nil
+			}
+		}
+		if analytics != "" {
+			c.Analytics = &Analytics{}
+			if json.Unmarshal([]byte(analytics), c.Analytics) != nil {
+				c.Analytics = nil
+			}
+		}
 		cams = append(cams, c)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	var templates []RecordingTemplate
 	for i := range cams {
 		if cams[i].Streams, err = s.streams(ctx, cams[i].ID); err != nil {
 			return nil, err
+		}
+		if cams[i].RecordTemplate == "" {
+			continue
+		}
+		if templates == nil {
+			if templates, err = s.RecordingTemplates(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if j := findTemplate(templates, cams[i].RecordTemplate); j >= 0 {
+			cams[i].template = &templates[j]
 		}
 	}
 	return cams, nil
@@ -448,5 +522,85 @@ func loadOrCreateKey(path string) ([]byte, error) {
 // RecordingAt reports whether the camera should be recording at t, by its
 // on/off switch and schedule. t's location is the schedule's time zone.
 func (c Camera) RecordingAt(t time.Time) bool {
-	return !c.RecordingOff && c.RecordSchedule.Contains(t)
+	if c.RecordingOff {
+		return false
+	}
+	if c.template != nil {
+		return c.template.Contains(t)
+	}
+	return c.RecordSchedule.Contains(t)
+}
+
+// AlwaysRecord returns the camera with its schedule and template set
+// aside, as for a rule that makes it record.
+func (c Camera) AlwaysRecord() Camera {
+	c.RecordingOff, c.RecordSchedule, c.RecordTemplate, c.template = false, nil, "", nil
+	return c
+}
+
+// SetStreamFormat records a stream's new size, frame rate and bitrate
+// after its encoder was changed; zero values are left as they are.
+func (s *Store) SetStreamFormat(ctx context.Context, cameraID int64, profileToken string, width, height, frameRate, bitrateKbps int) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE streams SET
+		   width = CASE WHEN ? > 0 THEN ? ELSE width END,
+		   height = CASE WHEN ? > 0 THEN ? ELSE height END,
+		   frame_rate = CASE WHEN ? > 0 THEN ? ELSE frame_rate END,
+		   bitrate_kbps = CASE WHEN ? > 0 THEN ? ELSE bitrate_kbps END
+		 WHERE camera_id = ? AND profile_token = ?`,
+		width, width, height, height, frameRate, frameRate, bitrateKbps, bitrateKbps, cameraID, profileToken)
+	return err
+}
+
+// ReplaceCameraDevice points a camera at another device (a replacement
+// for a broken one), with its login, make, model and streams. The camera
+// keeps its id, name, group, settings, recordings and rules.
+func (s *Store) ReplaceCameraDevice(ctx context.Context, c *Camera) error {
+	enc, err := s.encrypt(c.Password)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE cameras SET device_url = ?, username = ?, password_enc = ?, manufacturer = ?, model = ?, firmware = ?, serial = ? WHERE id = ?`,
+		c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM streams WHERE camera_id = ?`, c.ID); err != nil {
+		return err
+	}
+	for i, st := range c.Streams {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO streams (camera_id, position, profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.ID, i, st.ProfileToken, st.Name, st.Encoding, st.Width, st.Height, st.FrameRate, st.BitrateKbps, st.RTSPURL); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetCameraLogin changes the username and password the server signs in to
+// a camera with, for ONVIF and its video streams.
+func (s *Store) SetCameraLogin(ctx context.Context, id int64, username, password string) error {
+	enc, err := s.encrypt(password)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET username = ?, password_enc = ? WHERE id = ?`, username, enc, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

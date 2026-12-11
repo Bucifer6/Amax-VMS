@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
@@ -19,6 +21,19 @@ func (s *Server) publish(typ string, cameraID int64, data map[string]any) {
 	if s.Bus != nil {
 		s.Bus.Publish(events.New(typ, cameraID, data))
 	}
+}
+
+// publishAt sends an event that happened at a given time.
+func (s *Server) publishAt(typ string, cameraID int64, at time.Time, data map[string]any) {
+	if s.Bus != nil {
+		e := events.New(typ, cameraID, data)
+		e.At = at.UTC()
+		s.Bus.Publish(e)
+	}
+}
+
+func newEvent(typ string, cameraID int64, data map[string]any) events.Event {
+	return events.New(typ, cameraID, data)
 }
 
 // eventStream sends events to the client as Server-Sent Events until it disconnects.
@@ -52,17 +67,36 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
+	// The session is checked again now and then, so a user who signs out,
+	// is disabled or deleted, or changes password stops getting events,
+	// and a change to their role or cameras takes effect.
+	recheck := time.NewTicker(streamRecheck)
+	defer recheck.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
+		case <-recheck.C:
+			if p.Token == "" {
+				continue // the admin token does not expire
+			}
+			np, ok := s.authenticate(r.Context(), p.Token)
+			if !ok {
+				return
+			}
+			p, admin = np, np.Role.AtLeast(store.RoleAdmin)
+			if ids, err := s.restriction(r.Context(), p); err == nil {
+				allowed = ids
+			}
+			continue
 		case e, ok := <-ch:
 			if !ok {
 				return
 			}
-			if !admin && !forViewers(e.Type) {
+			if (!admin && !forViewers(e.Type)) || e.Type == store.RuleUserAction {
+				// What users do is in the audit log; apps don't need it live.
 				continue
 			}
 			if allowed != nil {
@@ -81,6 +115,9 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 				if e.CameraID != 0 && !now && !(was && e.Type == events.CameraRemoved) {
 					continue
 				}
+				if (e.Type == DoorEventType || e.Type == PointChanged || e.Type == DataReceived) && !anyAllowed(allowed, e.Data["cameras"]) {
+					continue
+				}
 			}
 			b, _ := json.Marshal(e)
 			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", e.ID, e.Type, b)
@@ -89,11 +126,24 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// streamRecheck is how often an event stream checks its session again.
+var streamRecheck = 10 * time.Second
+
+// RulePopup is a rule asking open apps to show a camera (rules.Popup).
+const RulePopup = "rule.popup"
+
+// RuleSound and RuleView ask open apps to play an alert sound and to open
+// a saved view (rules.Sound and rules.View).
+const (
+	RuleSound = "rule.sound"
+	RuleView  = "rule.view"
+)
+
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, MapChanged,
-		BookmarkAdded, BookmarkRemoved:
+		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
+		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass:
 		return true
 	}
 	return false
@@ -284,6 +334,18 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// An optional note says what was done, kept with the alarm.
+	var req struct {
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if n := []rune(strings.TrimSpace(req.Note)); len(n) > store.MaxAlarmNote {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrBadNote.Error()})
+		return
+	}
 	a, ok, err := s.Store.AckAlarm(r.Context(), id, user, time.Now())
 	if err != nil {
 		s.internalError(w, "acknowledge alarm", err)
@@ -293,6 +355,11 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
 		return
 	}
+	if strings.TrimSpace(req.Note) != "" {
+		if n, err := s.Store.AddAlarmNote(r.Context(), id, user, req.Note, time.Now()); err == nil {
+			s.publish(AlarmNoted, a.CameraID, map[string]any{"alarm_id": a.ID, "note_id": n.ID, "by": n.By, "text": n.Text})
+		}
+	}
 	s.audit(r, user, "alarm.acknowledge", strconv.FormatInt(id, 10))
 	s.publish(AlarmAcked, a.CameraID, map[string]any{"alarm_id": a.ID, "kind": a.Kind, "by": user})
 	writeJSON(w, http.StatusOK, a)
@@ -300,3 +367,14 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 
 // AlarmAcked is the event sent when someone acknowledges an alarm.
 const AlarmAcked = "alarm.acknowledged"
+
+// anyAllowed reports whether any of a door event's cameras is allowed.
+func anyAllowed(allowed []int64, cams any) bool {
+	ids, _ := cams.([]int64)
+	for _, id := range ids {
+		if slices.Contains(allowed, id) {
+			return true
+		}
+	}
+	return false
+}

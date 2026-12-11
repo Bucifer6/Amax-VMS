@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -41,14 +42,19 @@ func stopService() error {
 	return nil
 }
 
-func installService(exe, dataDir string, args []string) error {
+func installService(exe, dataDir, recDir string, args []string) error {
 	if err := ensureUser(dataDir); err != nil {
 		return err
 	}
-	if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, dataDir); err != nil {
-		return err
+	for _, d := range []string{dataDir, recDir} {
+		if d == "" {
+			continue
+		}
+		if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, d); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(unitPath, []byte(systemdUnit(exe, dataDir, args)), 0o644); err != nil {
+	if err := os.WriteFile(unitPath, []byte(systemdUnit(exe, dataDir, args, recDir)), 0o644); err != nil {
 		return err
 	}
 	if err := runCmd("systemctl", "daemon-reload"); err != nil {
@@ -85,10 +91,16 @@ func ensureUser(home string) error {
 
 // systemdUnit is the service definition. The server runs as its own
 // account and writes only to its data directory.
-func systemdUnit(exe, dataDir string, args []string) string {
+func systemdUnit(exe, dataDir string, args []string, recDir ...string) string {
 	words := append([]string{exe}, args...)
 	for i, w := range words {
 		words[i] = systemdQuote(w)
+	}
+	rw := []string{systemdQuote(dataDir)}
+	for _, d := range recDir {
+		if d != "" {
+			rw = append(rw, systemdQuote(d))
+		}
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Amax VMS server
@@ -114,7 +126,7 @@ ReadWritePaths=%[4]s
 
 [Install]
 WantedBy=multi-user.target
-`, serviceUser, strings.Join(words, " "), strings.ReplaceAll(dataDir, "%", "%%"), systemdQuote(dataDir))
+`, serviceUser, strings.Join(words, " "), strings.ReplaceAll(dataDir, "%", "%%"), strings.Join(rw, " "))
 }
 
 // systemdQuote quotes a word for a unit file when it needs it.
@@ -124,4 +136,98 @@ func systemdQuote(s string) string {
 	}
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `$$`, `%`, `%%`)
 	return `"` + r.Replace(s) + `"`
+}
+
+// systemService is the systemd service, for the Admin Tool.
+type systemService struct{}
+
+func elevate([]string) (bool, error) { return false, nil }
+
+func (systemService) State() (svcState, error) {
+	if _, err := os.Stat(unitPath); err != nil {
+		return svcState{Detail: "not installed"}, nil
+	}
+	out, _ := exec.Command("systemctl", "is-active", serviceName).Output()
+	state := strings.TrimSpace(string(out))
+	return svcState{Installed: true, Running: state == "active", Detail: state}, nil
+}
+
+func (systemService) Control(action string) error {
+	return runCmd("systemctl", action, serviceName)
+}
+
+func (systemService) Definition() (string, []string, error) {
+	b, err := os.ReadFile(unitPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return unitExec(string(b))
+}
+
+func (systemService) Apply(exe, dataDir, recDir string, args []string) error {
+	return installService(exe, dataDir, recDir, args)
+}
+
+func (systemService) Logs(_ string, lines int) (string, error) {
+	out, err := exec.Command("journalctl", "-u", serviceName, "-n", strconv.Itoa(lines), "--no-pager", "-o", "short-iso").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("journalctl: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func (systemService) Own(path string) error {
+	return runCmd("chown", "-R", serviceUser+":"+serviceUser, path)
+}
+
+// unitExec reads the program and arguments from a unit's ExecStart.
+func unitExec(unit string) (string, []string, error) {
+	for _, line := range strings.Split(unit, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart=")
+		if !ok {
+			continue
+		}
+		words := systemdSplit(rest)
+		if len(words) == 0 {
+			break
+		}
+		return words[0], words[1:], nil
+	}
+	return "", nil, errors.New("the service file has no ExecStart line")
+}
+
+// systemdSplit splits a command line written by systemdQuote.
+func systemdSplit(s string) []string {
+	var words []string
+	var cur strings.Builder
+	inWord, quoted := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quoted && c == '\\' && i+1 < len(s):
+			i++
+			cur.WriteByte(s[i])
+		case quoted && c == '"':
+			quoted = false
+		case !quoted && c == '"':
+			quoted, inWord = true, true
+		case (c == '$' || c == '%') && i+1 < len(s) && s[i+1] == c:
+			cur.WriteByte(c)
+			i++
+			inWord = true
+		case !quoted && (c == ' ' || c == '\t'):
+			if inWord {
+				words = append(words, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, cur.String())
+	}
+	return words
 }

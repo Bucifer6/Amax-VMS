@@ -314,8 +314,9 @@ void main() {
     expect(find.text('1 alarm to acknowledge'), findsOneWidget);
     await tester.tap(find.text('1 alarm to acknowledge'));
     await tester.pumpAndSettle();
-    expect(find.text('Input (DI_1) on Front'), findsOneWidget);
+    expect(find.text('Input (DI_1) on Front'), findsWidgets);
     expect(find.text('Acknowledge'), findsNothing);
+    expect(find.text("I'm on it"), findsNothing);
     board.dispose();
 
     (board, views, src) = await setUpBoard(alarms: alarms);
@@ -335,11 +336,44 @@ void main() {
     expect(replay, 'cam1_hi@${started.hour}');
     await tester.tap(find.text('Acknowledge'));
     await tester.pumpAndSettle();
+    expect(find.text('Acknowledge this alarm?'), findsOneWidget);
+    await tester.tap(find.text('Acknowledge').last);
+    await tester.pumpAndSettle();
     expect(src.acked, [5]);
     expect(find.text('Nothing to acknowledge'), findsOneWidget);
     await tester.tap(find.text('History'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('acknowledged by john'), findsOneWidget);
+    expect(find.textContaining('Acknowledged by john'), findsWidgets);
     board.dispose();
+  });
+
+  testWidgets('a rule popup opens the camera with its message', (tester) async {
+    setSize(tester, const Size(1200, 800));
+    final (board, views, _) = await setUpBoard();
+    await tester.pumpWidget(app(board, views, viewer, actions: videoActions()));
+    board.apply(
+      VmsEvent(
+        id: 'p1',
+        type: 'rule.popup',
+        cameraId: 1,
+        at: DateTime.now(),
+        data: const {'name': 'Fire', 'note': 'Check the kitchen'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('full:cam1_hi'), findsOneWidget);
+    expect(find.text('Fire: Check the kitchen'), findsOneWidget);
+    // A camera the user cannot see opens nothing.
+    board.apply(
+      VmsEvent(
+        id: 'p2',
+        type: 'rule.popup',
+        cameraId: 99,
+        at: DateTime.now(),
+        data: const {'name': 'Other'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('full:cam1_hi'), findsOneWidget);
   });
 }

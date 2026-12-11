@@ -1,6 +1,8 @@
 /// Data the server sends, parsed from its JSON.
 library;
 
+import 'dart:ui' show Offset, Rect;
+
 class User {
   const User({
     required this.id,
@@ -77,13 +79,35 @@ class Camera {
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
+    this.analytics,
+    this.deviceUrl = '',
+    this.username = '',
+    this.firmware = '',
+    this.serial = '',
+    this.recordTemplate = '',
+    this.privacy,
   });
+
+  /// Areas hidden from operators; null when none.
+  final Privacy? privacy;
+
+  /// The recording schedule (template) it records by; empty uses
+  /// [recordSchedule].
+  final String recordTemplate;
 
   final int id;
   final String name;
   final String manufacturer;
   final String model;
   final List<VideoStream> streams;
+
+  /// The camera's ONVIF device service address.
+  final String deviceUrl;
+
+  /// The account the server signs in to the camera with.
+  final String username;
+  final String firmware;
+  final String serial;
 
   /// Where the camera sits in the camera list, as "Site/Area"; empty for
   /// none.
@@ -102,11 +126,22 @@ class Camera {
   /// When set, the camera records only in this weekly window.
   final RuleSchedule? recordSchedule;
 
+  /// The server's own analytics for this camera; null when off.
+  final Analytics? analytics;
+
   factory Camera.fromJson(Map<String, dynamic> j) => Camera(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
     manufacturer: j['manufacturer'] as String? ?? '',
     model: j['model'] as String? ?? '',
+    deviceUrl: j['device_url'] as String? ?? '',
+    username: j['username'] as String? ?? '',
+    firmware: j['firmware'] as String? ?? '',
+    serial: j['serial'] as String? ?? '',
+    recordTemplate: j['record_template'] as String? ?? '',
+    privacy: j['privacy'] is Map
+        ? Privacy.fromJson((j['privacy'] as Map).cast<String, dynamic>())
+        : null,
     group: j['group'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
@@ -116,11 +151,104 @@ class Camera {
             (j['record_schedule'] as Map).cast<String, dynamic>(),
           )
         : null,
+    analytics: j['analytics'] is Map
+        ? Analytics.fromJson((j['analytics'] as Map).cast<String, dynamic>())
+        : null,
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),
     ],
   );
+}
+
+/// A camera's privacy zones: areas hidden from operators.
+class Privacy {
+  const Privacy({
+    this.zones = const [],
+    this.onCamera = false,
+    this.error = '',
+  });
+
+  final List<Zone> zones;
+
+  /// True when the camera hides them itself, in recordings and exports
+  /// too; otherwise the app covers them in live view and playback only.
+  final bool onCamera;
+
+  /// Why the camera could not hide them.
+  final String error;
+
+  factory Privacy.fromJson(Map<String, dynamic> j) => Privacy(
+    zones: [
+      for (final z in (j['zones'] as List? ?? const []))
+        Zone.fromJson((z as Map).cast<String, dynamic>()),
+    ],
+    onCamera: j['on_camera'] as bool? ?? false,
+    error: j['error'] as String? ?? '',
+  );
+}
+
+/// An area of the picture: corners from 0,0 (top left) to 1,1.
+class Zone {
+  const Zone({required this.name, required this.points});
+
+  final String name;
+  final List<Offset> points;
+
+  factory Zone.fromJson(Map<String, dynamic> j) => Zone(
+    name: j['name'] as String? ?? '',
+    points: [
+      for (final p in (j['points'] as List? ?? const []))
+        Offset(((p as List)[0] as num).toDouble(), (p[1] as num).toDouble()),
+    ],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'points': [
+      for (final p in points) [p.dx, p.dy],
+    ],
+  };
+}
+
+/// The server's own analytics for a camera.
+class Analytics {
+  const Analytics({
+    this.motion = false,
+    this.sensitivity = 5,
+    this.zones = const [],
+    this.objects = false,
+  });
+
+  final bool motion;
+
+  /// 1 (only large, clear movement) to 10 (small changes).
+  final int sensitivity;
+
+  /// Where to look; empty means the whole picture.
+  final List<Zone> zones;
+
+  /// Looks for people and vehicles, when the server can.
+  final bool objects;
+
+  bool get on => motion || objects;
+
+  factory Analytics.fromJson(Map<String, dynamic> j) => Analytics(
+    motion: j['motion'] as bool? ?? false,
+    sensitivity: (j['sensitivity'] as num?)?.toInt() ?? 5,
+    objects: j['objects'] as bool? ?? false,
+    zones: [
+      for (final z in (j['zones'] as List? ?? const []))
+        Zone.fromJson(z as Map<String, dynamic>),
+    ],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'motion': motion,
+    'sensitivity': sensitivity,
+    'objects': objects,
+    'zones': [for (final z in zones) z.toJson()],
+  };
 }
 
 /// The live state of one camera stream ("hi" is best quality, "lo" smallest).
@@ -234,9 +362,18 @@ class MediaInfo {
     this.playbackPort = 9996,
     this.retentionDays = 0,
     this.streams = const [],
+    this.objectDetection = false,
+    this.iceServers = const [],
   });
 
   final bool available;
+
+  /// STUN servers, such as stun:relay.example.com:3478, that help live
+  /// video go peer to peer from outside the site.
+  final List<String> iceServers;
+
+  /// Whether the server can look for people and vehicles itself.
+  final bool objectDetection;
   final int webrtcPort;
   final int playbackPort;
 
@@ -273,6 +410,18 @@ class MediaInfo {
     return best;
   }
 
+  /// The same, with the media ports changed, as through a relay.
+  MediaInfo withPorts({required int webrtcPort, required int playbackPort}) =>
+      MediaInfo(
+        available: available,
+        webrtcPort: webrtcPort,
+        playbackPort: playbackPort,
+        retentionDays: retentionDays,
+        streams: streams,
+        objectDetection: objectDetection,
+        iceServers: iceServers,
+      );
+
   StreamPath? _pick(int cameraId, List<String> roles) {
     for (final r in roles) {
       for (final s in streams) {
@@ -287,6 +436,10 @@ class MediaInfo {
     webrtcPort: (j['webrtc_port'] as num?)?.toInt() ?? 8889,
     playbackPort: (j['playback_port'] as num?)?.toInt() ?? 9996,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
+    objectDetection: j['object_detection'] as bool? ?? false,
+    iceServers: [
+      for (final u in (j['ice_servers'] as List? ?? const [])) u as String,
+    ],
     streams: [
       for (final s in (j['streams'] as List? ?? const []))
         StreamPath.fromJson(s as Map<String, dynamic>),
@@ -363,6 +516,52 @@ class PtzPreset {
   );
 }
 
+/// A clip exported from the server, kept so a copy can be checked later.
+class ExportRecord {
+  const ExportRecord({
+    required this.cameraName,
+    required this.start,
+    required this.end,
+    required this.by,
+    required this.at,
+    this.stream = 'hi',
+    this.bytes = 0,
+  });
+
+  final String cameraName, stream, by;
+  final DateTime start, end, at;
+  final int bytes;
+
+  factory ExportRecord.fromJson(Map<String, dynamic> j) => ExportRecord(
+    cameraName: j['camera_name'] as String? ?? '',
+    start: DateTime.parse(j['start'] as String),
+    end: DateTime.parse(j['end'] as String),
+    by: j['by'] as String? ?? '',
+    at: DateTime.parse(j['at'] as String),
+    stream: j['stream'] as String? ?? 'hi',
+    bytes: (j['bytes'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// A camera's digital output, which can switch a gate, a light or a siren.
+class Relay {
+  const Relay({required this.token, this.mode = '', this.idleState = ''});
+
+  final String token;
+
+  /// Bistable stays as set; Monostable goes back by itself.
+  final String mode;
+
+  /// open or closed: the contact when the output is off.
+  final String idleState;
+
+  factory Relay.fromJson(Map<String, dynamic> j) => Relay(
+    token: j['token'] as String? ?? '',
+    mode: j['mode'] as String? ?? '',
+    idleState: j['idle_state'] as String? ?? '',
+  );
+}
+
 /// Whether a camera can pan, tilt or zoom, and its presets.
 class PtzInfo {
   const PtzInfo({required this.supported, this.presets = const []});
@@ -390,6 +589,11 @@ class Alarm {
     this.ended,
     this.acked,
     this.ackedBy = '',
+    this.claimed,
+    this.claimedBy = '',
+    this.ruleId = 0,
+    this.notes = const [],
+    this.plan = const [],
   });
 
   final int id;
@@ -409,13 +613,32 @@ class Alarm {
   final DateTime? acked;
   final String ackedBy;
 
+  /// Who is dealing with it, since when; empty if nobody has said so.
+  final DateTime? claimed;
+  final String claimedBy;
+
+  /// The rule whose response plan applies, 0 for none.
+  final int ruleId;
+
+  /// Operators' notes, oldest first, and the response plan's steps. Only
+  /// a single alarm read from the server carries them.
+  final List<AlarmNote> notes;
+  final List<String> plan;
+
   bool get active => ended == null;
 
   /// Motion and analytics detections are shown but need no
   /// acknowledgement; tampering and inputs do.
   bool get needsAck => !isActivityKind(kind) && acked == null;
 
-  Alarm copyWith({DateTime? ended, DateTime? acked, String? ackedBy}) => Alarm(
+  Alarm copyWith({
+    DateTime? ended,
+    DateTime? acked,
+    String? ackedBy,
+    DateTime? Function()? claimed,
+    String? claimedBy,
+    List<AlarmNote>? notes,
+  }) => Alarm(
     id: id,
     cameraId: cameraId,
     kind: kind,
@@ -424,6 +647,11 @@ class Alarm {
     ended: ended ?? this.ended,
     acked: acked ?? this.acked,
     ackedBy: ackedBy ?? this.ackedBy,
+    claimed: claimed != null ? claimed() : this.claimed,
+    claimedBy: claimedBy ?? this.claimedBy,
+    ruleId: ruleId,
+    notes: notes ?? this.notes,
+    plan: plan,
   );
 
   static DateTime? _time(Object? v) =>
@@ -438,6 +666,38 @@ class Alarm {
     ended: _time(j['ended_at']),
     acked: _time(j['acked_at']),
     ackedBy: j['acked_by'] as String? ?? '',
+    claimed: _time(j['claimed_at']),
+    claimedBy: j['claimed_by'] as String? ?? '',
+    ruleId: (j['rule_id'] as num?)?.toInt() ?? 0,
+    notes: [
+      for (final n in j['notes'] as List? ?? const [])
+        AlarmNote.fromJson(n as Map<String, dynamic>),
+    ],
+    plan: [for (final p in j['plan'] as List? ?? const []) p as String],
+  );
+}
+
+/// Something an operator wrote about an alarm.
+class AlarmNote {
+  const AlarmNote({
+    required this.id,
+    required this.at,
+    required this.by,
+    required this.text,
+  });
+
+  final int id;
+  final DateTime at;
+  final String by;
+  final String text;
+
+  factory AlarmNote.fromJson(Map<String, dynamic> j) => AlarmNote(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    at:
+        DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    by: j['by'] as String? ?? '',
+    text: j['text'] as String? ?? '',
   );
 }
 
@@ -513,7 +773,7 @@ class MapShape {
     this.color = '#1F5FAD',
   });
 
-  /// line, rect or text (zone is kept for later use).
+  /// line, arrow, rect, circle or text (zone is kept for later use).
   final String type;
 
   /// Fractions of the plan's size, as (x, y).
@@ -541,6 +801,59 @@ class MapShape {
   );
 }
 
+/// An icon on a map: a detector, door, sign or other symbol. Linked to a
+/// point or door, it shows that one's state; tapping it opens its cameras.
+class MapDevice {
+  MapDevice({
+    required this.x,
+    required this.y,
+    required this.icon,
+    this.label = '',
+    this.color = '',
+    this.size = 1,
+    this.pointId = 0,
+    this.doorId = 0,
+    List<int>? cameras,
+  }) : cameras = cameras ?? [];
+
+  double x, y;
+  String icon, label;
+
+  /// #RRGGBB, or empty for the icon's own colour.
+  String color;
+  double size;
+  int pointId, doorId;
+
+  /// Cameras to open; empty uses the linked point's or door's.
+  final List<int> cameras;
+
+  Map<String, Object> toJson() => {
+    'x': x,
+    'y': y,
+    'icon': icon,
+    if (label.isNotEmpty) 'label': label,
+    if (color.isNotEmpty) 'color': color,
+    if (size != 1) 'size': size,
+    if (pointId != 0) 'point_id': pointId,
+    if (doorId != 0) 'door_id': doorId,
+    if (cameras.isNotEmpty) 'cameras': cameras,
+  };
+
+  factory MapDevice.fromJson(Map<String, dynamic> j) => MapDevice(
+    x: (j['x'] as num?)?.toDouble() ?? 0,
+    y: (j['y'] as num?)?.toDouble() ?? 0,
+    icon: j['icon'] as String? ?? 'other',
+    label: j['label'] as String? ?? '',
+    color: j['color'] as String? ?? '',
+    size: (j['size'] as num?)?.toDouble() ?? 1,
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    doorId: (j['door_id'] as num?)?.toInt() ?? 0,
+    cameras: [
+      for (final c in j['cameras'] as List? ?? const []) (c as num).toInt(),
+    ],
+  );
+}
+
 /// A site plan with cameras and drawings on it.
 class SiteMap {
   SiteMap({
@@ -551,8 +864,10 @@ class SiteMap {
     this.hasImage = false,
     List<MapCamera>? cameras,
     List<MapShape>? shapes,
+    List<MapDevice>? devices,
   }) : cameras = cameras ?? [],
-       shapes = shapes ?? [];
+       shapes = shapes ?? [],
+       devices = devices ?? [];
 
   final int id;
   String name;
@@ -560,10 +875,12 @@ class SiteMap {
   final bool hasImage;
   final List<MapCamera> cameras;
   final List<MapShape> shapes;
+  final List<MapDevice> devices;
 
   Map<String, Object> layoutJson() => {
     'cameras': cameras.map((c) => c.toJson()).toList(),
     'shapes': shapes.map((s) => s.toJson()).toList(),
+    'devices': devices.map((d) => d.toJson()).toList(),
   };
 
   /// A deep copy, to edit without changing the shown map until saved.
@@ -591,6 +908,10 @@ class SiteMap {
       shapes: [
         for (final s in (layout['shapes'] as List? ?? const []))
           MapShape.fromJson((s as Map).cast<String, dynamic>()),
+      ],
+      devices: [
+        for (final d in (layout['devices'] as List? ?? const []))
+          MapDevice.fromJson((d as Map).cast<String, dynamic>()),
       ],
     );
   }
@@ -744,9 +1065,11 @@ class SystemInfo {
     this.recordingsBytes = 0,
     this.removedCamerasBytes = 0,
     this.cameras = const [],
+    this.ai = const AIStatus(),
   });
 
   final String version;
+  final AIStatus ai;
   final DateTime? startedAt;
   final bool mediaAvailable;
   final int retentionDays;
@@ -784,8 +1107,46 @@ class SystemInfo {
         for (final c in (j['cameras'] as List? ?? const []))
           CameraStorage.fromJson(c as Map<String, dynamic>),
       ],
+      ai: AIStatus.fromJson(j['ai'] as Map<String, dynamic>? ?? const {}),
     );
   }
+}
+
+/// What runs the server's AI models.
+class AIStatus {
+  const AIStatus({
+    this.runtime = '',
+    this.device = 'cpu',
+    this.accelerated = false,
+    this.engine = '',
+    this.note = '',
+  });
+
+  final String runtime, device, engine, note;
+
+  /// True when a graphics card or NPU does the work.
+  final bool accelerated;
+
+  /// A short name for where the AI runs, such as "Graphics card (NVIDIA)".
+  String get label {
+    if (accelerated) {
+      return switch (device) {
+        'cuda' => 'Graphics card (NVIDIA)',
+        'openvino' => 'Intel graphics or NPU',
+        'coreml' => 'Apple Neural Engine',
+        _ => 'Accelerated ($device)',
+      };
+    }
+    return runtime.isEmpty ? 'CPU, built-in engine (slower)' : 'CPU';
+  }
+
+  factory AIStatus.fromJson(Map<String, dynamic> j) => AIStatus(
+    runtime: j['runtime'] as String? ?? '',
+    device: j['device'] as String? ?? 'cpu',
+    accelerated: j['accelerated'] as bool? ?? false,
+    engine: j['engine'] as String? ?? '',
+    note: j['note'] as String? ?? '',
+  );
 }
 
 /// Alarm kinds that report activity in view: motion, and the camera's
@@ -796,7 +1157,17 @@ const activityKinds = {'motion', 'person', 'vehicle', 'object'};
 bool isActivityKind(String kind) => activityKinds.contains(kind);
 
 /// Every alarm kind the server sends, in the order filters show them.
-const alarmKinds = ['person', 'vehicle', 'object', 'motion', 'tamper', 'input'];
+const alarmKinds = [
+  'person',
+  'vehicle',
+  'object',
+  'motion',
+  'tamper',
+  'input',
+  'door_forced',
+  'door_held',
+  'access_denied',
+];
 
 /// Events a rule can start on, with how the app names them.
 const ruleEvents = {
@@ -804,7 +1175,103 @@ const ruleEvents = {
   'alarm.ended': 'An alarm or detection ends',
   'camera.offline': 'A camera goes offline',
   'camera.online': 'A camera comes back online',
+  'door.event': 'A door event (access, forced, held)',
+  'point.active': 'A detector or zone goes active',
+  'point.fault': 'A detector or zone reports a fault',
+  'point.normal': 'A detector or zone goes back to normal',
+  'security.login_failed': 'Someone fails to sign in',
+  'storage.pruned': 'The disk fills up',
+  'object.class': 'Someone or something taught to the search is seen',
+  'camera.added': 'A camera is added',
+  'camera.removed': 'A camera is removed',
+  'camera.changed': 'A camera\'s settings, login or device change',
+  'recording.started': 'A camera starts recording',
+  'recording.stopped': 'A camera stops recording',
+  'server.started': 'The server starts',
+  'server.stopping': 'The server shuts down',
+  'mail.failed': 'An email from a rule can\'t be sent',
+  'user.action': 'A user does something (sign-in, settings, export...)',
+  'button.pressed': 'An operator presses its button',
+  'time.of_day': 'At set times of day',
+  'data.received': 'Another system sends data (plates, tills…)',
 };
+
+/// [ruleEvents] in the groups the rule editor shows them in.
+const ruleEventGroups = {
+  'Video and detection': ['alarm.started', 'alarm.ended', 'object.class'],
+  'Cameras': [
+    'camera.offline',
+    'camera.online',
+    'recording.started',
+    'recording.stopped',
+    'camera.added',
+    'camera.removed',
+    'camera.changed',
+  ],
+  'Doors and detectors': [
+    'door.event',
+    'point.active',
+    'point.fault',
+    'point.normal',
+  ],
+  'Server': [
+    'server.started',
+    'server.stopping',
+    'storage.pruned',
+    'mail.failed',
+  ],
+  'Users': ['user.action', 'security.login_failed'],
+  'Buttons, times and data': ['button.pressed', 'time.of_day', 'data.received'],
+};
+
+/// What users do that rules can follow, for 'user.action' rules.
+const userActionKinds = {
+  'login': 'Signs in',
+  'logout': 'Signs out',
+  'password': 'Changes their password',
+  'settings': 'Changes a setting',
+  'camera': 'Adds, removes, replaces or restarts a camera',
+  'bookmark': 'Adds or removes a bookmark',
+  'export': 'Exports video',
+  'ptz': 'Moves a PTZ camera',
+  'output': 'Switches a camera output',
+  'door': 'Unlocks a door',
+  'alarm': 'Acknowledges or notes an alarm',
+};
+
+/// What rule texts (URL, body, MQTT topic and message) can contain, with
+/// what each stands for.
+const rulePlaceholders = {
+  '{rule}': 'the rule’s name',
+  '{event}': 'what happened',
+  '{text}': 'the data’s text, or what happened',
+  '{camera}': 'the camera’s name',
+  '{camera_id}': 'the camera’s number',
+  '{kind}': 'the alarm or door event kind',
+  '{time}': 'the time',
+  '{server}': 'the server’s name',
+};
+
+/// A condition that must hold for a rule to run: a point in a state.
+class RuleCondition {
+  const RuleCondition({required this.pointId, this.state = 'active'});
+
+  final int pointId;
+
+  /// active, normal or fault.
+  final String state;
+
+  factory RuleCondition.fromJson(Map<String, dynamic> j) => RuleCondition(
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    state: j['state'] as String? ?? 'active',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'type': 'point',
+    'point_id': pointId,
+    'state': state,
+  };
+}
 
 /// Does something when an event happens.
 class Rule {
@@ -819,11 +1286,41 @@ class Rule {
     this.schedule,
     this.actions = const [],
     this.cooldown = 60,
+    this.doors = const [],
+    this.points = const [],
+    this.conditions = const [],
+    this.plan = const [],
+    this.description = '',
+    this.times = const [],
+    this.sources = const [],
+    this.match = '',
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// What the rule is for, for other admins.
+  final String description;
+
+  /// For timed rules: "HH:MM" times; the schedule's days pick the days.
+  final List<String> times;
+
+  /// For data rules: the HTTP integrations that count (empty: any) and
+  /// text the data must contain (empty: any).
+  final List<int> sources;
+  final String match;
+
+  /// Response plan: steps shown to the operator on alarms this rule raises
+  /// or handles.
+  final List<String> plan;
+
+  /// Doors and points that count, for door and point events; empty means
+  /// any.
+  final List<int> doors, points;
+
+  /// What must also be true for the rule to run.
+  final List<RuleCondition> conditions;
 
   /// One of [ruleEvents]' keys.
   final String event;
@@ -843,6 +1340,31 @@ class Rule {
   final int cooldown;
 
   bool get isAlarm => event.startsWith('alarm.');
+  bool get isDoor => event == 'door.event';
+  bool get isPoint => event.startsWith('point.');
+
+  /// A person or vehicle matching a class taught in Search; [kinds] are
+  /// the classes' names.
+  bool get isTaught => event == 'object.class';
+
+  /// Something a user did; [kinds] are [userActionKinds]' keys.
+  bool get isUserAction => event == 'user.action';
+
+  /// An action button in live view; its cameras are where it shows.
+  bool get isButton => event == 'button.pressed';
+  bool get isTime => event == 'time.of_day';
+  bool get isData => event == 'data.received';
+
+  /// Whether [kinds] means something for the event.
+  bool get hasKinds => isAlarm || isDoor || isPoint || isTaught || isUserAction;
+
+  /// Whether the event can come from cameras, so the camera filter counts.
+  bool get hasCameras =>
+      !event.startsWith('security.') &&
+      !event.startsWith('server.') &&
+      !event.startsWith('user.') &&
+      event != 'storage.pruned' &&
+      event != 'mail.failed';
 
   Rule copyWith({bool? enabled}) => Rule(
     id: id,
@@ -855,6 +1377,14 @@ class Rule {
     schedule: schedule,
     actions: actions,
     cooldown: cooldown,
+    doors: doors,
+    points: points,
+    conditions: conditions,
+    plan: plan,
+    description: description,
+    times: times,
+    sources: sources,
+    match: match,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -884,19 +1414,49 @@ class Rule {
           RuleAction.fromJson((a as Map).cast<String, dynamic>()),
       ],
       cooldown: (j['cooldown'] as num?)?.toInt() ?? 0,
+      doors: [
+        for (final d in (when['doors'] as List? ?? const []))
+          (d as num).toInt(),
+      ],
+      points: [
+        for (final p in (when['points'] as List? ?? const []))
+          (p as num).toInt(),
+      ],
+      conditions: [
+        for (final c in (when['conditions'] as List? ?? const []))
+          RuleCondition.fromJson((c as Map).cast<String, dynamic>()),
+      ],
+      plan: [for (final p in (j['plan'] as List? ?? const [])) p as String],
+      description: j['description'] as String? ?? '',
+      times: [
+        for (final t in (when['times'] as List? ?? const [])) t as String,
+      ],
+      sources: [
+        for (final s in (when['sources'] as List? ?? const []))
+          (s as num).toInt(),
+      ],
+      match: when['match'] as String? ?? '',
     );
   }
 
   Map<String, dynamic> toJson() => {
     'name': name,
+    'description': description,
+    'plan': plan,
     'enabled': enabled,
     'cooldown': cooldown,
     'when': {
       'event': event,
-      'kinds': isAlarm ? kinds : const <String>[],
-      'cameras': cameras,
-      'groups': groups,
+      'kinds': hasKinds ? kinds : const <String>[],
+      'cameras': hasCameras ? cameras : const <int>[],
+      'groups': hasCameras ? groups : const <String>[],
       'schedule': schedule?.toJson(),
+      'doors': isDoor ? doors : const <int>[],
+      'points': isPoint ? points : const <int>[],
+      'conditions': [for (final c in conditions) c.toJson()],
+      if (isTime) 'times': times,
+      if (isData) 'sources': sources,
+      if (isData) 'match': match,
     },
     'actions': [for (final a in actions) a.toJson()],
   };
@@ -926,12 +1486,123 @@ class RuleSchedule {
   Map<String, dynamic> toJson() => {'days': days, 'from': from, 'to': to};
 }
 
+/// A named weekly recording plan cameras pick, such as "Office hours".
+class RecordingTemplate {
+  const RecordingTemplate({required this.name, this.windows = const []});
+
+  final String name;
+
+  /// When it records; none means never.
+  final List<RuleSchedule> windows;
+
+  factory RecordingTemplate.fromJson(Map<String, dynamic> j) =>
+      RecordingTemplate(
+        name: j['name'] as String? ?? '',
+        windows: [
+          for (final w in (j['windows'] as List? ?? const []))
+            RuleSchedule.fromJson((w as Map).cast<String, dynamic>()),
+        ],
+      );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'windows': [for (final w in windows) w.toJson()],
+  };
+
+  /// The week as 7 days (0 Sunday) of 24 hours, true when recording.
+  List<List<bool>> get grid {
+    final g = List.generate(7, (_) => List.filled(24, false));
+    int hour(String hhmm, {bool up = false}) {
+      final p = hhmm.split(':');
+      final h = int.tryParse(p.first) ?? 0;
+      final m = p.length > 1 ? int.tryParse(p[1]) ?? 0 : 0;
+      return up && m > 0 ? h + 1 : h;
+    }
+
+    for (final w in windows) {
+      final days = w.days.isEmpty ? [0, 1, 2, 3, 4, 5, 6] : w.days;
+      final from = hour(w.from), to = hour(w.to, up: true);
+      for (final d in days) {
+        if (w.from == w.to) {
+          g[d].fillRange(0, 24, true);
+        } else if (from < to) {
+          g[d].fillRange(from, to.clamp(0, 24), true);
+        } else {
+          g[d].fillRange(from.clamp(0, 24), 24, true);
+          g[(d + 1) % 7].fillRange(0, to.clamp(0, 24), true);
+        }
+      }
+    }
+    return g;
+  }
+
+  /// Windows for a grid like [grid]'s: each day's runs of hours, days with
+  /// the same run sharing a window.
+  static List<RuleSchedule> windowsFor(List<List<bool>> grid) {
+    String hh(int h) => '${(h % 24).toString().padLeft(2, '0')}:00';
+    final byRun = <(int, int), List<int>>{};
+    for (var d = 0; d < 7; d++) {
+      var h = 0;
+      while (h < 24) {
+        if (!grid[d][h]) {
+          h++;
+          continue;
+        }
+        final start = h;
+        while (h < 24 && grid[d][h]) {
+          h++;
+        }
+        byRun.putIfAbsent((start, h), () => []).add(d);
+      }
+    }
+    return [
+      for (final e in byRun.entries)
+        RuleSchedule(
+          days: e.value.length == 7 ? const [] : e.value,
+          from: hh(e.key.$1),
+          to: hh(e.key.$2),
+        ),
+    ];
+  }
+
+  /// How many hours a week it records.
+  int get hoursAWeek => grid.fold(0, (n, d) => n + d.where((h) => h).length);
+}
+
 /// Kinds of rule action, with how the app names them.
 const ruleActions = {
   'ptz_preset': 'Turn a PTZ camera to a preset',
   'bookmark': 'Add a bookmark',
   'email': 'Send an email',
   'http': 'Call a URL',
+  'relay': 'Switch a camera output',
+  'alarm': 'Raise an alarm',
+  'popup': 'Show a camera to operators',
+  'chat': 'Post to Teams, Slack or other chat',
+  'sound': 'Play an alert sound in the app',
+  'view': 'Open a saved view in the app',
+  'reboot': 'Restart a camera',
+  'ptz_home': 'Turn a PTZ camera to its home position',
+  'ack_alarm': 'Acknowledge a camera\'s alarms',
+  'mqtt': 'Publish an MQTT message',
+  'record': 'Record a camera for a while',
+  'set_point': 'Set a virtual input on or off',
+};
+
+/// [ruleActions] in the groups the rule editor shows them in.
+const ruleActionGroups = {
+  'Tell people': ['email', 'chat', 'sound', 'popup'],
+  'Operators': ['alarm', 'ack_alarm', 'view', 'bookmark'],
+  'Cameras': ['ptz_preset', 'ptz_home', 'relay', 'reboot', 'record'],
+  'Other systems': ['http', 'mqtt', 'set_point'],
+};
+
+/// Chat systems a rule can post to, with how the app names them.
+const chatServices = {
+  'teams': 'Microsoft Teams',
+  'slack': 'Slack',
+  'google_chat': 'Google Chat',
+  'discord': 'Discord',
 };
 
 /// One thing a rule does.
@@ -944,15 +1615,53 @@ class RuleAction {
     this.to = const [],
     this.method = 'POST',
     this.url = '',
+    this.relay = '',
+    this.seconds = 5,
+    this.chat = 'teams',
+    this.groups = const [],
+    this.view = '',
+    this.body = '',
+    this.headers = const {},
+    this.integrationId = 0,
+    this.topic = '',
+    this.pointId = 0,
+    this.state = 'active',
   });
 
   final String type;
+
+  /// For email: email groups, by name, as well as [to].
+  final List<String> groups;
+
+  /// For view: the saved view's name.
+  final String view;
+
+  /// For http: the request body and headers; for mqtt, [body] is the
+  /// message. Both may hold [rulePlaceholders].
+  final String body;
+  final Map<String, String> headers;
+
+  /// For mqtt: the MQTT integration and topic.
+  final int integrationId;
+  final String topic;
+
+  /// For set_point: the HTTP integration's point and active or normal.
+  final int pointId;
+  final String state;
+
+  /// For chat: one of [chatServices]' keys, with [url] the webhook.
+  final String chat;
 
   /// The PTZ camera; 0 means the camera that started the rule.
   final int cameraId;
   final String preset, note;
   final List<String> to;
   final String method, url;
+
+  /// The camera output to switch on for [seconds]; [cameraId] 0 means
+  /// the camera that started the rule.
+  final String relay;
+  final int seconds;
 
   factory RuleAction.fromJson(Map<String, dynamic> j) => RuleAction(
     type: j['type'] as String? ?? '',
@@ -962,13 +1671,57 @@ class RuleAction {
     to: [for (final t in (j['to'] as List? ?? const [])) t as String],
     method: j['method'] as String? ?? 'POST',
     url: j['url'] as String? ?? '',
+    relay: j['relay'] as String? ?? '',
+    seconds: (j['seconds'] as num?)?.toInt() ?? 5,
+    chat: j['chat'] as String? ?? 'teams',
+    groups: [for (final g in (j['groups'] as List? ?? const [])) g as String],
+    view: j['view'] as String? ?? '',
+    body: j['body'] as String? ?? '',
+    headers: {
+      for (final e in ((j['headers'] as Map?) ?? const {}).entries)
+        e.key as String: e.value as String,
+    },
+    integrationId: (j['integration_id'] as num?)?.toInt() ?? 0,
+    topic: j['topic'] as String? ?? '',
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    state: j['state'] as String? ?? 'active',
   );
 
   Map<String, dynamic> toJson() => switch (type) {
     'ptz_preset' => {'type': type, 'camera_id': cameraId, 'preset': preset},
-    'bookmark' => {'type': type, 'note': note},
-    'email' => {'type': type, 'to': to},
-    'http' => {'type': type, 'method': method, 'url': url},
+    'bookmark' || 'sound' => {'type': type, 'note': note},
+    'email' => {
+      'type': type,
+      'to': to,
+      if (groups.isNotEmpty) 'groups': groups,
+    },
+    'view' => {'type': type, 'view': view},
+    'reboot' ||
+    'ptz_home' ||
+    'ack_alarm' => {'type': type, 'camera_id': cameraId},
+    'http' => {
+      'type': type,
+      'method': method,
+      'url': url,
+      if (method != 'GET' && body.isNotEmpty) 'body': body,
+      if (headers.isNotEmpty) 'headers': headers,
+    },
+    'mqtt' => {
+      'type': type,
+      'integration_id': integrationId,
+      'topic': topic,
+      'body': body,
+    },
+    'record' => {'type': type, 'camera_id': cameraId, 'seconds': seconds},
+    'set_point' => {'type': type, 'point_id': pointId, 'state': state},
+    'relay' => {
+      'type': type,
+      'camera_id': cameraId,
+      'relay': relay,
+      'seconds': seconds,
+    },
+    'alarm' || 'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
+    'chat' => {'type': type, 'chat': chat, 'url': url, 'note': note},
     _ => {'type': type},
   };
 }
@@ -1002,5 +1755,960 @@ class MailSettings {
     username: j['username'] as String? ?? '',
     passwordSet: j['password_set'] as bool? ?? false,
     from: j['from'] as String? ?? '',
+  );
+}
+
+/// An access control system that sends door events to the server.
+class AccessSystem {
+  const AccessSystem({
+    required this.id,
+    required this.name,
+    this.token = '',
+    this.lastSeen,
+  });
+
+  final int id;
+  final String name;
+
+  /// Only set when the system was just added or given a new token.
+  final String token;
+
+  /// When the system last sent an event.
+  final DateTime? lastSeen;
+
+  factory AccessSystem.fromJson(Map<String, dynamic> j) => AccessSystem(
+    id: (j['id'] as num).toInt(),
+    name: j['name'] as String? ?? '',
+    token: j['token'] as String? ?? '',
+    lastSeen: DateTime.tryParse(j['last_seen'] as String? ?? '')?.toLocal(),
+  );
+}
+
+/// What happened at a door, as the app names it.
+const doorEventLabels = {
+  'granted': 'Access granted',
+  'denied': 'Access denied',
+  'forced': 'Door forced open',
+  'held': 'Door held open',
+  'opened': 'Door opened',
+  'closed': 'Door closed',
+  'unlocked': 'Unlocked from the app',
+};
+
+/// Door events that are alarms.
+const doorAlarmEvents = {'denied', 'forced', 'held'};
+
+String doorEventLabel(String kind) => doorEventLabels[kind] ?? kind;
+
+/// Something that happened at a door.
+class DoorEvent {
+  const DoorEvent({
+    required this.id,
+    required this.doorId,
+    required this.kind,
+    required this.at,
+    this.person = '',
+    this.credential = '',
+  });
+
+  final int id;
+  final int doorId;
+  final String kind;
+  final DateTime at;
+  final String person;
+  final String credential;
+
+  bool get isAlarm => doorAlarmEvents.contains(kind);
+
+  factory DoorEvent.fromJson(Map<String, dynamic> j) => DoorEvent(
+    id: (j['id'] as num).toInt(),
+    doorId: (j['door_id'] as num?)?.toInt() ?? 0,
+    kind: j['kind'] as String? ?? '',
+    at:
+        DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    person: j['person'] as String? ?? '',
+    credential: j['credential'] as String? ?? '',
+  );
+}
+
+/// A door of an access control system, with the cameras that watch it.
+class Door {
+  const Door({
+    required this.id,
+    required this.systemId,
+    required this.externalId,
+    required this.name,
+    this.cameras = const [],
+    this.unlockSet = false,
+    this.last,
+  });
+
+  final int id;
+  final int systemId;
+
+  /// The door's id in the access control system.
+  final String externalId;
+  final String name;
+  final List<int> cameras;
+
+  /// Whether the door can be unlocked from the app.
+  final bool unlockSet;
+  final DoorEvent? last;
+
+  factory Door.fromJson(Map<String, dynamic> j) => Door(
+    id: (j['id'] as num).toInt(),
+    systemId: (j['system_id'] as num?)?.toInt() ?? 0,
+    externalId: j['external_id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+    unlockSet: j['unlock_set'] as bool? ?? false,
+    last: j['last_event'] == null
+        ? null
+        : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),
+  );
+}
+
+/// A person or vehicle the server's analytics followed through a camera's
+/// view, for searching footage.
+class SeenObject {
+  const SeenObject({
+    required this.id,
+    required this.cameraId,
+    required this.kind,
+    required this.started,
+    required this.ended,
+    this.objectClass = '',
+    this.colour = '',
+    this.upper = '',
+    this.lower = '',
+    this.carrying = const [],
+    this.match = 0,
+    this.labels = const [],
+  });
+
+  final int id, cameraId;
+
+  /// The taught classes it matches, by ID.
+  final List<int> labels;
+
+  /// How well it matched a free-text or look-alike search, 0 to 1.
+  final double match;
+
+  /// person or vehicle.
+  final String kind;
+
+  /// The detector's class: person, car, truck, bus, motorcycle or bicycle.
+  final String objectClass;
+  final DateTime started, ended;
+  final String colour, upper, lower;
+  final List<String> carrying;
+
+  /// What it was, in words, such as "Red car" or "Person, blue top,
+  /// backpack".
+  String get description {
+    final what = switch (objectClass) {
+      'truck' => 'van or truck',
+      'motorcycle' => 'motorbike',
+      'person' || '' => kind,
+      _ => objectClass,
+    };
+    final parts = <String>[
+      colour.isEmpty ? what : '$colour $what',
+      if (upper.isNotEmpty) '$upper top',
+      if (lower.isNotEmpty) '$lower bottoms',
+      ...carrying,
+    ];
+    final s = parts.join(', ');
+    return s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+  }
+
+  factory SeenObject.fromJson(Map<String, dynamic> j) => SeenObject(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    kind: j['kind'] as String? ?? '',
+    objectClass: j['class'] as String? ?? '',
+    started:
+        DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    ended:
+        DateTime.tryParse(j['ended_at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    colour: j['colour'] as String? ?? '',
+    upper: j['upper'] as String? ?? '',
+    lower: j['lower'] as String? ?? '',
+    carrying: [for (final c in (j['carrying'] as List? ?? const [])) '$c'],
+    match: (j['match'] as num?)?.toDouble() ?? 0,
+    labels: [
+      for (final l in (j['labels'] as List? ?? const [])) (l as num).toInt(),
+    ],
+  );
+}
+
+/// Something users taught the search to recognise from example
+/// pictures, such as "hi-vis vest".
+class TaughtClass {
+  const TaughtClass({
+    required this.id,
+    required this.name,
+    this.kind = '',
+    this.positives = const [],
+    this.negatives = const [],
+    this.accuracy = 0,
+    this.matches = 0,
+    this.by = '',
+  });
+
+  final int id;
+  final String name;
+
+  /// person, vehicle, or empty for either.
+  final String kind;
+
+  /// The pictures picked as examples of it, and of what it isn't.
+  final List<int> positives, negatives;
+
+  /// The share of the examples it gets right, 0 to 1.
+  final double accuracy;
+
+  /// How many people or vehicles match it.
+  final int matches;
+  final String by;
+
+  factory TaughtClass.fromJson(Map<String, dynamic> j) => TaughtClass(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? '',
+    positives: [
+      for (final v in (j['positives'] as List? ?? const [])) (v as num).toInt(),
+    ],
+    negatives: [
+      for (final v in (j['negatives'] as List? ?? const [])) (v as num).toInt(),
+    ],
+    accuracy: (j['accuracy'] as num?)?.toDouble() ?? 0,
+    matches: (j['matches'] as num?)?.toInt() ?? 0,
+    by: j['by'] as String? ?? '',
+  );
+}
+
+/// The answer to a footage search.
+class ObjectResults {
+  const ObjectResults({
+    this.objects = const [],
+    this.understood = '',
+    this.ignored = const [],
+    this.freeText = false,
+    this.ranked = false,
+  });
+
+  final List<SeenObject> objects;
+
+  /// Whether the server can search in free text (its model is ready).
+  final bool freeText;
+
+  /// Whether the results are best match first rather than newest first.
+  final bool ranked;
+
+  /// What the server searched for, in words, such as "red cars".
+  final String understood;
+
+  /// Words the server did not understand.
+  final List<String> ignored;
+}
+
+/// Whether free-text footage search is ready on the server.
+class SearchModelStatus {
+  const SearchModelStatus({
+    this.state = 'off',
+    this.done = 0,
+    this.total = 0,
+    this.error = '',
+    this.indexed = 0,
+    this.waiting = 0,
+  });
+
+  /// off (the server can't run it), missing, downloading, loading, ready
+  /// or failed.
+  final String state;
+  final int done, total;
+  final String error;
+
+  /// Pictures the model has looked at, and pictures waiting.
+  final int indexed, waiting;
+
+  bool get busy => state == 'downloading' || state == 'loading';
+
+  factory SearchModelStatus.fromJson(Map<String, dynamic> j) {
+    int n(Object? v) => (v as num?)?.toInt() ?? 0;
+    return SearchModelStatus(
+      state: j['state'] as String? ?? 'off',
+      done: n(j['done']),
+      total: n(j['total']),
+      error: j['error'] as String? ?? '',
+      indexed: n(j['indexed']),
+      waiting: n(j['waiting']),
+    );
+  }
+}
+
+/// How the server is reached from outside the site through a relay.
+class RemoteAccess {
+  const RemoteAccess({
+    this.address = '',
+    this.joinKeySet = false,
+    this.siteId = '',
+    this.appAddress = '',
+    this.waiting = 0,
+    this.connectedAt,
+    this.error = '',
+  });
+
+  /// The relay, as host or host:port; empty when remote access is off.
+  final String address;
+  final bool joinKeySet;
+  final String siteId;
+
+  /// What people type in the app to connect from anywhere.
+  final String appAddress;
+
+  /// Links open and ready at the relay; more than 0 means it is reachable.
+  final int waiting;
+  final DateTime? connectedAt;
+  final String error;
+
+  bool get enabled => address.isNotEmpty;
+  bool get online => enabled && waiting > 0;
+
+  factory RemoteAccess.fromJson(Map<String, dynamic> j) {
+    final s = j['status'] as Map<String, dynamic>? ?? const {};
+    final at = s['connected_at'] as String?;
+    return RemoteAccess(
+      address: j['address'] as String? ?? '',
+      joinKeySet: j['join_key_set'] as bool? ?? false,
+      siteId: j['site_id'] as String? ?? '',
+      appAddress: j['app_address'] as String? ?? '',
+      waiting: (s['waiting'] as num?)?.toInt() ?? 0,
+      connectedAt: at == null ? null : DateTime.tryParse(at)?.toLocal(),
+      error: s['error'] as String? ?? '',
+    );
+  }
+}
+
+/// A line pattern for a panel's printer output.
+class LinePattern {
+  const LinePattern({
+    required this.match,
+    required this.action,
+    this.kind = '',
+  });
+
+  /// A regular expression; its group "point" (or loop and device, or zone)
+  /// names the detector.
+  final String match;
+
+  /// active, normal, fault or reset.
+  final String action;
+  final String kind;
+
+  factory LinePattern.fromJson(Map<String, dynamic> j) => LinePattern(
+    match: j['match'] as String? ?? '',
+    action: j['action'] as String? ?? 'active',
+    kind: j['kind'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'match': match,
+    'action': action,
+    if (kind.isNotEmpty) 'kind': kind,
+  };
+}
+
+/// A link to another system that reports points: a fire or intruder panel
+/// through an IP serial converter, an MQTT broker, or HTTP calls.
+class Integration {
+  const Integration({
+    this.id = 0,
+    required this.type,
+    required this.name,
+    this.enabled = true,
+    this.address = '',
+    this.tls = false,
+    this.username = '',
+    this.passwordSet = false,
+    this.topics = const [],
+    this.publish = '',
+    this.patterns = const [],
+    this.kind = 'other',
+    this.token = '',
+    this.connected,
+    this.since,
+    this.error = '',
+    this.lines = const [],
+  });
+
+  final int id;
+
+  /// serial, mqtt or http.
+  final String type;
+  final String name;
+  final bool enabled;
+  final String address;
+  final bool tls;
+  final String username;
+  final bool passwordSet;
+  final List<String> topics;
+  final String publish;
+  final List<LinePattern> patterns;
+  final String kind;
+
+  /// Shown once for HTTP integrations, when made or replaced.
+  final String token;
+
+  /// Whether it is connected now; null when it isn't running.
+  final bool? connected;
+  final DateTime? since;
+  final String error;
+
+  /// The last lines a panel sent, newest last.
+  final List<String> lines;
+
+  factory Integration.fromJson(Map<String, dynamic> j) {
+    final c = j['config'] as Map<String, dynamic>? ?? const {};
+    final st = j['status'] as Map<String, dynamic>?;
+    final since = st?['since'] as String?;
+    return Integration(
+      id: (j['id'] as num?)?.toInt() ?? 0,
+      type: j['type'] as String? ?? '',
+      name: j['name'] as String? ?? '',
+      enabled: j['enabled'] as bool? ?? false,
+      address: c['address'] as String? ?? '',
+      tls: c['tls'] as bool? ?? false,
+      username: c['username'] as String? ?? '',
+      passwordSet: c['password_set'] as bool? ?? false,
+      topics: [for (final t in c['topics'] as List? ?? const []) t as String],
+      publish: c['publish'] as String? ?? '',
+      patterns: [
+        for (final p in c['patterns'] as List? ?? const [])
+          LinePattern.fromJson(p as Map<String, dynamic>),
+      ],
+      kind: c['kind'] as String? ?? 'other',
+      token: j['token'] as String? ?? '',
+      connected: st?['connected'] as bool?,
+      since: since == null ? null : DateTime.tryParse(since)?.toLocal(),
+      error: st?['error'] as String? ?? '',
+      lines: [for (final l in st?['lines'] as List? ?? const []) l as String],
+    );
+  }
+
+  /// The body for saving it; an empty [password] keeps the saved one.
+  Map<String, dynamic> toJson({String password = ''}) => {
+    'type': type,
+    'name': name,
+    'enabled': enabled,
+    'config': {
+      'address': address,
+      'tls': tls,
+      'username': username,
+      'password': password,
+      'topics': topics,
+      'publish': publish,
+      'patterns': [for (final p in patterns) p.toJson()],
+      'kind': kind,
+    },
+  };
+}
+
+/// One detector, zone or input reported by an integration.
+class Point {
+  const Point({
+    required this.id,
+    required this.integrationId,
+    required this.key,
+    required this.name,
+    required this.kind,
+    this.cameras = const [],
+    this.state = 'normal',
+    this.text = '',
+    this.changed,
+  });
+
+  final int id;
+  final int integrationId;
+  final String key;
+  final String name;
+  final String kind;
+  final List<int> cameras;
+
+  /// normal, active or fault.
+  final String state;
+  final String text;
+  final DateTime? changed;
+
+  bool get active => state == 'active';
+  bool get fault => state == 'fault';
+
+  factory Point.fromJson(Map<String, dynamic> j) => Point(
+    id: (j['id'] as num?)?.toInt() ?? (j['point_id'] as num?)?.toInt() ?? 0,
+    integrationId: (j['integration_id'] as num?)?.toInt() ?? 0,
+    key: j['key'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? 'other',
+    cameras: [
+      for (final c in j['cameras'] as List? ?? const []) (c as num).toInt(),
+    ],
+    state: j['state'] as String? ?? 'normal',
+    text: j['text'] as String? ?? '',
+    changed: DateTime.tryParse(j['changed_at'] as String? ?? '')?.toLocal(),
+  );
+}
+
+/// The lowest and highest value a camera setting takes.
+class SettingRange {
+  const SettingRange(this.min, this.max);
+  final double min, max;
+
+  static SettingRange? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final lo = (j['min'] as num?)?.toDouble();
+    final hi = (j['max'] as num?)?.toDouble();
+    return lo == null || hi == null || hi <= lo ? null : SettingRange(lo, hi);
+  }
+}
+
+/// A camera's picture settings. A null number or empty mode is one the
+/// camera does not offer; in a change, one to leave as it is.
+class PictureSettings {
+  const PictureSettings({
+    this.brightness,
+    this.contrast,
+    this.saturation,
+    this.sharpness,
+    this.irCut = '',
+    this.wdr = '',
+    this.wdrLevel,
+    this.backlight = '',
+  });
+
+  final double? brightness, contrast, saturation, sharpness, wdrLevel;
+
+  /// Day/night filter: ON (day), OFF (night) or AUTO.
+  final String irCut;
+
+  /// Wide dynamic range and backlight compensation: ON or OFF.
+  final String wdr, backlight;
+
+  factory PictureSettings.fromJson(Map<String, dynamic> j) => PictureSettings(
+    brightness: (j['brightness'] as num?)?.toDouble(),
+    contrast: (j['contrast'] as num?)?.toDouble(),
+    saturation: (j['saturation'] as num?)?.toDouble(),
+    sharpness: (j['sharpness'] as num?)?.toDouble(),
+    irCut: j['ir_cut'] as String? ?? '',
+    wdr: j['wdr'] as String? ?? '',
+    wdrLevel: (j['wdr_level'] as num?)?.toDouble(),
+    backlight: j['backlight'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'brightness': ?brightness,
+    'contrast': ?contrast,
+    'saturation': ?saturation,
+    'sharpness': ?sharpness,
+    if (irCut.isNotEmpty) 'ir_cut': irCut,
+    if (wdr.isNotEmpty) 'wdr': wdr,
+    'wdr_level': ?wdrLevel,
+    if (backlight.isNotEmpty) 'backlight': backlight,
+  };
+}
+
+/// Which picture settings a camera offers, and their ranges.
+class PictureOptions {
+  const PictureOptions({
+    this.brightness,
+    this.contrast,
+    this.saturation,
+    this.sharpness,
+    this.wdrLevel,
+    this.irCut = const [],
+    this.wdr = const [],
+    this.backlight = const [],
+  });
+
+  final SettingRange? brightness, contrast, saturation, sharpness, wdrLevel;
+  final List<String> irCut, wdr, backlight;
+
+  static List<String> _list(Object? j) => [
+    for (final s in (j as List? ?? const [])) s as String,
+  ];
+
+  factory PictureOptions.fromJson(Map<String, dynamic> j) => PictureOptions(
+    brightness: SettingRange.fromJson(j['brightness']),
+    contrast: SettingRange.fromJson(j['contrast']),
+    saturation: SettingRange.fromJson(j['saturation']),
+    sharpness: SettingRange.fromJson(j['sharpness']),
+    wdrLevel: SettingRange.fromJson(j['wdr_level']),
+    irCut: _list(j['ir_cut']),
+    wdr: _list(j['wdr']),
+    backlight: _list(j['backlight']),
+  );
+}
+
+/// One video stream's encoder settings and what the camera allows.
+class StreamSettings {
+  const StreamSettings({
+    required this.token,
+    required this.name,
+    required this.encoding,
+    required this.width,
+    required this.height,
+    required this.frameRate,
+    required this.bitrate,
+    this.gop = 0,
+    this.sizes = const [],
+    this.frameRates,
+    this.gops,
+    this.bitrates,
+  });
+
+  final String token, name, encoding;
+  final int width, height, frameRate, bitrate, gop;
+  final List<(int, int)> sizes;
+  final SettingRange? frameRates, gops, bitrates;
+
+  factory StreamSettings.fromJson(Map<String, dynamic> j) {
+    final o = (j['options'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return StreamSettings(
+      token: j['token'] as String? ?? '',
+      name: j['name'] as String? ?? '',
+      encoding: j['encoding'] as String? ?? '',
+      width: (j['width'] as num?)?.toInt() ?? 0,
+      height: (j['height'] as num?)?.toInt() ?? 0,
+      frameRate: (j['frame_rate'] as num?)?.toInt() ?? 0,
+      bitrate: (j['bitrate_kbps'] as num?)?.toInt() ?? 0,
+      gop: (j['gop'] as num?)?.toInt() ?? 0,
+      sizes: [
+        for (final s in (o['sizes'] as List? ?? const []))
+          (((s as Map)['width'] as num).toInt(), (s['height'] as num).toInt()),
+      ],
+      frameRates: SettingRange.fromJson(o['frame_rate']),
+      gops: SettingRange.fromJson(o['gop']),
+      bitrates: SettingRange.fromJson(o['bitrate_kbps']),
+    );
+  }
+}
+
+/// A camera's own settings, read from the camera; each part has an error
+/// of its own, as many cameras offer only one.
+class CameraDeviceSettings {
+  const CameraDeviceSettings({
+    this.webPage = '',
+    this.picture,
+    this.pictureOptions = const PictureOptions(),
+    this.pictureError = '',
+    this.streams = const [],
+    this.streamsError = '',
+  });
+
+  final String webPage;
+  final PictureSettings? picture;
+  final PictureOptions pictureOptions;
+  final String pictureError;
+  final List<StreamSettings> streams;
+  final String streamsError;
+
+  factory CameraDeviceSettings.fromJson(Map<String, dynamic> j) =>
+      CameraDeviceSettings(
+        webPage: j['web_page'] as String? ?? '',
+        picture: j['picture'] is Map
+            ? PictureSettings.fromJson(
+                (j['picture'] as Map).cast<String, dynamic>(),
+              )
+            : null,
+        pictureOptions: j['picture_options'] is Map
+            ? PictureOptions.fromJson(
+                (j['picture_options'] as Map).cast<String, dynamic>(),
+              )
+            : const PictureOptions(),
+        pictureError: j['picture_error'] as String? ?? '',
+        streams: [
+          for (final s in (j['streams'] as List? ?? const []))
+            StreamSettings.fromJson((s as Map).cast<String, dynamic>()),
+        ],
+        streamsError: j['streams_error'] as String? ?? '',
+      );
+}
+
+/// A box around one thing in a training picture: its class and x0, y0,
+/// x1, y1 as fractions of the picture.
+class TrainingBox {
+  const TrainingBox(this.label, this.box);
+
+  final String label;
+  final Rect box;
+
+  factory TrainingBox.fromJson(Map<String, dynamic> j) {
+    final b = [
+      for (final v in (j['box'] as List? ?? const [0, 0, 0, 0]))
+        (v as num).toDouble(),
+    ];
+    return TrainingBox(
+      j['class'] as String? ?? '',
+      Rect.fromLTRB(b[0], b[1], b[2], b[3]),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'class': label,
+    'box': [box.left, box.top, box.right, box.bottom],
+  };
+}
+
+/// A camera picture with boxes drawn around things, for training the
+/// site detector.
+class TrainingPicture {
+  const TrainingPicture({
+    required this.id,
+    this.cameraId = 0,
+    this.width = 0,
+    this.height = 0,
+    this.boxes = const [],
+    this.by = '',
+    this.created,
+  });
+
+  final int id, cameraId, width, height;
+  final List<TrainingBox> boxes;
+  final String by;
+  final DateTime? created;
+
+  factory TrainingPicture.fromJson(Map<String, dynamic> j) => TrainingPicture(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    width: (j['width'] as num?)?.toInt() ?? 0,
+    height: (j['height'] as num?)?.toInt() ?? 0,
+    boxes: [
+      for (final b in (j['boxes'] as List? ?? const []))
+        TrainingBox.fromJson(b as Map<String, dynamic>),
+    ],
+    by: j['by'] as String? ?? '',
+    created: DateTime.tryParse(j['created_at'] as String? ?? '')?.toLocal(),
+  );
+}
+
+/// The training pictures, and how many boxes each class has.
+class TrainingSet {
+  const TrainingSet({this.pictures = const [], this.classes = const {}});
+
+  final List<TrainingPicture> pictures;
+  final Map<String, int> classes;
+}
+
+/// Whether a detector trained on the site's own pictures is installed.
+class SiteDetector {
+  const SiteDetector({
+    this.installed = false,
+    this.classes = const [],
+    this.pictures = 0,
+    this.map50 = 0,
+    this.trained,
+    this.engine = '',
+    this.error = '',
+  });
+
+  final bool installed;
+  final List<String> classes;
+  final int pictures;
+
+  /// How well it found things in the pictures kept back to check it, 0
+  /// to 1.
+  final double map50;
+  final DateTime? trained;
+  final String engine, error;
+
+  factory SiteDetector.fromJson(Map<String, dynamic> j) {
+    final info = j['info'] as Map<String, dynamic>? ?? const {};
+    return SiteDetector(
+      installed: j['installed'] as bool? ?? false,
+      classes: [for (final c in (info['classes'] as List? ?? const [])) '$c'],
+      pictures: (info['pictures'] as num?)?.toInt() ?? 0,
+      map50: (info['map50'] as num?)?.toDouble() ?? 0,
+      trained: DateTime.tryParse(info['trained_at'] as String? ?? '')
+          ?.toLocal(),
+      engine: j['engine'] as String? ?? '',
+      error: j['error'] as String? ?? '',
+    );
+  }
+}
+
+/// A named list of people rules can email, such as "Monitoring".
+class EmailGroup {
+  const EmailGroup({required this.name, this.to = const []});
+
+  final String name;
+  final List<String> to;
+
+  factory EmailGroup.fromJson(Map<String, dynamic> j) => EmailGroup(
+    name: j['name'] as String? ?? '',
+    to: [for (final t in (j['to'] as List? ?? const [])) t as String],
+  );
+
+  Map<String, dynamic> toJson() => {'name': name, 'to': to};
+}
+
+/// What a settings backup holds.
+class BackupManifest {
+  const BackupManifest({
+    required this.created,
+    this.version = '',
+    this.host = '',
+    this.cameras = 0,
+    this.users = 0,
+    this.rules = 0,
+  });
+
+  final DateTime created;
+  final String version, host;
+  final int cameras, users, rules;
+
+  factory BackupManifest.fromJson(Map<String, dynamic> j) => BackupManifest(
+    created:
+        DateTime.tryParse(j['created'] as String? ?? '')?.toLocal() ??
+        DateTime.fromMillisecondsSinceEpoch(0),
+    version: j['version'] as String? ?? '',
+    host: j['host'] as String? ?? '',
+    cameras: (j['cameras'] as num?)?.toInt() ?? 0,
+    users: (j['users'] as num?)?.toInt() ?? 0,
+    rules: (j['rules'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// One of a camera's network ports.
+class NetworkPort {
+  const NetworkPort({
+    this.name = '',
+    this.mac = '',
+    this.ipv4 = '',
+    this.dhcp = false,
+  });
+
+  final String name, mac, ipv4;
+  final bool dhcp;
+
+  factory NetworkPort.fromJson(Map<String, dynamic> j) => NetworkPort(
+    name: j['name'] as String? ?? '',
+    mac: j['mac'] as String? ?? '',
+    ipv4: j['ipv4'] as String? ?? '',
+    dhcp: j['dhcp'] as bool? ?? false,
+  );
+}
+
+/// How the server reaches a camera, read live from it.
+class DeviceDetails {
+  const DeviceDetails({
+    required this.cameraId,
+    this.address = '',
+    this.secure = false,
+    this.network = const [],
+    this.error = '',
+  });
+
+  final int cameraId;
+  final String address;
+
+  /// True when the server talks to the camera over HTTPS.
+  final bool secure;
+  final List<NetworkPort> network;
+
+  /// Why the camera could not be read; empty when it could.
+  final String error;
+
+  String get mac =>
+      network.map((n) => n.mac).where((m) => m.isNotEmpty).firstOrNull ?? '';
+
+  factory DeviceDetails.fromJson(Map<String, dynamic> j) => DeviceDetails(
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    address: j['address'] as String? ?? '',
+    secure: j['secure'] as bool? ?? false,
+    network: [
+      for (final n in (j['network'] as List? ?? const []))
+        NetworkPort.fromJson((n as Map).cast<String, dynamic>()),
+    ],
+    error: j['error'] as String? ?? '',
+  );
+}
+
+/// A button in live view that runs a rule.
+class ActionButton {
+  const ActionButton({
+    required this.id,
+    required this.name,
+    this.cameras = const [],
+  });
+
+  final int id;
+  final String name;
+
+  /// The camera tiles that show it; empty means a site-wide button.
+  final List<int> cameras;
+
+  bool get siteWide => cameras.isEmpty;
+
+  factory ActionButton.fromJson(Map<String, dynamic> j) => ActionButton(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+  );
+}
+
+/// A record of external data, such as a number plate read or a till
+/// receipt, linked to cameras and a time.
+class DataRecord {
+  const DataRecord({
+    required this.id,
+    required this.at,
+    required this.text,
+    this.sourceId = 0,
+    this.source = '',
+    this.fields = const {},
+    this.cameras = const [],
+  });
+
+  final int id, sourceId;
+  final String source, text;
+  final DateTime at;
+  final Map<String, String> fields;
+  final List<int> cameras;
+
+  factory DataRecord.fromJson(Map<String, dynamic> j) => DataRecord(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    sourceId: (j['source_id'] as num?)?.toInt() ?? 0,
+    source: j['source'] as String? ?? '',
+    at:
+        DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    text: j['text'] as String? ?? '',
+    fields: {
+      for (final e in ((j['fields'] as Map?) ?? const {}).entries)
+        e.key as String: '${e.value}',
+    },
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+  );
+}
+
+/// A system that sends data: an HTTP integration.
+class DataSource {
+  const DataSource({required this.id, required this.name});
+
+  final int id;
+  final String name;
+
+  factory DataSource.fromJson(Map<String, dynamic> j) => DataSource(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
   );
 }

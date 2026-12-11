@@ -67,6 +67,31 @@ func TestExportClip(t *testing.T) {
 		t.Errorf("audit: %+v", log)
 	}
 
+	// The export can be checked by its SHA-256, in any letter case.
+	hash := hex.EncodeToString(sum[:])
+	res, body = doAs(t, ts, op, "GET", "/api/v1/exports/verify?sha256="+strings.ToUpper(hash), nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"by":"op"`) || !strings.Contains(string(body), `"start":"2026-12-10T09:00:00Z"`) ||
+		!strings.Contains(string(body), `"bytes":25`) {
+		t.Errorf("verify: %d %s", res.StatusCode, body)
+	}
+	other := sha256.Sum256([]byte("changed"))
+	if res, body := doAs(t, ts, op, "GET", "/api/v1/exports/verify?sha256="+hex.EncodeToString(other[:]), nil); res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"matches":[]`) {
+		t.Errorf("verify changed file: %d %s", res.StatusCode, body)
+	}
+	if res, _ := doAs(t, ts, op, "GET", "/api/v1/exports/verify?sha256=abc", nil); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("verify bad hash: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, guard, "GET", "/api/v1/exports/verify?sha256="+hash, nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("viewer verify: %d", res.StatusCode)
+	}
+	// An operator limited to other cameras doesn't see this camera's export.
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "op2", "password": "operator password 2", "role": "operator",
+		"camera_access": map[string]any{"groups": []string{"Elsewhere"}}})
+	op2 := loginAs(t, ts, "op2", "operator password 2")
+	if _, body := doAs(t, ts, op2, "GET", "/api/v1/exports/verify?sha256="+hash, nil); !strings.Contains(string(body), `"matches":[]`) {
+		t.Errorf("limited verify: %s", body)
+	}
+
 	for name, path := range map[string]string{
 		"too long":   q(start, start.Add(3*time.Hour), ""),
 		"backwards":  q(start, start.Add(-time.Minute), ""),

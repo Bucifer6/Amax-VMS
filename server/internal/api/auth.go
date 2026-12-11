@@ -95,6 +95,10 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 	if err := s.Store.Audit(r.Context(), actor, action, target, clientIP(r)); err != nil {
 		s.Log.Error("cannot write audit log", "err", err)
 	}
+	// Rules can follow what users do. The event goes to admins only.
+	if kind := store.UserActionKind(action); kind != "" {
+		s.publish(store.RuleUserAction, 0, map[string]any{"kind": kind, "action": action, "actor": actor, "target": target, "ip": clientIP(r)})
+	}
 }
 
 // loginLimiter slows password guessing: after 5 failures from one IP in
@@ -120,6 +124,13 @@ func (l *loginLimiter) failed(ip string, now time.Time) {
 	defer l.mu.Unlock()
 	if l.fail == nil {
 		l.fail = map[string][]time.Time{}
+	}
+	if len(l.fail) > 10000 {
+		// Many addresses failing: drop the ones whose window has passed,
+		// so the map can't grow without end.
+		for k := range l.fail {
+			l.recent(k, now)
+		}
 	}
 	l.fail[ip] = append(l.recent(ip, now), now)
 }

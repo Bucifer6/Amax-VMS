@@ -1,0 +1,11 @@
+#!/bin/sh
+# Sets up and starts the service on a new install; on an upgrade, restarts
+# it with the settings it already has.
+PLIST=/Library/LaunchDaemons/com.amaxvms.server.plist
+if [ -f "$PLIST" ]; then
+  launchctl bootout system/com.amaxvms.server 2>/dev/null || true
+  launchctl bootstrap system "$PLIST"
+else
+  /usr/local/amaxvms/amaxvms install
+fi
+exit 0

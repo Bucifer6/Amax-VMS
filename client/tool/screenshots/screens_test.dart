@@ -1,3 +1,5 @@
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+
 // Renders the app's main screens to PNG files with made-up data, for
 // documentation. Not part of the test suite; run it with:
 //
@@ -10,16 +12,25 @@ import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/camera_device.dart';
 import 'package:amax_vms/screens/cameras.dart';
+import 'package:amax_vms/screens/connect.dart';
+import 'package:amax_vms/screens/maps.dart';
 import 'package:amax_vms/screens/settings.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
+import 'package:amax_vms/state/saved.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/two_factor.dart';
+import 'package:amax_vms/ui/verify_export.dart';
 import 'package:amax_vms/ui/widgets.dart';
+import 'package:amax_vms/ui/zones.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../test/camera_device_test.dart' show FakeDevice;
+
 import 'package:material_ui/material_ui.dart';
 
 final _now = DateTime.now();
@@ -27,7 +38,7 @@ const _assets = 'tool/screenshots/assets';
 
 Uint8List _file(String name) => File('$_assets/$name').readAsBytesSync();
 
-class _Source implements VmsSource {
+class _Source implements VmsSource, AlarmResponseSource {
   static const _cams = [
     (1, 'Main gate', 'Head office/Outside', 'Avigilon', '3.0C-H3A-BO1-IR'),
     (2, 'Car park north', 'Head office/Car park', 'Axis', 'P3268-LVE'),
@@ -103,6 +114,23 @@ class _Source implements VmsSource {
       cameraId: 6,
       kind: 'tamper',
       started: _now.subtract(const Duration(minutes: 3)),
+      claimed: _now.subtract(const Duration(minutes: 2)),
+      claimedBy: 'john',
+      ruleId: 3,
+      notes: [
+        AlarmNote(
+          id: 1,
+          at: _now.subtract(const Duration(minutes: 1)),
+          by: 'john',
+          text: 'Camera knocked off line. Picture shows the fence, no one in view.',
+        ),
+      ],
+      plan: const [
+        'Look at the camera and the cameras either side',
+        'Call the keyholder on 07700 900123',
+        'If someone is on site, call the police on 999',
+        'Book an engineer visit to re-aim the camera',
+      ],
     ),
     Alarm(
       id: 40,
@@ -146,9 +174,48 @@ class _Source implements VmsSource {
   @override
   Future<Alarm> acknowledge(int alarmId) async =>
       alarmList.firstWhere((a) => a.id == alarmId);
+
+  @override
+  Future<Alarm> alarm(int id) async => alarmList.firstWhere((a) => a.id == id);
+
+  @override
+  Future<Alarm> claimAlarm(int id, {bool release = false}) async => alarm(id);
+
+  @override
+  Future<AlarmNote> addAlarmNote(int id, String text) async =>
+      AlarmNote(id: 9, at: DateTime.now(), by: 'john', text: text);
+
+  @override
+  Future<Alarm> acknowledgeWithNote(int id, String note) async => alarm(id);
 }
 
 class _Maps implements MapSource {
+  var points_ = <Point>[
+    const Point(
+      id: 1,
+      integrationId: 1,
+      key: 'L1D12',
+      name: 'Kitchen smoke',
+      kind: 'smoke',
+      cameras: [3],
+    ),
+    const Point(
+      id: 2,
+      integrationId: 1,
+      key: 'L1D3',
+      name: 'Reception call point',
+      kind: 'call_point',
+      cameras: [3],
+    ),
+  ];
+  var doors_ = <Door>[];
+
+  @override
+  Future<List<Point>> points() async => points_;
+
+  @override
+  Future<List<Door>> doors() async => doors_;
+
   final plan = SiteMap(
     id: 1,
     name: 'Head office, ground floor',
@@ -176,6 +243,18 @@ class _Maps implements MapSource {
         points: [(0.04, 0.97), (0.96, 0.97)],
         color: '#C62828',
       ),
+      MapShape(
+        type: 'arrow',
+        points: [(0.3, 0.75), (0.3, 0.93)],
+        color: '#2E7D32',
+      ),
+    ],
+    devices: [
+      MapDevice(x: 0.36, y: 0.22, icon: 'smoke', label: 'Kitchen', pointId: 1),
+      MapDevice(x: 0.42, y: 0.36, icon: 'call_point', pointId: 2),
+      MapDevice(x: 0.3, y: 0.7, icon: 'fire_exit', label: 'Fire exit'),
+      MapDevice(x: 0.08, y: 0.3, icon: 'extinguisher'),
+      MapDevice(x: 0.47, y: 0.62, icon: 'assembly', label: 'Assembly point'),
     ],
   );
 
@@ -255,6 +334,25 @@ class _Admin implements AdminSource {
       cameras: [5],
       actions: [RuleAction(type: 'http', url: 'http://10.0.20.15/siren/on')],
     ),
+    Rule(
+      id: 4,
+      name: 'Fire in the kitchen',
+      event: 'point.active',
+      kinds: ['smoke', 'heat'],
+      points: [1],
+      conditions: [RuleCondition(pointId: 2, state: 'normal')],
+      cooldown: 0,
+      actions: [
+        RuleAction(type: 'popup', note: 'Fire alarm: check the kitchen'),
+        RuleAction(type: 'alarm'),
+        RuleAction(
+          type: 'chat',
+          chat: 'teams',
+          url: 'https://example.webhook.office.com/fire',
+          note: 'Fire panel',
+        ),
+      ],
+    ),
   ];
   @override
   Future<Rule> saveRule(Rule rule) async => rule;
@@ -270,6 +368,142 @@ class _Admin implements AdminSource {
   @override
   Future<MailSettings> setMail(MailSettings m, {String password = ''}) async =>
       m;
+  @override
+  Future<RemoteAccess> remote() async => RemoteAccess(
+    address: 'relay.amaxvms.example',
+    joinKeySet: true,
+    siteId: '5bdfc49c5df696a24cf8',
+    appAddress: 'relay.amaxvms.example/5bdfc49c5df696a24cf8',
+    waiting: 3,
+    connectedAt: DateTime(2026, 12, 10, 19, 9),
+  );
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+  }) async => remote();
+
+  var integrations_ = <Integration>[
+    Integration(
+      id: 1,
+      type: 'serial',
+      name: 'Main fire panel',
+      address: '192.168.1.50:4001',
+      kind: 'fire',
+      connected: true,
+      since: DateTime(2026, 12, 10, 18),
+    ),
+    const Integration(
+      id: 2,
+      type: 'mqtt',
+      name: 'Building management',
+      address: 'bms.local:1883',
+      topics: ['plant/#'],
+      connected: false,
+      error: 'dial tcp: connection refused',
+    ),
+  ];
+  var points_ = <Point>[
+    const Point(
+      id: 1,
+      integrationId: 1,
+      key: 'L1D12',
+      name: 'Kitchen smoke',
+      kind: 'smoke',
+      cameras: [3],
+      state: 'active',
+      text: 'FIRE L1 D012 KITCHEN SMOKE',
+    ),
+    const Point(
+      id: 2,
+      integrationId: 1,
+      key: 'L1D3',
+      name: 'Reception call point',
+      kind: 'call_point',
+      cameras: [3],
+    ),
+    const Point(
+      id: 3,
+      integrationId: 1,
+      key: 'Z4',
+      name: 'Z4',
+      kind: 'fire',
+      state: 'fault',
+      text: 'FAULT ZONE 4 OPEN CIRCUIT',
+    ),
+  ];
+
+  @override
+  Future<List<Integration>> integrations() async => integrations_;
+
+  @override
+  Future<List<LinePattern>> firePanelPatterns() async => const [
+    LinePattern(
+      match: r'(?i)fire.*?zone (?P<zone>\d+)',
+      action: 'active',
+      kind: 'fire',
+    ),
+  ];
+
+  @override
+  Future<String?> testLine(
+    List<LinePattern> patterns,
+    String kind,
+    String line,
+  ) async => line.contains('FIRE') ? 'Z3 active (fire)' : null;
+
+  @override
+  Future<Integration> saveIntegration(
+    Integration i, {
+    String password = '',
+    bool clearPassword = false,
+  }) async {
+    final saved = Integration(
+      id: i.id == 0 ? integrations_.length + 1 : i.id,
+      type: i.type,
+      name: i.name,
+      enabled: i.enabled,
+      address: i.address,
+      topics: i.topics,
+      patterns: i.patterns,
+      kind: i.kind,
+      token: i.id == 0 && i.type == 'http' ? 'int_secret' : '',
+    );
+    integrations_ = [
+      for (final x in integrations_)
+        if (x.id != saved.id) x,
+      saved,
+    ];
+    return saved;
+  }
+
+  @override
+  Future<void> deleteIntegration(int id) async => integrations_ = [
+    for (final x in integrations_)
+      if (x.id != id) x,
+  ];
+
+  @override
+  Future<Integration> newIntegrationToken(int id) async =>
+      Integration(id: id, type: 'http', name: 'x', token: 'int_new');
+
+  @override
+  Future<List<Point>> points() async => points_;
+
+  @override
+  Future<Point> updatePoint(Point p) async {
+    points_ = [for (final x in points_) x.id == p.id ? p : x];
+    return p;
+  }
+
+  @override
+  Future<void> deletePoint(int id) async => points_ = [
+    for (final x in points_)
+      if (x.id != id) x,
+  ];
+
   @override
   Future<String?> testMail(String to) async => null;
   @override
@@ -299,6 +533,11 @@ class _Admin implements AdminSource {
   Future<void> deleteWebhook(int id) async {}
   @override
   Future<String?> testWebhook(int id) async => null;
+  @override
+  Future<SearchModelStatus> searchModel() async =>
+      const SearchModelStatus(state: 'ready', indexed: 18240, waiting: 12);
+  @override
+  Future<SearchModelStatus> downloadSearchModel() async => searchModel();
   @override
   Future<SystemInfo> systemInfo() async => SystemInfo(
     version: '0.7.0',
@@ -349,6 +588,85 @@ class _Admin implements AdminSource {
       e('contractor', 'login_failed', '', 130),
     ];
   }
+}
+
+class _Objects implements ObjectSource {
+  SeenObject _o(
+    int id,
+    int cam,
+    String kind,
+    String cls,
+    int minutesAgo, {
+    String colour = '',
+    String upper = '',
+    String lower = '',
+    List<String> carrying = const [],
+  }) => SeenObject(
+    id: id,
+    cameraId: cam,
+    kind: kind,
+    objectClass: cls,
+    started: _now.subtract(Duration(minutes: minutesAgo)),
+    ended: _now.subtract(Duration(minutes: minutesAgo - 1)),
+    colour: colour,
+    upper: upper,
+    lower: lower,
+    carrying: carrying,
+  );
+
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  }) async {
+    final all = [
+      _o(1, 2, 'vehicle', 'car', 12, colour: 'red'),
+      _o(
+        2,
+        1,
+        'person',
+        'person',
+        26,
+        upper: 'blue',
+        lower: 'black',
+        carrying: const ['backpack'],
+      ),
+      _o(3, 5, 'vehicle', 'truck', 37, colour: 'white'),
+      _o(4, 2, 'vehicle', 'car', 58, colour: 'grey'),
+      _o(5, 3, 'person', 'person', 95, upper: 'red', lower: 'blue'),
+      _o(6, 2, 'vehicle', 'car', 140, colour: 'blue'),
+    ];
+    final car = query.contains('car');
+    return ObjectResults(
+      objects: [
+        for (final o in all)
+          if (!car || o.objectClass == 'car') o,
+      ],
+      understood: car ? 'cars' : 'people and vehicles',
+      freeText: true,
+    );
+  }
+
+  @override
+  Future<Uint8List> objectPicture(int id) async => _file('obj$id.jpg');
+
+  @override
+  Future<List<TaughtClass>> classes() async => const [
+    TaughtClass(id: 1, name: 'hi-vis vest', kind: 'person', matches: 14),
+    TaughtClass(id: 2, name: 'forklift', matches: 6),
+  ];
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) => throw UnimplementedError();
+  @override
+  Future<void> deleteClass(int id) async {}
 }
 
 class _Bookmarks implements BookmarkSource {
@@ -418,6 +736,17 @@ Future<void> _loadFonts() async {
     }
     await roboto.load();
   }
+  final inter = FontLoader('Inter');
+  for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+    inter.addFont(
+      Future.value(
+        ByteData.sublistView(
+          File('assets/fonts/Inter-$w.ttf').readAsBytesSync(),
+        ),
+      ),
+    );
+  }
+  await inter.load();
   final icons = FontLoader('MaterialIcons')
     ..addFont(
       Future.value(
@@ -454,9 +783,14 @@ VmsActions _actions() => VmsActions(
 Future<void> _precache(WidgetTester tester) async {
   await tester.runAsync(() async {
     final ctx = tester.element(find.byType(Scaffold).first);
-    for (final b in [..._scenes.values, _file('plan.png')]) {
+    for (final b in [
+      ..._scenes.values,
+      _file('plan.png'),
+      for (var i = 1; i <= 6; i++) _file('obj$i.jpg'),
+    ]) {
       await precacheImage(MemoryImage(b), ctx);
     }
+    await precacheImage(const AssetImage(AmaxBrand.logo), ctx);
   });
   await tester.pumpAndSettle();
 }
@@ -502,7 +836,9 @@ void main() {
           actions: _actions(),
           maps: _Maps(),
           bookmarks: _Bookmarks(),
+          objects: _Objects(),
           admin: _Admin(),
+          doors: _Doors(),
           onChangePassword: (_, _) async {},
         ),
       ),
@@ -515,6 +851,9 @@ void main() {
       name: 'All sites',
       columns: 3,
       cells: [1, 2, 3, 4, 5, 6, 7, 8, null],
+      tours: {
+        8: const CameraTour(cameras: [5, 7, 2], seconds: 10),
+      },
     ),
   ]);
 
@@ -532,10 +871,17 @@ void main() {
       await tester.tap(find.text('Spotlight layout · 1 + 3'));
       await tester.pumpAndSettle();
       await _shot(tester, 'desktop-spotlight-${b.name}');
-      for (final page in ['Focus', 'Alarms', 'Search', 'Maps']) {
+      for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();
-        if (page == 'Alarms') await tester.tap(find.text('History'));
+        if (page == 'Alarms') {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pumpAndSettle();
+          await _shot(tester, 'desktop-alarm-response-${b.name}');
+          await tester.tap(find.text('History'));
+        }
         if (page == 'Focus') await tester.tap(find.text('Perimeter east').last);
         await tester.pumpAndSettle();
         await tester.runAsync(
@@ -543,7 +889,60 @@ void main() {
         );
         await tester.pumpAndSettle();
         await _shot(tester, 'desktop-${page.toLowerCase()}-${b.name}');
+        if (page == 'Search') {
+          await tester.tap(find.text('People and vehicles'));
+          await tester.pumpAndSettle();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pumpAndSettle();
+          await _shot(tester, 'desktop-search-objects-${b.name}');
+          if (b == Brightness.dark) {
+            await tester.tap(find.text('Teach it something new'));
+            await tester.pumpAndSettle();
+            for (final d in ['Person, blue top', 'Person, red top']) {
+              await tester.tap(find.textContaining(d));
+              await tester.pump();
+            }
+            await tester.tap(find.text('Grey car'));
+            await tester.pump();
+            await tester.tap(find.text('Grey car'));
+            await tester.enterText(
+              find.widgetWithText(TextField, 'Name'),
+              'delivery driver',
+            );
+            await tester.pumpAndSettle();
+            await _shot(tester, 'desktop-search-teach-${b.name}');
+            await tester.tap(find.text('Cancel'));
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.text('Events'));
+          await tester.pumpAndSettle();
+        }
       }
+    });
+  }
+
+  for (final b in Brightness.values) {
+    testWidgets('sign in ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1600, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: ConnectScreen(
+            saved: const SavedServer(
+              address: 'vms.amax.local',
+              username: 'john',
+            ),
+            onConnected: (_, _) {},
+          ),
+        ),
+      );
+      await _precache(tester);
+      await _shot(tester, 'sign-in-${b.name}');
     });
   }
 
@@ -555,6 +954,8 @@ void main() {
       views: nine(),
     );
     await tester.tap(find.byTooltip('Tile options for Perimeter east'));
+    // A tile opens full size on a double tap, so a single tap waits.
+    await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open full size'));
     await tester.pumpAndSettle();
@@ -594,7 +995,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-system-light');
-    await tester.tap(find.text('Users'));
+    await tester.tap(find.text('Users').last);
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-users-light');
     await tester.tap(find.byTooltip('Change front-desk'));
@@ -615,9 +1016,25 @@ void main() {
     await _shot(tester, 'settings-rule-actions-light');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Fire in the kitchen'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-rule-fire-light');
+    await tester.drag(find.text('Only while'), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-rule-fire-actions-light');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Email server'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-email-light');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Integrations'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-integrations-light');
+    await tester.tap(find.text('Add integration'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-integration-panel-light');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Webhooks'));
@@ -626,6 +1043,117 @@ void main() {
     await tester.tap(find.text('Audit log'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-audit-light');
+  });
+
+  testWidgets('analytics zones', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final picture = File('tool/screenshots/assets/scene3.jpg')
+        .readAsBytesSync();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => ZoneEditorDialog(
+                    picture: () async => picture,
+                    zones: const [
+                      Zone(
+                        name: 'Zone 1',
+                        points: [
+                          Offset(0.05, 0.55),
+                          Offset(0.45, 0.45),
+                          Offset(0.6, 0.95),
+                          Offset(0.08, 0.97),
+                        ],
+                      ),
+                      Zone(
+                        name: 'Zone 2',
+                        points: [
+                          Offset(0.62, 0.4),
+                          Offset(0.95, 0.38),
+                          Offset(0.97, 0.7),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      final img = find.byType(Image).evaluate().first;
+      await precacheImage((img.widget as Image).image, img);
+    });
+    await tester.pumpAndSettle();
+    await _shot(tester, 'analytics-zones-dark');
+  });
+
+  testWidgets('camera analytics settings', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const EditCameraDialog(
+                    name: 'Reception',
+                    group: 'Head office',
+                    groups: ['Head office'],
+                    defaultRetentionDays: 30,
+                    objectDetection: true,
+                    analytics: Analytics(
+                      motion: true,
+                      sensitivity: 6,
+                      objects: true,
+                      zones: [
+                        Zone(
+                          name: 'Zone 1',
+                          points: [
+                            Offset(0, 0.5),
+                            Offset(1, 0.5),
+                            Offset(1, 1),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Change zones'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'camera-analytics-dark');
   });
 
   testWidgets('camera recording schedule', (tester) async {
@@ -698,6 +1226,121 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'two-factor-dark');
   });
+
+  for (final b in Brightness.values) {
+    testWidgets('camera picture and streams ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => CameraDeviceDialog(
+                      source: FakeDevice(),
+                      camera: const Camera(
+                        id: 6,
+                        name: 'Perimeter east',
+                        manufacturer: 'Avigilon',
+                        model: '3.0C-H3A-BO1-IR',
+                        streams: [],
+                      ),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'camera-picture-${b.name}');
+      await tester.tap(find.text('Streams'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'camera-streams-${b.name}');
+    });
+  }
+
+  testWidgets('check an exported clip', (tester) async {
+    tester.view.physicalSize = const Size(1000, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => VerifyExportDialog(
+                    source: _Exports(),
+                    hasher: () async => (
+                      'Gate_2026-12-10_09-00-00.mp4',
+                      '3f0a9c2e7d4b51a8e6c0f2d9b7a4e1c3d5f8a0b2c4e6f8091a2b3c4d5e6f7a8b',
+                    ),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose file'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'verify-export-dark');
+  });
+  testWidgets('map with an active detector', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final board = Board(_Source());
+    await tester.runAsync(board.refresh);
+    board.pointUpdates[1] = const Point(
+      id: 1,
+      integrationId: 1,
+      key: 'L1D12',
+      name: 'Kitchen smoke',
+      kind: 'smoke',
+      cameras: [3],
+      state: 'active',
+      text: 'FIRE L1 D012 KITCHEN SMOKE',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        // Reduced motion shows the alarm steady, so the picture is stable.
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: MapsPage(board: board, user: _john, source: _Maps()),
+        ),
+      ),
+    );
+    await _precache(tester);
+    await tester.pumpAndSettle();
+    await _shot(tester, 'map-active-detector-dark');
+    await tester.tap(find.bySemanticsLabel('Kitchen, active'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'map-detector-sheet-dark');
+  });
 }
 
 class _TwoFactor implements TwoFactorSource {
@@ -710,4 +1353,102 @@ class _TwoFactor implements TwoFactorSource {
   Future<void> enableTwoFactor(String code) async {}
   @override
   Future<void> disableTwoFactor(String code) async {}
+}
+
+class _Doors implements DoorSource {
+  static DoorEvent _e(
+    int id,
+    int door,
+    String kind,
+    int minutes, [
+    String person = '',
+    String card = '',
+  ]) => DoorEvent(
+    id: id,
+    doorId: door,
+    kind: kind,
+    person: person,
+    credential: card,
+    at: _now.subtract(Duration(minutes: minutes)),
+  );
+
+  final events = [
+    _e(9, 3, 'forced', 4),
+    _e(8, 1, 'granted', 11, 'Priya Patel', '30418'),
+    _e(7, 2, 'denied', 18, '', '55102'),
+    _e(6, 1, 'unlocked', 26, 'john'),
+    _e(5, 4, 'held', 41),
+    _e(4, 1, 'granted', 52, 'Tom Evans', '30377'),
+    _e(3, 2, 'granted', 63, 'Priya Patel', '30418'),
+    _e(2, 1, 'granted', 75, 'Sam Okafor', '30102'),
+  ];
+
+  @override
+  Future<List<Door>> doors() async => [
+    for (final (id, name, cams) in [
+      (1, 'Main entrance', [1]),
+      (2, 'Staff door', [2]),
+      (3, 'Loading bay', [5]),
+      (4, 'Server room', [4]),
+    ])
+      Door(
+        id: id,
+        systemId: 1,
+        externalId: '$id',
+        name: name,
+        cameras: cams,
+        unlockSet: id != 4,
+        last: events.firstWhere((e) => e.doorId == id),
+      ),
+  ];
+
+  @override
+  Future<List<DoorEvent>> doorEvents({
+    int? doorId,
+    List<String> kinds = const [],
+    String person = '',
+    DateTime? before,
+    int limit = 200,
+  }) async => [
+    for (final e in events)
+      if (doorId == null || e.doorId == doorId) e,
+  ];
+
+  @override
+  Future<DoorEvent> unlockDoor(int id) async => events.first;
+  @override
+  Future<List<AccessSystem>> accessSystems() async => [
+    AccessSystem(id: 1, name: 'Head office ACS', lastSeen: _now),
+  ];
+  @override
+  Future<AccessSystem> addAccessSystem(String name) async =>
+      AccessSystem(id: 2, name: name, token: 'acs_example');
+  @override
+  Future<AccessSystem> newAccessToken(int id) async =>
+      AccessSystem(id: id, name: 'x');
+  @override
+  Future<void> deleteAccessSystem(int id) async {}
+  @override
+  Future<Door> updateDoor(
+    int id, {
+    String? name,
+    List<int>? cameras,
+    String? unlockUrl,
+  }) async => (await doors()).first;
+  @override
+  Future<void> deleteDoor(int id) async {}
+}
+
+class _Exports implements ExportSource {
+  @override
+  Future<List<ExportRecord>> verifyExport(String sha256) async => [
+    ExportRecord(
+      cameraName: 'Gate',
+      start: DateTime(2026, 12, 10, 9),
+      end: DateTime(2026, 12, 10, 9, 1, 30),
+      by: 'jsmith',
+      at: DateTime(2026, 12, 10, 10, 12, 4),
+      bytes: 48 * 1048576,
+    ),
+  ];
 }

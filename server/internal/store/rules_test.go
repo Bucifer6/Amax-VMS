@@ -28,18 +28,64 @@ func TestRuleValidate(t *testing.T) {
 		"no actions":   func(r *Rule) { r.Actions = nil },
 		"bad email":    func(r *Rule) { r.Actions[0].To = []string{"nope"} },
 		"bad url":      func(r *Rule) { r.Actions[1].URL = "file:///etc/passwd" },
-		"bad method":   func(r *Rule) { r.Actions[1].Method = "DELETE" },
+		"bad method":   func(r *Rule) { r.Actions[1].Method = "PATCH" },
 		"no preset":    func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionPTZPreset} },
 		"bad time":     func(r *Rule) { r.When.Schedule = &RuleSchedule{From: "25:00", To: "06:00"} },
 		"bad day":      func(r *Rule) { r.When.Schedule = &RuleSchedule{From: "18:00", To: "06:00", Days: []int{7}} },
 		"bad cooldown": func(r *Rule) { r.Cooldown = -1 },
 		"bad action":   func(r *Rule) { r.Actions[0].Type = "explode" },
+		"no output":    func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionRelay} },
+		"long output":  func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionRelay, Relay: "1", Seconds: MaxRelaySeconds + 1} },
+		"bad chat":     func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionChat, Chat: "irc", URL: "https://x.example"} },
+		"http chat":    func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionChat, Chat: "slack", URL: "http://x.example"} },
+		"long popup":   func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionPopup, Note: strings.Repeat("x", 201)} },
+		"no cond point": func(r *Rule) {
+			r.When.Conditions = []RuleCondition{{Type: "point", State: PointActive}}
+		},
+		"bad cond state": func(r *Rule) {
+			r.When.Conditions = []RuleCondition{{Type: "point", PointID: 1, State: "on"}}
+		},
 	} {
 		r := good()
 		change(&r)
 		if err := r.Validate(); !errors.Is(err, ErrBadRule) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestNewRuleParts(t *testing.T) {
+	r := Rule{Name: "Fire", Enabled: true,
+		When: RuleTrigger{Event: RulePointActive, Kinds: []string{"smoke"}, Points: []int64{3, 2, 3},
+			Conditions: []RuleCondition{{Type: "point", PointID: 9, State: PointActive}}},
+		Actions: []RuleAction{
+			{Type: ActionAlarm, Note: " Evacuate ", URL: "dropped"},
+			{Type: ActionPopup, CameraID: 4},
+			{Type: ActionChat, Chat: "teams", URL: " https://example.webhook.office.com/x "},
+		}}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.When.Points) != 2 || r.Actions[0].Note != "Evacuate" || r.Actions[0].URL != "" || r.Actions[2].URL != "https://example.webhook.office.com/x" {
+		t.Errorf("cleaned = %+v", r)
+	}
+	if !r.MatchesSubject(RulePointActive, Camera{}, "smoke", 0, 2, time.Now()) || r.MatchesSubject(RulePointActive, Camera{}, "smoke", 0, 5, time.Now()) {
+		t.Error("points filter")
+	}
+	r.When.Cameras = []int64{1}
+	if r.MatchesSubject(RulePointActive, Camera{}, "smoke", 0, 2, time.Now()) {
+		t.Error("a camera rule matched an event with no camera")
+	}
+}
+
+func TestRelayActionDefaults(t *testing.T) {
+	r := Rule{Name: "Gate", When: RuleTrigger{Event: RuleAlarmStarts},
+		Actions: []RuleAction{{Type: ActionRelay, Relay: " 1 ", Note: "dropped"}}}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.Actions[0]; a.Relay != "1" || a.Seconds != 5 || a.Note != "" {
+		t.Errorf("relay action = %+v", a)
 	}
 }
 

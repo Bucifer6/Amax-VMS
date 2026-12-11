@@ -17,15 +17,18 @@ import (
 // fakeCamera is a minimal ONVIF device and media service. Its clock runs one
 // hour ahead to check that the client corrects for clock skew.
 type fakeCamera struct {
-	t        *testing.T
-	user     string
-	pass     string
-	skew     time.Duration
-	srv      *httptest.Server
-	authSeen int
-	pulls    int
-	ptz      bool     // offers a PTZ service on its first profile
-	ptzCalls []string // PTZ request bodies, in order
+	t          *testing.T
+	user       string
+	pass       string
+	skew       time.Duration
+	srv        *httptest.Server
+	authSeen   int
+	pulls      int
+	ptz        bool     // offers a PTZ service on its first profile
+	ptzCalls   []string // PTZ request bodies, in order
+	relayCalls []string
+	imaging    bool     // offers an imaging service
+	setCalls   []string // Set* request bodies for picture and encoder settings
 }
 
 var (
@@ -61,6 +64,10 @@ func (f *fakeCamera) authorised(body string) bool {
 }
 
 func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/onvif/snapshot.jpg" {
+		f.snapshot(w, r)
+		return
+	}
 	b, _ := io.ReadAll(r.Body)
 	body := string(b)
 	reply := func(inner string) {
@@ -85,6 +92,9 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 		ptz := ""
 		if f.ptz {
 			ptz = `<tt:PTZ><tt:XAddr>http://10.99.99.99/onvif/ptz_service</tt:XAddr></tt:PTZ>`
+		}
+		if f.imaging {
+			ptz += `<tt:Imaging><tt:XAddr>http://10.99.99.99/onvif/imaging_service</tt:XAddr></tt:Imaging>`
 		}
 		reply(`<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Events><tt:XAddr>http://10.99.99.99/onvif/event_service</tt:XAddr></tt:Events><tt:Media><tt:XAddr>http://10.99.99.99/onvif/media_service</tt:XAddr></tt:Media>` + ptz + `</tds:Capabilities></tds:GetCapabilitiesResponse>`)
 	case strings.Contains(body, "<tptz:"):
@@ -127,6 +137,35 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 			`<trt:Profiles token="profile_2_h264" fixed="true"><tt:Name>Low</tt:Name><tt:VideoEncoderConfiguration token="v2"><tt:Name>v2</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution><tt:RateControl><tt:FrameRateLimit>15</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl></tt:VideoEncoderConfiguration></trt:Profiles>` +
 			`<trt:Profiles token="audio_only"><tt:Name>Audio</tt:Name></trt:Profiles>` +
 			`</trt:GetProfilesResponse>`)
+	case strings.Contains(body, "<timg:"):
+		if r.URL.Path != "/onvif/imaging_service" {
+			f.t.Errorf("imaging request sent to %s", r.URL.Path)
+		}
+		switch {
+		case strings.Contains(body, "GetImagingSettings"):
+			reply(`<timg:GetImagingSettingsResponse xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl"><timg:ImagingSettings><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode></tt:BacklightCompensation><tt:Brightness>50</tt:Brightness><tt:ColorSaturation>60</tt:ColorSaturation><tt:Contrast>45</tt:Contrast><tt:IrCutFilter>AUTO</tt:IrCutFilter><tt:Sharpness>30</tt:Sharpness><tt:WideDynamicRange><tt:Mode>ON</tt:Mode><tt:Level>70</tt:Level></tt:WideDynamicRange></timg:ImagingSettings></timg:GetImagingSettingsResponse>`)
+		case strings.Contains(body, "GetOptions"):
+			reply(`<timg:GetOptionsResponse xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl"><timg:ImagingOptions><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode></tt:BacklightCompensation><tt:Brightness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Brightness><tt:ColorSaturation><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:ColorSaturation><tt:Contrast><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Contrast><tt:IrCutFilterModes>ON</tt:IrCutFilterModes><tt:IrCutFilterModes>OFF</tt:IrCutFilterModes><tt:IrCutFilterModes>AUTO</tt:IrCutFilterModes><tt:Sharpness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:Level><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Level></tt:WideDynamicRange></timg:ImagingOptions></timg:GetOptionsResponse>`)
+		case strings.Contains(body, "SetImagingSettings"):
+			f.setCalls = append(f.setCalls, body[strings.Index(body, "<s:Body>")+8:strings.Index(body, "</s:Body>")])
+			reply(`<timg:SetImagingSettingsResponse xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl"/>`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	case strings.Contains(body, "GetVideoSources"):
+		reply(`<trt:GetVideoSourcesResponse><trt:VideoSources token="VideoSource_1"><tt:Framerate>25</tt:Framerate></trt:VideoSources></trt:GetVideoSourcesResponse>`)
+	case strings.Contains(body, "GetVideoEncoderConfigurationOptions"):
+		reply(`<trt:GetVideoEncoderConfigurationOptionsResponse><trt:Options><tt:QualityRange><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:QualityRange><tt:H264><tt:ResolutionsAvailable><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:ResolutionsAvailable><tt:ResolutionsAvailable><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:ResolutionsAvailable><tt:GovLengthRange><tt:Min>1</tt:Min><tt:Max>250</tt:Max></tt:GovLengthRange><tt:FrameRateRange><tt:Min>1</tt:Min><tt:Max>30</tt:Max></tt:FrameRateRange></tt:H264><tt:Extension><tt:H264><tt:BitrateRange><tt:Min>64</tt:Min><tt:Max>16000</tt:Max></tt:BitrateRange></tt:H264></tt:Extension></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>`)
+	case strings.Contains(body, "SetVideoEncoderConfiguration"):
+		f.setCalls = append(f.setCalls, body[strings.Index(body, "<s:Body>")+8:strings.Index(body, "</s:Body>")])
+		reply(`<trt:SetVideoEncoderConfigurationResponse/>`)
+	case strings.Contains(body, "GetRelayOutputs"):
+		reply(`<tds:GetRelayOutputsResponse><tds:RelayOutputs token="RelayOutput_0"><tt:Properties><tt:Mode>Bistable</tt:Mode><tt:DelayTime>PT0S</tt:DelayTime><tt:IdleState>open</tt:IdleState></tt:Properties></tds:RelayOutputs></tds:GetRelayOutputsResponse>`)
+	case strings.Contains(body, "SetRelayOutputState"):
+		f.relayCalls = append(f.relayCalls, body[strings.Index(body, "<tds:SetRelayOutputState>"):strings.Index(body, "</tds:SetRelayOutputState>")])
+		reply(`<tds:SetRelayOutputStateResponse/>`)
+	case strings.Contains(body, "GetSnapshotUri"):
+		reply(`<trt:GetSnapshotUriResponse><trt:MediaUri><tt:Uri>http://10.99.99.99/onvif/snapshot.jpg?token=` + reToken.FindStringSubmatch(body)[1] + `</tt:Uri></trt:MediaUri></trt:GetSnapshotUriResponse>`)
 	case strings.Contains(body, "GetStreamUri"):
 		tok := reToken.FindStringSubmatch(body)
 		reply(`<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://10.99.99.99:554/axis-media/media.amp?profile=` + tok[1] + `</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse>`)

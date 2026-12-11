@@ -6,6 +6,7 @@ list(APPEND FLUTTER_PLUGIN_LIST
   file_selector_windows
   flutter_webrtc
   media_kit_libs_windows_video
+  url_launcher_windows
   media_kit_video
 )
 

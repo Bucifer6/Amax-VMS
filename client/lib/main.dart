@@ -14,6 +14,7 @@ import 'state/views.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
 import 'video/live_view.dart';
+import 'ui/privacy.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -103,6 +104,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       client: client,
       media: board.media,
       stream: stream,
+      privacy: appPrivacyZones(camera),
       title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
       startAt: at,
       canExport: _user!.canAcknowledge,
@@ -139,9 +141,15 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         await board.refresh();
       },
       ptz: client,
+      buttons: client,
+      snapshot: (camera) => client.snapshot(camera.id),
+      recordTemplates: () async => [
+        for (final t in await client.recordingTemplates()) t.name,
+      ],
       editCamera: (camera, e) async {
         await client.updateCamera(
           camera.id,
+          recordTemplate: e.recordTemplate,
           name: e.name,
           group: e.group,
           recordingOff: e.recordingOff,
@@ -149,23 +157,78 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           keepAllDays: e.keepAllDays,
           setSchedule: true,
           schedule: e.recordSchedule,
+          setAnalytics: true,
+          analytics: e.analytics,
         );
+        if (e.privacy case final zones?) {
+          await client.setPrivacy(camera.id, zones);
+        }
+        // The same recording and analytics settings for the cameras
+        // chosen; each keeps its own name, group and zones.
+        final failed = <String>[];
+        for (final id in e.copyTo) {
+          final other = board.cameras.where((c) => c.id == id).firstOrNull;
+          if (other == null) continue;
+          final a = e.analytics;
+          try {
+            await client.updateCamera(
+              id,
+              recordTemplate: e.recordTemplate,
+              recordingOff: e.recordingOff,
+              retentionDays: e.retentionDays,
+              keepAllDays: e.keepAllDays,
+              setSchedule: true,
+              schedule: e.recordSchedule,
+              setAnalytics: true,
+              analytics: a == null
+                  ? null
+                  : Analytics(
+                      motion: a.motion,
+                      sensitivity: a.sensitivity,
+                      objects: a.objects,
+                      zones: other.analytics?.zones ?? const [],
+                    ),
+            );
+          } catch (_) {
+            failed.add(other.name.isEmpty ? 'Camera $id' : other.name);
+          }
+        }
         await board.refresh();
+        if (failed.isNotEmpty) {
+          throw Exception('not copied to ${failed.join(', ')}');
+        }
       },
       recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => player(camera, stream, at, embedded: false),
         ),
       ),
-      video: (context, stream, full) => LiveView(
-        key: ValueKey(stream.path),
-        client: client,
-        port: board.media.webrtcPort,
-        path: stream.path,
-        fit: full
-            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-      ),
+      video: (context, stream, full) {
+        final view = LiveView(
+          key: ValueKey(stream.path),
+          client: client,
+          port: board.media.webrtcPort,
+          iceServers: board.media.iceServers,
+          path: stream.path,
+          fit: full
+              ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+              : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+        );
+        final hide = appPrivacyZones(board.tile(stream.cameraId)?.camera);
+        if (hide.isEmpty) return view;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            view,
+            PrivacyOverlay(
+              zones: hide,
+              videoWidth: stream.width,
+              videoHeight: stream.height,
+              cover: !full,
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -194,9 +257,12 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 actions: _actions(),
                 maps: _client,
                 bookmarks: _client,
+                objects: _client,
                 admin: _client,
                 onChangePassword: _client!.changePassword,
                 twoFactor: _client,
+                doors: _client,
+                exports: _client,
               ),
       ),
     );

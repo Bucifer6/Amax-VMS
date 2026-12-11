@@ -1,12 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
 import '../ui/widgets.dart';
+import 'integrations.dart';
 import 'rules.dart';
+import 'recording_templates.dart';
+import 'setup.dart';
+import 'training.dart';
 
-/// Server settings for admins: users, webhooks and the audit log.
+/// Server settings for admins: a Setup page of tiles, then devices,
+/// users, rules, email groups, integrations, webhooks, backups and the
+/// audit log.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
@@ -14,6 +22,8 @@ class SettingsPage extends StatelessWidget {
     required this.me,
     this.cameras = const [],
     this.ptz,
+    this.setup,
+    this.online,
   });
 
   final AdminSource source;
@@ -24,39 +34,181 @@ class SettingsPage extends StatelessWidget {
   /// Lists PTZ presets for rules; null means presets are typed.
   final PtzSource? ptz;
 
+  /// Devices, email groups and backups; null hides those tabs.
+  final SetupSource? setup;
+
+  /// Whether a camera's video is coming in; null when unknown.
+  final bool? Function(int cameraId)? online;
+
   /// The signed-in admin, who can't remove or disable themselves here.
   final User me;
 
   @override
-  Widget build(BuildContext context) => DefaultTabController(
-    length: 5,
-    child: Scaffold(
-      appBar: AppBar(
-        title: const Text('Server settings'),
-        bottom: const TabBar(
-          tabs: [
-            Tab(icon: Icon(Icons.monitor_heart_outlined), text: 'System'),
-            Tab(icon: Icon(Icons.people_outline), text: 'Users'),
-            Tab(icon: Icon(Icons.rule), text: 'Rules'),
-            Tab(icon: Icon(Icons.webhook), text: 'Webhooks'),
-            Tab(icon: Icon(Icons.receipt_long_outlined), text: 'Audit log'),
-          ],
+  Widget build(BuildContext context) {
+    final s = setup;
+    final tabs = <(Tab, Widget)>[];
+    int add(IconData icon, String text, Widget body) {
+      tabs.add((Tab(icon: Icon(icon), text: text), body));
+      return tabs.length - 1;
+    }
+
+    // The hub goes first; its tiles point at the tabs added after it.
+    final groups = <String, List<SetupTile>>{};
+    tabs.add((
+      const Tab(icon: Icon(Icons.apps), text: 'Setup'),
+      const SizedBox(),
+    ));
+    final system = add(
+      Icons.monitor_heart_outlined,
+      'System',
+      SystemTab(source: source, cameras: cameras),
+    );
+    final devices = s == null
+        ? null
+        : add(
+            Icons.videocam_outlined,
+            'Devices',
+            DevicesTab(setup: s, cameras: cameras, online: online),
+          );
+    final schedules = s == null
+        ? null
+        : add(
+            Icons.event_repeat,
+            'Recording schedules',
+            RecordingTemplatesTab(setup: s),
+          );
+    final users = add(
+      Icons.people_outline,
+      'Users',
+      UsersTab(source: source, me: me, cameras: cameras),
+    );
+    final rules = add(
+      Icons.rule,
+      'Rules',
+      RulesTab(source: source, cameras: cameras, ptz: ptz, setup: s),
+    );
+    final email = s == null
+        ? null
+        : add(Icons.group_outlined, 'Email groups', EmailGroupsTab(setup: s));
+    final integrations = add(
+      Icons.hub_outlined,
+      'Integrations',
+      IntegrationsTab(source: source, cameras: cameras),
+    );
+    final webhooks = add(
+      Icons.webhook,
+      'Webhooks',
+      WebhooksTab(source: source),
+    );
+    final backup = s == null
+        ? null
+        : add(Icons.settings_backup_restore, 'Backup', BackupTab(setup: s));
+    final audit = add(
+      Icons.receipt_long_outlined,
+      'Audit log',
+      AuditTab(source: source),
+    );
+
+    groups['Site'] = [
+      SetupTile(
+        system,
+        Icons.monitor_heart_outlined,
+        'Server health',
+        'Storage, retention, email server and how the server is running',
+      ),
+      if (backup != null)
+        SetupTile(
+          backup,
+          Icons.settings_backup_restore,
+          'Backup and restore',
+          'Save every setting to an encrypted file, or load one back',
         ),
+      SetupTile(
+        audit,
+        Icons.receipt_long_outlined,
+        'Audit log',
+        'Who signed in and what they changed',
       ),
-      body: TabBarView(
-        children: [
-          SystemTab(source: source),
-          UsersTab(source: source, me: me, cameras: cameras),
-          RulesTab(source: source, cameras: cameras, ptz: ptz),
-          WebhooksTab(source: source),
-          AuditTab(source: source),
-        ],
+    ];
+    groups['Cameras'] = [
+      if (devices != null)
+        SetupTile(
+          devices,
+          Icons.videocam_outlined,
+          'Devices',
+          'Find, replace, restart and change passwords of cameras',
+        ),
+      if (schedules != null)
+        SetupTile(
+          schedules,
+          Icons.event_repeat,
+          'Recording schedules',
+          'Weekly plans cameras record by, such as office hours',
+        ),
+      SetupTile(
+        integrations,
+        Icons.hub_outlined,
+        'Integrations',
+        'Doors, detectors, alarm panels and outputs',
       ),
-    ),
-  );
+    ];
+    groups['People'] = [
+      SetupTile(
+        users,
+        Icons.people_outline,
+        'Users',
+        'Who can sign in, their role and which cameras they see',
+      ),
+      if (email != null)
+        SetupTile(
+          email,
+          Icons.group_outlined,
+          'Email groups',
+          'Named lists of people that rules can email',
+        ),
+    ];
+    groups['Automation'] = [
+      SetupTile(
+        rules,
+        Icons.rule,
+        'Rules',
+        'When something happens, tell people or act on it',
+      ),
+      SetupTile(
+        webhooks,
+        Icons.webhook,
+        'Webhooks',
+        'Send events to other systems over HTTPS',
+      ),
+    ];
+    tabs[0] = (tabs[0].$1, SetupHub(groups: groups));
+
+    return DefaultTabController(
+      length: tabs.length,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Server settings'),
+          bottom: TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [for (final t in tabs) t.$1],
+          ),
+        ),
+        body: TabBarView(children: [for (final t in tabs) t.$2]),
+      ),
+    );
+  }
 }
 
-String _message(Object e) => e is ApiException ? e.message : e.toString();
+/// How long the free disk lasts, in words: "less than a day", "about
+/// 1 day", "about 12 days".
+String diskDaysText(double days) {
+  if (days < 1) return 'less than a day';
+  final n = days.round();
+  return n == 1 ? 'about 1 day' : 'about $n days';
+}
+
+String _message(Object e) => errorText(e);
 
 void _snack(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -947,9 +1099,12 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
 
 /// Disk space, recordings by camera and how long the disk can keep them.
 class SystemTab extends StatefulWidget {
-  const SystemTab({super.key, required this.source});
+  const SystemTab({super.key, required this.source, this.cameras = const []});
 
   final AdminSource source;
+
+  /// The cameras, to take training pictures from.
+  final List<Camera> cameras;
 
   @override
   State<SystemTab> createState() => _SystemTabState();
@@ -957,7 +1112,91 @@ class SystemTab extends StatefulWidget {
 
 class _SystemTabState extends State<SystemTab> {
   SystemInfo? _info;
+  SearchModelStatus? _model;
   String? _error;
+  Timer? _poll;
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadModel() async {
+    try {
+      final m = await widget.source.searchModel();
+      if (!mounted) return;
+      setState(() => _model = m);
+      _poll?.cancel();
+      if (m.busy) _poll = Timer(const Duration(seconds: 2), _loadModel);
+    } catch (_) {
+      // Older servers have no search model; leave the section out.
+    }
+  }
+
+  Future<void> _download() async {
+    try {
+      final m = await widget.source.downloadSearchModel();
+      if (mounted) setState(() => _model = m);
+      _loadModel();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_message(e))));
+      }
+    }
+  }
+
+  Widget _searchModelTile(SearchModelStatus m) {
+    String n(int v) => MaterialLocalizations.of(context).formatDecimal(v);
+    final (String title, String body, Widget? action) = switch (m.state) {
+      'missing' => (
+        'Free-text search is off',
+        'Download the search model (about 420 MB) to search footage in any '
+            'words, such as "hi-vis vest" or "dog", and to find people and '
+            'vehicles that look like one you pick. It runs on this server; '
+            'nothing is sent anywhere.',
+        FilledButton.tonal(onPressed: _download, child: const Text('Download')),
+      ),
+      'downloading' => (
+        'Downloading the search model',
+        m.total > 0
+            ? '${formatBytes(m.done)} of ${formatBytes(m.total)}'
+            : formatBytes(m.done),
+        null,
+      ),
+      'loading' => ('Loading the search model', 'Almost ready.', null),
+      'ready' => (
+        'Free-text search is on',
+        '${n(m.indexed)} pictures searchable'
+            '${m.waiting > 0 ? ', ${n(m.waiting)} waiting to be looked at' : ''}.',
+        null,
+      ),
+      'failed' => (
+        'The search model could not be set up',
+        m.error,
+        OutlinedButton(onPressed: _download, child: const Text('Try again')),
+      ),
+      _ => ('', '', null),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.manage_search),
+          title: Text(title),
+          subtitle: Text(body),
+          trailing: action,
+        ),
+        if (m.state == 'downloading')
+          LinearProgressIndicator(
+            value: m.total > 0 ? m.done / m.total : null,
+            semanticsLabel: 'Download progress',
+          ),
+      ],
+    );
+  }
 
   @override
   void initState() {
@@ -966,6 +1205,7 @@ class _SystemTabState extends State<SystemTab> {
   }
 
   Future<void> _load() async {
+    _loadModel();
     try {
       final info = await widget.source.systemInfo();
       if (mounted) {
@@ -1032,6 +1272,25 @@ class _SystemTabState extends State<SystemTab> {
                 ),
               ],
             ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                info.ai.accelerated ? Icons.memory : Icons.developer_board,
+              ),
+              title: Text('AI analytics: ${info.ai.label}'),
+              subtitle: Text(
+                info.ai.note.isNotEmpty
+                    ? info.ai.note
+                    : info.ai.accelerated
+                    ? 'Detection and search use the accelerator.'
+                    : 'Runs on the processor. A graphics card would let more '
+                          'cameras be checked at once and index footage faster.',
+              ),
+            ),
+            if (_model != null && _model!.state != 'off')
+              _searchModelTile(_model!),
+            if (widget.source case final TrainingSource t)
+              SiteDetectorTile(source: t, cameras: widget.cameras),
             if (!info.mediaAvailable)
               const ListTile(
                 leading: Icon(Icons.videocam_off_outlined),
@@ -1091,8 +1350,9 @@ class _SystemTabState extends State<SystemTab> {
                       if (info.minFree > 0)
                         'at least ${formatBytes(info.minFree)} is kept free',
                       if (days != null)
-                        'at the current rate the disk holds about '
-                            '${days.round()} days',
+                        'at the current rate the disk holds '
+                            '${diskDaysText(days)}'
+                            '${info.retentionDays > 0 && days < info.retentionDays ? ', so the oldest are deleted before ${info.retentionDays} days' : ''}',
                     ]
                     .join(', ')
                     .replaceFirstMapped(
@@ -1137,6 +1397,8 @@ class _SystemTabState extends State<SystemTab> {
                   ),
                 ),
             ],
+            const SizedBox(height: 24),
+            RemoteAccessSection(source: widget.source),
           ],
         ),
       ),
@@ -1278,4 +1540,260 @@ class _CameraAccessDialogState extends State<CameraAccessDialog> {
       ],
     );
   }
+}
+
+/// Remote access through a relay: the server keeps an outbound link to it,
+/// so people reach the site from anywhere without opening ports.
+class RemoteAccessSection extends StatefulWidget {
+  const RemoteAccessSection({super.key, required this.source});
+
+  final AdminSource source;
+
+  @override
+  State<RemoteAccessSection> createState() => _RemoteAccessSectionState();
+}
+
+class _RemoteAccessSectionState extends State<RemoteAccessSection> {
+  RemoteAccess? _remote;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await widget.source.remote();
+      if (mounted) {
+        setState(() {
+          _remote = r;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = _message(e));
+    }
+  }
+
+  Future<void> _edit() async {
+    final r = await showDialog<RemoteAccess>(
+      context: context,
+      builder: (_) => _RemoteDialog(source: widget.source, current: _remote!),
+    );
+    if (r != null && mounted) {
+      setState(() => _remote = r);
+      // The link takes a moment to come up.
+      Future.delayed(const Duration(seconds: 3), () {
+        if (mounted) _load();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final r = _remote;
+    final children = <Widget>[
+      Text('Remote access', style: theme.textTheme.titleMedium),
+      const SizedBox(height: 4),
+      Text(
+        'Watch from anywhere without opening ports: the server connects out '
+        'to a relay, and video is end-to-end encrypted. Sign-in and '
+        'two-factor still apply.',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      const SizedBox(height: 8),
+    ];
+    if (r == null) {
+      children.add(
+        _error == null
+            ? const LinearProgressIndicator()
+            : Row(
+                children: [
+                  Expanded(child: Text('Could not load it: $_error')),
+                  OutlinedButton(
+                    onPressed: _load,
+                    child: const Text('Try again'),
+                  ),
+                ],
+              ),
+      );
+    } else {
+      final (icon, title, subtitle) = !r.enabled
+          ? (
+              Icons.cloud_off_outlined,
+              'Off',
+              'Only reachable on the site network',
+            )
+          : r.online
+          ? (
+              Icons.cloud_done_outlined,
+              'Reachable from anywhere',
+              'Through ${r.address}',
+            )
+          : (
+              Icons.cloud_sync_outlined,
+              'Not connected to the relay yet',
+              r.error.isEmpty ? 'Trying ${r.address}' : r.error,
+            );
+      children.add(
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          trailing: IconButton(
+            tooltip: 'Check remote access',
+            onPressed: _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ),
+      );
+      if (r.enabled && r.appAddress.isNotEmpty) {
+        children.add(
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.link),
+            title: SelectableText(r.appAddress),
+            subtitle: const Text('Type this as the server address in the app'),
+            trailing: TextButton.icon(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: r.appAddress));
+                _snack(context, 'Remote address copied');
+              },
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy'),
+            ),
+          ),
+        );
+      }
+      children.add(
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _edit,
+            icon: const Icon(Icons.settings_remote_outlined),
+            label: Text(
+              r.enabled ? 'Change remote access' : 'Set up remote access',
+            ),
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+}
+
+class _RemoteDialog extends StatefulWidget {
+  const _RemoteDialog({required this.source, required this.current});
+
+  final AdminSource source;
+  final RemoteAccess current;
+
+  @override
+  State<_RemoteDialog> createState() => _RemoteDialogState();
+}
+
+class _RemoteDialogState extends State<_RemoteDialog> {
+  late final _address = TextEditingController(text: widget.current.address);
+  final _key = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _address.dispose();
+    _key.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save({bool off = false}) async {
+    final address = off ? '' : _address.text.trim();
+    if (!off && address.isEmpty) {
+      setState(() => _error = 'Enter the relay address');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final r = await widget.source.setRemote(
+        address,
+        joinKey: off ? '' : _key.text.trim(),
+        clearJoinKey: off,
+      );
+      if (mounted) Navigator.pop(context, r);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = _message(e);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Remote access'),
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _address,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Relay address',
+              hintText: 'relay.example.com',
+              helperText: 'The relay server, with :port if it is not 443',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _key,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: 'Join key',
+              helperText: widget.current.joinKeySet
+                  ? 'Leave empty to keep the saved key'
+                  : 'From the relay\'s owner; empty if the relay is open',
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      if (widget.current.enabled)
+        TextButton(
+          onPressed: _saving ? null : () => _save(off: true),
+          child: const Text('Turn off'),
+        ),
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _save,
+        child: const Text('Save'),
+      ),
+    ],
+  );
 }

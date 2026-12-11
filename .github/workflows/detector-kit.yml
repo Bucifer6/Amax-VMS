@@ -1,0 +1,60 @@
+name: detector-kit
+
+# Checks the site detector training script end to end: trains a few
+# epochs on the CPU with drawn sample pictures, then installs the result
+# in the server with the built-in engine and ONNX Runtime. Real training
+# runs on the user's own computer with a graphics card.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/detector-kit.yml"
+      - "packaging/models/train_detector.py"
+      - "packaging/models/make_test_kit.py"
+      - "server/internal/detect/**"
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+      - name: Install the training script's needs (CPU build of PyTorch)
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1 torchvision==0.22.1
+          pip install setuptools wheel && pip install --no-deps --no-build-isolation "yolox @ git+https://github.com/Megvii-BaseDetection/YOLOX@6ddff4824372906469a7fae2dc3206c7aa4bbaee"
+          pip install loguru thop opencv-python-headless psutil tabulate tqdm onnx numpy onnxruntime==1.23.2
+      - run: python packaging/models/make_test_kit.py kit.zip
+      - run: python packaging/models/train_detector.py kit.zip --epochs 4 --batch 8 --out amaxvms-detector.zip
+      - name: Check the model's output
+        run: |
+          python - <<'PY'
+          import json, zipfile, numpy as np, onnxruntime as ort
+          z = zipfile.ZipFile("amaxvms-detector.zip")
+          info = json.loads(z.read("detector.json"))
+          print(info)
+          s = ort.InferenceSession(z.read("detector.onnx"))
+          out = s.run(None, {s.get_inputs()[0].name: np.zeros((1, 3, 416, 416), np.float32)})[0]
+          print(out.shape)
+          assert out.shape == (1, 3549, 5 + len(info["classes"])), out.shape
+          import onnx
+          print("operations:", sorted({n.op_type for n in onnx.load_from_string(z.read("detector.onnx")).graph.node}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sample-detector
+          path: amaxvms-detector.zip
+          if-no-files-found: ignore
+      - name: Install it in the server
+        working-directory: server
+        run: |
+          curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz | tar -xz -C "$RUNNER_TEMP"
+          AMAXVMS_SITE_MODEL="$GITHUB_WORKSPACE/amaxvms-detector.zip" \
+          AMAXVMS_ONNXRUNTIME="$RUNNER_TEMP/onnxruntime-linux-x64-1.23.2/lib/libonnxruntime.so" \
+            go test -v -run TestSiteModelFile ./internal/detect

@@ -1,13 +1,18 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
+import '../ui/brand.dart';
 import '../ui/theme.dart';
 import '../ui/two_factor.dart';
+import '../ui/verify_export.dart';
 import '../ui/widgets.dart';
 import 'alarms.dart';
+import 'cameras.dart';
+import 'doors.dart';
 import 'focus.dart';
 import 'live.dart';
 import 'maps.dart';
@@ -27,10 +32,19 @@ class HomeShell extends StatefulWidget {
     this.actions = const VmsActions(),
     this.maps,
     this.bookmarks,
+    this.objects,
     this.admin,
     this.onChangePassword,
     this.twoFactor,
+    this.doors,
+    this.exports,
   });
+
+  /// Checks exported clips; offered to operators and admins when set.
+  final ExportSource? exports;
+
+  /// Doors of access control systems; null hides the Doors page.
+  final DoorSource? doors;
 
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
@@ -48,6 +62,9 @@ class HomeShell extends StatefulWidget {
   /// Bookmarks; null hides the Search page.
   final BookmarkSource? bookmarks;
 
+  /// The footage search over people and vehicles; null hides it.
+  final ObjectSource? objects;
+
   final Board board;
   final Views views;
   final User user;
@@ -64,6 +81,7 @@ enum _Page {
   focus('Focus', Icons.hexagon_outlined, Icons.hexagon),
   alarms('Alarms', Icons.notifications_outlined, Icons.notifications),
   search('Search', Icons.manage_search_outlined, Icons.manage_search),
+  doors('Doors', Icons.door_front_door_outlined, Icons.door_front_door),
   maps('Maps', Icons.map_outlined, Icons.map);
 
   const _Page(this.title, this.icon, this.selectedIcon);
@@ -110,10 +128,108 @@ class _HomeShellState extends State<HomeShell> {
     _Page.focus,
     _Page.alarms,
     if (widget.bookmarks != null) _Page.search,
+    if (widget.doors != null) _Page.doors,
     if (widget.maps != null) _Page.maps,
   ];
 
   void _go(_Page p) => setState(() => _current = p);
+
+  int _popupSeen = 0;
+  Route<void>? _popupRoute;
+
+  @override
+  void initState() {
+    super.initState();
+    _popupSeen = widget.board.popupVersion;
+    _noticeSeen = widget.board.noticeVersion;
+    widget.board.addListener(_onBoard);
+  }
+
+  int _noticeSeen = 0;
+
+  /// Plays the alert sound or opens the saved view a rule asked for.
+  void _onNotice() {
+    final board = widget.board;
+    if (board.noticeVersion == _noticeSeen || !mounted) return;
+    _noticeSeen = board.noticeVersion;
+    final n = board.notice;
+    if (n == null) return;
+    var text = n.message;
+    if (n.sound) {
+      SystemSound.play(SystemSoundType.alert);
+    } else {
+      final views = widget.views.views;
+      final i = views.indexWhere(
+        (v) => v.name.trim().toLowerCase() == n.view.trim().toLowerCase(),
+      );
+      if (i < 0) return; // this app has no view by that name
+      widget.views.select(i);
+      _go(_Page.live);
+      text = 'Opened “${views[i].name}”${text.isEmpty ? '' : ' · $text'}';
+    }
+    if (text.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(text),
+          duration: const Duration(seconds: 15),
+          showCloseIcon: true,
+        ),
+      );
+    }
+  }
+
+  @override
+  void didUpdateWidget(HomeShell old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board) {
+      old.board.removeListener(_onBoard);
+      widget.board.addListener(_onBoard);
+      _popupSeen = widget.board.popupVersion;
+      _noticeSeen = widget.board.noticeVersion;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.board.removeListener(_onBoard);
+    super.dispose();
+  }
+
+  /// Opens the camera a rule asked to show, in place of the one a rule
+  /// opened before, with the rule's message.
+  void _onBoard() {
+    _onNotice();
+    final board = widget.board;
+    if (board.popupVersion == _popupSeen || !mounted) return;
+    _popupSeen = board.popupVersion;
+    final p = board.popup;
+    if (p == null || board.tile(p.cameraId) == null) return;
+    final nav = Navigator.of(context);
+    final route = MaterialPageRoute<void>(
+      builder: (_) => CameraPage(
+        board: board,
+        user: widget.user,
+        cameraId: p.cameraId,
+        actions: widget.actions,
+      ),
+    );
+    final old = _popupRoute;
+    _popupRoute = route;
+    if (old != null && old.isActive) {
+      nav.replace(oldRoute: old, newRoute: route);
+    } else {
+      nav.push(route);
+    }
+    if (p.message.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(p.message),
+          duration: const Duration(seconds: 20),
+          showCloseIcon: true,
+        ),
+      );
+    }
+  }
 
   Widget _icon(_Page p, bool selected, String? badge) {
     final icon = Icon(selected ? p.selectedIcon : p.icon);
@@ -139,85 +255,88 @@ class _HomeShellState extends State<HomeShell> {
           if (!pages.contains(_current)) _current = _Page.live;
           final index = pages.indexOf(_current);
           final body = _body(wide);
-          return Scaffold(
-            appBar: AppBar(
-              centerTitle: false,
-              toolbarHeight: wide ? 48 : null,
-              title: wide
-                  ? Row(
-                      children: [
-                        const Icon(Icons.view_quilt, size: 22),
-                        const SizedBox(width: 9),
-                        const Text(
-                          'Amax VMS',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        const Icon(Icons.chevron_right, size: 16),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            _current == _Page.live
-                                ? 'Monitoring desk'
-                                : _current.title,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                        ),
-                      ],
-                    )
-                  : Text(_current.title),
-              actions: _barActions(context, waiting, box.maxWidth >= 1280),
-            ),
-            body: rail
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      NavigationRail(
-                        selectedIndex: index,
-                        onDestinationSelected: (i) => _go(pages[i]),
-                        destinations: [
-                          for (final p in pages)
-                            NavigationRailDestination(
-                              icon: _icon(p, false, badge),
-                              selectedIcon: _icon(p, true, badge),
-                              label: Text(p.title),
-                            ),
-                        ],
-                      ),
-                      const VerticalDivider(width: 1),
-                      Expanded(child: body),
-                    ],
-                  )
-                : body,
-            bottomNavigationBar: rail
+          final appBar = AppBar(
+            toolbarHeight: 64,
+            leadingWidth: rail ? null : 76,
+            leading: rail
                 ? null
-                : NavigationBar(
-                    selectedIndex: index,
-                    onDestinationSelected: (i) => _go(pages[i]),
-                    destinations: [
-                      for (final p in pages)
-                        NavigationDestination(
-                          icon: _icon(p, false, badge),
-                          selectedIcon: _icon(p, true, badge),
-                          label: p.title,
-                        ),
-                    ],
+                : const Padding(
+                    padding: EdgeInsets.only(left: 12),
+                    child: Center(child: AmaxLogo(width: 60)),
                   ),
-            floatingActionButton:
-                _current == _Page.live &&
-                    !wide &&
-                    widget.user.isAdmin &&
-                    widget.actions.addCamera != null
-                ? FloatingActionButton.extended(
-                    onPressed: () => widget.actions.addCamera!(context),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add camera'),
-                  )
-                : null,
+            title: Text(_current.title),
+            actions: [
+              ..._barActions(context, waiting, rail),
+              const SizedBox(width: 12),
+            ],
+          );
+          final fab =
+              _current == _Page.live &&
+                  !wide &&
+                  widget.user.isAdmin &&
+                  widget.actions.addCamera != null
+              ? FloatingActionButton.extended(
+                  onPressed: () => widget.actions.addCamera!(context),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add camera'),
+                )
+              : null;
+          if (rail) {
+            return Scaffold(
+              backgroundColor: AmaxBrand.rail,
+              body: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SafeArea(
+                    right: false,
+                    child: NavigationRail(
+                      minWidth: 88,
+                      groupAlignment: -1,
+                      leading: const Padding(
+                        padding: EdgeInsets.fromLTRB(0, 14, 0, 24),
+                        child: AmaxLogo(width: 70),
+                      ),
+                      trailing: _railFoot(context),
+                      selectedIndex: index,
+                      onDestinationSelected: (i) => _go(pages[i]),
+                      destinations: [
+                        for (final p in pages)
+                          NavigationRailDestination(
+                            icon: _icon(p, false, badge),
+                            selectedIcon: _icon(p, true, badge),
+                            label: Text(p.title),
+                            padding: const EdgeInsets.only(bottom: 6),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Scaffold(
+                      appBar: appBar,
+                      body: body,
+                      floatingActionButton: fab,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+          return Scaffold(
+            appBar: appBar,
+            body: body,
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: index,
+              onDestinationSelected: (i) => _go(pages[i]),
+              destinations: [
+                for (final p in pages)
+                  NavigationDestination(
+                    icon: _icon(p, false, badge),
+                    selectedIcon: _icon(p, true, badge),
+                    label: p.title,
+                  ),
+              ],
+            ),
+            floatingActionButton: fab,
           );
         },
       ),
@@ -285,7 +404,17 @@ class _HomeShellState extends State<HomeShell> {
       _Page.search => SearchPage(
         board: board,
         bookmarks: widget.bookmarks!,
-        actions: actions,
+        objects: widget.objects,
+        data: widget.actions.buttons,
+        canTeach: widget.user.isAdmin,
+        actions: widget.actions,
+      ),
+      _Page.doors => DoorsPage(
+        board: board,
+        user: widget.user,
+        source: widget.doors!,
+        actions: widget.actions,
+        wide: wide,
       ),
       _Page.maps => MapsPage(
         board: board,
@@ -355,25 +484,25 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ),
       if (waiting > 0 && _current != _Page.alarms && roomy)
-        TextButton.icon(
-          onPressed: () => _go(_Page.alarms),
-          icon: Icon(Icons.notification_important, color: colors.alarm),
-          label: Text(
-            waiting == 1
-                ? '1 alarm to acknowledge'
-                : '$waiting alarms to acknowledge',
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.alarm.withValues(alpha: 0.14),
+              foregroundColor: colors.alarm,
+            ),
+            onPressed: () => _go(_Page.alarms),
+            icon: const Icon(Icons.notification_important),
+            label: Text(
+              waiting == 1
+                  ? '1 alarm to acknowledge'
+                  : '$waiting alarms to acknowledge',
+            ),
           ),
         ),
       Tooltip(
         message: live ? 'Live updates on' : 'Reconnecting for live updates',
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Icon(
-            live ? Icons.sensors : Icons.sensors_off,
-            size: 20,
-            color: live ? colors.normal : colors.offline,
-          ),
-        ),
+        child: _LiveChip(live: live, compact: !roomy),
       ),
       IconButton(
         tooltip: 'Refresh',
@@ -384,23 +513,16 @@ class _HomeShellState extends State<HomeShell> {
         valueListenable: widget.theme,
         builder: (context, mode, _) => PopupMenuButton<String>(
           tooltip: 'Account and settings',
-          icon: const Icon(Icons.account_circle),
+          icon: _Avatar(name: widget.user.username),
           onSelected: (v) => switch (v) {
             'logout' => widget.onLogout(),
             'password' => _changePassword(context),
             'two-factor' => _twoFactor(context),
-            'settings' => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => SettingsPage(
-                  source: widget.admin!,
-                  me: widget.user,
-                  cameras: widget.board.cameras,
-                  ptz: widget.admin is PtzSource
-                      ? widget.admin! as PtzSource
-                      : null,
-                ),
-              ),
+            'verify' => showDialog<void>(
+              context: context,
+              builder: (_) => VerifyExportDialog(source: widget.exports!),
             ),
+            'settings' => _openSettings(context),
             'system' => widget.theme.set(ThemeMode.system),
             'light' => widget.theme.set(ThemeMode.light),
             'dark' => widget.theme.set(ThemeMode.dark),
@@ -428,6 +550,11 @@ class _HomeShellState extends State<HomeShell> {
                 value: 'settings',
                 child: Text('Server settings'),
               ),
+            if (widget.user.canAcknowledge && widget.exports != null)
+              const PopupMenuItem(
+                value: 'verify',
+                child: Text('Check an exported clip'),
+              ),
             if (widget.onChangePassword != null)
               const PopupMenuItem(
                 value: 'password',
@@ -446,4 +573,100 @@ class _HomeShellState extends State<HomeShell> {
       ),
     ];
   }
+
+  /// Server settings at the foot of the side menu, for admins.
+  Widget? _railFoot(BuildContext context) {
+    if (!widget.user.isAdmin || widget.admin == null) return null;
+    return Expanded(
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: IconButton(
+            tooltip: 'Server settings',
+            color: AmaxBrand.railText,
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => _openSettings(context),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openSettings(BuildContext context) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => SettingsPage(
+        source: widget.admin!,
+        me: widget.user,
+        cameras: widget.board.cameras,
+        ptz: widget.admin is PtzSource ? widget.admin! as PtzSource : null,
+        setup: widget.admin is SetupSource
+            ? widget.admin! as SetupSource
+            : null,
+        online: (id) => widget.board.tile(id)?.online,
+      ),
+    ),
+  );
+}
+
+/// Whether live updates are flowing, as a small pill with a dot.
+class _LiveChip extends StatelessWidget {
+  const _LiveChip({required this.live, this.compact = false});
+
+  final bool live;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = StateColors.read(context);
+    final color = live ? colors.normal : colors.offline;
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 6),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            live ? Icons.sensors : Icons.sensors_off,
+            size: 16,
+            color: color,
+          ),
+          if (!compact) ...[
+            const SizedBox(width: 6),
+            Text(
+              live ? 'Live' : 'Reconnecting',
+              style: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(color: color, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The signed-in user's initial in a gold circle.
+class _Avatar extends StatelessWidget {
+  const _Avatar({required this.name});
+
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => CircleAvatar(
+    radius: 16,
+    backgroundColor: AmaxBrand.gold,
+    foregroundColor: AmaxBrand.charcoal,
+    child: Text(
+      name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+      style: const TextStyle(
+        fontFamily: AmaxBrand.font,
+        fontWeight: FontWeight.w700,
+        fontSize: 14,
+      ),
+    ),
+  );
 }

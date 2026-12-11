@@ -1,0 +1,42 @@
+# nfpm package for the server: .deb and .rpm. Built by server-installers.sh,
+# which sets ARCH, VERSION and PKG (the staged server folder).
+name: amaxvms
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: video
+priority: optional
+maintainer: Amax VMS
+description: |
+  Amax VMS server: records and streams IP cameras, with alarms, rules,
+  analytics and access control. Installs and starts the amaxvms service;
+  its data is in /var/lib/amaxvms and is kept when the package is removed.
+vendor: Amax
+homepage: https://github.com/Bucifer6/Amax-VMS
+license: Proprietary
+contents:
+  - src: ${PKG}/amaxvms
+    dst: /opt/amaxvms/amaxvms
+    file_info: {mode: 0755}
+  - src: ${PKG}/mediamtx
+    dst: /opt/amaxvms/mediamtx
+    file_info: {mode: 0755}
+  - src: ${PKG}/MEDIAMTX-LICENSE
+    dst: /opt/amaxvms/MEDIAMTX-LICENSE
+  - src: ${PKG}/YOLOX-LICENSE
+    dst: /opt/amaxvms/YOLOX-LICENSE
+  - src: ${PKG}/libonnxruntime.so
+    dst: /opt/amaxvms/libonnxruntime.so
+    file_info: {mode: 0644}
+  - src: ${PKG}/ONNXRUNTIME-LICENSE
+    dst: /opt/amaxvms/ONNXRUNTIME-LICENSE
+  - src: ${PKG}/ONNXRUNTIME-NOTICES.txt
+    dst: /opt/amaxvms/ONNXRUNTIME-NOTICES.txt
+  - src: ${PKG}/README.md
+    dst: /opt/amaxvms/README.md
+  - src: /opt/amaxvms/amaxvms
+    dst: /usr/bin/amaxvms
+    type: symlink
+scripts:
+  postinstall: packaging/linux/server-postinstall.sh
+  preremove: packaging/linux/server-preremove.sh

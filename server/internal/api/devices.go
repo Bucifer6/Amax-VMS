@@ -1,0 +1,282 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+// DeviceAdmin looks after the cameras themselves: their network details,
+// restarts and passwords.
+type DeviceAdmin interface {
+	Network(ctx context.Context, cam store.Camera) ([]onvif.NetworkInterface, error)
+	Reboot(ctx context.Context, cam store.Camera) error
+	// SetPassword changes the camera's password for the user the server
+	// signs in as.
+	SetPassword(ctx context.Context, cam store.Camera, password string) error
+	// SetPrivacyMasks has the camera hide areas itself, replacing the
+	// masks it made before (old), and returns the new masks' ids.
+	SetPrivacyMasks(ctx context.Context, cam store.Camera, old []string, zones []store.Zone) ([]string, error)
+}
+
+// ONVIFDevices is the DeviceAdmin for ONVIF cameras.
+type ONVIFDevices struct{}
+
+func (ONVIFDevices) client(ctx context.Context, cam store.Camera) (*onvif.Client, error) {
+	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	c.HTTP.Timeout = 8 * time.Second
+	return c, c.Connect(ctx)
+}
+
+// Network reads the camera's network ports.
+func (o ONVIFDevices) Network(ctx context.Context, cam store.Camera) ([]onvif.NetworkInterface, error) {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return nil, err
+	}
+	return c.NetworkInterfaces(ctx)
+}
+
+// Reboot restarts the camera.
+func (o ONVIFDevices) Reboot(ctx context.Context, cam store.Camera) error {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return err
+	}
+	return c.Reboot(ctx)
+}
+
+// SetPassword changes the camera's password.
+func (o ONVIFDevices) SetPassword(ctx context.Context, cam store.Camera, password string) error {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return err
+	}
+	return c.SetPassword(ctx, password)
+}
+
+// SetPrivacyMasks draws privacy masks on the camera.
+func (o ONVIFDevices) SetPrivacyMasks(ctx context.Context, cam store.Camera, old []string, zones []store.Zone) ([]string, error) {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return nil, err
+	}
+	areas := make([]onvif.MaskArea, len(zones))
+	for i, z := range zones {
+		areas[i] = z.Points
+	}
+	return c.SetPrivacyMasks(ctx, old, areas)
+}
+
+func (s *Server) devices() DeviceAdmin {
+	if s.Devices != nil {
+		return s.Devices
+	}
+	return ONVIFDevices{}
+}
+
+// deviceInfo is what the devices page shows about one camera beyond its
+// saved details: how the server reaches it and its network ports.
+type deviceInfo struct {
+	CameraID int64  `json:"camera_id"`
+	Address  string `json:"address"`
+	// Secure is true when the server talks to the camera over HTTPS.
+	Secure  bool                     `json:"secure"`
+	Network []onvif.NetworkInterface `json:"network"`
+	// Error says why the camera could not be read; the rest is still sent.
+	Error string `json:"error,omitempty"`
+}
+
+func deviceAddress(deviceURL string) (string, bool) {
+	u, err := url.Parse(deviceURL)
+	if err != nil {
+		return deviceURL, false
+	}
+	return u.Hostname(), u.Scheme == "https"
+}
+
+func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
+		return
+	}
+	info := deviceInfo{CameraID: cam.ID, Network: []onvif.NetworkInterface{}}
+	info.Address, info.Secure = deviceAddress(cam.DeviceURL)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	net, err := s.devices().Network(ctx, cam)
+	if err != nil {
+		info.Error = deviceError(err)
+	} else {
+		info.Network = net
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func deviceError(err error) string {
+	if errors.Is(err, onvif.ErrUnauthorized) {
+		return "the camera rejected the saved username or password"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "the camera did not answer"
+	}
+	return "cannot reach the camera over ONVIF"
+}
+
+func (s *Server) rebootDevice(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := s.devices().Reboot(ctx, cam); err != nil {
+		s.Log.Warn("camera reboot failed", "camera", cam.ID, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": deviceError(err)})
+		return
+	}
+	s.audit(r, "", "camera.reboot", fmt.Sprintf("camera %d (%s)", cam.ID, cam.Name))
+	writeJSON(w, http.StatusOK, map[string]string{"status": "restarting"})
+}
+
+// MinCameraPassword is the shortest camera password the app sets.
+const MinCameraPassword = 8
+
+func (s *Server) setDevicePassword(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if len(req.Password) < MinCameraPassword || len(req.Password) > 64 || strings.ContainsAny(req.Password, "\x00\r\n") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("a camera password is %d to 64 characters", MinCameraPassword)})
+		return
+	}
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
+		return
+	}
+	if cam.Username == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the camera is added without a username, so it has no password to change"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := s.devices().SetPassword(ctx, cam, req.Password); err != nil {
+		s.Log.Warn("camera password change failed", "camera", cam.ID, "err", err)
+		msg := deviceError(err)
+		if errors.Is(err, onvif.ErrNoSuchUser) {
+			msg = "the camera does not list the user the server signs in as"
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": msg})
+		return
+	}
+	// The camera has the new password now; save it so the server keeps
+	// signing in. If this fails, the admin must type it in Replace.
+	if err := s.Store.SetCameraLogin(r.Context(), cam.ID, cam.Username, req.Password); err != nil {
+		s.internalError(w, "save camera password", err)
+		return
+	}
+	s.audit(r, "", "camera.password", fmt.Sprintf("camera %d (%s)", cam.ID, cam.Name))
+	s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "password"})
+	s.syncMedia(r.Context())
+	writeJSON(w, http.StatusOK, map[string]string{"status": "changed"})
+}
+
+// replaceDevice moves a camera onto another device, such as a new camera
+// fitted in place of a broken one, keeping its name, settings and
+// recordings. It is also how a changed address or password is entered.
+func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var req addCameraRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	req.Address = strings.TrimSpace(req.Address)
+	if req.Address == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "address is required"})
+		return
+	}
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
+		return
+	}
+	deviceURL := onvif.DeviceURLForHost(req.Address)
+	if deviceURL != cam.DeviceURL {
+		exists, err := s.Store.HasDeviceURL(r.Context(), deviceURL)
+		if err != nil {
+			s.internalError(w, "check camera", err)
+			return
+		}
+		if exists {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "another camera already uses this device"})
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	info, profiles, err := s.Probe(ctx, deviceURL, req.Username, req.Password)
+	if errors.Is(err, onvif.ErrUnauthorized) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "the camera rejected the username or password"})
+		return
+	}
+	if err != nil {
+		s.Log.Warn("cannot read replacement camera", "device_url", deviceURL, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "cannot read the camera over ONVIF: " + err.Error()})
+		return
+	}
+	old := cam
+	cam.DeviceURL, cam.Username, cam.Password = deviceURL, req.Username, req.Password
+	cam.Manufacturer, cam.Model, cam.Firmware, cam.Serial = info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber
+	cam.Streams = nil
+	for _, p := range profiles {
+		cam.Streams = append(cam.Streams, store.Stream{
+			ProfileToken: p.Token, Name: p.Name, Encoding: p.Encoding,
+			Width: p.Width, Height: p.Height, FrameRate: p.FrameRate, BitrateKbps: p.Bitrate,
+			RTSPURL: p.StreamURI,
+		})
+	}
+	if err := s.Store.ReplaceCameraDevice(r.Context(), &cam); err != nil {
+		s.internalError(w, "replace camera", err)
+		return
+	}
+	oldAddr, _ := deviceAddress(old.DeviceURL)
+	newAddr, _ := deviceAddress(cam.DeviceURL)
+	s.audit(r, "", "camera.replace", fmt.Sprintf("camera %d (%s): %s %s at %s, now %s %s at %s",
+		cam.ID, cam.Name, old.Manufacturer, old.Model, oldAddr, cam.Manufacturer, cam.Model, newAddr))
+	s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "device"})
+	s.syncMedia(r.Context())
+	fresh, err := s.Store.Camera(r.Context(), cam.ID)
+	if err != nil {
+		s.internalError(w, "read camera", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, fresh)
+}

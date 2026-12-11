@@ -82,6 +82,15 @@ func TestMapsAPI(t *testing.T) {
 		t.Fatalf("list: %s", body)
 	}
 
+	// A DXF drawing is drawn into a PNG.
+	dxfPlan := strings.Join([]string{"0", "SECTION", "2", "ENTITIES", "0", "LINE", "10", "0", "20", "0", "11", "2000", "21", "1000", "0", "ENDSEC", "0", "EOF"}, "\n")
+	if r := put(token, []byte(dxfPlan)); r.StatusCode != http.StatusOK {
+		t.Fatalf("dxf upload: %d", r.StatusCode)
+	}
+	if _, body := doAs(t, ts, guard, "GET", "/api/v1/maps", nil); !strings.Contains(string(body), `"width":4000`) || !strings.Contains(string(body), `"height":2020`) {
+		t.Fatalf("dxf size: %s", body)
+	}
+
 	if res, _ := doAs(t, ts, token, "DELETE", path, nil); res.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete: %d", res.StatusCode)
 	}

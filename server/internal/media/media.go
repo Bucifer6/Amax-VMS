@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -31,8 +32,13 @@ type Settings struct {
 	// Binary is the path to the mediamtx executable.
 	Binary string
 	// DataDir is the server data folder; config goes in DataDir/media and
-	// recordings in DataDir/recordings.
+	// recordings in DataDir/recordings unless RecordingsDir is set.
 	DataDir string
+	// RecordingsDir puts recordings in a folder of their own, such as a
+	// separate disk, so the system disk only holds settings. It must hold
+	// the RecordingsMarker file, so that a disk that is not connected is
+	// noticed rather than filling the folder it is mounted on.
+	RecordingsDir string
 	// CertFile and KeyFile are the server's TLS certificate, reused for every media listener.
 	CertFile, KeyFile string
 	// RetentionDays is how long recordings are kept.
@@ -42,11 +48,17 @@ type Settings struct {
 	AuthURL string
 	// Ports; zero means the default.
 	WebRTCPort, HLSPort, RTSPSPort, PlaybackPort, APIPort int
+	// ICEServers are STUN servers, such as stun:relay.example.com:3478,
+	// that let WebRTC video reach apps outside the site peer to peer.
+	ICEServers []string
 }
 
 func (s *Settings) defaults() {
 	if s.RetentionDays <= 0 {
 		s.RetentionDays = 30
+	}
+	if s.RecordingsDir == "" {
+		s.RecordingsDir = filepath.Join(s.DataDir, "recordings")
 	}
 	def := func(p *int, v int) {
 		if *p == 0 {
@@ -172,7 +184,7 @@ func q(s string) string {
 // Every viewer is checked by the server at set.AuthURL.
 func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	set.defaults()
-	rec := filepath.ToSlash(filepath.Join(set.DataDir, "recordings")) + "/%path/%Y-%m-%d_%H-%M-%S-%f"
+	rec := filepath.ToSlash(set.RecordingsDir) + "/%path/%Y-%m-%d_%H-%M-%S-%f"
 	cert, key := filepath.ToSlash(set.CertFile), filepath.ToSlash(set.KeyFile)
 
 	var b bytes.Buffer
@@ -205,6 +217,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	w("rtspServerCert: %s", q(cert))
 	w("rtmp: false")
 	w("srt: false")
+	w("moq: false")
 	w("")
 	w("hls: true")
 	w("hlsAddress: %s", q(fmt.Sprintf(":%d", set.HLSPort)))
@@ -217,6 +230,12 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	w("webrtcEncryption: true")
 	w("webrtcServerKey: %s", q(key))
 	w("webrtcServerCert: %s", q(cert))
+	if len(set.ICEServers) > 0 {
+		w("webrtcICEServers2:")
+		for _, u := range set.ICEServers {
+			w("  - url: %s", q(u))
+		}
+	}
 	w("")
 	w("pathDefaults:")
 	w("  rtspTransport: tcp")
@@ -266,15 +285,74 @@ type Manager struct {
 
 	mu      sync.Mutex
 	written []byte
+	// wroteAt is when the file was last replaced; again re-writes it once
+	// MediaMTX will notice, after a change it would have ignored.
+	wroteAt time.Time
+	again   *time.Timer
+	// extra is when each camera made to record by a rule may stop; cams
+	// is the last list Sync had, to apply such a change at once.
+	extra map[int64]time.Time
+	cams  []store.Camera
 }
+
+// RecordFor makes a camera record for d from now, whatever its switch and
+// schedule say; a later call can lengthen it. The recording stops at the
+// next schedule check after that (every 20 seconds).
+func (m *Manager) RecordFor(cameraID int64, d time.Duration) error {
+	m.mu.Lock()
+	if m.extra == nil {
+		m.extra = map[int64]time.Time{}
+	}
+	until := time.Now().Add(d)
+	if until.After(m.extra[cameraID]) {
+		m.extra[cameraID] = until
+	}
+	cams := m.cams
+	m.mu.Unlock()
+	if cams == nil {
+		return nil // the first schedule check will start it
+	}
+	return m.Sync(cams)
+}
+
+// withExtra returns cams with those a rule made record switched on.
+// Call with m.mu held.
+func (m *Manager) withExtra(cams []store.Camera) []store.Camera {
+	if len(m.extra) == 0 {
+		return cams
+	}
+	now := time.Now()
+	out := slices.Clone(cams)
+	for i, c := range out {
+		until, ok := m.extra[c.ID]
+		if !ok {
+			continue
+		}
+		if !now.Before(until) {
+			delete(m.extra, c.ID)
+			continue
+		}
+		out[i] = c.AlwaysRecord()
+	}
+	return out
+}
+
+// reloadGap is how long MediaMTX ignores changes to its file after
+// reloading it (one second in v1.22, plus a margin).
+var reloadGap = 1500 * time.Millisecond
 
 // NewManager prepares the media and recordings folders.
 func NewManager(set Settings, log *slog.Logger) (*Manager, error) {
+	own := set.RecordingsDir != ""
 	set.defaults()
 	if err := os.MkdirAll(filepath.Join(set.DataDir, "media"), 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(set.DataDir, "recordings"), 0o700); err != nil {
+	if own {
+		if err := PrepareRecordingsDir(set.RecordingsDir); err != nil {
+			return nil, err
+		}
+	} else if err := os.MkdirAll(set.RecordingsDir, 0o700); err != nil {
 		return nil, err
 	}
 	return &Manager{set: set, log: log}, nil
@@ -286,20 +364,45 @@ func (m *Manager) ConfigPath() string {
 }
 
 // Settings returns the effective settings, with defaults filled in.
-func (m *Manager) Settings() Settings { return m.set }
+func (m *Manager) Settings() Settings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.set
+}
+
+// SetICEServers changes the STUN servers; call Sync after to apply it.
+func (m *Manager) SetICEServers(urls []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set.ICEServers = urls
+}
 
 // Sync rewrites the configuration for the cameras when it has changed.
 // The file is replaced atomically and MediaMTX reloads it.
 func (m *Manager) Sync(cams []store.Camera) error {
-	cfg, err := RenderConfig(m.set, cams)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cams = cams
+	cfg, err := RenderConfig(m.set, m.withExtra(cams))
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if bytes.Equal(cfg, m.written) {
 		return nil
 	}
+	if err := m.write(cfg); err != nil {
+		return err
+	}
+	m.written = cfg
+	m.log.Info("media configuration updated", "streams", len(Paths(cams)))
+	return nil
+}
+
+// write replaces the file. MediaMTX ignores changes that come within a
+// second of its last reload, so cameras added in quick succession would
+// stay off until the next change; a change that soon is written again
+// once the gap has passed. Call with m.mu held.
+func (m *Manager) write(cfg []byte) error {
 	tmp := m.ConfigPath() + ".tmp"
 	if err := os.WriteFile(tmp, cfg, 0o600); err != nil {
 		return err
@@ -307,8 +410,28 @@ func (m *Manager) Sync(cams []store.Camera) error {
 	if err := os.Rename(tmp, m.ConfigPath()); err != nil {
 		return err
 	}
-	m.written = cfg
-	m.log.Info("media configuration updated", "streams", len(Paths(cams)))
+	now := time.Now()
+	soon := !m.wroteAt.IsZero() && now.Sub(m.wroteAt) < reloadGap
+	m.wroteAt = now
+	if m.again != nil {
+		m.again.Stop()
+		m.again = nil
+	}
+	if soon {
+		var t *time.Timer
+		t = time.AfterFunc(reloadGap, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.again != t {
+				return // a later write took over
+			}
+			m.again = nil
+			if err := m.write(m.written); err != nil {
+				m.log.Error("cannot rewrite media configuration", "err", err)
+			}
+		})
+		m.again = t
+	}
 	return nil
 }
 

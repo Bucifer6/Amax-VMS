@@ -143,12 +143,17 @@ func stopAndWait(s *mgr.Service) error {
 	return errors.New("the service did not stop within 30 seconds")
 }
 
-func installService(exe, dataDir string, args []string) error {
+func installService(exe, dataDir, recDir string, args []string) error {
 	// Only the system and administrators may read the data folder: it
 	// holds the admin token, the TLS key and the recordings.
-	if err := runCmd("icacls", dataDir, "/inheritance:r",
-		"/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
-		return err
+	for _, d := range []string{dataDir, recDir} {
+		if d == "" {
+			continue
+		}
+		if err := runCmd("icacls", d, "/inheritance:r",
+			"/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
+			return err
+		}
 	}
 	args = append(args, "-log", filepath.Join(dataDir, "amaxvms.log"))
 	m, err := mgr.Connect()
@@ -216,3 +221,107 @@ func commandLine(exe string, args []string) string {
 	}
 	return strings.Join(words, " ")
 }
+
+// systemService is the Windows service, for the Admin Tool.
+type systemService struct{}
+
+// elevate starts the Admin Tool again as an administrator, which Windows
+// asks the user to allow, when it was started without.
+func elevate(args []string) (bool, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	verb, _ := windows.UTF16PtrFromString("runas")
+	file, _ := windows.UTF16PtrFromString(exe)
+	cmdline := "admin"
+	for _, a := range args {
+		cmdline += " " + windows.EscapeArg(a)
+	}
+	params, _ := windows.UTF16PtrFromString(cmdline)
+	if err := windows.ShellExecute(0, verb, file, params, nil, windows.SW_NORMAL); err != nil {
+		return true, fmt.Errorf("the Admin Tool needs an administrator: %w", err)
+	}
+	return true, nil
+}
+
+func withService(f func(*mgr.Service) error) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return errors.New("the service is not installed")
+	}
+	defer s.Close()
+	return f(s)
+}
+
+func (systemService) State() (svcState, error) {
+	var st svcState
+	err := withService(func(s *mgr.Service) error {
+		q, err := s.Query()
+		if err != nil {
+			return err
+		}
+		st.Installed = true
+		st.Running = q.State == svc.Running
+		st.Detail = map[svc.State]string{
+			svc.Stopped: "stopped", svc.StartPending: "starting", svc.StopPending: "stopping",
+			svc.Running: "running", svc.ContinuePending: "continuing", svc.PausePending: "pausing", svc.Paused: "paused",
+		}[q.State]
+		return nil
+	})
+	if err != nil && !st.Installed {
+		return svcState{Detail: "not installed"}, nil
+	}
+	return st, err
+}
+
+func (systemService) Control(action string) error {
+	return withService(func(s *mgr.Service) error {
+		if action == "stop" || action == "restart" {
+			if err := stopAndWait(s); err != nil {
+				return err
+			}
+		}
+		if action == "start" || action == "restart" {
+			return s.Start()
+		}
+		return nil
+	})
+}
+
+func (systemService) Definition() (string, []string, error) {
+	var words []string
+	err := withService(func(s *mgr.Service) error {
+		c, err := s.Config()
+		if err != nil {
+			return err
+		}
+		words, err = windows.DecomposeCommandLine(c.BinaryPathName)
+		return err
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if len(words) == 0 {
+		return "", nil, errors.New("the service has no program")
+	}
+	return words[0], words[1:], nil
+}
+
+func (systemService) Apply(exe, dataDir, recDir string, args []string) error {
+	if err := stopService(); err != nil {
+		return err
+	}
+	return installService(exe, dataDir, recDir, args)
+}
+
+func (systemService) Logs(dataDir string, lines int) (string, error) {
+	return tailFile(filepath.Join(dataDir, "amaxvms.log"), lines)
+}
+
+func (systemService) Own(string) error { return nil }

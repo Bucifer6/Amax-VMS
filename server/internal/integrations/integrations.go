@@ -1,0 +1,288 @@
+// Package integrations links the server to other systems that report
+// points: fire and intruder panels through their printer port and an IP
+// serial converter, MQTT brokers, and anything that can call the API.
+package integrations
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
+)
+
+// Update is a change an integration reports.
+type Update struct {
+	// Key names the point; empty with Reset.
+	Key   string
+	State string
+	Kind  string
+	Text  string
+	// Reset puts every point of the integration back to normal.
+	Reset bool
+	At    time.Time
+}
+
+// Sink records updates: it saves the point, tells clients and raises alarms.
+type Sink func(ctx context.Context, integrationID int64, u Update)
+
+// Store is what the manager reads.
+type Store interface {
+	Integrations(ctx context.Context, withSecrets bool) ([]store.Integration, error)
+}
+
+// Status is how a running integration is doing.
+type Status struct {
+	Connected bool      `json:"connected"`
+	Since     time.Time `json:"since,omitzero"`
+	Error     string    `json:"error,omitempty"`
+	// Lines are the last lines a serial panel sent, newest last, to help
+	// write patterns.
+	Lines []string `json:"lines,omitempty"`
+}
+
+// Manager runs the enabled integrations and restarts them when they change.
+type Manager struct {
+	Store Store
+	Sink  Sink
+	// Bus, if set, is what MQTT integrations with a publish prefix send.
+	Bus *events.Bus
+	Log *slog.Logger
+
+	mu      sync.Mutex
+	ctx     context.Context
+	cancel  map[int64]context.CancelFunc
+	configs map[int64]store.Integration
+	status  map[int64]*Status
+	out     map[int64]chan outMsg
+}
+
+// outMsg is a message for an MQTT integration to publish.
+type outMsg struct {
+	topic   string
+	payload []byte
+	done    chan error
+}
+
+// ErrNotConnected is returned when an integration is not running or not
+// connected.
+var ErrNotConnected = errors.New("the integration is not connected")
+
+// Publish sends payload to topic on the broker of MQTT integration id.
+func (m *Manager) Publish(ctx context.Context, id int64, topic string, payload []byte) error {
+	m.mu.Lock()
+	ch := m.out[id]
+	st := m.status[id]
+	connected := st != nil && st.Connected
+	m.mu.Unlock()
+	if ch == nil || !connected {
+		return ErrNotConnected
+	}
+	msg := outMsg{topic: topic, payload: payload, done: make(chan error, 1)}
+	select {
+	case ch <- msg:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-msg.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Start runs the integrations until ctx ends.
+func (m *Manager) Start(ctx context.Context) {
+	m.mu.Lock()
+	m.ctx = ctx
+	m.cancel = map[int64]context.CancelFunc{}
+	m.configs = map[int64]store.Integration{}
+	m.status = map[int64]*Status{}
+	m.out = map[int64]chan outMsg{}
+	m.mu.Unlock()
+	m.Reload()
+}
+
+// Reload starts, stops and restarts integrations to match the store.
+func (m *Manager) Reload() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ctx == nil {
+		return
+	}
+	list, err := m.Store.Integrations(m.ctx, true)
+	if err != nil {
+		m.Log.Warn("integrations: cannot load", "err", err)
+		return
+	}
+	want := map[int64]store.Integration{}
+	for _, in := range list {
+		if in.Enabled && in.Type != store.IntegrationHTTP {
+			want[in.ID] = in
+		}
+	}
+	for id, stop := range m.cancel {
+		if w, ok := want[id]; !ok || !sameConfig(w, m.configs[id]) {
+			stop()
+			delete(m.cancel, id)
+			delete(m.configs, id)
+			delete(m.status, id)
+			delete(m.out, id)
+		}
+	}
+	for id, in := range want {
+		if _, running := m.cancel[id]; running {
+			continue
+		}
+		ctx, cancel := context.WithCancel(m.ctx)
+		m.cancel[id], m.configs[id], m.status[id] = cancel, in, &Status{}
+		out := make(chan outMsg)
+		m.out[id] = out
+		go m.run(ctx, in, out)
+	}
+}
+
+func sameConfig(a, b store.Integration) bool {
+	return a.Name == b.Name && a.Type == b.Type && a.Config.Address == b.Config.Address &&
+		a.Config.TLS == b.Config.TLS && a.Config.Username == b.Config.Username &&
+		a.Config.Password == b.Config.Password && slices.Equal(a.Config.Topics, b.Config.Topics) &&
+		a.Config.Publish == b.Config.Publish && a.Config.Kind == b.Config.Kind &&
+		slices.Equal(a.Config.Patterns, b.Config.Patterns)
+}
+
+// Status reports every running integration, by id.
+func (m *Manager) Status() map[int64]Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[int64]Status, len(m.status))
+	for id, s := range m.status {
+		c := *s
+		c.Lines = slices.Clone(s.Lines)
+		out[id] = c
+	}
+	return out
+}
+
+func (m *Manager) setStatus(id int64, f func(*Status)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.status[id]; s != nil {
+		f(s)
+	}
+}
+
+func (m *Manager) connected(id int64, err error) {
+	m.setStatus(id, func(s *Status) {
+		if err != nil {
+			s.Connected, s.Error = false, err.Error()
+			return
+		}
+		s.Connected, s.Since, s.Error = true, time.Now().UTC(), ""
+	})
+}
+
+func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg) {
+	log := m.Log.With("integration", in.ID, "name", in.Name)
+	emit := func(u Update) {
+		if u.At.IsZero() {
+			u.At = time.Now().UTC()
+		}
+		if m.Sink != nil {
+			m.Sink(ctx, in.ID, u)
+		}
+	}
+	backoff := 2 * time.Second
+	for ctx.Err() == nil {
+		start := time.Now()
+		var err error
+		switch in.Type {
+		case store.IntegrationSerial:
+			err = runSerial(ctx, in, emit, func(line string) {
+				m.setStatus(in.ID, func(s *Status) {
+					s.Lines = append(s.Lines, line)
+					if len(s.Lines) > 20 {
+						s.Lines = s.Lines[len(s.Lines)-20:]
+					}
+				})
+			}, func() { m.connected(in.ID, nil) })
+		case store.IntegrationMQTT:
+			err = runMQTT(ctx, in, m.Bus, out, emit, func() { m.connected(in.ID, nil) })
+		default:
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		m.connected(in.ID, err)
+		log.Warn("integration: disconnected", "err", err)
+		if time.Since(start) > time.Minute {
+			backoff = 2 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, time.Minute)
+	}
+}
+
+// StateFromText reads a state from a message: on, 1, true, active, alarm
+// and fire are active; fault and trouble are faults; the rest are normal.
+func StateFromText(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "on", "1", "true", "active", "alarm", "fire", "open", "triggered", "detected":
+		return store.PointActive
+	case "fault", "trouble", "error":
+		return store.PointFault
+	}
+	return store.PointNormal
+}
+
+// keyFrom builds a point key from a match's named groups: loop and device
+// make "L1D12", zone makes "Z3", and point is used as written.
+func keyFrom(names []string, groups []string) string {
+	vals := map[string]string{}
+	for i, n := range names {
+		if n != "" && i < len(groups) && groups[i] != "" {
+			vals[n] = strings.TrimSpace(groups[i])
+		}
+	}
+	num := func(v string) string {
+		v = strings.TrimLeft(v, "0")
+		if v == "" {
+			return "0"
+		}
+		if _, err := strconv.Atoi(v); err != nil {
+			return strings.ToUpper(v)
+		}
+		return v
+	}
+	var b strings.Builder
+	if v, ok := vals["panel"]; ok {
+		b.WriteString("P" + num(v))
+	}
+	if v, ok := vals["loop"]; ok {
+		b.WriteString("L" + num(v))
+	}
+	if v, ok := vals["device"]; ok {
+		b.WriteString("D" + num(v))
+	}
+	if v, ok := vals["zone"]; ok && b.Len() == 0 {
+		b.WriteString("Z" + num(v))
+	}
+	if b.Len() > 0 {
+		return b.String()
+	}
+	if v, ok := vals["point"]; ok {
+		return strings.ToUpper(strings.Join(strings.Fields(v), " "))
+	}
+	return ""
+}

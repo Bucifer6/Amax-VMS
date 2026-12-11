@@ -3,12 +3,15 @@ package rules
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +27,51 @@ type fakeStore struct {
 	cams      map[int64]store.Camera
 	bookmarks []store.Bookmark
 	mail      store.MailSettings
+	points    map[int64]store.Point
+	alarms    []string
+	// alarmRule is the rule each alarm's plan comes from.
+	alarmRule map[int64]int64
+	open      []store.Alarm // unacknowledged alarms
+	acked     []int64
+	groups    []store.EmailGroup
+}
+
+func (f *fakeStore) Alarms(_ context.Context, fl store.AlarmFilter) ([]store.Alarm, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.Alarm
+	for _, a := range f.open {
+		if a.CameraID == fl.CameraID {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) AckAlarm(_ context.Context, id int64, by string, at time.Time) (store.Alarm, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.open {
+		if a.ID == id {
+			f.acked = append(f.acked, id)
+			return a, true, nil
+		}
+	}
+	return store.Alarm{}, false, nil
+}
+
+func (f *fakeStore) EmailGroups(context.Context) ([]store.EmailGroup, error) { return f.groups, nil }
+
+func (f *fakeStore) SetAlarmRule(_ context.Context, id, ruleID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.alarmRule == nil {
+		f.alarmRule = map[int64]int64{}
+	}
+	if _, ok := f.alarmRule[id]; !ok {
+		f.alarmRule[id] = ruleID
+	}
+	return nil
 }
 
 func (f *fakeStore) Rules(context.Context) ([]store.Rule, error) { return f.rules, nil }
@@ -42,6 +90,22 @@ func (f *fakeStore) AddBookmark(_ context.Context, b *store.Bookmark) error {
 	return nil
 }
 func (f *fakeStore) Mail(context.Context) (store.MailSettings, error) { return f.mail, nil }
+func (f *fakeStore) Point(_ context.Context, id int64) (store.Point, error) {
+	p, ok := f.points[id]
+	if !ok {
+		return p, store.ErrNotFound
+	}
+	return p, nil
+}
+func (f *fakeStore) StartAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.alarms = append(f.alarms, fmt.Sprintf("%d %s %s", cam, kind, source))
+	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
+}
+func (f *fakeStore) EndAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
+}
 
 type fakePTZ struct {
 	mu    sync.Mutex
@@ -52,6 +116,13 @@ func (p *fakePTZ) GotoPreset(_ context.Context, cam store.Camera, token string) 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.moves = append(p.moves, cam.Name+"→"+token)
+	return nil
+}
+
+func (p *fakePTZ) Pulse(_ context.Context, cam store.Camera, token string, seconds int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.moves = append(p.moves, fmt.Sprintf("%s output %s %ds", cam.Name, token, seconds))
 	return nil
 }
 
@@ -81,6 +152,7 @@ func TestEngine(t *testing.T) {
 					Schedule: &store.RuleSchedule{From: "18:00", To: "06:00"}},
 				Actions: []store.RuleAction{
 					{Type: store.ActionPTZPreset, CameraID: 2, Preset: "gate"},
+					{Type: store.ActionRelay, Relay: "siren", Seconds: 30},
 					{Type: store.ActionBookmark},
 					{Type: store.ActionEmail, To: []string{"guard@example.com"}},
 					{Type: store.ActionHTTP, Method: "POST", URL: siren.URL + "/on"},
@@ -100,7 +172,7 @@ func TestEngine(t *testing.T) {
 	defer stop()
 	now := time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 	e := &Engine{
-		Store: st, PTZ: ptz, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store: st, PTZ: ptz, Relays: ptz, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Mail: func(_ context.Context, m store.MailSettings, to []string, subject, body string) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -124,7 +196,8 @@ func TestEngine(t *testing.T) {
 	e.Handle(ctx, events.New(store.RuleCameraOffline, 1, nil)) // rule 3 is for camera 3 only; rule 2 is off
 	e.Wait()
 
-	if strings.Join(ptz.moves, ",") != "Gate PTZ→gate" {
+	sort.Strings(ptz.moves)
+	if strings.Join(ptz.moves, ",") != "Car park output siren 30s,Gate PTZ→gate" {
 		t.Errorf("ptz = %v", ptz.moves)
 	}
 	if len(st.bookmarks) != 1 || st.bookmarks[0].Note != "Person on Car park" || st.bookmarks[0].By != "rule: Night person" || st.bookmarks[0].CameraID != 1 {
@@ -162,8 +235,127 @@ func TestEngine(t *testing.T) {
 	now = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	e.Handle(ctx, alarm(1, "person"))
 	e.Wait()
-	if len(ptz.moves) != 1 {
+	if len(ptz.moves) != 2 {
 		t.Errorf("ran outside its hours: %v", ptz.moves)
+	}
+}
+
+// TestNewTriggers covers door, point, sign-in and disk events, conditions,
+// and the alarm, popup and chat actions.
+func TestNewTriggers(t *testing.T) {
+	var mu sync.Mutex
+	posts := map[string]string{}
+	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		posts[r.URL.Path] = string(b)
+		mu.Unlock()
+	}))
+	defer chat.Close()
+
+	st := &fakeStore{
+		cams: map[int64]store.Camera{
+			1: {ID: 1, Name: "Kitchen", Group: "Site A"},
+			2: {ID: 2, Name: "Lobby", Group: "Site B"},
+		},
+		points: map[int64]store.Point{
+			9: {ID: 9, Name: "Intruder set", State: store.PointActive},
+		},
+		rules: []store.Rule{
+			{ID: 1, Name: "Fire", Enabled: true,
+				When: store.RuleTrigger{Event: store.RulePointActive, Kinds: []string{"smoke"}},
+				Actions: []store.RuleAction{
+					{Type: store.ActionPopup},
+					{Type: store.ActionAlarm},
+					{Type: store.ActionChat, Chat: "teams", URL: chat.URL + "/teams"},
+				}},
+			{ID: 2, Name: "Forced while set", Enabled: true,
+				When: store.RuleTrigger{Event: store.RuleDoor, Kinds: []string{store.DoorForced}, Doors: []int64{4}, Groups: []string{"Site B"},
+					Conditions: []store.RuleCondition{{Type: "point", PointID: 9, State: store.PointActive}}},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "slack", URL: chat.URL + "/slack", Note: "Call the keyholder"}}},
+			{ID: 3, Name: "Forced while unset", Enabled: true,
+				When: store.RuleTrigger{Event: store.RuleDoor,
+					Conditions: []store.RuleCondition{{Type: "point", PointID: 9, State: store.PointNormal}}},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "discord", URL: chat.URL + "/never"}}},
+			{ID: 4, Name: "Sign-ins", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleLoginFailed},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "google_chat", URL: chat.URL + "/gchat"}, {Type: store.ActionBookmark}}},
+			{ID: 5, Name: "Raised alarms", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts},
+				Actions: []store.RuleAction{{Type: store.ActionChat, Chat: "discord", URL: chat.URL + "/loop"}}},
+		},
+	}
+	bus := &events.Bus{}
+	seen, stop := bus.Subscribe(32)
+	defer stop()
+	e := &Engine{Store: st, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+
+	e.Handle(ctx, events.New("point.changed", 0, map[string]any{"point_id": int64(7), "name": "Kitchen smoke", "kind": "smoke", "state": "active", "cameras": []int64{1}}))
+	e.Handle(ctx, events.New("point.changed", 0, map[string]any{"point_id": int64(8), "name": "Lobby PIR", "kind": "pir", "state": "active"}))
+	e.Handle(ctx, events.New(store.RuleDoor, 0, map[string]any{"door_id": int64(4), "door": "Back door", "kind": store.DoorForced, "cameras": []any{float64(1), float64(2)}}))
+	e.Handle(ctx, events.New(store.RuleLoginFailed, 0, map[string]any{"username": "admin", "ip": "10.0.0.9"}))
+	e.Wait()
+	// The rule's own alarm must not start rule 5.
+	for {
+		select {
+		case ev := <-seen:
+			e.Handle(ctx, ev)
+			continue
+		default:
+		}
+		break
+	}
+	e.Wait()
+
+	if len(st.alarms) != 1 || st.alarms[0] != "1 rule Fire: Smoke active: Kitchen smoke" {
+		t.Errorf("alarms = %q", st.alarms)
+	}
+	if !strings.Contains(posts["/teams"], `"AdaptiveCard"`) || !strings.Contains(posts["/teams"], "Smoke active: Kitchen smoke") {
+		t.Errorf("teams = %s", posts["/teams"])
+	}
+	if posts["/slack"] != `{"text":"[Amax VMS] Call the keyholder: Door forced open at Back door"}` {
+		t.Errorf("slack = %s", posts["/slack"])
+	}
+	if !strings.Contains(posts["/gchat"], `Failed sign-in as \"admin\" from 10.0.0.9`) {
+		t.Errorf("google chat = %s", posts["/gchat"])
+	}
+	if _, ok := posts["/never"]; ok {
+		t.Error("ran although its condition was false")
+	}
+	if _, ok := posts["/loop"]; ok {
+		t.Error("a rule's own alarm started another rule")
+	}
+	if len(st.bookmarks) != 0 {
+		t.Errorf("bookmarked an event with no camera: %+v", st.bookmarks)
+	}
+}
+
+func TestPopup(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Kitchen"}},
+		rules: []store.Rule{{ID: 1, Name: "Show", Enabled: true,
+			When:    store.RuleTrigger{Event: store.RulePointActive},
+			Actions: []store.RuleAction{{Type: store.ActionPopup, Note: "Smoke in kitchen"}}}},
+	}
+	bus := &events.Bus{}
+	seen, stop := bus.Subscribe(8)
+	defer stop()
+	e := &Engine{Store: st, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	e.Handle(context.Background(), events.New("point.changed", 0, map[string]any{"point_id": int64(7), "kind": "smoke", "state": "active", "cameras": []int64{1}}))
+	e.Wait()
+	for {
+		select {
+		case ev := <-seen:
+			if ev.Type == Popup {
+				if ev.CameraID != 1 || ev.Data["note"] != "Smoke in kitchen" {
+					t.Errorf("popup = %+v", ev)
+				}
+				return
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no popup")
+		}
 	}
 }
 
@@ -265,5 +457,206 @@ func TestSMTP(t *testing.T) {
 	}()
 	if err := SMTP(ctx, m, []string{"guard@example.com"}, "Test", "x"); err == nil || !strings.Contains(err.Error(), "STARTTLS") {
 		t.Errorf("no STARTTLS: %v", err)
+	}
+}
+
+func TestPlanGoesWithAlarms(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Gate"}},
+		rules: []store.Rule{
+			{ID: 3, Name: "People at the gate", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts, Kinds: []string{"person"}},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}},
+				Plan:    []string{"Look at the gate camera", "Call the keyholder"}},
+			{ID: 4, Name: "No plan", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}}},
+			{ID: 5, Name: "Fire", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmStarts, Kinds: []string{"tamper"}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+		},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(40), "kind": "person"}))
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(41), "kind": "motion"}))
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(42), "kind": "tamper"}))
+	e.Wait()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.alarmRule[40] != 3 {
+		t.Errorf("person alarm plan from rule %d, want 3", st.alarmRule[40])
+	}
+	if _, ok := st.alarmRule[41]; ok {
+		t.Errorf("an alarm got a plan from a rule with none: %v", st.alarmRule)
+	}
+	// The alarm a rule raises carries that rule.
+	if st.alarmRule[1] != 5 {
+		t.Errorf("raised alarm rule %d, want 5 (%v)", st.alarmRule[1], st.alarmRule)
+	}
+}
+
+func TestTaughtClass(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Loading bay"}, 2: {ID: 2, Name: "Office"}},
+		rules: []store.Rule{{ID: 1, Name: "Vests", Enabled: true,
+			When:    store.RuleTrigger{Event: store.RuleObjectClass, Kinds: []string{"hi-vis vest"}, Cameras: []int64{1}},
+			Actions: []store.RuleAction{{Type: store.ActionBookmark}}}},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	seenAt := time.Now().Add(-time.Minute).UTC()
+	send := func(cam int64, class string) {
+		ev := events.New(store.RuleObjectClass, cam, map[string]any{"kind": class, "class_id": int64(3), "object_id": int64(9)})
+		ev.At = seenAt
+		e.Handle(context.Background(), ev)
+		e.Wait()
+	}
+	send(2, "hi-vis vest") // another camera
+	send(1, "forklift")    // another class
+	send(1, "hi-vis vest")
+	if len(st.bookmarks) != 1 {
+		t.Fatalf("bookmarks = %+v", st.bookmarks)
+	}
+	b := st.bookmarks[0]
+	if b.CameraID != 1 || !b.Start.Equal(seenAt.Add(-10*time.Second)) || !strings.Contains(b.Note, "Hi-vis vest seen on Loading bay") {
+		t.Errorf("bookmark = %+v", b)
+	}
+}
+
+type fakeDevices struct {
+	mu       sync.Mutex
+	reboots  []int64
+	homes    []int64
+	presets  []string
+	failMail bool
+}
+
+func (d *fakeDevices) Reboot(_ context.Context, cam store.Camera) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.reboots = append(d.reboots, cam.ID)
+	return nil
+}
+
+func (d *fakeDevices) GotoPreset(_ context.Context, cam store.Camera, token string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.presets = append(d.presets, token)
+	return nil
+}
+
+func (d *fakeDevices) GotoHome(_ context.Context, cam store.Camera) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.homes = append(d.homes, cam.ID)
+	return nil
+}
+
+// The events and actions added from the ACC comparison: device, server
+// and user events; sound, view, restart, PTZ home and acknowledge
+// actions; email groups; and "email not sent" rules.
+func TestCatalogue(t *testing.T) {
+	st := &fakeStore{
+		cams:   map[int64]store.Camera{1: {ID: 1, Name: "Gate"}, 2: {ID: 2, Name: "Yard PTZ"}},
+		mail:   store.MailSettings{Host: "smtp.example.com", Port: 587, Security: "starttls", From: "vms@example.com"},
+		open:   []store.Alarm{{ID: 7, CameraID: 1, Kind: "motion"}, {ID: 8, CameraID: 2, Kind: "motion"}},
+		groups: []store.EmailGroup{{Name: "Monitoring", To: []string{"arc@example.com", "guard@example.com"}}},
+		rules: []store.Rule{
+			{ID: 1, Name: "Camera restarted", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleRecordingStopped},
+				Actions: []store.RuleAction{{Type: store.ActionReboot}, {Type: store.ActionSound, Note: "Recording stopped"}}},
+			{ID: 2, Name: "Settings watch", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleUserAction, Kinds: []string{"settings"}},
+				Actions: []store.RuleAction{{Type: store.ActionEmail, Groups: []string{"Monitoring", "Gone"}, To: []string{"guard@example.com"}}}},
+			{ID: 3, Name: "Door opened", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleCameraChanged, Cameras: []int64{1}},
+				Actions: []store.RuleAction{{Type: store.ActionAckAlarm}, {Type: store.ActionPTZHome, CameraID: 2}, {Type: store.ActionView, View: "Gatehouse"}}},
+			{ID: 4, Name: "Removed", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleCameraRemoved},
+				Actions: []store.RuleAction{{Type: store.ActionEmail, To: []string{"boss@example.com"}}}},
+			{ID: 5, Name: "Mail down", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleMailFailed},
+				Actions: []store.RuleAction{{Type: store.ActionEmail, To: []string{"it@example.com"}}}},
+		},
+	}
+	for i := range st.rules {
+		if err := st.rules[i].Validate(); err != nil {
+			t.Fatalf("rule %d: %v", i, err)
+		}
+	}
+	dev := &fakeDevices{}
+	bus := &events.Bus{}
+	seen, stop := bus.Subscribe(32)
+	defer stop()
+	var mu sync.Mutex
+	var mails []string
+	e := &Engine{
+		Store: st, PTZ: dev, Devices: dev, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Mail: func(_ context.Context, m store.MailSettings, to []string, subject, body string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			mails = append(mails, strings.Join(to, ","))
+			if slices.Contains(to, "boss@example.com") || slices.Contains(to, "it@example.com") {
+				return errors.New("smtp down")
+			}
+			return nil
+		},
+	}
+	ctx := context.Background()
+	e.Handle(ctx, events.New(store.RuleRecordingStopped, 1, map[string]any{"role": "lo"})) // second stream: ignored
+	e.Handle(ctx, events.New(store.RuleRecordingStopped, 1, map[string]any{"role": "hi"}))
+	e.Handle(ctx, events.New(store.RuleUserAction, 0, map[string]any{"kind": "login", "action": "login", "actor": "amy"}))
+	e.Handle(ctx, events.New(store.RuleUserAction, 0, map[string]any{"kind": "settings", "action": "rule.update", "actor": "amy"}))
+	e.Handle(ctx, events.New(store.RuleCameraChanged, 1, nil))
+	e.Handle(ctx, events.New(store.RuleCameraRemoved, 9, map[string]any{"name": "Old cam"}))
+	e.Wait()
+	// The failed email to the boss starts "Mail down", whose own failure
+	// starts nothing more.
+	first := drain(seen)
+	for _, ev := range first {
+		if ev.Type == MailFailed {
+			e.Handle(ctx, ev)
+		}
+	}
+	e.Wait()
+
+	if fmt.Sprint(dev.reboots) != "[1]" || fmt.Sprint(dev.homes) != "[2]" {
+		t.Errorf("reboots %v, homes %v", dev.reboots, dev.homes)
+	}
+	if fmt.Sprint(st.acked) != "[7]" {
+		t.Errorf("acked %v, want only camera 1's alarm", st.acked)
+	}
+	slices.Sort(mails)
+	if got := strings.Join(mails, " "); got != "boss@example.com guard@example.com,arc@example.com it@example.com" {
+		t.Errorf("mails = %q", got)
+	}
+	var sounds, views, failed int
+	for _, ev := range append(first, drain(seen)...) {
+		switch ev.Type {
+		case Sound:
+			sounds++
+		case View:
+			views++
+			if ev.Data["view"] != "Gatehouse" {
+				t.Errorf("view event %v", ev.Data)
+			}
+		case MailFailed:
+			failed++
+		}
+	}
+	if sounds != 1 || views != 1 || failed != 1 {
+		t.Errorf("sounds %d views %d mail failures %d", sounds, views, failed)
+	}
+}
+
+func drain(ch <-chan events.Event) []events.Event {
+	var out []events.Event
+	for {
+		select {
+		case ev := <-ch:
+			out = append(out, ev)
+		default:
+			return out
+		}
 	}
 }

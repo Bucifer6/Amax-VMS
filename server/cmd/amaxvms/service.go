@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
+	"github.com/Bucifer6/amax-vms/server/internal/ort"
 )
 
 // serviceName is the service's name in systemd, launchd and Windows.
@@ -29,6 +32,7 @@ func install(args []string) error {
 	listen := fs.String("listen", ":7443", "HTTPS listen address")
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk (0: automatic)")
+	recordings := fs.String("recordings", "", "folder for recordings on a disk of their own, such as D:\\AmaxRecordings (default: in the data directory)")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -60,13 +64,28 @@ func install(args []string) error {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		return err
 	}
+	recDir := ""
+	if *recordings != "" {
+		if recDir, err = filepath.Abs(*recordings); err != nil {
+			return err
+		}
+		if err := media.MarkRecordingsDir(recDir); err != nil {
+			return err
+		}
+	}
 	serveArgs := serviceArgs(dataDir, *listen, *retention, *minFreeGB)
-	if err := installService(installed, dataDir, serveArgs); err != nil {
+	if recDir != "" {
+		serveArgs = append(serveArgs, "-recordings", recDir)
+	}
+	if err := installService(installed, dataDir, recDir, serveArgs); err != nil {
 		return err
 	}
 	fmt.Printf("Amax VMS is installed as a service and running.\n")
 	fmt.Printf("  Program: %s\n", binDir)
 	fmt.Printf("  Data:    %s\n", dataDir)
+	if recDir != "" {
+		fmt.Printf("  Video:   %s\n", recDir)
+	}
 	fmt.Printf("  Address: https://<this computer>%s\n", listenPort(*listen))
 	fmt.Printf("The admin token for the first sign-in is in %s.\n", filepath.Join(dataDir, "admin.token"))
 	if hint := logHint(dataDir); hint != "" {
@@ -119,7 +138,7 @@ func copyBinaries(from, to string) (string, error) {
 	if same {
 		return main, nil
 	}
-	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "MEDIAMTX-LICENSE", "README.md"} {
+	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "MEDIAMTX-LICENSE", "YOLOX-LICENSE", ort.LibraryName(), "ONNXRUNTIME-LICENSE", "ONNXRUNTIME-NOTICES.txt", "README.md"} {
 		err := copyFile(filepath.Join(from, name), filepath.Join(to, name))
 		if errors.Is(err, os.ErrNotExist) && name != exeName("amaxvms") {
 			continue

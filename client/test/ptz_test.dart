@@ -34,6 +34,20 @@ class FakePtz implements PtzSource {
   @override
   Future<void> ptzPreset(int cameraId, String token) async =>
       calls.add('preset $cameraId $token');
+
+  final relayCalls = <String>[];
+
+  @override
+  Future<List<Relay>> relays(int cameraId) async =>
+      cameraId == 1 ? const [Relay(token: 'Gate')] : const [];
+
+  @override
+  Future<void> setRelay(
+    int cameraId,
+    String token, {
+    required bool active,
+    int seconds = 0,
+  }) async => relayCalls.add('$cameraId $token $active $seconds');
 }
 
 const op = User(id: 3, username: 'op', role: 'operator');
@@ -95,5 +109,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Pan left'), findsNothing);
     expect(ptz.calls, isEmpty);
+  });
+
+  testWidgets('operators switch a camera output', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final ptz = FakePtz();
+    await tester.pumpWidget(await page(op, 1, ptz));
+    await tester.pumpAndSettle();
+    expect(find.text('Output Gate'), findsOneWidget);
+    await tester.tap(find.text('On for 5 s'));
+    await tester.pumpAndSettle();
+    expect(find.text('Output Gate is on for 5 seconds'), findsOneWidget);
+    await tester.tap(find.text('Off'));
+    await tester.pumpAndSettle();
+    expect(ptz.relayCalls, ['1 Gate true 5', '1 Gate false 0']);
+
+    // No outputs, or a viewer: no switches.
+    await tester.pumpWidget(await page(op, 2, ptz));
+    await tester.pumpAndSettle();
+    expect(find.text('On for 5 s'), findsNothing);
+    await tester.pumpWidget(await page(viewer, 1, ptz));
+    await tester.pumpAndSettle();
+    expect(find.text('On for 5 s'), findsNothing);
   });
 }

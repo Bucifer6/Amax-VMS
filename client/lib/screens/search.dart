@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
@@ -69,7 +71,7 @@ List<SearchHit> mergeHits({
           at: a.started,
           title:
               '${alarmKindLabel(a.kind)}'
-              '${a.source.isEmpty ? '' : ' (${a.source})'}',
+              '${alarmSourceLabel(a.source).isEmpty ? '' : ' (${alarmSourceLabel(a.source)})'}',
           detail: cameraName(a.cameraId),
           alarm: a,
         ),
@@ -77,18 +79,34 @@ List<SearchHit> mergeHits({
   return hits;
 }
 
-/// Finds bookmarks and alarms across every camera, and plays from them.
+/// What the search page looks through.
+enum SearchMode { events, objects, data }
+
+/// Finds bookmarks and alarms across every camera, or people and vehicles
+/// the server's analytics saw, and plays from them.
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     required this.board,
     required this.bookmarks,
     required this.actions,
+    this.objects,
+    this.data,
+    this.canTeach = false,
   });
 
+  /// External data sent by other systems (plates, tills…); null hides it.
+  final ActionSource? data;
+
   final Board board;
+
+  /// Whether the user may teach and delete classes (admins).
+  final bool canTeach;
   final BookmarkSource bookmarks;
   final VmsActions actions;
+
+  /// The footage search over people and vehicles; null hides it.
+  final ObjectSource? objects;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -100,6 +118,25 @@ class _SearchPageState extends State<SearchPage> {
   SearchPeriod _period = SearchPeriod.week;
   bool _withBookmarks = true, _withAlarms = true;
   List<SearchHit>? _hits;
+  SearchMode _mode = SearchMode.events;
+  ObjectResults? _found;
+  List<DataRecord>? _records;
+  List<DataSource> _sources = const [];
+  int? _source;
+
+  /// The object whose look-alikes are listed, if any.
+  SeenObject? _like;
+  final _pictures = <int, Future<Uint8List>>{};
+
+  /// The classes users taught; loaded with the first object search.
+  List<TaughtClass> _classes = const [];
+
+  /// Picking examples to teach a class: picture IDs, true for "it is",
+  /// false for "it isn't".
+  bool _teaching = false;
+  final _marks = <int, bool>{};
+  final _className = TextEditingController();
+  bool _saving = false;
   String? _error;
   bool _busy = false;
   int _run = 0;
@@ -113,6 +150,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void dispose() {
     _query.dispose();
+    _className.dispose();
     super.dispose();
   }
 
@@ -125,6 +163,62 @@ class _SearchPageState extends State<SearchPage> {
       _error = null;
     });
     final after = DateTime.now().subtract(_period.span);
+    final data = widget.data;
+    if (_mode == SearchMode.data && data != null) {
+      try {
+        final (records, sources) = await (
+          data.data(
+            query: _query.text.trim(),
+            sourceId: _source,
+            cameraId: _camera,
+            after: after,
+            limit: 500,
+          ),
+          data.dataSources().catchError((_) => _sources),
+        ).wait;
+        if (!mounted || run != _run) return;
+        setState(() {
+          _records = records;
+          _sources = sources;
+          _busy = false;
+        });
+      } catch (e) {
+        if (!mounted || run != _run) return;
+        setState(() {
+          _busy = false;
+          _error = errorText(e);
+        });
+      }
+      return;
+    }
+    final objects = widget.objects;
+    if (_mode == SearchMode.objects && objects != null) {
+      try {
+        final (found, classes) = await (
+          objects.objects(
+            query: _like == null ? _query.text.trim() : '',
+            like: _like?.id,
+            cameraId: _camera,
+            after: after,
+            limit: 500,
+          ),
+          objects.classes().catchError((_) => const <TaughtClass>[]),
+        ).wait;
+        if (!mounted || run != _run) return;
+        setState(() {
+          _found = found;
+          _classes = classes;
+          _busy = false;
+        });
+      } catch (e) {
+        if (!mounted || run != _run) return;
+        setState(() {
+          _busy = false;
+          _error = errorText(e);
+        });
+      }
+      return;
+    }
     try {
       final results = await Future.wait([
         _withBookmarks
@@ -160,14 +254,16 @@ class _SearchPageState extends State<SearchPage> {
       if (!mounted || run != _run) return;
       setState(() {
         _busy = false;
-        _error = e is ApiException ? e.message : '$e';
+        _error = errorText(e);
       });
     }
   }
 
-  void _open(SearchHit h) {
-    final tile = widget.board.tile(h.cameraId);
-    final stream = widget.board.media.fullStream(h.cameraId);
+  void _open(SearchHit h) => _play(h.cameraId, h.at);
+
+  void _play(int cameraId, DateTime at) {
+    final tile = widget.board.tile(cameraId);
+    final stream = widget.board.media.fullStream(cameraId);
     final open = widget.actions.recordings;
     if (tile == null || stream == null || open == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -177,7 +273,449 @@ class _SearchPageState extends State<SearchPage> {
       );
       return;
     }
-    open(context, tile.camera, stream, at: h.at);
+    open(context, tile.camera, stream, at: at);
+  }
+
+  Future<Uint8List> _picture(int id) =>
+      _pictures[id] ??= widget.objects!.objectPicture(id);
+
+  /// Taps while teaching go: not picked, then "it is", then "it isn't".
+  void _mark(SeenObject o) => setState(() {
+    switch (_marks[o.id]) {
+      case null:
+        _marks[o.id] = true;
+      case true:
+        _marks[o.id] = false;
+      case false:
+        _marks.remove(o.id);
+    }
+  });
+
+  void _stopTeaching() => setState(() {
+    _teaching = false;
+    _marks.clear();
+    _className.clear();
+  });
+
+  Future<void> _teach() async {
+    final found = _found?.objects ?? const <SeenObject>[];
+    final yes = [
+      for (final e in _marks.entries)
+        if (e.value) e.key,
+    ];
+    final no = [
+      for (final e in _marks.entries)
+        if (!e.value) e.key,
+    ];
+    final kinds = {
+      for (final o in found)
+        if (_marks[o.id] == true) o.kind,
+    };
+    setState(() => _saving = true);
+    try {
+      final c = await widget.objects!.teachClass(
+        name: _className.text.trim(),
+        kind: kinds.length == 1 ? kinds.first : '',
+        positives: yes,
+        negatives: no,
+      );
+      if (!mounted) return;
+      setState(() => _saving = false);
+      _stopTeaching();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Taught "${c.name}". It gets ${(c.accuracy * 100).round()}% of '
+            'your examples right. Search for it by name in a moment, once '
+            'the server has checked the other pictures.',
+          ),
+        ),
+      );
+      _search();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(errorText(e))));
+    }
+  }
+
+  Future<void> _forget(TaughtClass c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Forget "${c.name}"?'),
+        content: const Text(
+          'Searches for it will stop working. The pictures stay.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Forget it'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.objects!.deleteClass(c.id);
+      _search();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(errorText(e))));
+    }
+  }
+
+  /// Picking examples: what to do, the name, and save.
+  Widget _teachBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final yes = _marks.values.where((v) => v).length;
+    final no = _marks.length - yes;
+    final ready = yes >= 3 && _className.text.trim().isNotEmpty && !_saving;
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Text(
+                'Tap pictures of it once, and twice for ones that look '
+                'similar but aren\'t. Pick at least 3 of it. '
+                '$yes picked${no > 0 ? ', $no not it' : ''}.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSecondaryContainer,
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 220,
+              child: TextField(
+                controller: _className,
+                style: const TextStyle(fontSize: 16),
+                maxLength: 40,
+                decoration: const InputDecoration(
+                  labelText: 'Name',
+                  hintText: 'Such as "hi-vis vest"',
+                  counterText: '',
+                ),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => ready ? _teach() : null,
+              ),
+            ),
+            FilledButton.icon(
+              onPressed: ready ? _teach : null,
+              icon: _saving
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.school),
+              label: const Text('Teach it'),
+            ),
+            TextButton(onPressed: _stopTeaching, child: const Text('Cancel')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _objectResults(BuildContext context, ObjectResults found) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final list = found.objects;
+    final summary = [
+      list.length == 1 ? '1 result' : '${list.length} results',
+      if (found.understood.isNotEmpty) 'for ${found.understood}',
+    ].join(' ');
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(summary, style: theme.textTheme.labelLarge),
+                if (found.ignored.isNotEmpty)
+                  Text(
+                    'Not understood, so left out: ${found.ignored.join(', ')}.'
+                    '${found.freeText ? '' : ' An admin can turn on free-text search in Settings > System.'}',
+                    style: muted,
+                  ),
+                if (_teaching)
+                  _teachBar(context)
+                else if (widget.canTeach && found.freeText)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: OutlinedButton.icon(
+                      onPressed: list.isEmpty
+                          ? null
+                          : () => setState(() => _teaching = true),
+                      icon: const Icon(Icons.school_outlined),
+                      label: const Text('Teach it something new'),
+                    ),
+                  ),
+                if (_classes.isNotEmpty && !_teaching)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text('Taught:', style: muted),
+                        for (final c in _classes)
+                          InputChip(
+                            label: Text('${c.name} (${c.matches})'),
+                            tooltip: 'Search for ${c.name}',
+                            onPressed: () {
+                              _query.text = c.name;
+                              _like = null;
+                              _search();
+                            },
+                            onDeleted: widget.canTeach
+                                ? () => _forget(c)
+                                : null,
+                            deleteButtonTooltipMessage: 'Forget it',
+                          ),
+                      ],
+                    ),
+                  ),
+                if (_like != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: InputChip(
+                      label: Text('Looks like: ${_like!.description}'),
+                      onDeleted: () {
+                        _like = null;
+                        _search();
+                      },
+                      deleteButtonTooltipMessage: 'Back to the search',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (list.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: EmptyState(
+              icon: Icons.search_off,
+              title: 'Nothing found',
+              message:
+                  'No matching people or vehicles in the last '
+                  '${_period.label}. Only cameras with "Look for people and '
+                  'vehicles" turned on are searched.',
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverGrid.builder(
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 200,
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.72,
+              ),
+              itemCount: list.length,
+              itemBuilder: (context, i) {
+                final o = list[i];
+                final mark = _teaching ? _marks[o.id] : null;
+                final names = [
+                  for (final c in _classes)
+                    if (o.labels.contains(c.id)) c.name,
+                ];
+                return Card(
+                  clipBehavior: Clip.antiAlias,
+                  margin: EdgeInsets.zero,
+                  shape: mark == null
+                      ? null
+                      : RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(
+                            width: 3,
+                            color: mark
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.error,
+                          ),
+                        ),
+                  child: InkWell(
+                    onTap: _teaching
+                        ? () => _mark(o)
+                        : () => _play(
+                            o.cameraId,
+                            o.started.subtract(const Duration(seconds: 5)),
+                          ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              ColoredBox(
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
+                                child: FutureBuilder<Uint8List>(
+                                  future: _picture(o.id),
+                                  builder: (context, snap) => snap.hasData
+                                      ? Image.memory(
+                                          snap.data!,
+                                          fit: BoxFit.contain,
+                                          gaplessPlayback: true,
+                                          semanticLabel: o.description,
+                                        )
+                                      : Icon(
+                                          o.kind == 'vehicle'
+                                              ? Icons.directions_car
+                                              : Icons.person,
+                                          color: theme.colorScheme.outline,
+                                        ),
+                                ),
+                              ),
+                              if (mark != null)
+                                Positioned(
+                                  top: 4,
+                                  left: 4,
+                                  child: CircleAvatar(
+                                    radius: 14,
+                                    backgroundColor: mark
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.error,
+                                    child: Icon(
+                                      mark ? Icons.check : Icons.close,
+                                      size: 18,
+                                      semanticLabel: mark
+                                          ? 'It is'
+                                          : 'It isn\'t',
+                                      color: mark
+                                          ? theme.colorScheme.onPrimary
+                                          : theme.colorScheme.onError,
+                                    ),
+                                  ),
+                                ),
+                              if (found.freeText && !_teaching)
+                                Positioned(
+                                  top: 4,
+                                  right: 4,
+                                  child: IconButton.filledTonal(
+                                    tooltip: 'Find look-alikes',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      _like = o;
+                                      _search();
+                                    },
+                                    icon: const Icon(Icons.image_search),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                [o.description, ...names].join(', '),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium,
+                              ),
+                              Text(
+                                [
+                                  formatWhen(context, o.started),
+                                  _name(o.cameraId),
+                                  if (_like != null && o.match > 0)
+                                    '${(o.match * 100).round()}% match',
+                                ].join(' · '),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: muted,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _dataResults(BuildContext context, List<DataRecord> list) {
+    final theme = Theme.of(context);
+    if (list.isEmpty) {
+      return EmptyState(
+        icon: Icons.search_off,
+        title: 'Nothing found',
+        message:
+            'No data in the last ${_period.label}. Other systems, such as '
+            'number plate cameras or tills, send data with an HTTP '
+            'integration’s token (Settings > Integrations).',
+      );
+    }
+    return ListView.separated(
+      itemCount: list.length + 1,
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (context, i) {
+        if (i == 0) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text(
+              list.length == 1 ? '1 result' : '${list.length} results',
+              style: theme.textTheme.labelLarge,
+            ),
+          );
+        }
+        final r = list[i - 1];
+        final fields = [
+          for (final e in r.fields.entries)
+            if (!r.text.contains(e.value)) '${e.key}: ${e.value}',
+        ];
+        return ListTile(
+          leading: Icon(
+            Icons.dataset_outlined,
+            color: theme.colorScheme.primary,
+          ),
+          title: Text(r.text),
+          subtitle: Text(
+            [
+              formatWhen(context, r.at),
+              if (r.source.isNotEmpty) r.source,
+              for (final c in r.cameras) _name(c),
+              ...fields,
+            ].join(' · '),
+          ),
+          trailing: r.cameras.isEmpty ? null : const Icon(Icons.play_arrow),
+          onTap: r.cameras.isEmpty
+              ? null
+              : () => _play(
+                  r.cameras.first,
+                  r.at.subtract(const Duration(seconds: 5)),
+                ),
+        );
+      },
+    );
   }
 
   @override
@@ -197,20 +735,59 @@ class _SearchPageState extends State<SearchPage> {
             runSpacing: 12,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (widget.objects != null || widget.data != null)
+                SegmentedButton<SearchMode>(
+                  showSelectedIcon: false,
+                  segments: [
+                    const ButtonSegment(
+                      value: SearchMode.events,
+                      icon: Icon(Icons.event_note),
+                      label: Text('Events'),
+                    ),
+                    if (widget.objects != null)
+                      const ButtonSegment(
+                        value: SearchMode.objects,
+                        icon: Icon(Icons.person_search),
+                        label: Text('People and vehicles'),
+                      ),
+                    if (widget.data != null)
+                      const ButtonSegment(
+                        value: SearchMode.data,
+                        icon: Icon(Icons.dataset_outlined),
+                        label: Text('Data'),
+                      ),
+                  ],
+                  selected: {_mode},
+                  onSelectionChanged: (s) {
+                    _mode = s.first;
+                    _search();
+                  },
+                ),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 420),
                 child: TextField(
                   controller: _query,
                   style: const TextStyle(fontSize: 16),
                   textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => _search(),
+                  onSubmitted: (_) {
+                    _like = null;
+                    _search();
+                  },
                   decoration: InputDecoration(
                     labelText: 'Search',
-                    hintText: 'A note, such as "van", or person, motion',
+                    hintText: switch (_mode) {
+                      SearchMode.objects =>
+                        'Such as "red car" or "person with a backpack"',
+                      SearchMode.data => 'A plate, receipt number or any text',
+                      _ => 'A note, such as "van", or person, motion',
+                    },
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: IconButton(
                       tooltip: 'Search now',
-                      onPressed: _search,
+                      onPressed: () {
+                        _like = null;
+                        _search();
+                      },
                       icon: const Icon(Icons.arrow_forward),
                     ),
                   ),
@@ -251,22 +828,51 @@ class _SearchPageState extends State<SearchPage> {
                   _search();
                 },
               ),
-              FilterChip(
-                label: const Text('Bookmarks'),
-                selected: _withBookmarks,
-                onSelected: (v) {
-                  _withBookmarks = v;
-                  _search();
-                },
-              ),
-              FilterChip(
-                label: const Text('Alarms'),
-                selected: _withAlarms,
-                onSelected: (v) {
-                  _withAlarms = v;
-                  _search();
-                },
-              ),
+              if (_mode == SearchMode.data && _sources.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: DropdownButtonFormField<int?>(
+                    initialValue: _source,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'From'),
+                    items: [
+                      const DropdownMenuItem(
+                        value: null,
+                        child: Text('Every system'),
+                      ),
+                      for (final src in _sources)
+                        DropdownMenuItem(
+                          value: src.id,
+                          child: Text(
+                            src.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      _source = v;
+                      _search();
+                    },
+                  ),
+                ),
+              if (_mode == SearchMode.events) ...[
+                FilterChip(
+                  label: const Text('Bookmarks'),
+                  selected: _withBookmarks,
+                  onSelected: (v) {
+                    _withBookmarks = v;
+                    _search();
+                  },
+                ),
+                FilterChip(
+                  label: const Text('Alarms'),
+                  selected: _withAlarms,
+                  onSelected: (v) {
+                    _withAlarms = v;
+                    _search();
+                  },
+                ),
+              ],
             ],
           ),
         ),
@@ -285,6 +891,14 @@ class _SearchPageState extends State<SearchPage> {
                     child: const Text('Try again'),
                   ),
                 )
+              : _mode == SearchMode.data
+              ? (_records == null
+                    ? const SizedBox.shrink()
+                    : _dataResults(context, _records!))
+              : _mode == SearchMode.objects
+              ? (_found == null
+                    ? const SizedBox.shrink()
+                    : _objectResults(context, _found!))
               : hits == null
               ? const SizedBox.shrink()
               : hits.isEmpty

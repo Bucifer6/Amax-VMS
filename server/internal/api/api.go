@@ -15,6 +15,20 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
+// AIStatus says what runs the server's AI models.
+type AIStatus struct {
+	// Runtime is "onnxruntime 1.23.2", or empty for the built-in engine.
+	Runtime string `json:"runtime,omitempty"`
+	// Device is cpu, cuda, openvino or coreml.
+	Device string `json:"device"`
+	// Accelerated is true when a graphics card or NPU does the work.
+	Accelerated bool `json:"accelerated"`
+	// Engine is what runs the person and vehicle detector.
+	Engine string `json:"engine,omitempty"`
+	// Note explains a slower setup, for the system page.
+	Note string `json:"note,omitempty"`
+}
+
 // Version is the server version reported by the health endpoint.
 var Version = "dev"
 
@@ -46,6 +60,38 @@ type Server struct {
 	PTZ PTZController
 	// Mail sends email for the test button; nil means email is off.
 	Mail Mailer
+	// Remote links the server to a relay for access from outside the
+	// site; nil means remote access is off.
+	Remote RemoteAccess
+	// Settings reads and changes cameras' picture and stream settings;
+	// nil means they can't be.
+	Settings CameraSettings
+	// Relays switches camera outputs; nil means none can be.
+	Relays RelayController
+	// Devices restarts cameras and changes their passwords; nil uses ONVIF.
+	Devices DeviceAdmin
+	// Integrations runs panel, MQTT and other links; nil runs none.
+	Integrations IntegrationRunner
+	// ObjectDetection tells clients the server can find people and vehicles.
+	ObjectDetection bool
+	// AI says what runs the AI models, for the system page.
+	AI AIStatus
+	// SearchModel is the free-text footage search model; nil turns
+	// free-text search off.
+	SearchModel SearchModel
+	// Site is the detector trained on the site's own pictures; nil when
+	// object detection is off.
+	Site SiteModel
+	// Snapshot takes a still picture from a camera; nil uses ONVIF.
+	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
+	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
+	DoorClient *http.Client
+	// DataDir is the server's data directory, where a restored backup
+	// waits for a restart; empty turns restoring off.
+	DataDir string
+	// Restart stops the server so its service manager starts it again,
+	// to finish a restore; nil means it can't.
+	Restart func()
 	// Started is when the server started, for the system page.
 	Started time.Time
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
@@ -93,6 +139,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
 	mux.Handle("GET /api/v1/media", s.require(viewer, s.mediaInfo))
 	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
+	mux.Handle("GET /api/v1/exports/verify", s.require(operator, s.verifyExport))
+	mux.Handle("GET /api/v1/cameras/{id}/snapshot", s.require(viewer, s.snapshot))
+	mux.Handle("GET /api/v1/cameras/{id}/settings", s.require(admin, s.getCameraSettings))
+	mux.Handle("PUT /api/v1/cameras/{id}/settings/picture", s.require(admin, s.setCameraPicture))
+	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
+	mux.Handle("GET /api/v1/cameras/{id}/device", s.require(admin, s.getDevice))
+	mux.Handle("POST /api/v1/cameras/{id}/reboot", s.require(admin, s.rebootDevice))
+	mux.Handle("PUT /api/v1/cameras/{id}/privacy", s.require(admin, s.putPrivacy))
+	mux.Handle("POST /api/v1/cameras/{id}/password", s.require(admin, s.setDevicePassword))
+	mux.Handle("POST /api/v1/cameras/{id}/replace", s.require(admin, s.replaceDevice))
+	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
+	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))
@@ -109,6 +167,26 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/maps/{id}/image", s.require(viewer, s.getMapImage))
 	mux.Handle("PUT /api/v1/maps/{id}/image", s.require(admin, s.putMapImage))
 	mux.Handle("POST /api/v1/alarms/{id}/ack", s.require(operator, s.ackAlarm))
+	mux.Handle("GET /api/v1/alarms/{id}", s.require(viewer, s.getAlarm))
+	mux.Handle("POST /api/v1/alarms/{id}/claim", s.require(operator, s.claimAlarm))
+	mux.Handle("POST /api/v1/alarms/{id}/notes", s.require(operator, s.addAlarmNote))
+	mux.Handle("GET /api/v1/objects", s.require(viewer, s.listObjects))
+	mux.Handle("GET /api/v1/objects/{id}/picture", s.require(viewer, s.objectPicture))
+	mux.Handle("GET /api/v1/ai/search-model", s.require(viewer, s.searchModelStatus))
+	mux.Handle("GET /api/v1/ai/classes", s.require(viewer, s.listClasses))
+	mux.Handle("POST /api/v1/ai/classes", s.require(admin, s.saveClass))
+	mux.Handle("PUT /api/v1/ai/classes/{id}", s.require(admin, s.saveClass))
+	mux.Handle("DELETE /api/v1/ai/classes/{id}", s.require(admin, s.deleteClass))
+	mux.Handle("POST /api/v1/ai/search-model/download", s.require(admin, s.downloadSearchModel))
+	mux.Handle("GET /api/v1/ai/training", s.require(admin, s.listTraining))
+	mux.Handle("POST /api/v1/ai/training", s.require(admin, s.addTraining))
+	mux.Handle("GET /api/v1/ai/training/kit", s.require(admin, s.trainingKit))
+	mux.Handle("GET /api/v1/ai/training/{id}/picture", s.require(admin, s.trainingPicture))
+	mux.Handle("PUT /api/v1/ai/training/{id}", s.require(admin, s.setTrainingBoxes))
+	mux.Handle("DELETE /api/v1/ai/training/{id}", s.require(admin, s.deleteTraining))
+	mux.Handle("GET /api/v1/ai/detector", s.require(viewer, s.siteModelStatus))
+	mux.Handle("PUT /api/v1/ai/detector", s.require(admin, s.installSiteModel))
+	mux.Handle("DELETE /api/v1/ai/detector", s.require(admin, s.removeSiteModel))
 	mux.Handle("GET /api/v1/bookmarks", s.require(viewer, s.listBookmarks))
 	mux.Handle("POST /api/v1/bookmarks", s.require(operator, s.addBookmark))
 	mux.Handle("DELETE /api/v1/bookmarks/{id}", s.require(operator, s.deleteBookmark))
@@ -129,9 +207,48 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))
 	mux.Handle("DELETE /api/v1/rules/{id}", s.require(admin, s.deleteRule))
+	mux.Handle("GET /api/v1/buttons", s.require(viewer, s.listButtons))
+	mux.Handle("POST /api/v1/buttons/{id}/press", s.require(operator, s.pressButton))
+	mux.Handle("GET /api/v1/data", s.require(viewer, s.listData))
+	mux.Handle("GET /api/v1/data/sources", s.require(viewer, s.dataSources))
+	// Other systems send external data here with an HTTP integration's token.
+	mux.HandleFunc("POST /api/v1/data", s.inboundData)
+	mux.Handle("GET /api/v1/remote", s.require(admin, s.getRemote))
+	mux.Handle("PUT /api/v1/remote", s.require(admin, s.putRemote))
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))
 	mux.Handle("PUT /api/v1/mail", s.require(admin, s.putMail))
 	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
+	mux.Handle("GET /api/v1/email-groups", s.require(admin, s.listEmailGroups))
+	mux.Handle("PUT /api/v1/email-groups", s.require(admin, s.putEmailGroups))
+	mux.Handle("GET /api/v1/recording-templates", s.require(admin, s.listRecordingTemplates))
+	mux.Handle("PUT /api/v1/recording-templates", s.require(admin, s.putRecordingTemplates))
+	mux.Handle("POST /api/v1/backup", s.require(admin, s.backup))
+	mux.Handle("POST /api/v1/restore", s.require(admin, s.restore))
+
+	mux.Handle("GET /api/v1/access/systems", s.require(admin, s.listAccessSystems))
+	mux.Handle("POST /api/v1/access/systems", s.require(admin, s.addAccessSystem))
+	mux.Handle("DELETE /api/v1/access/systems/{id}", s.require(admin, s.deleteAccessSystem))
+	mux.Handle("POST /api/v1/access/systems/{id}/token", s.require(admin, s.newAccessSystemToken))
+	// Access control systems send door events here with their own token.
+	mux.HandleFunc("POST /api/v1/access/events", s.inboundDoorEvent)
+	mux.Handle("GET /api/v1/doors", s.require(viewer, s.listDoors))
+	mux.Handle("GET /api/v1/doors/events", s.require(viewer, s.listDoorEvents))
+	mux.Handle("PATCH /api/v1/doors/{id}", s.require(admin, s.updateDoor))
+	mux.Handle("DELETE /api/v1/doors/{id}", s.require(admin, s.deleteDoor))
+	mux.Handle("POST /api/v1/doors/{id}/unlock", s.require(operator, s.unlockDoor))
+
+	mux.Handle("GET /api/v1/integrations", s.require(admin, s.listIntegrations))
+	mux.Handle("GET /api/v1/integrations/presets", s.require(admin, s.integrationPresets))
+	mux.Handle("POST /api/v1/integrations", s.require(admin, s.addIntegration))
+	mux.Handle("POST /api/v1/integrations/test-line", s.require(admin, s.testLine))
+	mux.Handle("PUT /api/v1/integrations/{id}", s.require(admin, s.updateIntegration))
+	mux.Handle("DELETE /api/v1/integrations/{id}", s.require(admin, s.deleteIntegration))
+	mux.Handle("POST /api/v1/integrations/{id}/token", s.require(admin, s.newIntegrationToken))
+	mux.Handle("GET /api/v1/points", s.require(viewer, s.listPoints))
+	mux.Handle("PUT /api/v1/points/{id}", s.require(admin, s.updatePoint))
+	mux.Handle("DELETE /api/v1/points/{id}", s.require(admin, s.deletePoint))
+	// Other systems send point changes here with an HTTP integration's token.
+	mux.HandleFunc("POST /api/v1/points/events", s.inboundPoint)
 	return securityHeaders(mux)
 }
 

@@ -5,6 +5,7 @@
 //	amaxvms probe     read one camera's details and streams over ONVIF
 //	amaxvms install   install and start the server as a system service
 //	amaxvms uninstall stop and remove the service, keeping its data
+//	amaxvms admin     open the Amax Server Admin Tool on this computer
 package main
 
 import (
@@ -20,15 +21,22 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/alarms"
+	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/api"
 	"github.com/Bucifer6/amax-vms/server/internal/config"
+	"github.com/Bucifer6/amax-vms/server/internal/detect"
+	"github.com/Bucifer6/amax-vms/server/internal/embed"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/integrations"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/ort"
+	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 	"github.com/Bucifer6/amax-vms/server/internal/tlsutil"
@@ -65,24 +73,38 @@ func run(cmd string, args []string) error {
 		err = install(args)
 	case "uninstall":
 		err = uninstall()
+	case "admin":
+		err = admin(args)
 	case "discover":
 		err = discover(args)
 	case "probe":
 		err = probe(args)
+	case "ai-benchmark":
+		err = aiBenchmark(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve, discover, probe, install or uninstall)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, admin, discover, probe, ai-benchmark, install or uninstall)", cmd)
 	}
 	return err
 }
+
+// errRestart ends serve so the service manager starts the server again,
+// which finishes restoring a settings backup. Every platform's service
+// restarts the server when it stops with an error.
+var errRestart = errors.New("restarting to finish restoring a settings backup")
 
 func serve(ctx context.Context, args []string) error {
 	cfg := config.Default()
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "HTTPS listen address")
 	fs.StringVar(&cfg.DataDir, "data", cfg.DataDir, "data directory")
+	recordingsDir := fs.String("recordings", "", "folder for recordings, such as one on a separate disk (default: recordings in the data directory); it must hold the "+media.RecordingsMarker+" file that install writes")
 	mediamtxPath := fs.String("mediamtx", "", "path to the mediamtx binary (default: next to amaxvms, then PATH)")
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk, deleting the oldest recordings early if needed (0: 5% of the disk, 1 to 50 GB)")
+	detectObjects := fs.Bool("detect-objects", true, "let cameras look for people and vehicles with the built-in model, while there is motion")
+	ortPath := fs.String("onnxruntime", "", "path to the ONNX Runtime library that runs the AI models fast (default: next to amaxvms or in its lib folder; without it a slower built-in engine is used)")
+	aiDevice := fs.String("ai-device", "auto", "where AI models run: auto (a graphics card when the ONNX Runtime library supports one, else the CPU), cpu, cuda, openvino or coreml")
+	analyticsEvery := fs.Duration("analytics-interval", time.Second, "time between the pictures the server's own analytics look at, per camera")
 	logFile := fs.String("log", "", "append the log to this file instead of the console, as the service does on Windows and macOS")
 	fs.Parse(args)
 
@@ -96,6 +118,14 @@ func serve(ctx context.Context, args []string) error {
 		out = f
 	}
 	log := slog.New(slog.NewTextHandler(out, nil))
+
+	// A settings backup restored from the app replaces the database, key
+	// and certificate before anything opens them.
+	if ok, err := store.ApplyRestore(cfg.DataDir); err != nil {
+		return fmt.Errorf("restore settings backup: %w", err)
+	} else if ok {
+		log.Info("restored a settings backup; the previous files are in a before-restore folder in the data directory")
+	}
 
 	cert, created, err := tlsutil.EnsureCertificate(cfg.DataDir, tlsutil.LocalHosts())
 	if err != nil {
@@ -125,25 +155,72 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	defer db.Close()
+	ctx, stopServing := context.WithCancel(ctx)
+	defer stopServing()
+	var restart atomic.Bool
 
 	bus := &events.Bus{}
 	// Alarms open when the server stopped can't be known to have ended; close them now.
 	if err := db.CloseOpenAlarms(ctx, time.Now()); err != nil {
 		log.Warn("cannot close old alarms", "err", err)
 	}
-	go (&alarms.Watcher{Store: db, Bus: bus, Log: log}).Run(ctx)
+	watcher := &alarms.Watcher{Store: db, Bus: bus, Log: log}
+	go watcher.Run(ctx)
+	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Interval: max(*analyticsEvery, 200*time.Millisecond)}
+	ai := loadAI(*ortPath, *aiDevice, log)
+	var site *detect.Site
+	if *detectObjects {
+		if det, err := detect.NewYOLOX(ai.Runtime); err != nil {
+			log.Warn("object detection is off: cannot load the model", "err", err)
+		} else {
+			// The site's own trained model, once installed, runs beside it.
+			site = &detect.Site{Base: det, Dir: filepath.Join(cfg.DataDir, "models", "detector"), Runtime: ai.Runtime}
+			if err := site.Load(); err != nil {
+				log.Warn("the site detector could not be loaded; the built-in one carries on", "err", err)
+			} else if c := site.Classes(); len(c) > 0 {
+				log.Info("site detector on", "classes", c)
+			}
+			engine.Detector = site
+			ai.Status.Engine = det.Engine
+			log.Info("object detection on", "engine", det.Engine)
+		}
+	}
+	engine.Found = func(ctx context.Context, o store.Object) {
+		if err := db.AddObject(ctx, &o); err != nil && ctx.Err() == nil {
+			log.Warn("cannot save a seen object for search", "camera", o.CameraID, "err", err)
+		}
+	}
+	go engine.Run(ctx)
+	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log, Bus: bus}
+	go searchModel.Run(ctx)
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{Started: time.Now(), MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	if site != nil {
+		apiServer.Site = site
+	}
 	host, _ := os.Hostname()
-	go (&rules.Engine{Store: db, PTZ: apiServer.PTZ, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}).Run(ctx)
+	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
+	links.Start(ctx)
+	apiServer.Integrations = links
+	ruleEngine := &rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Devices: api.ONVIFDevices{}, Mail: rules.SMTP, Bus: bus, Log: log, Server: host,
+		MQTT: links, SetPoint: apiServer.SetVirtualPoint}
+	// Rules run until the server has stopped, so "server shutting down"
+	// rules can still act.
+	rulesCtx, stopRules := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRules()
+	go ruleEngine.Run(rulesCtx)
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
 		log.Warn("live view and recording are off", "reason", err)
 	} else {
 		dataAbs, _ := filepath.Abs(cfg.DataDir)
+		recAbs := ""
+		if *recordingsDir != "" {
+			recAbs, _ = filepath.Abs(*recordingsDir)
+		}
 		// MediaMTX asks this loopback-only listener whether each viewer may watch.
 		authLn, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -157,6 +234,7 @@ func serve(ctx context.Context, args []string) error {
 			AuthURL:       "http://" + authLn.Addr().String() + "/media-auth",
 			Binary:        bin,
 			DataDir:       dataAbs,
+			RecordingsDir: recAbs,
 			CertFile:      filepath.Join(dataAbs, "server.crt"),
 			KeyFile:       filepath.Join(dataAbs, "server.key"),
 			RetentionDays: *retention,
@@ -172,6 +250,7 @@ func serve(ctx context.Context, args []string) error {
 			return err
 		}
 		apiServer.Media = mgr
+		ruleEngine.SetRecorder(mgr)
 		go mgr.Run(ctx)
 		// Recording schedules start and stop recording on the minute.
 		go mgr.RunSchedule(ctx, 20*time.Second, db.Cameras)
@@ -196,16 +275,56 @@ func serve(ctx context.Context, args []string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	// Remote access: apps outside the site reach the API, and the media
+	// server's ports, through a relay the server connects out to.
+	relayLn := relay.NewListener()
+	remote := &relay.Manager{Cert: cert, API: relayLn, Log: log, Local: func() map[string]string {
+		if apiServer.Media == nil {
+			return nil
+		}
+		set := apiServer.Media.Settings()
+		return map[string]string{
+			"webrtc":   fmt.Sprintf("127.0.0.1:%d", set.WebRTCPort),
+			"hls":      fmt.Sprintf("127.0.0.1:%d", set.HLSPort),
+			"playback": fmt.Sprintf("127.0.0.1:%d", set.PlaybackPort),
+		}
+	}}
+	remote.Start(ctx)
+	apiServer.Remote = remote
+	if err := apiServer.ApplyRemote(ctx); err != nil {
+		log.Error("cannot start remote access", "err", err)
+	}
+	go func() {
+		if err := srv.ServeTLS(relayLn, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("remote access stopped", "err", err)
+		}
+	}()
+
 	go func() {
 		<-ctx.Done()
+		bus.Publish(events.New(store.RuleServerStopping, 0, nil))
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
 
 	log.Info("Amax VMS server listening", "addr", "https://"+cfg.Listen)
+	go func() {
+		time.Sleep(2 * time.Second) // let the rules engine subscribe
+		bus.Publish(events.New(store.RuleServerStarted, 0, map[string]any{"version": api.Version}))
+	}()
 	if err := srv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	// Give "server shutting down" rules a moment to email or call out.
+	done := make(chan struct{})
+	go func() { time.Sleep(200 * time.Millisecond); ruleEngine.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+	if restart.Load() {
+		return errRestart
 	}
 	return nil
 }
@@ -316,10 +435,54 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 		} else if n > 0 {
 			log.Info("pruned old alarm history", "alarms", n)
 		}
+		if n, err := db.PruneObjects(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune the footage search index", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old footage search entries", "objects", n)
+		}
+		if n, err := db.PruneData(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune external data", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old external data", "records", n)
+		}
+		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune door events", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old door events", "events", n)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
 	}
+}
+
+type aiSetup struct {
+	// Runtime is ONNX Runtime, or nil when it is not installed.
+	Runtime *ort.Runtime
+	Status  api.AIStatus
+}
+
+// loadAI loads ONNX Runtime when it is installed, on the device asked for
+// or, with auto, a graphics card when there is one, else the CPU.
+func loadAI(path, device string, log *slog.Logger) aiSetup {
+	st := api.AIStatus{Device: "cpu", Engine: "built-in"}
+	p, err := ort.Find(path)
+	if err != nil {
+		log.Info("AI runs on the built-in engine, which is slower", "reason", err)
+		st.Note = "ONNX Runtime is not installed beside the server, so AI uses the slower built-in engine."
+		return aiSetup{Status: st}
+	}
+	rt, err := ort.Load(p, ort.Options{Device: device})
+	if err != nil {
+		log.Warn("AI runs on the built-in engine, which is slower", "reason", err)
+		st.Note = "ONNX Runtime could not be loaded: " + err.Error()
+		return aiSetup{Status: st}
+	}
+	st.Runtime = "onnxruntime " + rt.Version
+	st.Device = rt.Device
+	st.Accelerated = !rt.OnCPU()
+	log.Info("AI runs on ONNX Runtime", "version", rt.Version, "device", rt.Device)
+	return aiSetup{Runtime: rt, Status: st}
 }

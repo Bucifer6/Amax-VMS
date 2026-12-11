@@ -26,7 +26,9 @@ concurrency:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
   # MediaMTX version bundled with each release. Update deliberately.
-  MEDIAMTX_VERSION: latest
+  # Pinned: the server writes MediaMTX settings that must match this version
+  # (a newer one can add listeners, such as MoQ in v1.22, or refuse settings).
+  MEDIAMTX_VERSION: v1.22.1
 
 jobs:
   build:
@@ -48,32 +50,25 @@ jobs:
             MEDIAMTX_VERSION=$(gh api repos/bluenviron/mediamtx/releases/latest --jq .tag_name)
           fi
           echo "Bundling MediaMTX $MEDIAMTX_VERSION"
-          gh api "repos/bluenviron/mediamtx/releases/tags/$MEDIAMTX_VERSION" --jq '.assets[].name' > mediamtx-assets.txt
           mkdir -p dist work
           for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
             os=${target%/*}; arch=${target#*/}
             name=amaxvms-${TAG}-${os}-${arch}
-            pkg=work/$name; mkdir -p "$pkg"
-            ext=""; [ "$os" = windows ] && ext=".exe"
-            (cd server && CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
-              -ldflags "-s -w -X github.com/Bucifer6/amax-vms/server/internal/api.Version=${TAG}" \
-              -o "../$pkg/amaxvms$ext" ./cmd/amaxvms)
-            # MediaMTX names arm64 Linux builds arm64 or arm64v8 depending on version.
-            asset=$(grep -E "_${os}_${arch}(v8)?\.(tar\.gz|zip)$" mediamtx-assets.txt | head -1)
-            if [ -z "$asset" ]; then echo "No MediaMTX build for $os/$arch"; exit 1; fi
-            gh release download "$MEDIAMTX_VERSION" -R bluenviron/mediamtx -p "$asset" -D work/mtx-$os-$arch
-            case "$asset" in
-              *.zip) unzip -q -o "work/mtx-$os-$arch/$asset" -d work/mtx-$os-$arch ;;
-              *) tar -xzf "work/mtx-$os-$arch/$asset" -C work/mtx-$os-$arch ;;
-            esac
-            cp "work/mtx-$os-$arch/mediamtx$ext" "$pkg/"
-            cp work/mtx-$os-$arch/LICENSE "$pkg/MEDIAMTX-LICENSE" 2>/dev/null || true
-            cp README.md "$pkg/"
+            packaging/stage-server.sh "$os" "$arch" "$TAG" "$MEDIAMTX_VERSION" work
             if [ "$os" = windows ]; then
               (cd work && zip -qr "../dist/$name.zip" "$name")
             else
               tar -czf "dist/$name.tar.gz" -C work "$name"
             fi
+          done
+          # The relay for remote access, usually run on a small Linux server.
+          for arch in amd64 arm64; do
+            name=amaxrelay-${TAG}-linux-${arch}
+            mkdir -p "work/$name"
+            (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w" -o "../work/$name/amaxrelay" ./cmd/amaxrelay)
+            cp packaging/relay/amaxrelay.service "work/$name/"
+            tar -czf "dist/$name.tar.gz" -C work "$name"
           done
           (cd dist && sha256sum * > SHA256SUMS)
           echo "MEDIAMTX_VERSION=$MEDIAMTX_VERSION" >> "$GITHUB_ENV"
@@ -87,8 +82,15 @@ jobs:
           else
             gh release create "$TAG" dist/* --generate-notes \
               --title "Amax VMS $TAG" \
-              --notes "Each download contains the amaxvms server and MediaMTX $MEDIAMTX_VERSION (MIT licence) for live view and recording. Unpack it and run ./amaxvms serve."
+              --notes "Each download contains the amaxvms server and MediaMTX $MEDIAMTX_VERSION (MIT licence) for live view and recording. Installers set the server up as a service: setup.exe on Windows, .pkg on macOS, .deb or .rpm on Linux. The .zip and .tar.gz downloads hold the same files for running ./amaxvms serve by hand. The apps have installers too. amaxrelay is the relay for remote access without port forwarding; see the README."
           fi
+
+  # Server installers (.deb, .rpm, setup.exe, .pkg), once the release exists.
+  installers:
+    needs: build
+    uses: ./.github/workflows/installers.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
 
   # The client apps, attached to the same release once the server job has made it.
   client:
@@ -144,6 +146,20 @@ jobs:
             ios) mkdir -p Payload && cp -R build/ios/iphoneos/Runner.app Payload/ && zip -qry "../dist/amaxvms-client-${TAG}-ios-unsigned.ipa" Payload ;;
           esac
           ls -l ../dist
+      - if: matrix.target == 'linux' || matrix.target == 'windows' || matrix.target == 'macos'
+        name: Installer
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            linux) GOTOOLCHAIN=auto go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.1
+                   export PATH="$(go env GOPATH)/bin:$PATH" ;;
+            windows) choco install innosetup -y --no-progress
+                     iscc=$(ls -d "/c/Program Files (x86)"/Inno\ Setup*/ | head -1)
+                     export PATH="$iscc:$PATH" ;;
+          esac
+          packaging/client-installers.sh ${{ matrix.target }} "$TAG" dist
       - name: Attach to the release
         shell: bash
         env:

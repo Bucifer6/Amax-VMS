@@ -98,6 +98,7 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 		"version":         Version,
 		"started_at":      s.Started,
 		"media_available": s.Media != nil,
+		"ai":              s.AI,
 	}
 	cams, err := s.Store.Cameras(r.Context())
 	if err != nil {

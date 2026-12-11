@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/map_symbols.dart';
+import '../ui/pdf_plan.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'cameras.dart';
@@ -21,6 +23,7 @@ class MapsPage extends StatefulWidget {
     required this.source,
     this.actions = const VmsActions(),
     this.pickImage = pickPlanImage,
+    this.pdfToImage = pdfToPng,
   });
 
   final Board board;
@@ -28,24 +31,37 @@ class MapsPage extends StatefulWidget {
   final MapSource source;
   final VmsActions actions;
 
-  /// Asks the user for a PNG or JPEG file; null if they cancel.
+  /// Asks the user for a plan file (PNG, JPEG, PDF or DXF); null if they
+  /// cancel.
   final Future<Uint8List?> Function() pickImage;
+
+  /// Draws a PDF's first page as a PNG.
+  final Future<Uint8List> Function(Uint8List pdf) pdfToImage;
 
   @override
   State<MapsPage> createState() => _MapsPageState();
 }
 
-/// Opens a file dialog for a floor plan image.
+/// Opens a file dialog for a floor plan: a picture, PDF or CAD drawing.
 Future<Uint8List?> pickPlanImage() async {
   final file = await openFile(
     acceptedTypeGroups: const [
-      XTypeGroup(label: 'Images', extensions: ['png', 'jpg', 'jpeg']),
+      XTypeGroup(
+        label: 'Plans',
+        extensions: ['png', 'jpg', 'jpeg', 'pdf', 'dxf'],
+        uniformTypeIdentifiers: [
+          'public.png',
+          'public.jpeg',
+          'com.adobe.pdf',
+          'public.data',
+        ],
+      ),
     ],
   );
   return file?.readAsBytes();
 }
 
-enum MapTool { move, line, rect, text }
+enum MapTool { move, line, arrow, rect, circle, text }
 
 /// Colours offered for drawings, with names for screen readers.
 const drawingColors = {
@@ -70,6 +86,11 @@ class _MapsPageState extends State<MapsPage> {
   String _color = drawingColors.keys.first;
   int? _selCamera;
   int? _selShape;
+  int? _selDevice;
+
+  // Points and doors that icons can show, with their latest states.
+  List<Point> _points = const [];
+  List<Door> _doors = const [];
   bool _saving = false;
 
   // A line or rectangle being drawn, in fractions.
@@ -119,7 +140,7 @@ class _MapsPageState extends State<MapsPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          _error = errorText(e);
           _loading = false;
         });
       }
@@ -132,17 +153,22 @@ class _MapsPageState extends State<MapsPage> {
       final m = await widget.source.map(id);
       Uint8List? img;
       if (m.hasImage) img = await widget.source.mapImage(id);
+      // Older servers, and users without access, have no points or doors.
+      final points = await widget.source.points().catchError((_) => <Point>[]);
+      final doors = await widget.source.doors().catchError((_) => <Door>[]);
       if (!mounted) return;
       setState(() {
         _map = m;
         _image = img;
+        _points = points;
+        _doors = doors;
         _loading = false;
         _error = null;
       });
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          _error = errorText(e);
           _loading = false;
         });
       }
@@ -170,7 +196,7 @@ class _MapsPageState extends State<MapsPage> {
       await _loadList(keep: m.id);
       _startEdit();
     } catch (e) {
-      _snack('Could not create the map: $e');
+      _snack('Could not create the map: ${errorText(e)}');
     }
   }
 
@@ -180,13 +206,13 @@ class _MapsPageState extends State<MapsPage> {
     setState(() {
       _draft = m.copy();
       _tool = MapTool.move;
-      _selCamera = _selShape = null;
+      _selCamera = _selShape = _selDevice = null;
     });
   }
 
   void _cancelEdit() => setState(() {
     _draft = null;
-    _selCamera = _selShape = null;
+    _selCamera = _selShape = _selDevice = null;
   });
 
   Future<void> _save() async {
@@ -199,11 +225,11 @@ class _MapsPageState extends State<MapsPage> {
       setState(() {
         _map = saved;
         _draft = null;
-        _selCamera = _selShape = null;
+        _selCamera = _selShape = _selDevice = null;
         _list = [for (final m in _list) m.id == saved.id ? saved : m];
       });
     } catch (e) {
-      _snack('Could not save the map: $e');
+      _snack('Could not save the map: ${errorText(e)}');
     }
     if (mounted) setState(() => _saving = false);
   }
@@ -211,27 +237,34 @@ class _MapsPageState extends State<MapsPage> {
   Future<void> _upload() async {
     final m = _map;
     if (m == null) return;
-    final bytes = await widget.pickImage();
+    var bytes = await widget.pickImage();
     if (bytes == null) return;
     try {
+      // A PDF is drawn here; a DXF drawing is drawn by the server.
+      if (isPdf(bytes)) bytes = await widget.pdfToImage(bytes);
       final updated = await widget.source.uploadMapImage(m.id, bytes);
+      final image = isPicture(bytes)
+          ? bytes
+          : await widget.source.mapImage(m.id);
       if (!mounted) return;
       setState(() {
-        _image = bytes;
+        _image = image;
         _map = updated;
         // Keep what was being drawn; only the picture changed.
         if (_draft != null) {
           final d = updated.copy()
             ..name = _draft!.name
             ..cameras.clear()
-            ..shapes.clear();
+            ..shapes.clear()
+            ..devices.clear();
           d.cameras.addAll(_draft!.cameras);
           d.shapes.addAll(_draft!.shapes);
+          d.devices.addAll(_draft!.devices);
           _draft = d;
         }
       });
     } catch (e) {
-      _snack('Could not upload the plan: $e');
+      _snack('Could not upload the plan: ${errorText(e)}');
     }
   }
 
@@ -269,7 +302,7 @@ class _MapsPageState extends State<MapsPage> {
       _map = null;
       await _loadList();
     } catch (e) {
-      _snack('Could not delete the map: $e');
+      _snack('Could not delete the map: ${errorText(e)}');
     }
   }
 
@@ -282,21 +315,162 @@ class _MapsPageState extends State<MapsPage> {
     setState(() {
       d.cameras.add(MapCamera(cameraId: id, x: 0.5 + off, y: 0.5 + off));
       _selCamera = id;
-      _selShape = null;
+      _selShape = _selDevice = null;
       _tool = MapTool.move;
     });
+  }
+
+  Future<void> _addDevice() async {
+    final d = _draft;
+    if (d == null) return;
+    final icon = await showDialog<String>(
+      context: context,
+      builder: (_) => const SymbolPicker(),
+    );
+    if (icon == null || !mounted) return;
+    final n = d.devices.length;
+    final off = (n % 5 - 2) * 0.03;
+    setState(() {
+      d.devices.add(MapDevice(x: 0.5 + off, y: 0.5 - off, icon: icon));
+      _selDevice = d.devices.length - 1;
+      _selCamera = _selShape = null;
+      _tool = MapTool.move;
+    });
+  }
+
+  Future<void> _editDevice() async {
+    final d = _draft;
+    final i = _selDevice;
+    if (d == null || i == null || i >= d.devices.length) return;
+    final changed = await showDialog<MapDevice>(
+      context: context,
+      builder: (_) => DeviceDialog(
+        device: d.devices[i],
+        points: _points,
+        doors: _doors,
+        tiles: widget.board.tiles,
+      ),
+    );
+    if (changed != null && mounted) setState(() => d.devices[i] = changed);
+  }
+
+  /// A point's latest state: from live events, else as loaded.
+  Point? _point(int id) =>
+      widget.board.pointUpdates[id] ??
+      _points.where((p) => p.id == id).firstOrNull;
+
+  /// What a device shows: active, fault or normal.
+  String _deviceState(MapDevice dev) {
+    if (dev.pointId != 0) return _point(dev.pointId)?.state ?? 'normal';
+    if (dev.doorId != 0) {
+      final door = _doors.where((x) => x.id == dev.doorId).firstOrNull;
+      if (door == null) return 'normal';
+      final open = widget.board.alarms.any(
+        (a) =>
+            a.source == door.name &&
+            (a.kind == 'door_forced' || a.kind == 'door_held') &&
+            (a.active || a.needsAck),
+      );
+      return open ? 'active' : 'normal';
+    }
+    return 'normal';
+  }
+
+  /// The cameras a device opens: its own, else its point's or door's.
+  List<int> _deviceCameras(MapDevice dev) {
+    if (dev.cameras.isNotEmpty) return dev.cameras;
+    if (dev.pointId != 0) return _point(dev.pointId)?.cameras ?? const [];
+    if (dev.doorId != 0) {
+      return _doors.where((x) => x.id == dev.doorId).firstOrNull?.cameras ??
+          const [];
+    }
+    return const [];
+  }
+
+  String _deviceName(MapDevice dev) {
+    if (dev.label.isNotEmpty) return dev.label;
+    if (dev.pointId != 0) {
+      final p = _point(dev.pointId);
+      if (p != null) return p.name;
+    }
+    if (dev.doorId != 0) {
+      final door = _doors.where((x) => x.id == dev.doorId).firstOrNull;
+      if (door != null) return door.name;
+    }
+    return mapSymbol(dev.icon).$1;
+  }
+
+  void _openDevice(MapDevice dev) {
+    final tiles = {for (final t in widget.board.tiles) t.camera.id: t};
+    final cams = [
+      for (final id in _deviceCameras(dev))
+        if (tiles[id] != null) tiles[id]!,
+    ];
+    final state = _deviceState(dev);
+    final point = dev.pointId == 0 ? null : _point(dev.pointId);
+    if (cams.length == 1 && state == 'normal') {
+      _preview(cams.single);
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _deviceName(dev),
+                style: Theme.of(sheet).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                [
+                  switch (state) {
+                    'active' => 'Active',
+                    'fault' => 'Fault',
+                    _ => 'Normal',
+                  },
+                  if (point != null && point.text.isNotEmpty) point.text,
+                ].join(' · '),
+              ),
+              const SizedBox(height: 12),
+              if (cams.isEmpty)
+                const Text('No camera is linked to it.')
+              else
+                for (final t in cams)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.videocam_outlined),
+                    title: Text(t.name),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      _preview(t);
+                    },
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _deleteSelected() {
     final d = _draft;
     if (d == null) return;
     setState(() {
-      if (_selCamera != null) {
+      if (_selDevice != null && _selDevice! < d.devices.length) {
+        d.devices.removeAt(_selDevice!);
+      } else if (_selCamera != null) {
         d.cameras.removeWhere((c) => c.cameraId == _selCamera);
       } else if (_selShape != null && _selShape! < d.shapes.length) {
         d.shapes.removeAt(_selShape!);
       }
-      _selCamera = _selShape = null;
+      _selCamera = _selShape = _selDevice = null;
     });
   }
 
@@ -434,9 +608,19 @@ class _MapsPageState extends State<MapsPage> {
                   label: Text('Line'),
                 ),
                 ButtonSegment(
+                  value: MapTool.arrow,
+                  icon: Icon(Icons.arrow_right_alt),
+                  label: Text('Arrow'),
+                ),
+                ButtonSegment(
                   value: MapTool.rect,
                   icon: Icon(Icons.crop_square),
                   label: Text('Area'),
+                ),
+                ButtonSegment(
+                  value: MapTool.circle,
+                  icon: Icon(Icons.circle_outlined),
+                  label: Text('Circle'),
                 ),
                 ButtonSegment(
                   value: MapTool.text,
@@ -447,7 +631,7 @@ class _MapsPageState extends State<MapsPage> {
               selected: {_tool},
               onSelectionChanged: (s) => setState(() {
                 _tool = s.first;
-                _selCamera = _selShape = null;
+                _selCamera = _selShape = _selDevice = null;
               }),
             ),
             for (final e in drawingColors.entries)
@@ -497,10 +681,21 @@ class _MapsPageState extends State<MapsPage> {
               ),
             ),
             OutlinedButton.icon(
+              onPressed: _addDevice,
+              icon: const Icon(Icons.add_location_alt_outlined),
+              label: const Text('Add icon'),
+            ),
+            OutlinedButton.icon(
               onPressed: _upload,
               icon: const Icon(Icons.image_outlined),
               label: Text(_map!.hasImage ? 'Replace plan' : 'Upload plan'),
             ),
+            if (_selDevice != null)
+              OutlinedButton.icon(
+                onPressed: _editDevice,
+                icon: const Icon(Icons.tune),
+                label: const Text('Edit icon'),
+              ),
             if (sel != null) ...[
               Text('Direction', style: theme.textTheme.labelLarge),
               SizedBox(
@@ -515,12 +710,17 @@ class _MapsPageState extends State<MapsPage> {
               ),
             ],
             OutlinedButton.icon(
-              onPressed: _selCamera != null || _selShape != null
+              onPressed:
+                  _selCamera != null || _selShape != null || _selDevice != null
                   ? _deleteSelected
                   : null,
               icon: const Icon(Icons.delete_outline),
               label: Text(
-                _selCamera != null ? 'Take camera off map' : 'Delete drawing',
+                _selCamera != null
+                    ? 'Take camera off map'
+                    : _selDevice != null
+                    ? 'Remove icon'
+                    : 'Delete drawing',
               ),
             ),
             MenuAnchor(
@@ -594,7 +794,7 @@ class _MapsPageState extends State<MapsPage> {
                   drawing: _dragFrom == null || _dragTo == null
                       ? null
                       : MapShape(
-                          type: _tool == MapTool.rect ? 'rect' : 'line',
+                          type: _shapeType(_tool),
                           points: [_dragFrom!, _dragTo!],
                           color: _color,
                         ),
@@ -625,7 +825,7 @@ class _MapsPageState extends State<MapsPage> {
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
                   onTapUp: (d) => setState(() {
-                    _selCamera = null;
+                    _selCamera = _selDevice = null;
                     _selShape = hitShape(m, d.localPosition, size);
                   }),
                 ),
@@ -641,25 +841,53 @@ class _MapsPageState extends State<MapsPage> {
                     onTap: editing
                         ? () => setState(() {
                             _selCamera = c.cameraId;
-                            _selShape = null;
+                            _selShape = _selDevice = null;
                             _tool = MapTool.move;
                           })
                         : () => _preview(tiles[c.cameraId]!),
                     onDrag: editing && _tool == MapTool.move
                         ? (delta) => setState(() {
                             _selCamera = c.cameraId;
+                            _selDevice = null;
                             c.x = (c.x + delta.dx / size.width).clamp(0, 1);
                             c.y = (c.y + delta.dy / size.height).clamp(0, 1);
                           })
                         : null,
                   ),
                 ),
+            for (final (i, dev) in m.devices.indexed)
+              Positioned(
+                left: dev.x * size.width - 24 * dev.size,
+                top: dev.y * size.height - 24 * dev.size,
+                child: DeviceMarker(
+                  device: dev,
+                  name: _deviceName(dev),
+                  state: _deviceState(dev),
+                  selected: editing && _selDevice == i,
+                  onTap: editing
+                      ? () => setState(() {
+                          _selDevice = i;
+                          _selCamera = _selShape = null;
+                          _tool = MapTool.move;
+                        })
+                      : () => _openDevice(dev),
+                  onDrag: editing && _tool == MapTool.move
+                      ? (delta) => setState(() {
+                          _selDevice = i;
+                          dev.x = (dev.x + delta.dx / size.width).clamp(0, 1);
+                          dev.y = (dev.y + delta.dy / size.height).clamp(0, 1);
+                        })
+                      : null,
+                ),
+              ),
           ],
         );
         return InteractiveViewer(
           // While drawing, one finger draws; zoom with two fingers or the
           // mouse wheel.
-          panEnabled: !editing || _tool == MapTool.move && _selCamera == null,
+          panEnabled:
+              !editing ||
+              _tool == MapTool.move && _selCamera == null && _selDevice == null,
           maxScale: 8,
           boundaryMargin: const EdgeInsets.all(200),
           child: Center(
@@ -681,14 +909,17 @@ class _MapsPageState extends State<MapsPage> {
       // Ignore taps that barely moved.
       if ((a.$1 - b.$1).abs() < 0.005 && (a.$2 - b.$2).abs() < 0.005) return;
       d.shapes.add(
-        MapShape(
-          type: _tool == MapTool.rect ? 'rect' : 'line',
-          points: [a, b],
-          color: _color,
-        ),
+        MapShape(type: _shapeType(_tool), points: [a, b], color: _color),
       );
     });
   }
+
+  static String _shapeType(MapTool t) => switch (t) {
+    MapTool.rect => 'rect',
+    MapTool.circle => 'circle',
+    MapTool.arrow => 'arrow',
+    _ => 'line',
+  };
 
   Future<void> _addLabel((double, double) at) async {
     final d = _draft;
@@ -905,6 +1136,9 @@ int? hitShape(SiteMap m, Offset p, Size size) {
       case 'rect' when s.points.length >= 2:
         final r = Rect.fromPoints(at(s.points[0]), at(s.points[1]));
         if (r.inflate(8).contains(p)) return i;
+      case 'circle' when s.points.length >= 2:
+        final c = at(s.points[0]);
+        if ((p - c).distance <= (at(s.points[1]) - c).distance + 8) return i;
       default:
         for (var j = 0; j + 1 < s.points.length; j++) {
           if (_segDist(p, at(s.points[j]), at(s.points[j + 1])) < 10) return i;
@@ -959,6 +1193,32 @@ class MapPainter extends CustomPainter {
           final r = Rect.fromPoints(at(s.points[0]), at(s.points[1]));
           canvas.drawRect(r, Paint()..color = color.withValues(alpha: 0.15));
           canvas.drawRect(r, stroke);
+        case 'circle' when s.points.length >= 2:
+          final c = at(s.points[0]);
+          final r = (at(s.points[1]) - c).distance;
+          canvas.drawCircle(
+            c,
+            r,
+            Paint()..color = color.withValues(alpha: 0.15),
+          );
+          canvas.drawCircle(c, r, stroke);
+        case 'arrow' when s.points.length >= 2:
+          final a = at(s.points[0]), b = at(s.points[1]);
+          canvas.drawLine(a, b, stroke);
+          final dir = math.atan2(b.dy - a.dy, b.dx - a.dx);
+          const head = 14.0;
+          final path = Path()
+            ..moveTo(b.dx, b.dy)
+            ..lineTo(
+              b.dx - head * math.cos(dir - 0.45),
+              b.dy - head * math.sin(dir - 0.45),
+            )
+            ..lineTo(
+              b.dx - head * math.cos(dir + 0.45),
+              b.dy - head * math.sin(dir + 0.45),
+            )
+            ..close();
+          canvas.drawPath(path, Paint()..color = color);
         case 'text':
           final tp = TextPainter(
             text: TextSpan(
@@ -1058,4 +1318,402 @@ class _NameDialogState extends State<_NameDialog> {
       ),
     ],
   );
+}
+
+/// An icon on the map. When its point or door is active it flashes red (or
+/// stays red with a ring when the system asks for less motion); a fault is
+/// amber. The state is also in its label, so colour is not the only sign.
+class DeviceMarker extends StatefulWidget {
+  const DeviceMarker({
+    super.key,
+    required this.device,
+    required this.name,
+    required this.state,
+    required this.onTap,
+    this.onDrag,
+    this.selected = false,
+  });
+
+  final MapDevice device;
+  final String name;
+
+  /// normal, active or fault.
+  final String state;
+  final VoidCallback onTap;
+  final ValueChanged<Offset>? onDrag;
+  final bool selected;
+
+  @override
+  State<DeviceMarker> createState() => _DeviceMarkerState();
+}
+
+class _DeviceMarkerState extends State<DeviceMarker>
+    with SingleTickerProviderStateMixin {
+  late final _blink = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 600),
+  );
+
+  void _sync(bool calm) {
+    if (widget.state == 'active' && !calm) {
+      if (!_blink.isAnimating) _blink.repeat(reverse: true);
+    } else {
+      _blink
+        ..stop()
+        ..value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _blink.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final colors = StateColors.read(context);
+    final dev = widget.device;
+    final sym = mapSymbol(dev.icon);
+    final base = dev.color.isEmpty ? sym.$3 : parseHex(dev.color);
+    final calm = MediaQuery.of(context).disableAnimations;
+    _sync(calm);
+    final side = 48 * dev.size;
+    final stateText = switch (widget.state) {
+      'active' => 'active',
+      'fault' => 'fault',
+      _ => '',
+    };
+    return Semantics(
+      button: true,
+      label: [widget.name, if (stateText.isNotEmpty) stateText].join(', '),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        onPanUpdate: widget.onDrag == null
+            ? null
+            : (d) => widget.onDrag!(d.delta),
+        child: SizedBox(
+          width: side,
+          height: side,
+          child: AnimatedBuilder(
+            animation: _blink,
+            builder: (context, _) {
+              final active = widget.state == 'active';
+              final fill = active
+                  ? Color.lerp(
+                      colors.alarm,
+                      Colors.white,
+                      calm ? 0 : _blink.value * 0.7,
+                    )!
+                  : widget.state == 'fault'
+                  ? faultColor(context)
+                  : scheme.surface;
+              final fg = active || widget.state == 'fault'
+                  ? readableOn(fill)
+                  : base;
+              return Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  if (active)
+                    Container(
+                      width: side * 0.95,
+                      height: side * 0.95,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: colors.alarm, width: 3),
+                      ),
+                    ),
+                  Container(
+                    width: side * 0.66,
+                    height: side * 0.66,
+                    decoration: BoxDecoration(
+                      color: fill,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: widget.selected ? scheme.primary : base,
+                        width: widget.selected ? 4 : 2,
+                      ),
+                    ),
+                    child: Icon(sym.$2, size: side * 0.4, color: fg),
+                  ),
+                  if (dev.label.isNotEmpty || stateText.isNotEmpty)
+                    Positioned(
+                      top: side * 0.88,
+                      child: ExcludeSemantics(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? colors.alarm
+                                : scheme.surface.withValues(alpha: 0.9),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            [
+                              if (dev.label.isNotEmpty) dev.label,
+                              if (stateText.isNotEmpty) stateText.toUpperCase(),
+                            ].join(' · '),
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: active
+                                      ? readableOn(colors.alarm)
+                                      : null,
+                                ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Picks a symbol for a new map icon; pops its name.
+class SymbolPicker extends StatelessWidget {
+  const SymbolPicker({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('Add an icon'),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final g in mapSymbolGroups.entries) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 8, bottom: 4),
+                  child: Text(g.key, style: theme.textTheme.titleSmall),
+                ),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    for (final e in g.value.entries)
+                      SizedBox(
+                        width: 104,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => Navigator.pop(context, e.key),
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Column(
+                              children: [
+                                Icon(e.value.$2, color: e.value.$3, size: 28),
+                                const SizedBox(height: 4),
+                                Text(
+                                  e.value.$1,
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.labelSmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Changes a map icon: its label, size, and what it shows and opens.
+class DeviceDialog extends StatefulWidget {
+  const DeviceDialog({
+    super.key,
+    required this.device,
+    this.points = const [],
+    this.doors = const [],
+    this.tiles = const [],
+  });
+
+  final MapDevice device;
+  final List<Point> points;
+  final List<Door> doors;
+  final List<CameraTile> tiles;
+
+  @override
+  State<DeviceDialog> createState() => _DeviceDialogState();
+}
+
+class _DeviceDialogState extends State<DeviceDialog> {
+  late final _label = TextEditingController(text: widget.device.label);
+  late String _icon = widget.device.icon;
+  late double _size = widget.device.size;
+  late int _point = widget.points.any((p) => p.id == widget.device.pointId)
+      ? widget.device.pointId
+      : 0;
+  late int _door = widget.doors.any((d) => d.id == widget.device.doorId)
+      ? widget.device.doorId
+      : 0;
+  late final Set<int> _cams = {...widget.device.cameras};
+
+  @override
+  void dispose() {
+    _label.dispose();
+    super.dispose();
+  }
+
+  Future<void> _changeIcon() async {
+    final icon = await showDialog<String>(
+      context: context,
+      builder: (_) => const SymbolPicker(),
+    );
+    if (icon != null) setState(() => _icon = icon);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sym = mapSymbol(_icon);
+    return AlertDialog(
+      title: const Text('Map icon'),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(sym.$2, color: sym.$3),
+                title: Text(sym.$1),
+                trailing: TextButton(
+                  onPressed: _changeIcon,
+                  child: const Text('Change'),
+                ),
+              ),
+              TextField(
+                controller: _label,
+                decoration: const InputDecoration(
+                  labelText: 'Label (optional)',
+                  hintText: 'Kitchen',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text('Size', style: theme.textTheme.labelLarge),
+              Slider(
+                value: _size,
+                min: 0.5,
+                max: 3,
+                divisions: 10,
+                label: '${(_size * 100).round()}%',
+                onChanged: (v) => setState(() => _size = v),
+              ),
+              DropdownButtonFormField<int>(
+                initialValue: _point,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Shows the state of',
+                  helperText:
+                      'A detector or input from Integrations; it flashes red '
+                      'when active',
+                ),
+                items: [
+                  const DropdownMenuItem(value: 0, child: Text('Nothing')),
+                  for (final p in widget.points)
+                    DropdownMenuItem(
+                      value: p.id,
+                      child: Text(
+                        p.name == p.key ? p.name : '${p.name} (${p.key})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (v) => setState(() {
+                  _point = v ?? 0;
+                  if (_point != 0) _door = 0;
+                }),
+              ),
+              if (widget.doors.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  initialValue: _door,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Or a door',
+                    helperText: 'It flashes while the door is forced or held',
+                  ),
+                  items: [
+                    const DropdownMenuItem(value: 0, child: Text('No door')),
+                    for (final d in widget.doors)
+                      DropdownMenuItem(value: d.id, child: Text(d.name)),
+                  ],
+                  onChanged: (v) => setState(() {
+                    _door = v ?? 0;
+                    if (_door != 0) _point = 0;
+                  }),
+                ),
+              ],
+              const SizedBox(height: 16),
+              Text('Cameras it opens', style: theme.textTheme.titleSmall),
+              Text(
+                'None ticked uses the cameras linked to its detector or door.',
+                style: theme.textTheme.bodySmall,
+              ),
+              for (final t in widget.tiles)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _cams.contains(t.camera.id),
+                  title: Text(t.name),
+                  onChanged: (v) => setState(
+                    () => v == true
+                        ? _cams.add(t.camera.id)
+                        : _cams.remove(t.camera.id),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            MapDevice(
+              x: widget.device.x,
+              y: widget.device.y,
+              icon: _icon,
+              label: _label.text.trim(),
+              color: widget.device.color,
+              size: _size,
+              pointId: _point,
+              doorId: _door,
+              cameras: _cams.toList(),
+            ),
+          ),
+          child: const Text('Done'),
+        ),
+      ],
+    );
+  }
 }

@@ -131,6 +131,10 @@ void main() {
       retentionDays: 0,
       keepAllDays: 0,
       recordSchedule: null,
+      analytics: null,
+      recordTemplate: '',
+      privacy: null,
+      copyTo: const <int>[],
     ));
   });
 

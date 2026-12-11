@@ -1,12 +1,18 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart';
 import '../api/models.dart';
+import 'camera_device.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
+import '../ui/relays.dart';
 import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
+import '../ui/zones.dart';
 import '../ui/zoom.dart';
 
 /// Every camera as a card, for phones and narrow windows.
@@ -238,6 +244,13 @@ class CameraPage extends StatelessWidget {
   }
 
   Future<void> _edit(BuildContext context, CameraTile tile) async {
+    var templates = const <String>[];
+    try {
+      templates = await actions.recordTemplates?.call() ?? const [];
+    } catch (_) {
+      // The dialog still works without schedules to pick.
+    }
+    if (!context.mounted) return;
     final saved = await showDialog<CameraEdit>(
       context: context,
       builder: (_) => EditCameraDialog(
@@ -248,7 +261,19 @@ class CameraPage extends StatelessWidget {
         retentionDays: tile.camera.retentionDays,
         keepAllDays: tile.camera.keepAllDays,
         recordSchedule: tile.camera.recordSchedule,
+        analytics: tile.camera.analytics,
+        objectDetection: board.media.objectDetection,
+        picture: actions.snapshot == null
+            ? null
+            : () => actions.snapshot!(tile.camera),
         defaultRetentionDays: board.media.retentionDays,
+        others: [
+          for (final c in board.cameras)
+            if (c.id != tile.camera.id) c,
+        ],
+        templates: templates,
+        recordTemplate: tile.camera.recordTemplate,
+        privacy: tile.camera.privacy,
       ),
     );
     if (saved == null || !context.mounted) return;
@@ -294,14 +319,27 @@ class CameraPage extends StatelessWidget {
               if (tile != null && canRemove)
                 PopupMenuButton<String>(
                   tooltip: 'More',
-                  onSelected: (v) => v == 'edit'
-                      ? _edit(context, tile)
-                      : _confirmRemove(context, tile),
+                  onSelected: (v) => switch (v) {
+                    'edit' => _edit(context, tile),
+                    'device' => showDialog<void>(
+                      context: context,
+                      builder: (_) => CameraDeviceDialog(
+                        source: board.source as CameraDeviceSource,
+                        camera: tile.camera,
+                      ),
+                    ),
+                    _ => _confirmRemove(context, tile),
+                  },
                   itemBuilder: (_) => [
                     if (actions.editCamera != null)
                       const PopupMenuItem(
                         value: 'edit',
                         child: Text('Camera settings'),
+                      ),
+                    if (board.source is CameraDeviceSource)
+                      const PopupMenuItem(
+                        value: 'device',
+                        child: Text('Picture and streams'),
                       ),
                     const PopupMenuItem(
                       value: 'remove',
@@ -343,6 +381,8 @@ class CameraPage extends StatelessWidget {
                     ),
                     if (user.canAcknowledge && actions.ptz != null)
                       PtzPanel(source: actions.ptz!, cameraId: cameraId),
+                    if (user.canAcknowledge && actions.ptz != null)
+                      RelayPanel(source: actions.ptz!, cameraId: cameraId),
                     if (live != null)
                       Padding(
                         padding: const EdgeInsets.all(8),
@@ -373,11 +413,39 @@ class EditCameraDialog extends StatefulWidget {
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
+    this.analytics,
+    this.picture,
+    this.objectDetection = false,
     this.defaultRetentionDays = 0,
+    this.others = const [],
+    this.templates = const [],
+    this.recordTemplate = '',
+    this.privacy,
   });
+
+  /// The camera's privacy zones; null when none.
+  final Privacy? privacy;
+
+  /// Names of the server's recording schedules.
+  final List<String> templates;
+
+  /// The schedule the camera records by; empty for its own setting.
+  final String recordTemplate;
+
+  /// Other cameras the settings can also be applied to.
+  final List<Camera> others;
+
+  /// Offers looking for people and vehicles, when the server can.
+  final bool objectDetection;
 
   /// Records only in this window; null records all the time.
   final RuleSchedule? recordSchedule;
+
+  /// The server's own analytics; null when off.
+  final Analytics? analytics;
+
+  /// Loads a still picture, for drawing zones.
+  final Future<Uint8List> Function()? picture;
 
   final String name, group;
   final bool recordingOff;
@@ -403,10 +471,52 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
   late int _days = widget.retentionDays;
   late int _keepAll = widget.keepAllDays;
   late bool _scheduled = widget.recordSchedule != null;
+  late String _template = widget.templates.contains(widget.recordTemplate)
+      ? widget.recordTemplate
+      : '';
   late RuleSchedule _schedule =
       widget.recordSchedule ??
       const RuleSchedule(days: [1, 2, 3, 4, 5], from: '18:00', to: '07:00');
+  late bool _motion = widget.analytics?.motion ?? false;
+  late bool _objects = widget.analytics?.objects ?? false;
+  late int _sensitivity = widget.analytics?.sensitivity ?? 5;
+  late List<Zone> _zones = widget.analytics?.zones ?? const [];
+  Set<int> _copyTo = {};
   String? _error;
+
+  Future<void> _pickOthers() async {
+    final got = await showDialog<Set<int>>(
+      context: context,
+      builder: (_) =>
+          ApplyToCamerasDialog(cameras: widget.others, chosen: _copyTo),
+    );
+    if (got != null) setState(() => _copyTo = got);
+  }
+
+  late List<Zone> _privacy = widget.privacy?.zones ?? const [];
+  bool _privacyChanged = false;
+
+  Future<void> _drawPrivacy() async {
+    final got = await showDialog<List<Zone>>(
+      context: context,
+      builder: (_) =>
+          ZoneEditorDialog(zones: _privacy, picture: widget.picture),
+    );
+    if (got != null) {
+      setState(() {
+        _privacy = got;
+        _privacyChanged = true;
+      });
+    }
+  }
+
+  Future<void> _drawZones() async {
+    final got = await showDialog<List<Zone>>(
+      context: context,
+      builder: (_) => ZoneEditorDialog(zones: _zones, picture: widget.picture),
+    );
+    if (got != null) setState(() => _zones = got);
+  }
 
   static const _choices = [1, 3, 7, 14, 30, 60, 90, 180, 365];
   static const _keepAllChoices = [1, 2, 3, 7, 14, 30];
@@ -435,7 +545,34 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       retentionDays: _days,
       keepAllDays: _keepAll,
       recordSchedule: _recording && _scheduled ? _schedule : null,
+      recordTemplate: _recording ? _template : '',
+      analytics: _motion || _objects
+          ? Analytics(
+              motion: _motion,
+              sensitivity: _sensitivity,
+              zones: _zones,
+              objects: _objects,
+            )
+          : null,
+      privacy: _privacyChanged ? _privacy : null,
+      copyTo: _copyTo.isEmpty ? const <int>[] : (_copyTo.toList()..sort()),
     ));
+  }
+
+  String _privacyText() {
+    final n = _privacy.length;
+    if (n == 0) return 'Nothing hidden';
+    final areas = n == 1 ? '1 area hidden' : '$n areas hidden';
+    if (_privacyChanged) {
+      return '$areas. Saving asks the camera to hide them in its video';
+    }
+    final p = widget.privacy;
+    if (p != null && p.onCamera) {
+      return '$areas by the camera: in live video, recordings and exports';
+    }
+    final why = p == null || p.error.isEmpty ? '' : ' (${p.error})';
+    return '$areas in the app only: recordings and exports still show '
+        'them$why';
   }
 
   @override
@@ -483,6 +620,8 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             subtitle: Text(
               !_recording
                   ? 'Not recording; live video still works'
+                  : _template.isNotEmpty
+                  ? 'Recording by the schedule “$_template”'
                   : _scheduled
                   ? 'Recording ${describeSchedule(_schedule)}'
                   : 'Recording all the time',
@@ -490,7 +629,28 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             value: _recording,
             onChanged: (v) => setState(() => _recording = v),
           ),
-          if (_recording) ...[
+          if (_recording && widget.templates.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: DropdownButtonFormField<String>(
+                key: const ValueKey('record-template'),
+                initialValue: _template,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Recording schedule',
+                ),
+                items: [
+                  const DropdownMenuItem(
+                    value: '',
+                    child: Text('Its own setting'),
+                  ),
+                  for (final t in widget.templates)
+                    DropdownMenuItem(value: t, child: Text(t)),
+                ],
+                onChanged: (v) => setState(() => _template = v ?? ''),
+              ),
+            ),
+          if (_recording && _template.isEmpty) ...[
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,
@@ -564,10 +724,86 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
             ],
             onChanged: (v) => setState(() => _keepAll = v ?? 0),
           ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Motion detection on the server'),
+            subtitle: Text(
+              _motion
+                  ? 'Movement ${_zones.isEmpty ? 'anywhere in the picture' : 'in ${_zones.length == 1 ? '1 zone' : '${_zones.length} zones'}'} is a motion event'
+                  : 'For cameras whose own motion detection is missing or '
+                        'not good enough',
+            ),
+            value: _motion,
+            onChanged: (v) => setState(() => _motion = v),
+          ),
+          if (widget.objectDetection || _objects)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Look for people and vehicles'),
+              subtitle: const Text(
+                'The server checks moving things with its own model and '
+                'reports a person or vehicle event',
+              ),
+              value: _objects,
+              onChanged: (v) => setState(() => _objects = v),
+            ),
+          if (_motion || _objects) ...[
+            Row(
+              children: [
+                const Text('Sensitivity'),
+                Expanded(
+                  child: Slider(
+                    value: _sensitivity.toDouble(),
+                    min: 1,
+                    max: 10,
+                    divisions: 9,
+                    label: '$_sensitivity',
+                    semanticFormatterCallback: (v) =>
+                        'Sensitivity ${v.round()} of 10',
+                    onChanged: (v) => setState(() => _sensitivity = v.round()),
+                  ),
+                ),
+                SizedBox(width: 24, child: Text('$_sensitivity')),
+              ],
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: _drawZones,
+                icon: const Icon(Icons.pentagon_outlined),
+                label: Text(_zones.isEmpty ? 'Draw zones' : 'Change zones'),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.visibility_off_outlined),
+            title: const Text('Privacy zones'),
+            subtitle: Text(_privacyText()),
+            trailing: OutlinedButton(
+              key: const ValueKey('privacy-zones'),
+              onPressed: _drawPrivacy,
+              child: Text(_privacy.isEmpty ? 'Hide areas' : 'Change'),
+            ),
+          ),
         ],
       ),
     ),
     actions: [
+      if (widget.others.isNotEmpty)
+        TextButton.icon(
+          key: const ValueKey('apply-to-others'),
+          onPressed: _pickOthers,
+          icon: const Icon(Icons.copy_all_outlined),
+          label: Text(
+            _copyTo.isEmpty
+                ? 'Also apply to…'
+                : 'Also apply to ${_copyTo.length} '
+                      '${_copyTo.length == 1 ? 'camera' : 'cameras'}',
+          ),
+        ),
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancel'),
@@ -575,6 +811,110 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       FilledButton(onPressed: _save, child: const Text('Save camera')),
     ],
   );
+}
+
+/// Picks other cameras to copy a camera's recording and analytics
+/// settings to.
+class ApplyToCamerasDialog extends StatefulWidget {
+  const ApplyToCamerasDialog({
+    super.key,
+    required this.cameras,
+    this.chosen = const {},
+  });
+
+  final List<Camera> cameras;
+  final Set<int> chosen;
+
+  @override
+  State<ApplyToCamerasDialog> createState() => _ApplyToCamerasDialogState();
+}
+
+class _ApplyToCamerasDialogState extends State<ApplyToCamerasDialog> {
+  late final Set<int> _chosen = {...widget.chosen};
+  String _q = '';
+
+  String _label(Camera c) => c.name.isEmpty ? 'Camera ${c.id}' : c.name;
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _q.toLowerCase();
+    final shown =
+        [
+          for (final c in widget.cameras)
+            if (q.isEmpty ||
+                _label(c).toLowerCase().contains(q) ||
+                c.group.toLowerCase().contains(q))
+              c,
+        ]..sort(
+          (a, b) => _label(a).toLowerCase().compareTo(_label(b).toLowerCase()),
+        );
+    final all = shown.isNotEmpty && shown.every((c) => _chosen.contains(c.id));
+    return AlertDialog(
+      title: const Text('Apply to other cameras'),
+      content: SizedBox(
+        width: 400,
+        height: 420,
+        child: Column(
+          children: [
+            const Text(
+              'They get the same recording, retention, schedule and '
+              'analytics settings. Each keeps its own name, group and zones.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: 'Find a camera',
+              ),
+              onChanged: (v) => setState(() => _q = v.trim()),
+            ),
+            CheckboxListTile(
+              value: all,
+              title: const Text('All shown'),
+              controlAffinity: ListTileControlAffinity.leading,
+              onChanged: shown.isEmpty
+                  ? null
+                  : (v) => setState(() {
+                      for (final c in shown) {
+                        v == true ? _chosen.add(c.id) : _chosen.remove(c.id);
+                      }
+                    }),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(
+                children: [
+                  for (final c in shown)
+                    CheckboxListTile(
+                      key: ValueKey('apply-${c.id}'),
+                      value: _chosen.contains(c.id),
+                      title: Text(_label(c)),
+                      subtitle: c.group.isEmpty ? null : Text(c.group),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      onChanged: (v) => setState(
+                        () => v == true
+                            ? _chosen.add(c.id)
+                            : _chosen.remove(c.id),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _chosen),
+          child: Text('Choose ${_chosen.length}'),
+        ),
+      ],
+    );
+  }
 }
 
 String _daysText(int d) => switch (d) {
@@ -628,6 +968,9 @@ class _AlarmBanner extends StatelessWidget {
             ),
             if (onReplay != null)
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: scheme.onErrorContainer,
+                ),
                 onPressed: onReplay,
                 child: const Text('Play recording'),
               ),

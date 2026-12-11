@@ -1,0 +1,340 @@
+// Command camsim pretends to be a site of ONVIF cameras, for trying Amax
+// VMS without real ones. Each camera answers ONVIF on its own port (device,
+// media, events, PTZ, imaging and relay services) and streams a moving
+// test picture over RTSP from a MediaMTX that camsim starts itself.
+//
+//	go run ./cmd/camsim -mediamtx /path/to/mediamtx
+//
+// Then add http://127.0.0.1:8081/onvif/device_service (8082, ...) in the
+// app with user admin and password camsim-pass. Cameras send motion every
+// half minute and camera 2 a person detection every minute; camera 1 has
+// PTZ. Needs ffmpeg on the PATH. Not shipped; for testing only.
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"flag"
+	"fmt"
+	"html"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+)
+
+var models = []struct{ make, model string }{
+	{"Avigilon", "3.0C-H3A-BO1-IR"},
+	{"AXIS", "P3268-LVE"},
+	{"Hanwha", "XNV-8080R"},
+	{"Hikvision", "DS-2CD2386G2-ISU"},
+}
+
+func main() {
+	n := flag.Int("n", 4, "number of cameras")
+	base := flag.Int("port", 8081, "ONVIF port of the first camera; the others follow")
+	rtspPort := flag.Int("rtsp-port", 8654, "RTSP port of the test pictures")
+	user := flag.String("user", "admin", "camera user name")
+	pass := flag.String("pass", "camsim-pass", "camera password")
+	mtx := flag.String("mediamtx", "mediamtx", "path to the mediamtx binary that streams the test pictures")
+	every := flag.Duration("motion", 30*time.Second, "how often cameras report motion")
+	flag.Parse()
+
+	dir, err := os.MkdirTemp("", "camsim")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if err := startVideo(ctx, dir, *mtx, *n, *rtspPort); err != nil {
+		log.Fatal(err)
+	}
+	for i := 1; i <= *n; i++ {
+		c := &camera{n: i, user: *user, pass: *pass, rtsp: fmt.Sprintf("rtsp://127.0.0.1:%d", *rtspPort), every: *every,
+			ptz: i == 1, relay: map[string]bool{"RelayOutput_0": false}}
+		addr := fmt.Sprintf("127.0.0.1:%d", *base+i-1)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("camera %d: http://%s/onvif/device_service (%s %s)", i, addr, c.make(), c.model())
+		go http.Serve(ln, c)
+	}
+	<-ctx.Done()
+}
+
+// startVideo runs MediaMTX with one moving test picture per stream.
+func startVideo(ctx context.Context, dir, bin string, n, port int) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "logLevel: warn\nrtspAddress: 127.0.0.1:%d\nrtspTransports: [tcp]\nrtmp: false\nhls: false\nwebrtc: false\nsrt: false\nmoq: false\nplayback: false\napi: false\npaths:\n", port)
+	for i := 1; i <= n; i++ {
+		for _, s := range []struct {
+			name, size string
+		}{{"hi", "960x540"}, {"lo", "480x270"}} {
+			fmt.Fprintf(&b, "  sim%d_%s:\n    runOnInit: >-\n      ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=%s:rate=10\n      -vf \"drawtext=text='Camera %d  %%{localtime}':fontcolor=white:fontsize=24:x=12:y=12:box=1:boxcolor=black@0.6\"\n      -c:v libx264 -preset ultrafast -tune zerolatency -g 20 -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:%d/$MTX_PATH\n    runOnInitRestart: yes\n",
+				i, s.name, s.size, i, port)
+		}
+	}
+	cfg := filepath.Join(dir, "mediamtx.yml")
+	if err := os.WriteFile(cfg, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, bin, cfg)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start mediamtx: %w", err)
+	}
+	go cmd.Wait()
+	return nil
+}
+
+type camera struct {
+	n          int
+	masks      int
+	user, pass string
+	rtsp       string
+	every      time.Duration
+	ptz        bool
+
+	mu       sync.Mutex
+	relay    map[string]bool
+	picture  map[string]string
+	pullFrom time.Time
+}
+
+func (c *camera) make() string  { return models[(c.n-1)%len(models)].make }
+func (c *camera) model() string { return models[(c.n-1)%len(models)].model }
+
+var (
+	reUser    = regexp.MustCompile(`<Username>([^<]*)</Username>`)
+	rePass    = regexp.MustCompile(`#PasswordDigest">([^<]*)</Password>`)
+	reNonce   = regexp.MustCompile(`#Base64Binary">([^<]*)</Nonce>`)
+	reCreated = regexp.MustCompile(`<Created[^>]*>([^<]*)</Created>`)
+	reToken   = regexp.MustCompile(`<trt:ProfileToken>([^<]*)</trt:ProfileToken>`)
+	reRelay   = regexp.MustCompile(`<tds:RelayOutputToken>([^<]*)</tds:RelayOutputToken>\s*<tds:LogicalState>([^<]*)</tds:LogicalState>`)
+	reNewPass = regexp.MustCompile(`<tt:Password>([^<]*)</tt:Password>`)
+	reNumber  = regexp.MustCompile(`<tt:(Brightness|ColorSaturation|Contrast|Sharpness)>([^<]*)</tt:`)
+)
+
+func (c *camera) authorised(body string) bool {
+	u, p, nn, cr := reUser.FindStringSubmatch(body), rePass.FindStringSubmatch(body), reNonce.FindStringSubmatch(body), reCreated.FindStringSubmatch(body)
+	if u == nil || p == nil || nn == nil || cr == nil {
+		return false
+	}
+	nonce, _ := base64.StdEncoding.DecodeString(nn[1])
+	return u[1] == c.user && p[1] == onvif.PasswordDigest(nonce, cr[1], c.pass)
+}
+
+func reply(w http.ResponseWriter, inner string) {
+	w.Header().Set("Content-Type", "application/soap+xml")
+	fmt.Fprintf(w, `<?xml version="1.0"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl" xmlns:wsa5="http://www.w3.org/2005/08/addressing"><env:Body>%s</env:Body></env:Envelope>`, inner)
+}
+
+func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/snapshot.jpg" {
+		c.snapshot(w, r)
+		return
+	}
+	b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body := string(b)
+	base := "http://" + r.Host
+	if strings.Contains(body, "GetSystemDateAndTime") {
+		now := time.Now().UTC()
+		reply(w, fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
+			now.Hour(), now.Minute(), now.Second(), now.Year(), int(now.Month()), now.Day()))
+		return
+	}
+	if !c.authorised(body) {
+		w.WriteHeader(http.StatusBadRequest)
+		reply(w, `<env:Fault><env:Code><env:Value>env:Sender</env:Value><env:Subcode><env:Value>ter:NotAuthorized</env:Value></env:Subcode></env:Code><env:Reason><env:Text>Sender not authorized</env:Text></env:Reason></env:Fault>`)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case strings.Contains(body, "GetNetworkInterfaces"):
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		reply(w, fmt.Sprintf(`<tds:GetNetworkInterfacesResponse><tds:NetworkInterfaces token="eth0"><tt:Enabled>true</tt:Enabled><tt:Info><tt:Name>eth0</tt:Name><tt:HwAddress>02:00:5e:00:00:%02x</tt:HwAddress></tt:Info><tt:IPv4><tt:Enabled>true</tt:Enabled><tt:Config><tt:Manual><tt:Address>%s</tt:Address><tt:PrefixLength>24</tt:PrefixLength></tt:Manual><tt:DHCP>false</tt:DHCP></tt:Config></tt:IPv4></tds:NetworkInterfaces></tds:GetNetworkInterfacesResponse>`, c.n, host))
+	case strings.Contains(body, "SystemReboot"):
+		reply(w, `<tds:SystemRebootResponse><tds:Message>Rebooting (simulated)</tds:Message></tds:SystemRebootResponse>`)
+	case strings.Contains(body, "GetUsers"):
+		reply(w, `<tds:GetUsersResponse><tds:User><tt:Username>`+c.user+`</tt:Username><tt:UserLevel>Administrator</tt:UserLevel></tds:User></tds:GetUsersResponse>`)
+	case strings.Contains(body, "SetUser"):
+		if m := reNewPass.FindStringSubmatch(body); m != nil {
+			c.pass = html.UnescapeString(m[1])
+		}
+		reply(w, `<tds:SetUserResponse/>`)
+	case strings.Contains(body, "GetServices"):
+		reply(w, `<tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/device/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/device_service</tds:XAddr></tds:Service><tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/media2_service</tds:XAddr></tds:Service></tds:GetServicesResponse>`)
+	case strings.Contains(body, "GetVideoSourceConfigurations"):
+		reply(w, `<tr2:GetVideoSourceConfigurationsResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Configurations token="vsc0"/></tr2:GetVideoSourceConfigurationsResponse>`)
+	case strings.Contains(body, "GetMaskOptions"):
+		reply(w, `<tr2:GetMaskOptionsResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Options MaxMasks="4" MaxPoints="8"><tt:Types>Color</tt:Types></tr2:Options></tr2:GetMaskOptionsResponse>`)
+	case strings.Contains(body, "CreateMask"):
+		c.masks++
+		log.Printf("camera %d: privacy mask %d drawn (simulated)", c.n, c.masks)
+		reply(w, fmt.Sprintf(`<tr2:CreateMaskResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Token>mask%d</tr2:Token></tr2:CreateMaskResponse>`, c.masks))
+	case strings.Contains(body, "DeleteMask"):
+		reply(w, `<tr2:DeleteMaskResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"/>`)
+	case strings.Contains(body, "GetCapabilities"):
+		ptz := ""
+		if c.ptz {
+			ptz = `<tt:PTZ><tt:XAddr>` + base + `/onvif/ptz_service</tt:XAddr></tt:PTZ>`
+		}
+		reply(w, `<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Events><tt:XAddr>`+base+`/onvif/event_service</tt:XAddr></tt:Events><tt:Imaging><tt:XAddr>`+base+`/onvif/imaging_service</tt:XAddr></tt:Imaging><tt:Media><tt:XAddr>`+base+`/onvif/media_service</tt:XAddr></tt:Media>`+ptz+`</tds:Capabilities></tds:GetCapabilitiesResponse>`)
+	case strings.Contains(body, "GetDeviceInformation"):
+		reply(w, fmt.Sprintf(`<tds:GetDeviceInformationResponse><tds:Manufacturer>%s</tds:Manufacturer><tds:Model>%s</tds:Model><tds:FirmwareVersion>sim-1.0</tds:FirmwareVersion><tds:SerialNumber>SIM%06d</tds:SerialNumber><tds:HardwareId>sim</tds:HardwareId></tds:GetDeviceInformationResponse>`, c.make(), c.model(), c.n))
+	case strings.Contains(body, "GetProfiles"):
+		ptzConf := ""
+		if c.ptz {
+			ptzConf = `<tt:PTZConfiguration token="ptz0"><tt:Name>PTZ</tt:Name></tt:PTZConfiguration>`
+		}
+		reply(w, `<trt:GetProfilesResponse>`+
+			`<trt:Profiles token="hi" fixed="true">`+ptzConf+`<tt:Name>High</tt:Name><tt:VideoSourceConfiguration token="vs"><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="enc_hi"><tt:Name>enc_hi</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>960</tt:Width><tt:Height>540</tt:Height></tt:Resolution><tt:Quality>70</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>2000</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></tt:VideoEncoderConfiguration></trt:Profiles>`+
+			`<trt:Profiles token="lo" fixed="true"><tt:Name>Low</tt:Name><tt:VideoSourceConfiguration token="vs"><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="enc_lo"><tt:Name>enc_lo</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:Resolution><tt:Quality>50</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></tt:VideoEncoderConfiguration></trt:Profiles>`+
+			`</trt:GetProfilesResponse>`)
+	case strings.Contains(body, "GetStreamUri"):
+		tok := "hi"
+		if m := reToken.FindStringSubmatch(body); m != nil {
+			tok = m[1]
+		}
+		reply(w, fmt.Sprintf(`<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>%s/sim%d_%s</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse>`, c.rtsp, c.n, tok))
+	case strings.Contains(body, "GetSnapshotUri"):
+		reply(w, `<trt:GetSnapshotUriResponse><trt:MediaUri><tt:Uri>`+base+`/snapshot.jpg</tt:Uri></trt:MediaUri></trt:GetSnapshotUriResponse>`)
+	case strings.Contains(body, "GetVideoSources"):
+		reply(w, `<trt:GetVideoSourcesResponse><trt:VideoSources token="VideoSource_1"><tt:Framerate>10</tt:Framerate></trt:VideoSources></trt:GetVideoSourcesResponse>`)
+	case strings.Contains(body, "GetVideoEncoderConfigurations"):
+		reply(w, `<trt:GetVideoEncoderConfigurationsResponse><trt:Configurations token="enc_hi"><tt:Name>enc_hi</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>960</tt:Width><tt:Height>540</tt:Height></tt:Resolution><tt:Quality>70</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>2000</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></trt:Configurations><trt:Configurations token="enc_lo"><tt:Name>enc_lo</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:Resolution><tt:Quality>50</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></trt:Configurations></trt:GetVideoEncoderConfigurationsResponse>`)
+	case strings.Contains(body, "GetVideoEncoderConfigurationOptions"):
+		reply(w, `<trt:GetVideoEncoderConfigurationOptionsResponse><trt:Options><tt:QualityRange><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:QualityRange><tt:H264><tt:ResolutionsAvailable><tt:Width>960</tt:Width><tt:Height>540</tt:Height></tt:ResolutionsAvailable><tt:ResolutionsAvailable><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:ResolutionsAvailable><tt:GovLengthRange><tt:Min>1</tt:Min><tt:Max>250</tt:Max></tt:GovLengthRange><tt:FrameRateRange><tt:Min>1</tt:Min><tt:Max>30</tt:Max></tt:FrameRateRange><tt:H264ProfilesSupported>Main</tt:H264ProfilesSupported></tt:H264><tt:Extension><tt:H264><tt:BitrateRange><tt:Min>64</tt:Min><tt:Max>16000</tt:Max></tt:BitrateRange></tt:H264></tt:Extension></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>`)
+	case strings.Contains(body, "SetVideoEncoderConfiguration"):
+		log.Printf("camera %d: stream settings changed", c.n)
+		reply(w, `<trt:SetVideoEncoderConfigurationResponse/>`)
+	case strings.Contains(body, "<timg:"):
+		c.imaging(w, body)
+	case strings.Contains(body, "<tptz:"):
+		if !c.ptz {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(body, "GetPresets") {
+			reply(w, `<tptz:GetPresetsResponse><tptz:Preset token="1"><tt:Name>Gate</tt:Name></tptz:Preset><tptz:Preset token="2"><tt:Name>Car park</tt:Name></tptz:Preset></tptz:GetPresetsResponse>`)
+			return
+		}
+		log.Printf("camera %d: PTZ %s", c.n, between(body, "<tptz:", " "))
+		reply(w, `<tptz:OkResponse/>`)
+	case strings.Contains(body, "GetRelayOutputs"):
+		reply(w, `<tds:GetRelayOutputsResponse><tds:RelayOutputs token="RelayOutput_0"><tt:Properties><tt:Mode>Bistable</tt:Mode><tt:DelayTime>PT0S</tt:DelayTime><tt:IdleState>open</tt:IdleState></tt:Properties></tds:RelayOutputs></tds:GetRelayOutputsResponse>`)
+	case strings.Contains(body, "SetRelayOutputState"):
+		if m := reRelay.FindStringSubmatch(body); m != nil {
+			c.relay[m[1]] = m[2] == "active"
+			log.Printf("camera %d: relay %s %s", c.n, m[1], m[2])
+		}
+		reply(w, `<tds:SetRelayOutputStateResponse/>`)
+	case strings.Contains(body, "CreatePullPointSubscription"):
+		c.pullFrom = time.Now()
+		reply(w, `<tev:CreatePullPointSubscriptionResponse><tev:SubscriptionReference><wsa5:Address>`+base+`/onvif/pullpoint</wsa5:Address></tev:SubscriptionReference><tev:CurrentTime>`+time.Now().UTC().Format(time.RFC3339)+`</tev:CurrentTime><tev:TerminationTime>`+time.Now().UTC().Add(time.Minute).Format(time.RFC3339)+`</tev:TerminationTime></tev:CreatePullPointSubscriptionResponse>`)
+	case strings.Contains(body, "PullMessages"):
+		c.mu.Unlock()
+		msgs := c.pull()
+		c.mu.Lock()
+		reply(w, `<tev:PullMessagesResponse><tev:CurrentTime>`+time.Now().UTC().Format(time.RFC3339)+`</tev:CurrentTime><tev:TerminationTime>`+time.Now().UTC().Add(time.Minute).Format(time.RFC3339)+`</tev:TerminationTime>`+msgs+`</tev:PullMessagesResponse>`)
+	case strings.Contains(body, "wsnt:Renew"), strings.Contains(body, "Renew>"):
+		reply(w, `<wsnt:RenewResponse><wsnt:TerminationTime>`+time.Now().UTC().Add(time.Minute).Format(time.RFC3339)+`</wsnt:TerminationTime></wsnt:RenewResponse>`)
+	case strings.Contains(body, "Unsubscribe"):
+		reply(w, `<wsnt:UnsubscribeResponse/>`)
+	default:
+		log.Printf("camera %d: unhandled request %.200s", c.n, body)
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+func between(s, start, end string) string {
+	i := strings.Index(s, start)
+	if i < 0 {
+		return ""
+	}
+	s = s[i+len(start):]
+	if j := strings.IndexAny(s, end+">/"); j >= 0 {
+		return s[:j]
+	}
+	return s
+}
+
+func (c *camera) imaging(w http.ResponseWriter, body string) {
+	if c.picture == nil {
+		c.picture = map[string]string{"Brightness": "50", "ColorSaturation": "50", "Contrast": "50", "Sharpness": "50"}
+	}
+	switch {
+	case strings.Contains(body, "GetImagingSettings"):
+		p := c.picture
+		reply(w, `<timg:GetImagingSettingsResponse><timg:ImagingSettings><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode></tt:BacklightCompensation><tt:Brightness>`+p["Brightness"]+`</tt:Brightness><tt:ColorSaturation>`+p["ColorSaturation"]+`</tt:ColorSaturation><tt:Contrast>`+p["Contrast"]+`</tt:Contrast><tt:IrCutFilter>AUTO</tt:IrCutFilter><tt:Sharpness>`+p["Sharpness"]+`</tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Level>50</tt:Level></tt:WideDynamicRange></timg:ImagingSettings></timg:GetImagingSettingsResponse>`)
+	case strings.Contains(body, "GetOptions"):
+		reply(w, `<timg:GetOptionsResponse><timg:ImagingOptions><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode></tt:BacklightCompensation><tt:Brightness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Brightness><tt:ColorSaturation><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:ColorSaturation><tt:Contrast><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Contrast><tt:IrCutFilterModes>ON</tt:IrCutFilterModes><tt:IrCutFilterModes>OFF</tt:IrCutFilterModes><tt:IrCutFilterModes>AUTO</tt:IrCutFilterModes><tt:Sharpness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:Level><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Level></tt:WideDynamicRange></timg:ImagingOptions></timg:GetOptionsResponse>`)
+	case strings.Contains(body, "SetImagingSettings"):
+		for _, m := range reNumber.FindAllStringSubmatch(body, -1) {
+			c.picture[m[1]] = m[2]
+		}
+		log.Printf("camera %d: picture settings changed: %v", c.n, c.picture)
+		reply(w, `<timg:SetImagingSettingsResponse/>`)
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+// pull answers a PullMessages call: it waits a little, like a camera with
+// nothing to say, then reports the motion and detections due.
+func (c *camera) pull() string {
+	time.Sleep(2 * time.Second)
+	now := time.Now().UTC()
+	at := now.Format(time.RFC3339)
+	phase := int(now.Unix()/int64(c.every.Seconds())) + c.n
+	sec := now.Unix() % int64(c.every.Seconds())
+	var b strings.Builder
+	msg := func(topic, data string) {
+		fmt.Fprintf(&b, `<wsnt:NotificationMessage><wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">%s</wsnt:Topic><wsnt:Message><tt:Message UtcTime="%s" PropertyOperation="Changed"><tt:Source><tt:SimpleItem Name="VideoSourceConfigurationToken" Value="VideoSource_1"/></tt:Source><tt:Data>%s</tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>`, topic, at, data)
+	}
+	// Motion starts at the start of each period on every other period, for
+	// cameras in turn, and stops ten seconds later.
+	if phase%2 == 0 {
+		switch {
+		case sec < 2:
+			msg("tns1:VideoSource/MotionAlarm", `<tt:SimpleItem Name="State" Value="true"/>`)
+		case sec >= 10 && sec < 12:
+			msg("tns1:VideoSource/MotionAlarm", `<tt:SimpleItem Name="State" Value="false"/>`)
+		}
+	}
+	if c.n == 2 && now.Unix()%60 < 2 {
+		msg("tns1:RuleEngine/FieldDetector/ObjectsInside", `<tt:SimpleItem Name="ClassTypes" Value="Human"/>`)
+	}
+	return b.String()
+}
+
+// snapshot takes a picture from the camera's own test stream.
+func (c *camera) snapshot(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
+		"-i", fmt.Sprintf("%s/sim%d_hi", c.rtsp, c.n), "-frames:v", "1", "-f", "mjpeg", "-").Output()
+	if err != nil || len(out) == 0 {
+		http.Error(w, "no picture", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Write(out)
+}
