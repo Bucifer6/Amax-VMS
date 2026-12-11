@@ -63,16 +63,36 @@ type BackupManifest struct {
 // Backup makes an encrypted settings backup. version names the server
 // version, for the manifest.
 func (s *Store) Backup(ctx context.Context, passphrase, version string) ([]byte, BackupManifest, error) {
+	return backup(ctx, s.db, s.dir, passphrase, version)
+}
+
+// BackupFolder makes an encrypted settings backup from a data directory
+// that a running server may be using, without changing its database:
+// for the Admin Tool on the server computer.
+func BackupFolder(ctx context.Context, dataDir, passphrase, version string) ([]byte, BackupManifest, error) {
+	path := filepath.Join(dataDir, "amaxvms.db")
+	if _, err := os.Stat(path); err != nil {
+		return nil, BackupManifest{}, fmt.Errorf("no database in %s: %w", dataDir, err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, BackupManifest{}, err
+	}
+	defer db.Close()
+	return backup(ctx, db, dataDir, passphrase, version)
+}
+
+func backup(ctx context.Context, db *sql.DB, dir, passphrase, version string) ([]byte, BackupManifest, error) {
 	if len(passphrase) < MinBackupPassphrase {
 		return nil, BackupManifest{}, ErrShortPhrase
 	}
-	tmp, err := os.MkdirTemp(s.dir, "backup-")
+	tmp, err := os.MkdirTemp(dir, "backup-")
 	if err != nil {
 		return nil, BackupManifest{}, err
 	}
 	defer os.RemoveAll(tmp)
 	snap := filepath.Join(tmp, "amaxvms.db")
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, snap); err != nil {
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, snap); err != nil {
 		return nil, BackupManifest{}, fmt.Errorf("snapshot database: %w", err)
 	}
 	host, _ := os.Hostname()
@@ -95,15 +115,15 @@ func (s *Store) Backup(ctx context.Context, passphrase, version string) ([]byte,
 	if err := add("manifest.json", mj); err != nil {
 		return nil, m, err
 	}
-	db, err := os.ReadFile(snap)
+	snapData, err := os.ReadFile(snap)
 	if err != nil {
 		return nil, m, err
 	}
-	if err := add("amaxvms.db", db); err != nil {
+	if err := add("amaxvms.db", snapData); err != nil {
 		return nil, m, err
 	}
 	for _, name := range backupFiles {
-		data, err := os.ReadFile(filepath.Join(s.dir, name))
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

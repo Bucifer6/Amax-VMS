@@ -76,6 +76,21 @@ To start the server with the computer and restart it if it stops, unpack the rel
 
 `install` takes `-data`, `-recordings`, `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. `-recordings` puts video on a disk of its own (for example `-recordings D:\AmaxRecordings` or `-recordings /mnt/video/amaxvms`) while settings, the database and keys stay in `-data` on the system disk. Install marks that folder with a `.amaxvms-recordings` file; the server only records into a folder that has it, so a disk that is not connected stops recording with a clear error instead of filling the system disk. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. The admin token for the first sign-in is in `admin.token` in the data folder; as a service it is not printed. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
 
+### Amax Server Admin Tool
+
+The Admin Tool looks after the service on the server computer itself, and works while the server is stopped:
+
+- whether the service runs and the server answers, with Start, Stop and Restart;
+- free space on the data and video disks;
+- the port apps connect to, days to keep recordings, free space to keep and the recordings folder (Save and restart rewrites the service);
+- the ports to open in the firewall;
+- the certificate's fingerprint, remote access site ID and expiry date;
+- encrypted settings backups saved in the data folder's `backups` folder, and restoring one (from that list or a file), which restarts the server;
+- looking for a newer release, only when asked;
+- the end of the server log.
+
+Open it from the Start menu (**Amax VMS Server, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in the browser; the link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
+
 ## Users and roles
 
 On first run the server prints a bootstrap **admin API token** (kept in `data/admin.token`). Use it once to create real users, then log in as them:

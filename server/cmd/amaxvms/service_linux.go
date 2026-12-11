@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -135,4 +136,98 @@ func systemdQuote(s string) string {
 	}
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `$$`, `%`, `%%`)
 	return `"` + r.Replace(s) + `"`
+}
+
+// systemService is the systemd service, for the Admin Tool.
+type systemService struct{}
+
+func elevate([]string) (bool, error) { return false, nil }
+
+func (systemService) State() (svcState, error) {
+	if _, err := os.Stat(unitPath); err != nil {
+		return svcState{Detail: "not installed"}, nil
+	}
+	out, _ := exec.Command("systemctl", "is-active", serviceName).Output()
+	state := strings.TrimSpace(string(out))
+	return svcState{Installed: true, Running: state == "active", Detail: state}, nil
+}
+
+func (systemService) Control(action string) error {
+	return runCmd("systemctl", action, serviceName)
+}
+
+func (systemService) Definition() (string, []string, error) {
+	b, err := os.ReadFile(unitPath)
+	if err != nil {
+		return "", nil, err
+	}
+	return unitExec(string(b))
+}
+
+func (systemService) Apply(exe, dataDir, recDir string, args []string) error {
+	return installService(exe, dataDir, recDir, args)
+}
+
+func (systemService) Logs(_ string, lines int) (string, error) {
+	out, err := exec.Command("journalctl", "-u", serviceName, "-n", strconv.Itoa(lines), "--no-pager", "-o", "short-iso").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("journalctl: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func (systemService) Own(path string) error {
+	return runCmd("chown", "-R", serviceUser+":"+serviceUser, path)
+}
+
+// unitExec reads the program and arguments from a unit's ExecStart.
+func unitExec(unit string) (string, []string, error) {
+	for _, line := range strings.Split(unit, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart=")
+		if !ok {
+			continue
+		}
+		words := systemdSplit(rest)
+		if len(words) == 0 {
+			break
+		}
+		return words[0], words[1:], nil
+	}
+	return "", nil, errors.New("the service file has no ExecStart line")
+}
+
+// systemdSplit splits a command line written by systemdQuote.
+func systemdSplit(s string) []string {
+	var words []string
+	var cur strings.Builder
+	inWord, quoted := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quoted && c == '\\' && i+1 < len(s):
+			i++
+			cur.WriteByte(s[i])
+		case quoted && c == '"':
+			quoted = false
+		case !quoted && c == '"':
+			quoted, inWord = true, true
+		case (c == '$' || c == '%') && i+1 < len(s) && s[i+1] == c:
+			cur.WriteByte(c)
+			i++
+			inWord = true
+		case !quoted && (c == ' ' || c == '\t'):
+			if inWord {
+				words = append(words, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, cur.String())
+	}
+	return words
 }
