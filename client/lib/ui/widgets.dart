@@ -83,6 +83,9 @@ typedef CameraEdit = ({
   /// The recording schedule it records by; empty uses [recordSchedule].
   String recordTemplate,
 
+  /// New privacy zones; null leaves them as they are.
+  List<Zone>? privacy,
+
   /// Other cameras to give the same recording and analytics settings;
   /// each keeps its own name, group and zones.
   List<int> copyTo,

@@ -1635,6 +1635,19 @@ class ApiClient
   Future<void> deleteCamera(int id) =>
       _request('DELETE', '/api/v1/cameras/$id');
 
+  /// Sets a camera's privacy zones (admins); the camera is asked to hide
+  /// them itself.
+  Future<Camera> setPrivacy(int cameraId, List<Zone> zones) async =>
+      Camera.fromJson(
+        await _request(
+          'PUT',
+          '/api/v1/cameras/$cameraId/privacy',
+          body: {
+            'zones': [for (final z in zones) z.toJson()],
+          },
+        ) as Map<String, dynamic>,
+      );
+
   /// Renames a camera or moves it to another group (admins).
   Future<Camera> updateCamera(
     int id, {

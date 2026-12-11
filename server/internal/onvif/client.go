@@ -277,6 +277,7 @@ func (c *Client) callWith(ctx context.Context, hc *http.Client, endpoint string,
 		`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" ` +
 		`xmlns:tds="http://www.onvif.org/ver10/device/wsdl" ` +
 		`xmlns:trt="http://www.onvif.org/ver10/media/wsdl" ` +
+		`xmlns:tr2="http://www.onvif.org/ver20/media/wsdl" ` +
 		`xmlns:tev="http://www.onvif.org/ver10/events/wsdl" ` +
 		`xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" ` +
 		`xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl" ` +

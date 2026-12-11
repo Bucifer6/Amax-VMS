@@ -85,7 +85,11 @@ class Camera {
     this.firmware = '',
     this.serial = '',
     this.recordTemplate = '',
+    this.privacy,
   });
+
+  /// Areas hidden from operators; null when none.
+  final Privacy? privacy;
 
   /// The recording schedule (template) it records by; empty uses
   /// [recordSchedule].
@@ -135,6 +139,9 @@ class Camera {
     firmware: j['firmware'] as String? ?? '',
     serial: j['serial'] as String? ?? '',
     recordTemplate: j['record_template'] as String? ?? '',
+    privacy: j['privacy'] is Map
+        ? Privacy.fromJson((j['privacy'] as Map).cast<String, dynamic>())
+        : null,
     group: j['group'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
@@ -151,6 +158,33 @@ class Camera {
       for (final s in (j['streams'] as List? ?? const []))
         VideoStream.fromJson(s as Map<String, dynamic>),
     ],
+  );
+}
+
+/// A camera's privacy zones: areas hidden from operators.
+class Privacy {
+  const Privacy({
+    this.zones = const [],
+    this.onCamera = false,
+    this.error = '',
+  });
+
+  final List<Zone> zones;
+
+  /// True when the camera hides them itself, in recordings and exports
+  /// too; otherwise the app covers them in live view and playback only.
+  final bool onCamera;
+
+  /// Why the camera could not hide them.
+  final String error;
+
+  factory Privacy.fromJson(Map<String, dynamic> j) => Privacy(
+    zones: [
+      for (final z in (j['zones'] as List? ?? const []))
+        Zone.fromJson((z as Map).cast<String, dynamic>()),
+    ],
+    onCamera: j['on_camera'] as bool? ?? false,
+    error: j['error'] as String? ?? '',
   );
 }
 

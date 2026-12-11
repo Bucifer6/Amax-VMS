@@ -70,8 +70,10 @@ type Camera struct {
 	template *RecordingTemplate
 	// Analytics are the server's own analytics; nil means off.
 	Analytics *Analytics `json:"analytics"`
-	Streams   []Stream   `json:"streams"`
-	CreatedAt time.Time  `json:"created_at"`
+	// Privacy holds areas hidden from operators; nil means none.
+	Privacy   *Privacy  `json:"privacy"`
+	Streams   []Stream  `json:"streams"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // Store is the database handle.
@@ -144,6 +146,7 @@ func Open(dataDir string) (*Store, error) {
 		{"cameras", "record_schedule", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "analytics", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "record_template", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "privacy", "TEXT NOT NULL DEFAULT ''"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
@@ -391,7 +394,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, record_template, analytics, created_at
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -399,9 +402,9 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 	var cams []Camera
 	for rows.Next() {
 		var c Camera
-		var enc, schedule, analytics string
+		var enc, schedule, analytics, privacy string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -414,6 +417,12 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 			c.RecordSchedule = &RuleSchedule{}
 			if json.Unmarshal([]byte(schedule), c.RecordSchedule) != nil {
 				c.RecordSchedule = nil // unreadable: record rather than lose video
+			}
+		}
+		if privacy != "" {
+			c.Privacy = &Privacy{}
+			if json.Unmarshal([]byte(privacy), c.Privacy) != nil {
+				c.Privacy = nil
 			}
 		}
 		if analytics != "" {

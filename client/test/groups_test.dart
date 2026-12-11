@@ -133,6 +133,7 @@ void main() {
       recordSchedule: null,
       analytics: null,
       recordTemplate: '',
+      privacy: null,
       copyTo: const <int>[],
     ));
   });

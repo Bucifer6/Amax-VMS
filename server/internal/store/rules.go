@@ -80,7 +80,7 @@ func UserActionKind(action string) string {
 	case action == "password.change":
 		return "password"
 	case strings.HasPrefix(action, "camera."):
-		if action == "camera.update" || action == "camera.picture" || action == "camera.stream" {
+		if action == "camera.update" || action == "camera.picture" || action == "camera.stream" || action == "camera.privacy" {
 			return "settings"
 		}
 		return "camera" // added, removed, replaced, restarted, password

@@ -265,6 +265,7 @@ class CameraPage extends StatelessWidget {
         ],
         templates: templates,
         recordTemplate: tile.camera.recordTemplate,
+        privacy: tile.camera.privacy,
       ),
     );
     if (saved == null || !context.mounted) return;
@@ -411,7 +412,11 @@ class EditCameraDialog extends StatefulWidget {
     this.others = const [],
     this.templates = const [],
     this.recordTemplate = '',
+    this.privacy,
   });
+
+  /// The camera's privacy zones; null when none.
+  final Privacy? privacy;
 
   /// Names of the server's recording schedules.
   final List<String> templates;
@@ -480,6 +485,23 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
     if (got != null) setState(() => _copyTo = got);
   }
 
+  late List<Zone> _privacy = widget.privacy?.zones ?? const [];
+  bool _privacyChanged = false;
+
+  Future<void> _drawPrivacy() async {
+    final got = await showDialog<List<Zone>>(
+      context: context,
+      builder: (_) =>
+          ZoneEditorDialog(zones: _privacy, picture: widget.picture),
+    );
+    if (got != null) {
+      setState(() {
+        _privacy = got;
+        _privacyChanged = true;
+      });
+    }
+  }
+
   Future<void> _drawZones() async {
     final got = await showDialog<List<Zone>>(
       context: context,
@@ -524,8 +546,25 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
               objects: _objects,
             )
           : null,
+      privacy: _privacyChanged ? _privacy : null,
       copyTo: _copyTo.isEmpty ? const <int>[] : (_copyTo.toList()..sort()),
     ));
+  }
+
+  String _privacyText() {
+    final n = _privacy.length;
+    if (n == 0) return 'Nothing hidden';
+    final areas = n == 1 ? '1 area hidden' : '$n areas hidden';
+    if (_privacyChanged) {
+      return '$areas. Saving asks the camera to hide them in its video';
+    }
+    final p = widget.privacy;
+    if (p != null && p.onCamera) {
+      return '$areas by the camera: in live video, recordings and exports';
+    }
+    final why = p == null || p.error.isEmpty ? '' : ' (${p.error})';
+    return '$areas in the app only: recordings and exports still show '
+        'them$why';
   }
 
   @override
@@ -729,6 +768,18 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
               ),
             ),
           ],
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.visibility_off_outlined),
+            title: const Text('Privacy zones'),
+            subtitle: Text(_privacyText()),
+            trailing: OutlinedButton(
+              key: const ValueKey('privacy-zones'),
+              onPressed: _drawPrivacy,
+              child: Text(_privacy.isEmpty ? 'Hide areas' : 'Change'),
+            ),
+          ),
         ],
       ),
     ),

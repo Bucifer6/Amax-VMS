@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,8 @@ type fakeDevices struct {
 	mu       sync.Mutex
 	reboots  int
 	password string
+	noMasks  bool
+	oldMasks []string
 }
 
 func (f *fakeDevices) Network(context.Context, store.Camera) ([]onvif.NetworkInterface, error) {
@@ -33,6 +36,18 @@ func (f *fakeDevices) Reboot(context.Context, store.Camera) error {
 	defer f.mu.Unlock()
 	f.reboots++
 	return nil
+}
+
+func (f *fakeDevices) SetPrivacyMasks(_ context.Context, _ store.Camera, old []string, zones []store.Zone) ([]string, error) {
+	if f.noMasks {
+		return nil, onvif.ErrNoMasks
+	}
+	f.oldMasks = old
+	out := make([]string, len(zones))
+	for i := range zones {
+		out[i] = fmt.Sprintf("mask%d", i+1)
+	}
+	return out, nil
 }
 
 func (f *fakeDevices) SetPassword(_ context.Context, _ store.Camera, pw string) error {
