@@ -576,6 +576,64 @@ class ApiClient
     return user;
   }
 
+  /// Whether the server still needs its first-run setup, and the disks
+  /// it can record onto. Servers older than 0.15 have no setup: they
+  /// answer as already set up.
+  Future<SetupInfo> setupInfo() async {
+    try {
+      return SetupInfo.fromJson(
+        await _request('GET', '/api/v1/setup') as Map<String, dynamic>,
+      );
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return const SetupInfo(needed: false);
+      rethrow;
+    }
+  }
+
+  /// Sets a new server up: makes the first admin account, signs in as it
+  /// and puts recordings in [recordings] (empty: the server's data
+  /// folder). [code] is the setup code, needed from another computer.
+  Future<SetupResult> runSetup({
+    required String username,
+    required String password,
+    String code = '',
+    String recordings = '',
+  }) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/setup',
+      body: {
+        'username': username,
+        'password': password,
+        'code': code,
+        'recordings': recordings,
+      },
+    );
+    token = j['token'] as String;
+    final user = User.fromJson(j['user'] as Map<String, dynamic>);
+    this.username = user.username;
+    return SetupResult(user, restarting: j['restarting'] == true);
+  }
+
+  /// Waits for the server to answer again after it restarts, up to
+  /// [limit]. Returns false if it doesn't.
+  Future<bool> waitUntilUp({
+    Duration limit = const Duration(seconds: 90),
+  }) async {
+    final end = DateTime.now().add(limit);
+    // Give it time to stop first.
+    await Future<void>.delayed(const Duration(seconds: 3));
+    while (DateTime.now().isBefore(end)) {
+      try {
+        await _request('GET', '/api/v1/health');
+        return true;
+      } catch (_) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+    }
+    return false;
+  }
+
   /// Changes the user's own password. Every other session of theirs ends;
   /// this client gets a new token and stays signed in.
   Future<void> changePassword(String current, String newPassword) async {
@@ -1461,6 +1519,21 @@ class ApiClient
   @override
   Future<List<DiscoveredDevice>> discover() async {
     final j = await _request('POST', '/api/v1/cameras/discover');
+    return [
+      for (final d in (j['devices'] as List? ?? const []))
+        DiscoveredDevice.fromJson(d as Map<String, dynamic>),
+    ];
+  }
+
+  /// Looks for cameras at each address in [range]: 192.168.1.0/24,
+  /// 192.168.1.10-60 or one address. For cameras the network-wide
+  /// search doesn't find, such as on another subnet.
+  Future<List<DiscoveredDevice>> scanCameras(String range) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/cameras/scan',
+      body: {'range': range},
+    );
     return [
       for (final d in (j['devices'] as List? ?? const []))
         DiscoveredDevice.fromJson(d as Map<String, dynamic>),

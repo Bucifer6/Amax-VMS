@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/finder.dart';
 import '../api/models.dart';
 import '../state/saved.dart';
 import '../ui/brand.dart';
 import '../ui/theme.dart';
+import 'first_run.dart';
 
 /// Opens a client for a server; replaced in tests.
 typedef ClientFactory = ApiClient Function(Uri base, String? fingerprint);
@@ -29,6 +31,7 @@ class ConnectScreen extends StatefulWidget {
     this.clientFactory = defaultClientFactory,
     this.relayClientFactory = defaultRelayClientFactory,
     this.onSave,
+    this.finder,
   });
 
   final SavedServer saved;
@@ -38,6 +41,10 @@ class ConnectScreen extends StatefulWidget {
 
   /// Remembers the server; [SavedServer.save] in the app.
   final Future<void> Function(SavedServer)? onSave;
+
+  /// Finds servers on this computer and the network; [findServers] in the
+  /// app, null for none.
+  final ServerFinder? finder;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -56,6 +63,54 @@ class _ConnectScreenState extends State<ConnectScreen> {
   bool _busy = false;
   String? _error;
 
+  /// Servers that answered on this computer or the network; null while
+  /// looking.
+  List<FoundServer>? _found;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.finder != null) _find();
+  }
+
+  Future<void> _find() async {
+    setState(() => _found = null);
+    var found = await widget.finder!();
+    // Just installed, the server may still be starting: on a first run,
+    // look a few more times before saying none answered.
+    for (
+      var i = 0;
+      i < 4 && found.isEmpty && widget.saved.address.isEmpty;
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!mounted) return;
+      found = await widget.finder!();
+    }
+    if (!mounted) return;
+    setState(() => _found = found);
+    // A fresh install: fill in the server found, and set it up if it is new.
+    if (widget.saved.address.isEmpty &&
+        _address.text.trim().isEmpty &&
+        found.isNotEmpty) {
+      _pick(found.first);
+    }
+  }
+
+  /// Puts a found server in the Server box. One on this computer is
+  /// trusted as it says; it starts setup when the server is new.
+  void _pick(FoundServer s) {
+    setState(() {
+      _address.text = s.address;
+      _error = null;
+      if (s.thisComputer && s.fingerprint.isNotEmpty) {
+        _fingerprint = s.fingerprint;
+        _pinnedFor = s.address;
+      }
+    });
+    if (s.setupNeeded && !_busy) _connect(setupOnly: true);
+  }
+
   @override
   void dispose() {
     _address.dispose();
@@ -65,7 +120,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
     super.dispose();
   }
 
-  Future<void> _connect() async {
+  /// Connects to the server: runs its first-run setup when it is new,
+  /// else signs in. With [setupOnly], a server already set up just waits
+  /// for the user to sign in.
+  Future<void> _connect({bool setupOnly = false}) async {
     setState(() {
       _busy = true;
       _error = null;
@@ -81,6 +139,18 @@ class _ConnectScreenState extends State<ConnectScreen> {
         client = await widget.relayClientFactory(relay);
       } else {
         client = widget.clientFactory(serverUri(_address.text), _fingerprint);
+      }
+      final info = await client.setupInfo();
+      if (info.needed) {
+        if (await _firstRun(client, info)) return;
+        client.close();
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+      if (setupOnly) {
+        client.close();
+        if (mounted) setState(() => _busy = false);
+        return;
       }
       final code = _code.text.replaceAll(' ', '');
       final user = await client.login(
@@ -106,7 +176,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         _fingerprint = e.fingerprint;
         _pinnedFor = _address.text.trim();
         setState(() => _busy = false);
-        return _connect();
+        return _connect(setupOnly: setupOnly);
       }
       _error = 'Not connected: the certificate was not trusted.';
     } on FormatException catch (e) {
@@ -125,6 +195,30 @@ class _ConnectScreenState extends State<ConnectScreen> {
       _error = 'Cannot reach the server: ${errorText(e)}';
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  /// Runs the first-run setup; true once the new admin is signed in.
+  Future<bool> _firstRun(ApiClient client, SetupInfo info) async {
+    if (!mounted) return false;
+    final user = await Navigator.of(context).push(
+      MaterialPageRoute<User>(
+        builder: (_) => FirstRunPage(
+          source: firstRunSource(client),
+          info: info,
+          address: _address.text.trim(),
+        ),
+      ),
+    );
+    if (user == null) return false;
+    await widget.onSave?.call(
+      SavedServer(
+        address: _address.text.trim(),
+        fingerprint: _fingerprint,
+        username: user.username,
+      ),
+    );
+    widget.onConnected(client, user);
+    return true;
   }
 
   Future<bool> _askTrust(UntrustedCertificate e) async {
@@ -262,6 +356,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
           keyboardType: TextInputType.url,
           autocorrect: false,
         ),
+        if (widget.finder != null) _foundList(context),
         const SizedBox(height: 12),
         TextField(
           key: const Key('username'),
@@ -323,4 +418,55 @@ class _ConnectScreenState extends State<ConnectScreen> {
       ],
     ),
   );
+
+  Widget _foundList(BuildContext context) {
+    final theme = Theme.of(context);
+    final found = _found;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  found == null
+                      ? 'Looking for servers…'
+                      : found.isEmpty
+                      ? 'No server answered on this network.'
+                      : 'Found:',
+                  style: theme.textTheme.labelMedium,
+                ),
+              ),
+              if (found != null)
+                TextButton(
+                  key: const Key('find-again'),
+                  onPressed: _find,
+                  child: const Text('Look again'),
+                ),
+            ],
+          ),
+          for (final s in found ?? const <FoundServer>[])
+            ListTile(
+              key: ValueKey('found-${s.address}'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                s.thisComputer ? Icons.computer : Icons.dns_outlined,
+              ),
+              title: Text(s.title),
+              subtitle: Text(
+                s.setupNeeded
+                    ? '${s.address} · new, not set up yet'
+                    : s.address,
+              ),
+              trailing: s.setupNeeded ? const Icon(Icons.arrow_forward) : null,
+              selected: _address.text.trim() == s.address,
+              onTap: _busy ? null : () => _pick(s),
+            ),
+        ],
+      ),
+    );
+  }
 }

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One macOS installer for Amax VMS: Customize chooses the parts.
+     installer.sh fills in VERSION. -->
+<installer-gui-script minSpecVersion="2">
+    <title>Amax VMS @VERSION@</title>
+    <organization>com.amaxvms</organization>
+    <options customize="allow" require-scripts="false" hostArchitectures="x86_64,arm64" rootVolumeOnly="true"/>
+    <domains enable_localSystem="true"/>
+    <welcome mime-type="text/plain"><![CDATA[This installs Amax VMS @VERSION@.
+
+Server: records the cameras on this Mac and runs in the background. After installing, the app opens, finds it and asks for an administrator username and password, the disk for recordings and the cameras to add.
+
+App: live view, playback, alarms and setup. Install only the app to connect to a server on another computer.
+
+Choose Customize to install only one of them.]]></welcome>
+    <choices-outline>
+        <line choice="server"/>
+        <line choice="app"/>
+    </choices-outline>
+    <choice id="server" title="Amax VMS Server" description="Records the cameras; runs as a background service (com.amaxvms.server). Its data stays in /Library/Application Support/Amax VMS when it is removed.">
+        <pkg-ref id="com.amaxvms.server"/>
+    </choice>
+    <choice id="app" title="Amax VMS app" description="Live view, playback, alarms and server setup, in Applications.">
+        <pkg-ref id="com.amaxvms.app"/>
+    </choice>
+    <pkg-ref id="com.amaxvms.server" version="@VERSION@">server.pkg</pkg-ref>
+    <pkg-ref id="com.amaxvms.app" version="@VERSION@">app.pkg</pkg-ref>
+</installer-gui-script>

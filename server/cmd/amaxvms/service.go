@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
 )
@@ -64,6 +66,8 @@ func install(args []string) error {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		return err
 	}
+	_, statErr := os.Stat(filepath.Join(dataDir, "amaxvms.db"))
+	hadDB := statErr == nil
 	recDir := ""
 	if *recordings != "" {
 		if recDir, err = filepath.Abs(*recordings); err != nil {
@@ -87,10 +91,48 @@ func install(args []string) error {
 		fmt.Printf("  Video:   %s\n", recDir)
 	}
 	fmt.Printf("  Address: https://<this computer>%s\n", listenPort(*listen))
-	fmt.Printf("The admin token for the first sign-in is in %s.\n", filepath.Join(dataDir, "admin.token"))
+	printSetupCode(dataDir, hadDB, 15*time.Second)
 	if hint := logHint(dataDir); hint != "" {
 		fmt.Println(hint)
 	}
+	return nil
+}
+
+// printSetupCode waits for a new server to write its setup code and
+// prints how to set it up. A server that is already set up has none, so
+// when there was a database before the install, only a code already
+// there is shown.
+func printSetupCode(dataDir string, hadDB bool, wait time.Duration) {
+	for end := time.Now().Add(wait); ; time.Sleep(500 * time.Millisecond) {
+		if code := config.ReadSetupCode(dataDir); code != "" {
+			fmt.Printf("\nNot set up yet. Open the Amax VMS app on this computer to set the server up;\n"+
+				"on another computer the app asks for this setup code: %s\n", code)
+			return
+		}
+		if hadDB {
+			return
+		}
+		if time.Now().After(end) {
+			fmt.Printf("\nOnce the server has started, \"amaxvms setup-code\" shows the code for setting it up from another computer.\n")
+			return
+		}
+	}
+}
+
+// setupCode prints the first-run setup code of the installed server.
+func setupCode(args []string) error {
+	fs := flag.NewFlagSet("setup-code", flag.ExitOnError)
+	data := fs.String("data", defaultServiceDataDir(), "data directory")
+	fs.Parse(args)
+	code := config.ReadSetupCode(*data)
+	if code == "" {
+		if _, err := os.Stat(filepath.Join(*data, "amaxvms.db")); errors.Is(err, os.ErrPermission) {
+			return errors.New("permission denied: run it as an administrator (sudo amaxvms setup-code)")
+		}
+		fmt.Println("There is no setup code: the server is already set up (sign in with your account), or it has not started yet.")
+		return nil
+	}
+	fmt.Printf("Setup code: %s\nThe Amax VMS app asks for it when it sets the server up from another computer.\n", code)
 	return nil
 }
 

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/api"
+	"github.com/Bucifer6/amax-vms/server/internal/config"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -296,7 +297,13 @@ func (t *adminTool) config() (serviceConfig, error) {
 	if err != nil {
 		return serviceConfig{}, err
 	}
-	return parseServiceArgs(exe, args), nil
+	c := parseServiceArgs(exe, args)
+	if c.RecordingsDir == "" {
+		// The folder picked at first-run setup, when the service wasn't
+		// given one.
+		c.RecordingsDir = media.ChosenRecordingsDir(c.DataDir)
+	}
+	return c, nil
 }
 
 type diskInfo struct {
@@ -360,20 +367,22 @@ func readCert(dataDir string) (*x509.Certificate, certInfo) {
 }
 
 type adminStatus struct {
-	Version  string        `json:"version"`
-	OS       string        `json:"os"`
-	Host     string        `json:"host"`
-	Service  svcState      `json:"service"`
-	Config   serviceConfig `json:"config"`
-	Answers  bool          `json:"answers"`
-	Running  string        `json:"running_version,omitempty"`
-	Data     diskInfo      `json:"data_disk"`
-	Video    diskInfo      `json:"video_disk"`
-	Cert     certInfo      `json:"certificate"`
-	Ports    []portInfo    `json:"ports"`
-	Token    string        `json:"admin_token,omitempty"`
-	Backups  []backupFile  `json:"backups"`
-	ConfigOK string        `json:"config_error,omitempty"`
+	Version string        `json:"version"`
+	OS      string        `json:"os"`
+	Host    string        `json:"host"`
+	Service svcState      `json:"service"`
+	Config  serviceConfig `json:"config"`
+	Answers bool          `json:"answers"`
+	Running string        `json:"running_version,omitempty"`
+	Data    diskInfo      `json:"data_disk"`
+	Video   diskInfo      `json:"video_disk"`
+	Cert    certInfo      `json:"certificate"`
+	Ports   []portInfo    `json:"ports"`
+	// SetupCode is shown until the first account exists, for setting the
+	// server up from an app on another computer.
+	SetupCode string       `json:"setup_code,omitempty"`
+	Backups   []backupFile `json:"backups"`
+	ConfigOK  string       `json:"config_error,omitempty"`
 }
 
 type portInfo struct {
@@ -418,9 +427,7 @@ func (t *adminTool) status(w http.ResponseWriter, r *http.Request) {
 		{"8322", "TCP", "Streams to other systems (RTSPS)"},
 		{"9996", "TCP", "Recorded video"},
 	}
-	if b, err := os.ReadFile(filepath.Join(c.DataDir, "admin.token")); err == nil {
-		st.Token = strings.TrimSpace(string(b))
-	}
+	st.SetupCode = config.ReadSetupCode(c.DataDir)
 	st.Backups = listBackups(c.DataDir)
 	if st.Service.Running && cert != nil {
 		st.Running, st.Answers = t.health(r.Context(), c.Listen, cert)
@@ -546,6 +553,10 @@ func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 	if err := t.svc.Apply(c.Exe, c.DataDir, recDir, args); err != nil {
 		adminError(w, http.StatusBadGateway, err)
 		return
+	}
+	if req.RecordingsDir != nil {
+		// The service's own argument now says where recordings go.
+		media.ChooseRecordingsDir(c.DataDir, "")
 	}
 	adminJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

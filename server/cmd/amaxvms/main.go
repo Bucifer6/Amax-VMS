@@ -6,6 +6,7 @@
 //	amaxvms install   install and start the server as a system service
 //	amaxvms uninstall stop and remove the service, keeping its data
 //	amaxvms admin     open the Amax Server Admin Tool on this computer
+//	amaxvms setup-code  print the code for setting a new server up from another computer
 package main
 
 import (
@@ -21,6 +22,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -33,6 +37,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/embed"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/integrations"
+	"github.com/Bucifer6/amax-vms/server/internal/lan"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
@@ -75,6 +80,8 @@ func run(cmd string, args []string) error {
 		err = uninstall()
 	case "admin":
 		err = admin(args)
+	case "setup-code":
+		err = setupCode(args)
 	case "discover":
 		err = discover(args)
 	case "probe":
@@ -82,7 +89,7 @@ func run(cmd string, args []string) error {
 	case "ai-benchmark":
 		err = aiBenchmark(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve, admin, discover, probe, ai-benchmark, install or uninstall)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, admin, setup-code, discover, probe, ai-benchmark, install or uninstall)", cmd)
 	}
 	return err
 }
@@ -136,18 +143,12 @@ func serve(ctx context.Context, args []string) error {
 	}
 	log.Info("TLS certificate", "sha256", tlsutil.Fingerprint(cert))
 
-	token, created, err := config.EnsureAdminToken(cfg.DataDir)
-	if err != nil {
-		return err
-	}
-	if created {
-		if *logFile == "" && os.Getenv("INVOCATION_ID") == "" {
-			// Shown once so the installer can copy it; it stays in <data>/admin.token.
-			fmt.Fprintf(out, "\nAdmin API token (also saved in %s/admin.token):\n  %s\n\n", cfg.DataDir, token)
-		} else {
-			// As a service the log is kept, so the token stays in its file only.
-			log.Info("created the admin API token", "file", filepath.Join(cfg.DataDir, "admin.token"))
-		}
+	// Versions before 0.15 let a bootstrap token sign in as admin. Accounts
+	// and the first-run setup replace it.
+	if had, err := config.RemoveOldAdminToken(cfg.DataDir); err != nil {
+		log.Warn("cannot delete the old admin token file", "err", err)
+	} else if had {
+		log.Info("deleted the old admin token: sign in with a user account")
 	}
 
 	db, err := store.Open(cfg.DataDir)
@@ -158,6 +159,37 @@ func serve(ctx context.Context, args []string) error {
 	ctx, stopServing := context.WithCancel(ctx)
 	defer stopServing()
 	var restart atomic.Bool
+
+	// A server with no account waits for its first-run setup, done from
+	// the app. An app on another computer needs the setup code.
+	hasUsers, err := db.HasUsers(ctx)
+	if err != nil {
+		return err
+	}
+	setupCode := ""
+	if hasUsers {
+		if err := config.RemoveSetupCode(cfg.DataDir); err != nil {
+			log.Warn("cannot delete the setup code file", "err", err)
+		}
+	} else {
+		code, _, err := config.EnsureSetupCode(cfg.DataDir)
+		if err != nil {
+			return err
+		}
+		setupCode = code
+		if *logFile == "" && os.Getenv("INVOCATION_ID") == "" {
+			fmt.Fprintf(out, "\nThis server is not set up yet. Open the Amax VMS app on this computer to set it up,\nor on another computer with this setup code: %s\n\n", code)
+		}
+		log.Info("waiting for first-run setup: open the Amax VMS app; from another computer it asks for the code in the setup.code file (amaxvms setup-code shows it)",
+			"file", filepath.Join(cfg.DataDir, config.SetupCodeFile))
+	}
+
+	// Recordings go in the folder the service was given, else the one
+	// picked at first-run setup, else the data directory.
+	recordingsFixed := *recordingsDir != ""
+	if !recordingsFixed {
+		*recordingsDir = media.ChosenRecordingsDir(cfg.DataDir)
+	}
 
 	bus := &events.Bus{}
 	// Alarms open when the server stopped can't be known to have ended; close them now.
@@ -196,9 +228,19 @@ func serve(ctx context.Context, args []string) error {
 	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), AdminToken: token, Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	if site != nil {
 		apiServer.Site = site
+	}
+	apiServer.SetupCode = setupCode
+	apiServer.Volumes = media.Volumes
+	apiServer.RecordingsDir, apiServer.RecordingsFixed = *recordingsDir, recordingsFixed
+	apiServer.ChooseRecordings = func(dir string) error { return chooseRecordings(cfg.DataDir, dir) }
+	apiServer.SetupDone = func() {
+		if err := config.RemoveSetupCode(cfg.DataDir); err != nil {
+			log.Warn("cannot delete the setup code file", "err", err)
+		}
+		log.Info("first-run setup done")
 	}
 	host, _ := os.Hostname()
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
@@ -307,6 +349,15 @@ func serve(ctx context.Context, args []string) error {
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
+
+	// Apps on the network find the server by asking on its port, over UDP.
+	fingerprint := tlsutil.Fingerprint(cert)
+	port, _ := strconv.Atoi(strings.TrimPrefix(listenPort(cfg.Listen), ":"))
+	finder := &lan.Responder{Addr: cfg.Listen, Log: log, Answer: func(ctx context.Context) lan.Answer {
+		has, _ := db.HasUsers(ctx)
+		return lan.Answer{Service: "amaxvms", Name: host, Port: port, Version: api.Version, SetupNeeded: !has, Fingerprint: fingerprint}
+	}}
+	go finder.Run(ctx)
 
 	log.Info("Amax VMS server listening", "addr", "https://"+cfg.Listen)
 	go func() {
@@ -485,4 +536,23 @@ func loadAI(path, device string, log *slog.Logger) aiSetup {
 	st.Accelerated = !rt.OnCPU()
 	log.Info("AI runs on ONNX Runtime", "version", rt.Version, "device", rt.Device)
 	return aiSetup{Runtime: rt, Status: st}
+}
+
+// chooseRecordings saves the recordings folder picked at first-run setup.
+func chooseRecordings(dataDir, dir string) error {
+	if dir != "" && !filepath.IsAbs(dir) {
+		return fmt.Errorf("give the recordings folder's full path, such as %s", exampleFolder())
+	}
+	err := media.ChooseRecordingsDir(dataDir, dir)
+	if err != nil && runtime.GOOS == "linux" && errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w. The server runs as the amaxvms user: make the folder and give it to that user with\n  sudo mkdir -p '%s' && sudo chown amaxvms: '%s'\nthen try again", err, dir, dir)
+	}
+	return err
+}
+
+func exampleFolder() string {
+	if runtime.GOOS == "windows" {
+		return `D:\Amax VMS Recordings`
+	}
+	return "/mnt/video/amaxvms-recordings"
 }

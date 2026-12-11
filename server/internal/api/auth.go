@@ -39,12 +39,12 @@ func who(r *http.Request) principal {
 	return p
 }
 
-// authenticate accepts the bootstrap admin token or a user's session token.
+// authenticate accepts a user's session token.
 func (s *Server) authenticate(ctx context.Context, token string) (principal, bool) {
 	if token == "" {
 		return principal{}, false
 	}
-	if s.AdminToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.AdminToken)) == 1 {
+	if s.testToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.testToken)) == 1 {
 		return principal{Name: "system", Role: store.RoleAdmin}, true
 	}
 	if s.Store == nil {

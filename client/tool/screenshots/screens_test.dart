@@ -11,6 +11,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/finder.dart';
+import 'package:amax_vms/screens/first_run.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/camera_device.dart';
 import 'package:amax_vms/screens/cameras.dart';
@@ -946,6 +948,107 @@ void main() {
     });
   }
 
+  testWidgets('sign in with servers found', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.light),
+        home: ConnectScreen(
+          saved: const SavedServer(address: 'localhost', username: 'john'),
+          finder: () async => const [
+            FoundServer(
+              host: 'localhost',
+              port: 7443,
+              name: 'AMAX-NVR1',
+              thisComputer: true,
+            ),
+            FoundServer(
+              host: '192.168.1.40',
+              port: 7443,
+              name: 'GATEHOUSE',
+              setupNeeded: true,
+            ),
+          ],
+          onConnected: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _precache(tester);
+    await _shot(tester, 'sign-in-found-light');
+  });
+
+  for (final b in Brightness.values) {
+    testWidgets('first-run setup ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1600, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: FirstRunPage(
+            source: _ShotFirstRun(),
+            address: 'localhost',
+            info: const SetupInfo(
+              needed: true,
+              thisComputer: true,
+              host: 'AMAX-NVR1',
+              volumes: [
+                Volume(
+                  path: r'D:\',
+                  label: 'Video (D:)',
+                  total: 8000 << 30,
+                  free: 7900 << 30,
+                  folder: r'D:\Amax VMS Recordings',
+                ),
+                Volume(
+                  path: r'C:\',
+                  label: 'Local Disk (C:)',
+                  total: 500 << 30,
+                  free: 310 << 30,
+                  system: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('setup-username')), 'john');
+      await tester.enterText(
+        find.byKey(const Key('setup-password')),
+        'a-long-password',
+      );
+      await tester.enterText(
+        find.byKey(const Key('setup-confirm')),
+        'a-long-password',
+      );
+      await _precache(tester);
+      await _shot(tester, 'first-run-1-account-${b.name}');
+      await tester.tap(find.byKey(const Key('setup-next')));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'first-run-2-disk-${b.name}');
+      await tester.tap(find.byKey(const Key('setup-finish')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('more-ways')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('scan-range')),
+        '192.168.20.0/24',
+      );
+      await tester.enterText(
+        find.byKey(const Key('camera-password')),
+        'camera-pass',
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'first-run-3-cameras-${b.name}');
+    });
+  }
+
   testWidgets('desktop camera page', (tester) async {
     await shell(
       tester,
@@ -1451,4 +1554,54 @@ class _Exports implements ExportSource {
       bytes: 48 * 1048576,
     ),
   ];
+}
+
+class _ShotFirstRun implements FirstRunSource {
+  @override
+  Future<SetupResult> runSetup({
+    required String username,
+    required String password,
+    String code = '',
+    String recordings = '',
+  }) async => SetupResult(User(id: 1, username: username, role: 'admin'));
+
+  @override
+  Future<bool> waitUntilUp({
+    Duration limit = const Duration(seconds: 90),
+  }) async => true;
+
+  @override
+  Future<List<DiscoveredDevice>> discover() async => const [
+    DiscoveredDevice(
+      addresses: ['http://192.168.1.21/onvif/device_service'],
+      name: 'P3268-LVE',
+      hardware: 'AXIS',
+    ),
+    DiscoveredDevice(
+      addresses: ['http://192.168.1.22/onvif/device_service'],
+      name: '3.0C-H3A-BO1-IR',
+      hardware: 'Avigilon',
+    ),
+    DiscoveredDevice(
+      addresses: ['http://192.168.1.23/onvif/device_service'],
+      name: 'QNV-8080R',
+      hardware: 'Hanwha',
+    ),
+    DiscoveredDevice(
+      addresses: ['http://192.168.1.24/onvif/device_service'],
+      name: 'IPC-HDW3849H',
+      hardware: 'Dahua',
+    ),
+  ];
+
+  @override
+  Future<List<DiscoveredDevice>> scanCameras(String range) async => const [];
+
+  @override
+  Future<Camera> addCamera({
+    required String address,
+    required String username,
+    required String password,
+    String name = '',
+  }) async => Camera.fromJson({'id': 1, 'name': name});
 }

@@ -478,3 +478,11 @@ func boolInt(b bool) int {
 
 // SetBcryptCostForTests lowers the hashing cost so other packages' tests run quickly.
 func SetBcryptCostForTests(cost int) { bcryptCost = cost }
+
+// HasUsers reports whether any user account exists. A server without one
+// waits for its first-run setup.
+func (s *Store) HasUsers(ctx context.Context) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&n)
+	return n == 1, err
+}

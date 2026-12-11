@@ -40,10 +40,28 @@ type ProbeFunc func(ctx context.Context, deviceURL, username, password string) (
 
 // Server holds the API's dependencies.
 type Server struct {
-	AdminToken string
-	Discover   DiscoverFunc
-	Probe      ProbeFunc
-	Store      *store.Store
+	// testToken signs in as an admin; only tests set it.
+	testToken string
+	Discover  DiscoverFunc
+	// Scan looks for cameras at given addresses; nil uses onvif.Scan.
+	Scan func(ctx context.Context, hosts []string, timeout time.Duration) ([]onvif.Device, error)
+	// SetupCode lets an app on another computer run the first-run setup;
+	// an app on the server computer needs none. Empty: only from there.
+	SetupCode string
+	// Volumes lists the disks recordings can go on, for first-run setup.
+	Volumes func() []media.Volume
+	// RecordingsDir is the recordings folder in use; empty means the data
+	// directory. RecordingsFixed is true when the service's arguments set
+	// it, so setup can't change it.
+	RecordingsDir   string
+	RecordingsFixed bool
+	// ChooseRecordings saves the recordings folder picked at setup; the
+	// server restarts to use it. Nil means it can't be picked.
+	ChooseRecordings func(dir string) error
+	// SetupDone is called once the first account exists.
+	SetupDone func()
+	Probe     ProbeFunc
+	Store     *store.Store
 	// Media is nil when MediaMTX is not installed; cameras can still be added.
 	Media *media.Manager
 	// Bus carries events to live clients and webhooks; Webhooks delivers them.
@@ -100,6 +118,7 @@ type Server struct {
 
 	usage usageCache
 
+	setupMu    sync.Mutex
 	limiter    loginLimiter
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
 }
@@ -124,6 +143,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("GET /api/v1/setup", s.setupInfo)
+	mux.HandleFunc("POST /api/v1/setup", s.runSetup)
 	mux.Handle("POST /api/v1/auth/logout", s.require(viewer, s.logout))
 	mux.Handle("GET /api/v1/me", s.require(viewer, s.me))
 	mux.Handle("POST /api/v1/me/password", s.require(viewer, s.changePassword))
@@ -134,6 +155,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras", s.require(viewer, s.listCameras))
 	mux.Handle("GET /api/v1/cameras/{id}", s.require(viewer, s.getCamera))
 	mux.Handle("POST /api/v1/cameras/discover", s.require(admin, s.discover))
+	mux.Handle("POST /api/v1/cameras/scan", s.require(admin, s.scan))
 	mux.Handle("POST /api/v1/cameras", s.require(admin, s.addCamera))
 	mux.Handle("PATCH /api/v1/cameras/{id}", s.require(admin, s.updateCamera))
 	mux.Handle("DELETE /api/v1/cameras/{id}", s.require(admin, s.deleteCamera))
@@ -266,6 +288,36 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}
+
+// scan looks for cameras in an address range, for cameras the network-wide
+// discovery doesn't reach.
+func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Range string `json:"range"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	hosts, err := onvif.ExpandRange(req.Range)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	scan := s.Scan
+	if scan == nil {
+		scan = onvif.Scan
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	devices, err := scan(ctx, hosts, 2*time.Second)
+	if err != nil {
+		s.Log.Error("camera scan failed", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": devices, "scanned": len(hosts)})
 }
 
 func securityHeaders(next http.Handler) http.Handler {
