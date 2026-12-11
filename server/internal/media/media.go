@@ -332,7 +332,7 @@ func (m *Manager) withExtra(cams []store.Camera) []store.Camera {
 			delete(m.extra, c.ID)
 			continue
 		}
-		out[i].RecordingOff, out[i].RecordSchedule = false, nil
+		out[i] = c.AlwaysRecord()
 	}
 	return out
 }

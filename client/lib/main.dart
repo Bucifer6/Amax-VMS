@@ -112,9 +112,13 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       ptz: client,
       buttons: client,
       snapshot: (camera) => client.snapshot(camera.id),
+      recordTemplates: () async => [
+        for (final t in await client.recordingTemplates()) t.name,
+      ],
       editCamera: (camera, e) async {
         await client.updateCamera(
           camera.id,
+          recordTemplate: e.recordTemplate,
           name: e.name,
           group: e.group,
           recordingOff: e.recordingOff,
@@ -135,6 +139,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           try {
             await client.updateCamera(
               id,
+              recordTemplate: e.recordTemplate,
               recordingOff: e.recordingOff,
               retentionDays: e.retentionDays,
               keepAllDays: e.keepAllDays,

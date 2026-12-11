@@ -73,6 +73,16 @@ class FakeSetup implements SetupSource {
     );
   }
 
+  var templates = <RecordingTemplate>[];
+
+  @override
+  Future<List<RecordingTemplate>> recordingTemplates() async => templates;
+
+  @override
+  Future<List<RecordingTemplate>> setRecordingTemplates(
+    List<RecordingTemplate> t,
+  ) async => templates = t;
+
   @override
   Future<List<EmailGroup>> emailGroups() async => groups;
 

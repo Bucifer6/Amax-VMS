@@ -219,6 +219,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/mail/test", s.require(admin, s.testMail))
 	mux.Handle("GET /api/v1/email-groups", s.require(admin, s.listEmailGroups))
 	mux.Handle("PUT /api/v1/email-groups", s.require(admin, s.putEmailGroups))
+	mux.Handle("GET /api/v1/recording-templates", s.require(admin, s.listRecordingTemplates))
+	mux.Handle("PUT /api/v1/recording-templates", s.require(admin, s.putRecordingTemplates))
 	mux.Handle("POST /api/v1/backup", s.require(admin, s.backup))
 	mux.Handle("POST /api/v1/restore", s.require(admin, s.restore))
 
