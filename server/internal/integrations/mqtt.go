@@ -214,7 +214,7 @@ func UpdateFromMessage(topic string, payload []byte) Update {
 
 // runMQTT subscribes to the integration's topics and, with a publish
 // prefix, sends the server's events.
-func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, emit func(Update), up func()) error {
+func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-chan outMsg, emit func(Update), up func()) error {
 	c, err := mqttDial(ctx, in.Config)
 	if err != nil {
 		return err
@@ -253,6 +253,13 @@ func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, emit fu
 			case e := <-feed:
 				b, _ := json.Marshal(e)
 				if c.publish(prefix+"/"+e.Type, b) != nil {
+					cancel()
+					return
+				}
+			case m := <-out:
+				err := c.publish(m.topic, m.payload)
+				m.done <- err
+				if err != nil {
 					cancel()
 					return
 				}

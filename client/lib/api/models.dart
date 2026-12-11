@@ -1126,6 +1126,22 @@ const ruleEvents = {
   'security.login_failed': 'Someone fails to sign in',
   'storage.pruned': 'The disk fills up',
   'object.class': 'Someone or something taught to the search is seen',
+  'button.pressed': 'An operator presses its button',
+  'time.of_day': 'At set times of day',
+  'data.received': 'Another system sends data (plates, tills…)',
+};
+
+/// What rule texts (URL, body, MQTT topic and message) can contain, with
+/// what each stands for.
+const rulePlaceholders = {
+  '{rule}': 'the rule’s name',
+  '{event}': 'what happened',
+  '{text}': 'the data’s text, or what happened',
+  '{camera}': 'the camera’s name',
+  '{camera_id}': 'the camera’s number',
+  '{kind}': 'the alarm or door event kind',
+  '{time}': 'the time',
+  '{server}': 'the server’s name',
 };
 
 /// A condition that must hold for a rule to run: a point in a state.
@@ -1166,11 +1182,22 @@ class Rule {
     this.points = const [],
     this.conditions = const [],
     this.plan = const [],
+    this.times = const [],
+    this.sources = const [],
+    this.match = '',
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// For timed rules: "HH:MM" times; the schedule's days pick the days.
+  final List<String> times;
+
+  /// For data rules: the HTTP integrations that count (empty: any) and
+  /// text the data must contain (empty: any).
+  final List<int> sources;
+  final String match;
 
   /// Response plan: steps shown to the operator on alarms this rule raises
   /// or handles.
@@ -1208,6 +1235,11 @@ class Rule {
   /// the classes' names.
   bool get isTaught => event == 'object.class';
 
+  /// An action button in live view; its cameras are where it shows.
+  bool get isButton => event == 'button.pressed';
+  bool get isTime => event == 'time.of_day';
+  bool get isData => event == 'data.received';
+
   /// Whether [kinds] means something for the event.
   bool get hasKinds => isAlarm || isDoor || isPoint || isTaught;
 
@@ -1230,6 +1262,9 @@ class Rule {
     points: points,
     conditions: conditions,
     plan: plan,
+    times: times,
+    sources: sources,
+    match: match,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -1272,6 +1307,14 @@ class Rule {
           RuleCondition.fromJson((c as Map).cast<String, dynamic>()),
       ],
       plan: [for (final p in (j['plan'] as List? ?? const [])) p as String],
+      times: [
+        for (final t in (when['times'] as List? ?? const [])) t as String,
+      ],
+      sources: [
+        for (final s in (when['sources'] as List? ?? const []))
+          (s as num).toInt(),
+      ],
+      match: when['match'] as String? ?? '',
     );
   }
 
@@ -1289,6 +1332,9 @@ class Rule {
       'doors': isDoor ? doors : const <int>[],
       'points': isPoint ? points : const <int>[],
       'conditions': [for (final c in conditions) c.toJson()],
+      if (isTime) 'times': times,
+      if (isData) 'sources': sources,
+      if (isData) 'match': match,
     },
     'actions': [for (final a in actions) a.toJson()],
   };
@@ -1328,6 +1374,9 @@ const ruleActions = {
   'alarm': 'Raise an alarm',
   'popup': 'Show a camera to operators',
   'chat': 'Post to Teams, Slack or other chat',
+  'mqtt': 'Publish an MQTT message',
+  'record': 'Record a camera for a while',
+  'set_point': 'Set a virtual input on or off',
 };
 
 /// Chat systems a rule can post to, with how the app names them.
@@ -1351,9 +1400,28 @@ class RuleAction {
     this.relay = '',
     this.seconds = 5,
     this.chat = 'teams',
+    this.body = '',
+    this.headers = const {},
+    this.integrationId = 0,
+    this.topic = '',
+    this.pointId = 0,
+    this.state = 'active',
   });
 
   final String type;
+
+  /// For http: the request body and headers; for mqtt, [body] is the
+  /// message. Both may hold [rulePlaceholders].
+  final String body;
+  final Map<String, String> headers;
+
+  /// For mqtt: the MQTT integration and topic.
+  final int integrationId;
+  final String topic;
+
+  /// For set_point: the HTTP integration's point and active or normal.
+  final int pointId;
+  final String state;
 
   /// For chat: one of [chatServices]' keys, with [url] the webhook.
   final String chat;
@@ -1380,13 +1448,36 @@ class RuleAction {
     relay: j['relay'] as String? ?? '',
     seconds: (j['seconds'] as num?)?.toInt() ?? 5,
     chat: j['chat'] as String? ?? 'teams',
+    body: j['body'] as String? ?? '',
+    headers: {
+      for (final e in ((j['headers'] as Map?) ?? const {}).entries)
+        e.key as String: e.value as String,
+    },
+    integrationId: (j['integration_id'] as num?)?.toInt() ?? 0,
+    topic: j['topic'] as String? ?? '',
+    pointId: (j['point_id'] as num?)?.toInt() ?? 0,
+    state: j['state'] as String? ?? 'active',
   );
 
   Map<String, dynamic> toJson() => switch (type) {
     'ptz_preset' => {'type': type, 'camera_id': cameraId, 'preset': preset},
     'bookmark' => {'type': type, 'note': note},
     'email' => {'type': type, 'to': to},
-    'http' => {'type': type, 'method': method, 'url': url},
+    'http' => {
+      'type': type,
+      'method': method,
+      'url': url,
+      if (method != 'GET' && body.isNotEmpty) 'body': body,
+      if (headers.isNotEmpty) 'headers': headers,
+    },
+    'mqtt' => {
+      'type': type,
+      'integration_id': integrationId,
+      'topic': topic,
+      'body': body,
+    },
+    'record' => {'type': type, 'camera_id': cameraId, 'seconds': seconds},
+    'set_point' => {'type': type, 'point_id': pointId, 'state': state},
     'relay' => {
       'type': type,
       'camera_id': cameraId,
@@ -2212,4 +2303,79 @@ class SiteDetector {
       error: j['error'] as String? ?? '',
     );
   }
+}
+
+/// A button in live view that runs a rule.
+class ActionButton {
+  const ActionButton({
+    required this.id,
+    required this.name,
+    this.cameras = const [],
+  });
+
+  final int id;
+  final String name;
+
+  /// The camera tiles that show it; empty means a site-wide button.
+  final List<int> cameras;
+
+  bool get siteWide => cameras.isEmpty;
+
+  factory ActionButton.fromJson(Map<String, dynamic> j) => ActionButton(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+  );
+}
+
+/// A record of external data, such as a number plate read or a till
+/// receipt, linked to cameras and a time.
+class DataRecord {
+  const DataRecord({
+    required this.id,
+    required this.at,
+    required this.text,
+    this.sourceId = 0,
+    this.source = '',
+    this.fields = const {},
+    this.cameras = const [],
+  });
+
+  final int id, sourceId;
+  final String source, text;
+  final DateTime at;
+  final Map<String, String> fields;
+  final List<int> cameras;
+
+  factory DataRecord.fromJson(Map<String, dynamic> j) => DataRecord(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    sourceId: (j['source_id'] as num?)?.toInt() ?? 0,
+    source: j['source'] as String? ?? '',
+    at:
+        DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+        DateTime.now(),
+    text: j['text'] as String? ?? '',
+    fields: {
+      for (final e in ((j['fields'] as Map?) ?? const {}).entries)
+        e.key as String: '${e.value}',
+    },
+    cameras: [
+      for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
+    ],
+  );
+}
+
+/// A system that sends data: an HTTP integration.
+class DataSource {
+  const DataSource({required this.id, required this.name});
+
+  final int id;
+  final String name;
+
+  factory DataSource.fromJson(Map<String, dynamic> j) => DataSource(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+  );
 }

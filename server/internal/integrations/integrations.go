@@ -5,6 +5,7 @@ package integrations
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -59,6 +60,42 @@ type Manager struct {
 	cancel  map[int64]context.CancelFunc
 	configs map[int64]store.Integration
 	status  map[int64]*Status
+	out     map[int64]chan outMsg
+}
+
+// outMsg is a message for an MQTT integration to publish.
+type outMsg struct {
+	topic   string
+	payload []byte
+	done    chan error
+}
+
+// ErrNotConnected is returned when an integration is not running or not
+// connected.
+var ErrNotConnected = errors.New("the integration is not connected")
+
+// Publish sends payload to topic on the broker of MQTT integration id.
+func (m *Manager) Publish(ctx context.Context, id int64, topic string, payload []byte) error {
+	m.mu.Lock()
+	ch := m.out[id]
+	st := m.status[id]
+	connected := st != nil && st.Connected
+	m.mu.Unlock()
+	if ch == nil || !connected {
+		return ErrNotConnected
+	}
+	msg := outMsg{topic: topic, payload: payload, done: make(chan error, 1)}
+	select {
+	case ch <- msg:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-msg.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Start runs the integrations until ctx ends.
@@ -68,6 +105,7 @@ func (m *Manager) Start(ctx context.Context) {
 	m.cancel = map[int64]context.CancelFunc{}
 	m.configs = map[int64]store.Integration{}
 	m.status = map[int64]*Status{}
+	m.out = map[int64]chan outMsg{}
 	m.mu.Unlock()
 	m.Reload()
 }
@@ -96,6 +134,7 @@ func (m *Manager) Reload() {
 			delete(m.cancel, id)
 			delete(m.configs, id)
 			delete(m.status, id)
+			delete(m.out, id)
 		}
 	}
 	for id, in := range want {
@@ -104,7 +143,9 @@ func (m *Manager) Reload() {
 		}
 		ctx, cancel := context.WithCancel(m.ctx)
 		m.cancel[id], m.configs[id], m.status[id] = cancel, in, &Status{}
-		go m.run(ctx, in)
+		out := make(chan outMsg)
+		m.out[id] = out
+		go m.run(ctx, in, out)
 	}
 }
 
@@ -147,7 +188,7 @@ func (m *Manager) connected(id int64, err error) {
 	})
 }
 
-func (m *Manager) run(ctx context.Context, in store.Integration) {
+func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg) {
 	log := m.Log.With("integration", in.ID, "name", in.Name)
 	emit := func(u Update) {
 		if u.At.IsZero() {
@@ -172,7 +213,7 @@ func (m *Manager) run(ctx context.Context, in store.Integration) {
 				})
 			}, func() { m.connected(in.ID, nil) })
 		case store.IntegrationMQTT:
-			err = runMQTT(ctx, in, m.Bus, emit, func() { m.connected(in.ID, nil) })
+			err = runMQTT(ctx, in, m.Bus, out, emit, func() { m.connected(in.ID, nil) })
 		default:
 			return
 		}

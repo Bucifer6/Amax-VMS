@@ -114,7 +114,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 				if e.CameraID != 0 && !now && !(was && e.Type == events.CameraRemoved) {
 					continue
 				}
-				if (e.Type == DoorEventType || e.Type == PointChanged) && !anyAllowed(allowed, e.Data["cameras"]) {
+				if (e.Type == DoorEventType || e.Type == PointChanged || e.Type == DataReceived) && !anyAllowed(allowed, e.Data["cameras"]) {
 					continue
 				}
 			}

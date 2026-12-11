@@ -220,3 +220,36 @@ func TestSyncRewritesChangesMediaMTXWouldMiss(t *testing.T) {
 		t.Error("second camera missing")
 	}
 }
+
+func TestRecordForSwitchesRecordingOn(t *testing.T) {
+	m, err := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := cams()
+	for i := range list {
+		list[i].RecordingOff = true
+	}
+	if err := m.Sync(list); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(m.ConfigPath())
+	if strings.Contains(string(b), "record: true") {
+		t.Fatal("recording on although switched off")
+	}
+	if err := m.RecordFor(list[0].ID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(m.ConfigPath())
+	if !strings.Contains(string(b), "record: true") || !strings.Contains(string(b), "record: false") {
+		t.Fatalf("want only the first camera recording:\n%s", b)
+	}
+	m.mu.Lock()
+	m.extra[list[0].ID] = time.Now().Add(-time.Second)
+	m.mu.Unlock()
+	m.Sync(list)
+	b, _ = os.ReadFile(m.ConfigPath())
+	if strings.Contains(string(b), "record: true") {
+		t.Fatal("recording still on after its time")
+	}
+}

@@ -40,6 +40,10 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 		}
 		rule.ID, status, action = id, http.StatusOK, "rule.update"
 	}
+	if msg := s.checkRuleLinks(r, rule); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		return
+	}
 	err := s.Store.SaveRule(r.Context(), &rule)
 	switch {
 	case errors.Is(err, store.ErrBadRule):
@@ -145,4 +149,29 @@ func (s *Server) testMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// checkRuleLinks checks that the integrations and points a rule's actions
+// name exist and are of the right type, so a typo shows when saving
+// rather than when the rule runs.
+func (s *Server) checkRuleLinks(r *http.Request, rule store.Rule) string {
+	for _, a := range rule.Actions {
+		switch a.Type {
+		case store.ActionMQTT:
+			in, err := s.Store.Integration(r.Context(), a.IntegrationID, false)
+			if err != nil || in.Type != store.IntegrationMQTT {
+				return "publishing to MQTT needs one of the MQTT integrations"
+			}
+		case store.ActionSetPoint:
+			p, err := s.Store.Point(r.Context(), a.PointID)
+			if err != nil {
+				return "the point to set no longer exists"
+			}
+			in, err := s.Store.Integration(r.Context(), p.IntegrationID, false)
+			if err != nil || in.Type != store.IntegrationHTTP {
+				return "only points of HTTP integrations can be set by rules; others follow their panel"
+			}
+		}
+	}
+	return ""
 }

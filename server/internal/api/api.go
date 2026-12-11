@@ -194,6 +194,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))
 	mux.Handle("DELETE /api/v1/rules/{id}", s.require(admin, s.deleteRule))
+	mux.Handle("GET /api/v1/buttons", s.require(viewer, s.listButtons))
+	mux.Handle("POST /api/v1/buttons/{id}/press", s.require(operator, s.pressButton))
+	mux.Handle("GET /api/v1/data", s.require(viewer, s.listData))
+	mux.Handle("GET /api/v1/data/sources", s.require(viewer, s.dataSources))
+	// Other systems send external data here with an HTTP integration's token.
+	mux.HandleFunc("POST /api/v1/data", s.inboundData)
 	mux.Handle("GET /api/v1/remote", s.require(admin, s.getRemote))
 	mux.Handle("PUT /api/v1/remote", s.require(admin, s.putRemote))
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))
