@@ -200,7 +200,8 @@ func serve(ctx context.Context, args []string) error {
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)
 	apiServer.Integrations = links
-	ruleEngine := &rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Devices: api.ONVIFDevices{}, Mail: rules.SMTP, Bus: bus, Log: log, Server: host}
+	ruleEngine := &rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Devices: api.ONVIFDevices{}, Mail: rules.SMTP, Bus: bus, Log: log, Server: host,
+		MQTT: links, SetPoint: apiServer.SetVirtualPoint}
 	// Rules run until the server has stopped, so "server shutting down"
 	// rules can still act.
 	rulesCtx, stopRules := context.WithCancel(context.WithoutCancel(ctx))
@@ -240,6 +241,7 @@ func serve(ctx context.Context, args []string) error {
 			return err
 		}
 		apiServer.Media = mgr
+		ruleEngine.SetRecorder(mgr)
 		go mgr.Run(ctx)
 		// Recording schedules start and stop recording on the minute.
 		go mgr.RunSchedule(ctx, 20*time.Second, db.Cameras)
@@ -428,6 +430,11 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 			log.Warn("cannot prune the footage search index", "err", err)
 		} else if n > 0 {
 			log.Info("pruned old footage search entries", "objects", n)
+		}
+		if n, err := db.PruneData(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune external data", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old external data", "records", n)
 		}
 		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
 			log.Warn("cannot prune door events", "err", err)

@@ -33,7 +33,11 @@ class VmsActions {
     this.editCamera,
     this.ptz,
     this.snapshot,
+    this.buttons,
   });
+
+  /// Action buttons that run rules; offered to operators and admins.
+  final ActionSource? buttons;
 
   /// Takes a still picture from a camera, for drawing analytics zones.
   final Future<Uint8List> Function(Camera camera)? snapshot;

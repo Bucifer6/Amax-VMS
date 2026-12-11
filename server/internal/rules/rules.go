@@ -12,6 +12,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +77,19 @@ type Relays interface {
 	Pulse(ctx context.Context, cam store.Camera, token string, seconds int) error
 }
 
+// MQTT publishes to an MQTT integration's broker.
+type MQTT interface {
+	Publish(ctx context.Context, integrationID int64, topic string, payload []byte) error
+}
+
+// Recorder makes a camera record for a while.
+type Recorder interface {
+	RecordFor(cameraID int64, d time.Duration) error
+}
+
+// PointSetter sets a virtual point (one of an HTTP integration) to a state.
+type PointSetter func(ctx context.Context, pointID int64, state string) error
+
 // Mailer sends one email.
 type Mailer func(ctx context.Context, m store.MailSettings, to []string, subject, body string) error
 
@@ -88,8 +103,13 @@ type Engine struct {
 	Mail    Mailer
 	HTTP    *http.Client
 	Bus     *events.Bus
-	Log     *slog.Logger
-	Server  string // name used in emails, such as the host name
+	// MQTT, Record and SetPoint do the mqtt, record and set_point
+	// actions; Record may be set after Run starts, so it is read with mu.
+	MQTT     MQTT
+	Record   Recorder
+	SetPoint PointSetter
+	Log      *slog.Logger
+	Server   string // name used in emails, such as the host name
 
 	// Now and Location give the time schedules are checked against;
 	// the defaults are time.Now and the server's zone.
@@ -104,14 +124,33 @@ type Engine struct {
 // ActionTimeout bounds each action.
 const ActionTimeout = 30 * time.Second
 
-// Run handles events until ctx ends.
+// SetRecorder sets Record once media is running.
+func (e *Engine) SetRecorder(r Recorder) {
+	e.mu.Lock()
+	e.Record = r
+	e.mu.Unlock()
+}
+
+// OnlyRule, in an event's data, says the event starts that rule alone:
+// a button press or a timed rule's time.
+const OnlyRule = "only_rule"
+
+// Run handles events, and starts timed rules, until ctx ends.
 func (e *Engine) Run(ctx context.Context) {
 	ch, stop := e.Bus.Subscribe(256)
 	defer stop()
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	lastMinute := e.now().Truncate(time.Minute)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-tick.C:
+			if m := e.now().Truncate(time.Minute); !m.Equal(lastMinute) {
+				lastMinute = m
+				e.Tick(ctx, m)
+			}
 		case ev, ok := <-ch:
 			if !ok {
 				return
@@ -133,6 +172,27 @@ func (e *Engine) now() time.Time {
 		t = t.In(e.Location)
 	}
 	return t
+}
+
+// Tick starts the timed rules due at minute t.
+func (e *Engine) Tick(ctx context.Context, t time.Time) {
+	list, err := e.Store.Rules(ctx)
+	if err != nil {
+		e.Log.Error("rules: cannot load rules", "err", err)
+		return
+	}
+	for _, r := range list {
+		if !r.Enabled || !r.AtTime(t) {
+			continue
+		}
+		var cam int64
+		if len(r.When.Cameras) > 0 {
+			cam = r.When.Cameras[0]
+		}
+		ev := events.New(store.RuleTime, cam, map[string]any{OnlyRule: r.ID, "time": t.Format("15:04")})
+		ev.At = t.UTC()
+		e.Handle(ctx, ev)
+	}
 }
 
 // pointChanged is the event integrations send; rules see it as
@@ -180,10 +240,13 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 		}
 		point = toInt(ev.Data["point_id"])
 		cams = toInts(ev.Data["cameras"])
-	case store.RuleLoginFailed, store.RuleDiskFull, store.RuleObjectClass:
+	case store.RuleLoginFailed, store.RuleDiskFull, store.RuleObjectClass, store.RuleButton, store.RuleTime:
+	case store.RuleData:
+		cams = toInts(ev.Data["cameras"])
 	default:
 		return
 	}
+	only := toInt(ev.Data[OnlyRule])
 	list, err := e.Store.Rules(ctx)
 	if err != nil {
 		e.Log.Error("rules: cannot load rules", "err", err)
@@ -194,8 +257,14 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	kind, _ := ev.Data["kind"].(string)
 	now := e.now()
 	for _, r := range list {
-		if !r.Enabled || r.When.Event != typ {
+		if !r.Enabled || r.When.Event != typ || (only != 0 && r.ID != only) {
 			continue
+		}
+		if typ == store.RuleData {
+			text, _ := ev.Data["text"].(string)
+			if !r.MatchesData(toInt(ev.Data["source_id"]), text) {
+				continue
+			}
 		}
 		if !loadedOK {
 			for _, id := range cams {
@@ -396,6 +465,18 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 		return fmt.Sprintf("%s: %s", str("actor"), what)
 	case store.RuleDiskFull:
 		return "Disk full: oldest recordings deleted early"
+	case store.RuleButton:
+		if u := str("user"); u != "" {
+			return fmt.Sprintf("%q pressed by %s", str("name"), u)
+		}
+		return fmt.Sprintf("%q pressed", str("name"))
+	case store.RuleTime:
+		return "Timed rule at " + str("time")
+	case store.RuleData:
+		if src := str("source"); src != "" {
+			return src + ": " + str("text")
+		}
+		return str("text")
 	case store.RuleObjectClass:
 		what := kind
 		if what != "" {
@@ -532,11 +613,22 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		if client == nil {
 			client = &http.Client{Timeout: 10 * time.Second}
 		}
-		req, err := http.NewRequestWithContext(ctx, a.Method, a.URL, nil)
+		vals := e.values(r, cam, ev, kind, what)
+		var body io.Reader
+		if a.Body != "" {
+			body = strings.NewReader(fill(a.Body, vals, bodyEscaper(a.Body)))
+		}
+		req, err := http.NewRequestWithContext(ctx, a.Method, fill(a.URL, vals, url.QueryEscape), body)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("User-Agent", "amax-vms-rules")
+		if a.Body != "" {
+			req.Header.Set("Content-Type", contentType(a.Body))
+		}
+		for k, v := range a.Headers {
+			req.Header.Set(k, fill(v, vals, nil))
+		}
 		res, err := client.Do(req)
 		if err != nil {
 			return err
@@ -619,6 +711,37 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 			}
 		}
 		return nil
+	case store.ActionMQTT:
+		if e.MQTT == nil {
+			return errors.New("MQTT is not available")
+		}
+		vals := e.values(r, cam, ev, kind, what)
+		payload := a.Body
+		if payload == "" {
+			payload = "{\"rule\": {rule}, \"event\": {event}, \"camera_id\": {camera_id}, \"time\": {time}}"
+			return e.MQTT.Publish(ctx, a.IntegrationID, fill(a.Topic, vals, topicLevel), []byte(fill(payload, vals, jsonQuoted)))
+		}
+		return e.MQTT.Publish(ctx, a.IntegrationID, fill(a.Topic, vals, topicLevel), []byte(fill(payload, vals, bodyEscaper(payload))))
+	case store.ActionRecord:
+		e.mu.Lock()
+		rec := e.Record
+		e.mu.Unlock()
+		if rec == nil {
+			return errors.New("recording is not running")
+		}
+		target := a.CameraID
+		if target == 0 {
+			target = cam.ID
+		}
+		if target == 0 {
+			return errors.New("the event has no camera; pick one in the action")
+		}
+		return rec.RecordFor(target, time.Duration(a.Seconds)*time.Second)
+	case store.ActionSetPoint:
+		if e.SetPoint == nil {
+			return errors.New("points are not available")
+		}
+		return e.SetPoint(ctx, a.PointID, a.State)
 	case store.ActionChat:
 		text := what
 		if a.Note != "" {
@@ -734,6 +857,82 @@ func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) erro
 		return fmt.Errorf("the chat answered %s", res.Status)
 	}
 	return nil
+}
+
+// values are what placeholders stand for, for one run of a rule.
+func (e *Engine) values(r store.Rule, cam store.Camera, ev events.Event, kind, what string) map[string]string {
+	at := ev.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if e.Location != nil {
+		at = at.In(e.Location)
+	}
+	text, _ := ev.Data["text"].(string)
+	if text == "" {
+		text = what
+	}
+	server := e.Server
+	if server == "" {
+		server = "Amax VMS"
+	}
+	camID := ""
+	if cam.ID != 0 {
+		camID = strconv.FormatInt(cam.ID, 10)
+	}
+	return map[string]string{
+		"{rule}": r.Name, "{event}": what, "{text}": text, "{camera}": cam.Name,
+		"{camera_id}": camID, "{kind}": kind, "{time}": at.Format(time.RFC3339), "{server}": server,
+	}
+}
+
+// fill puts values in place of placeholders, each escaped by esc (nil
+// leaves them as they are).
+func fill(s string, vals map[string]string, esc func(string) string) string {
+	if !strings.Contains(s, "{") {
+		return s
+	}
+	pairs := make([]string, 0, 2*len(vals))
+	for k, v := range vals {
+		if esc != nil {
+			v = esc(v)
+		}
+		pairs = append(pairs, k, v)
+	}
+	return strings.NewReplacer(pairs...).Replace(s)
+}
+
+func looksJSON(body string) bool {
+	b := strings.TrimSpace(body)
+	return strings.HasPrefix(b, "{") || strings.HasPrefix(b, "[")
+}
+
+// bodyEscaper escapes values for a JSON body, inside its quotes, so a
+// camera named `Gate "A"` can't break it; other bodies take them as they are.
+func bodyEscaper(body string) func(string) string {
+	if !looksJSON(body) {
+		return nil
+	}
+	return func(v string) string {
+		b, _ := json.Marshal(v)
+		return string(b[1 : len(b)-1])
+	}
+}
+
+// topicLevel keeps a value inside one MQTT topic level, without wildcards.
+var topicLevel = strings.NewReplacer("/", "_", "+", "_", "#", "_", "\x00", "").Replace
+
+// jsonQuoted makes a value a JSON string, quotes included.
+func jsonQuoted(v string) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func contentType(body string) string {
+	if looksJSON(body) {
+		return "application/json"
+	}
+	return "text/plain; charset=utf-8"
 }
 
 func groupNote(cam store.Camera) string {

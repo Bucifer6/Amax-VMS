@@ -110,6 +110,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         await board.refresh();
       },
       ptz: client,
+      buttons: client,
       snapshot: (camera) => client.snapshot(camera.id),
       editCamera: (camera, e) async {
         await client.updateCamera(

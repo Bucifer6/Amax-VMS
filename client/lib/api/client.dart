@@ -348,6 +348,27 @@ abstract interface class SetupSource {
   });
 }
 
+/// Action buttons and external data: everyone lists them, operators press
+/// buttons.
+abstract interface class ActionSource {
+  Future<List<ActionButton>> buttons();
+
+  /// Runs a button's rule; [cameraId] is the tile it was pressed on.
+  Future<void> pressButton(int id, {int cameraId = 0});
+
+  /// External data, newest first; [query] looks in text and fields.
+  Future<List<DataRecord>> data({
+    String query = '',
+    int? sourceId,
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    int? beforeId,
+    int limit = 200,
+  });
+  Future<List<DataSource>> dataSources();
+}
+
 /// Server settings for admins: users, webhooks and the audit log.
 abstract interface class AdminSource {
   /// Whether free-text footage search is ready.
@@ -453,7 +474,8 @@ class ApiClient
         TwoFactorSource,
         AlarmResponseSource,
         CameraDeviceSource,
-        SetupSource {
+        SetupSource,
+        ActionSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -601,6 +623,61 @@ class ApiClient
 
   @override
   Future<void> deleteRule(int id) => _request('DELETE', '/api/v1/rules/$id');
+
+  @override
+  Future<List<ActionButton>> buttons() async {
+    final j = await _request('GET', '/api/v1/buttons') as Map<String, dynamic>;
+    return [
+      for (final b in (j['buttons'] as List? ?? const []))
+        ActionButton.fromJson(b as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<void> pressButton(int id, {int cameraId = 0}) => _request(
+    'POST',
+    '/api/v1/buttons/$id/press',
+    body: {if (cameraId != 0) 'camera_id': cameraId},
+  );
+
+  @override
+  Future<List<DataRecord>> data({
+    String query = '',
+    int? sourceId,
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    int? beforeId,
+    int limit = 200,
+  }) async {
+    final q = {
+      if (query.trim().isNotEmpty) 'q': query.trim(),
+      if (sourceId != null) 'source': '$sourceId',
+      if (cameraId != null) 'camera': '$cameraId',
+      if (after != null) 'after': after.toUtc().toIso8601String(),
+      if (before != null) 'before': before.toUtc().toIso8601String(),
+      if (beforeId != null) 'before_id': '$beforeId',
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/data', queryParameters: q).toString(),
+    ) as Map<String, dynamic>;
+    return [
+      for (final r in (j['records'] as List? ?? const []))
+        DataRecord.fromJson(r as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<List<DataSource>> dataSources() async {
+    final j =
+        await _request('GET', '/api/v1/data/sources') as Map<String, dynamic>;
+    return [
+      for (final s in (j['sources'] as List? ?? const []))
+        DataSource.fromJson(s as Map<String, dynamic>),
+    ];
+  }
 
   @override
   Future<List<Door>> doors() async {

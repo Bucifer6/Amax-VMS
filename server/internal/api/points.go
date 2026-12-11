@@ -214,26 +214,9 @@ func (s *Server) deletePoint(w http.ResponseWriter, r *http.Request) {
 // inboundPoint takes a point change from another system, which signs in
 // with its HTTP integration's token: "Authorization: Bearer int_...".
 func (s *Server) inboundPoint(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
 	now := time.Now()
-	if s.limiter.blocked(ip, now) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again later"})
-		return
-	}
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || !strings.HasPrefix(token, "int_") {
-		s.limiter.failed(ip, now)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "send the integration's token as Authorization: Bearer int_..."})
-		return
-	}
-	in, err := s.Store.IntegrationForToken(r.Context(), token)
-	if errors.Is(err, store.ErrNotFound) {
-		s.limiter.failed(ip, now)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown token"})
-		return
-	}
-	if err != nil {
-		s.internalError(w, "point event", err)
+	in, ok := s.integrationFromToken(w, r, "point event")
+	if !ok {
 		return
 	}
 	var req struct {
@@ -264,6 +247,51 @@ func (s *Server) inboundPoint(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// integrationFromToken finds the HTTP integration whose token the request
+// carries ("Authorization: Bearer int_..."), or answers the request.
+func (s *Server) integrationFromToken(w http.ResponseWriter, r *http.Request, what string) (store.Integration, bool) {
+	ip := clientIP(r)
+	now := time.Now()
+	if s.limiter.blocked(ip, now) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again later"})
+		return store.Integration{}, false
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || !strings.HasPrefix(token, "int_") {
+		s.limiter.failed(ip, now)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "send the integration's token as Authorization: Bearer int_..."})
+		return store.Integration{}, false
+	}
+	in, err := s.Store.IntegrationForToken(r.Context(), token)
+	if errors.Is(err, store.ErrNotFound) {
+		s.limiter.failed(ip, now)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown token"})
+		return store.Integration{}, false
+	}
+	if err != nil {
+		s.internalError(w, what, err)
+		return store.Integration{}, false
+	}
+	return in, true
+}
+
+// SetVirtualPoint sets a point of an HTTP integration to active or
+// normal, for the rules' set_point action.
+func (s *Server) SetVirtualPoint(ctx context.Context, pointID int64, state string) error {
+	p, err := s.Store.Point(ctx, pointID)
+	if err != nil {
+		return fmt.Errorf("point %d: %w", pointID, err)
+	}
+	in, err := s.Store.Integration(ctx, p.IntegrationID, false)
+	if err != nil {
+		return fmt.Errorf("point %d: %w", pointID, err)
+	}
+	if in.Type != store.IntegrationHTTP {
+		return errors.New("only points of HTTP integrations can be set by rules; others follow their panel")
+	}
+	return s.applyPoint(ctx, in.ID, integrations.Update{Key: p.Key, Kind: p.Kind, State: state, Text: p.Text, At: time.Now().UTC()})
 }
 
 // PointSink is the integrations manager's sink.

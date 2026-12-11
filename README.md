@@ -447,6 +447,44 @@ these alarms like any other. Points appear as `point.changed` events.
 New points are named after their key; name them, set what they are and link
 cameras by tapping them in the list.
 
+### External data
+
+Systems such as number plate cameras, tills or weighbridges can send text
+records linked to cameras with an HTTP integration's token:
+
+```
+POST /api/v1/data
+Authorization: Bearer int_...
+{"text": "AB12 CDE entering", "fields": {"plate": "AB12CDE", "lane": "1"},
+ "camera": "Gate", "at": "2026-12-11T09:30:00Z"}
+```
+
+`camera` is a camera's name, or `cameras` a list of ids; `at` is optional
+(now). Records are searchable in the app's **Search › Data** (by text, field,
+system, camera and time) and play the camera from that moment. Each record is
+a `data.received` event, which rules can act on, and is kept as long as the
+alarm history.
+
+## Rules: buttons, times and actions
+
+Besides camera, door, point and system events, a rule can start:
+
+- **When an operator presses its button.** The rule's name is the button;
+  it shows in the tile menu of the rule's cameras, or for the whole site in
+  the live toolbar. `GET /api/v1/buttons`, `POST /api/v1/buttons/{id}/press`.
+- **At set times of day** (`time.of_day`), on chosen days.
+- **When another system sends data** (`data.received`), from chosen systems
+  and containing some text.
+
+Actions include **Call a URL** with GET, POST, PUT or DELETE, a body and
+headers; **Publish an MQTT message** on one of the MQTT integrations;
+**Record a camera** for 10 seconds to an hour even when its schedule says
+not to (no pre-event recording); and **Set a virtual input**, a point of an
+HTTP integration other rules can use as a condition. URLs, bodies, topics
+and messages can hold `{rule}`, `{event}`, `{text}`, `{camera}`,
+`{camera_id}`, `{kind}`, `{time}` and `{server}`; in a JSON body they are
+escaped to fit inside quotes.
+
 ## Remote access
 
 Sites can be reached from anywhere without port forwarding, a VPN or

@@ -25,6 +25,7 @@ String describeRule(
   List<Camera> cameras, {
   List<Point> points = const [],
   List<Door> doors = const [],
+  List<Integration> integrations = const [],
 }) {
   final parts = <String>[];
   var when = ruleEvents[r.event] ?? r.event;
@@ -37,7 +38,23 @@ String describeRule(
   } else if (r.kinds.isNotEmpty && (r.isDoor || r.isPoint)) {
     when = '$when: ${r.kinds.map(_kindLabel).join(', ')}';
   }
+  if (r.isTime && r.times.isNotEmpty) when = 'At ${r.times.join(', ')}';
+  if (r.isData && r.match.isNotEmpty) when = 'Data containing “${r.match}”';
+  if (r.isButton) when = 'Button “${r.name}”';
   parts.add(when);
+  if (r.isTime) {
+    final days = r.schedule?.days ?? const <int>[];
+    parts.add(
+      days.isEmpty
+          ? 'every day'
+          : [for (final d in days) _dayNames[d]].join(', '),
+    );
+  }
+  if (r.isData && r.sources.isNotEmpty) {
+    parts.add(
+      'from ${[for (final id in r.sources) integrations.where((i) => i.id == id).map((i) => i.name).firstOrNull ?? 'source $id'].join(', ')}',
+    );
+  }
   if (r.isDoor && r.doors.isNotEmpty) {
     parts.add(
       [
@@ -55,6 +72,8 @@ String describeRule(
   } else if (r.cameras.isEmpty && r.groups.isEmpty) {
     if (r.isAlarm || r.isTaught || r.event.startsWith('camera.')) {
       parts.add('any camera');
+    } else if (r.isButton) {
+      parts.add('site-wide');
     }
   } else {
     final names = [
@@ -69,7 +88,7 @@ String describeRule(
     parts.add('while ${_pointName(points, c.pointId)} is ${c.state}');
   }
   final s = r.schedule;
-  if (s != null) parts.add(describeSchedule(s));
+  if (s != null && !r.isTime) parts.add(describeSchedule(s));
   return parts.join(' · ');
 }
 
@@ -102,6 +121,9 @@ String ruleSentence(
     'view' => 'open the view “${a.view}” in the app',
     'reboot' => 'restart ${cam(a.cameraId, 'its camera')}',
     'ack_alarm' => 'acknowledge the alarms on ${cam(a.cameraId, 'its camera')}',
+    'mqtt' => 'publish to ${a.topic.isEmpty ? 'MQTT' : a.topic}',
+    'record' => 'record ${cam(a.cameraId, 'its camera')} for ${a.seconds} s',
+    'set_point' => 'set a virtual input ${a.state == 'active' ? 'on' : 'off'}',
     _ => a.type,
   };
   final when = describeRule(
@@ -116,6 +138,8 @@ String ruleSentence(
   final first = when.isEmpty ? '' : when[0].toLowerCase() + when.substring(1);
   return 'When ${first.isEmpty ? 'it happens' : first}: $then.';
 }
+
+const _dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 String _pointName(List<Point> points, int id) =>
     points.where((p) => p.id == id).map((p) => p.name).firstOrNull ??
@@ -161,6 +185,7 @@ class _RulesTabState extends State<RulesTab> {
   List<Door> _doors = const [];
   List<String> _classes = const [], _siteKinds = const [];
   List<String> _emailGroups = const [];
+  List<Integration> _integrations = const [];
   String? _error;
 
   @override
@@ -184,6 +209,10 @@ class _RulesTabState extends State<RulesTab> {
       var points = _points, doors = _doors;
       try {
         points = await widget.source.points();
+      } catch (_) {}
+      var integrations = _integrations;
+      try {
+        integrations = await widget.source.integrations();
       } catch (_) {}
       final src = widget.source;
       if (src is DoorSource) {
@@ -210,6 +239,7 @@ class _RulesTabState extends State<RulesTab> {
           _rules = rules;
           _mail = mail;
           _points = points;
+          _integrations = integrations;
           _doors = doors;
           _classes = classes;
           _siteKinds = siteKinds;
@@ -228,6 +258,7 @@ class _RulesTabState extends State<RulesTab> {
         source: widget.source,
         cameras: widget.cameras,
         points: _points,
+        integrations: _integrations,
         doors: _doors,
         classes: _classes,
         siteKinds: _siteKinds,
@@ -365,6 +396,7 @@ class _RulesTabState extends State<RulesTab> {
                                 widget.cameras,
                                 points: _points,
                                 doors: _doors,
+                                integrations: _integrations,
                               ),
                               'Then: ${r.actions.map((a) => _actionShort(a.type)).join(', ')}',
                               if (!r.enabled) 'Off',
@@ -420,6 +452,9 @@ String _actionShort(String type) => switch (type) {
   'alarm' => 'raise alarm',
   'popup' => 'show camera',
   'chat' => 'post to chat',
+  'mqtt' => 'publish MQTT',
+  'record' => 'record',
+  'set_point' => 'set input',
   _ => type,
 };
 
@@ -433,6 +468,7 @@ class RuleDialog extends StatefulWidget {
     this.doors = const [],
     this.classes = const [],
     this.siteKinds = const [],
+    this.integrations = const [],
     this.ptz,
     this.rule,
     this.mailReady = true,
@@ -441,6 +477,10 @@ class RuleDialog extends StatefulWidget {
 
   /// Email groups' names, for email actions.
   final List<String> emailGroups;
+
+  /// MQTT integrations publish actions use, HTTP ones that send data and
+  /// own the virtual inputs rules can set.
+  final List<Integration> integrations;
 
   /// The names of the classes taught in Search, for taught-class rules.
   final List<String> classes;
@@ -476,16 +516,28 @@ class _ActionDraft {
       method = a.method,
       url = TextEditingController(text: a.url),
       relay = TextEditingController(text: a.relay),
-      seconds = TextEditingController(text: '${a.seconds}'),
+      seconds = TextEditingController(
+        text: '${a.type == 'record' && a.seconds == 5 ? 60 : a.seconds}',
+      ),
       chat = a.chat,
+      body = TextEditingController(text: a.body),
+      headers = TextEditingController(
+        text: [for (final e in a.headers.entries) '${e.key}: ${e.value}']
+            .join('\n'),
+      ),
+      topic = TextEditingController(text: a.topic),
+      integrationId = a.integrationId,
+      pointId = a.pointId,
+      state = a.state,
       groups = {...a.groups},
       view = TextEditingController(text: a.view);
 
   final String type;
-  int cameraId;
-  String method, chat;
+  int cameraId, integrationId, pointId;
+  String method, chat, state;
+  final TextEditingController preset, note, to, url, relay, seconds;
+  final TextEditingController body, headers, topic, view;
   final Set<String> groups;
-  final TextEditingController preset, note, to, url, relay, seconds, view;
 
   RuleAction get action => RuleAction(
     type: type,
@@ -503,10 +555,23 @@ class _ActionDraft {
     chat: chat,
     groups: groups.toList()..sort(),
     view: view.text.trim(),
+    body: body.text,
+    headers: {
+      for (final l in headers.text.split('\n'))
+        if (l.contains(':') && l.split(':').first.trim().isNotEmpty)
+          l.split(':').first.trim(): l.substring(l.indexOf(':') + 1).trim(),
+    },
+    integrationId: integrationId,
+    topic: topic.text.trim(),
+    pointId: pointId,
+    state: state,
   );
 
   void dispose() {
     view.dispose();
+    body.dispose();
+    headers.dispose();
+    topic.dispose();
     preset.dispose();
     note.dispose();
     to.dispose();
@@ -537,6 +602,13 @@ class _RuleDialogState extends State<RuleDialog> {
   late final Set<int> _doors = {...?widget.rule?.doors};
   late final Set<int> _points = {...?widget.rule?.points};
   late final List<RuleCondition> _conditions = [...?widget.rule?.conditions];
+  late final _times = TextEditingController(
+    text: (widget.rule?.times ?? const ['18:00']).join(', '),
+  );
+  late final Set<int> _days = {...?widget.rule?.schedule?.days};
+  late final Set<int> _sources = {...?widget.rule?.sources};
+  late final _match = TextEditingController(text: widget.rule?.match ?? '');
+  String? _timesError;
   late final List<_ActionDraft> _actions = [
     for (final a in widget.rule?.actions ?? const <RuleAction>[])
       _ActionDraft(a),
@@ -549,6 +621,8 @@ class _RuleDialogState extends State<RuleDialog> {
     _name.dispose();
     _description.dispose();
     _plan.dispose();
+    _times.dispose();
+    _match.dispose();
     for (final a in _actions) {
       a.dispose();
     }
@@ -576,9 +650,19 @@ class _RuleDialogState extends State<RuleDialog> {
       setState(() => _error = 'Add at least one thing for the rule to do.');
       return;
     }
+    final isTime = _event == 'time.of_day';
+    final times = [
+      for (final t in _times.text.split(RegExp(r'[,;\s]+')))
+        if (t.trim().isNotEmpty) _hhmm(t.trim()),
+    ];
+    if (isTime && (times.isEmpty || times.contains(null))) {
+      setState(() => _timesError = 'Times as 18:00, separated by commas.');
+      return;
+    }
     final rule = _draft;
     setState(() {
       _saving = true;
+      _timesError = null;
       _nameError = null;
       _error = null;
     });
@@ -605,7 +689,25 @@ class _RuleDialogState extends State<RuleDialog> {
     kinds: _kinds.toList()..sort(),
     cameras: _anyCamera ? const [] : (_cams.toList()..sort()),
     groups: _anyCamera ? const [] : (_groups.toList()..sort()),
-    schedule: _scheduled ? _schedule : null,
+    schedule: _event == 'time.of_day'
+        ? (_days.isEmpty
+              ? null
+              : RuleSchedule(
+                  days: _days.toList()..sort(),
+                  from: '00:00',
+                  to: '00:00',
+                ))
+        : _scheduled
+        ? _schedule
+        : null,
+    times: _event == 'time.of_day'
+        ? [
+            for (final t in _times.text.split(RegExp(r'[,;\s]+')))
+              ?_hhmm(t.trim()),
+          ]
+        : const [],
+    sources: _sources.toList()..sort(),
+    match: _match.text.trim(),
     actions: [for (final a in _actions) a.action],
     cooldown: _cooldown,
     doors: _doors.toList()..sort(),
@@ -619,6 +721,15 @@ class _RuleDialogState extends State<RuleDialog> {
         if (l.trim().isNotEmpty) l.trim(),
     ],
   );
+
+  /// Reads "7:30" or "18:00" as "HH:MM", or null.
+  static String? _hhmm(String t) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(t);
+    if (m == null) return null;
+    final h = int.parse(m[1]!), min = int.parse(m[2]!);
+    if (h > 23 || min > 59) return null;
+    return '${h.toString().padLeft(2, '0')}:${m[2]}';
+  }
 
   Widget _section(String title) => Padding(
     padding: const EdgeInsets.only(top: 16, bottom: 4),
@@ -645,6 +756,10 @@ class _RuleDialogState extends State<RuleDialog> {
     final cams = [...widget.cameras]..sort((a, b) => a.name.compareTo(b.name));
     final points = [...widget.points]..sort((a, b) => a.name.compareTo(b.name));
     final doors = [...widget.doors]..sort((a, b) => a.name.compareTo(b.name));
+    final httpSources = [
+      for (final i in widget.integrations)
+        if (i.type == 'http') i,
+    ];
     return AlertDialog(
       title: Text(widget.rule == null ? 'Add rule' : 'Change rule'),
       scrollable: true,
@@ -756,6 +871,85 @@ class _RuleDialogState extends State<RuleDialog> {
                 ],
               ),
             ],
+            if (probe.isButton) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Operators see a button named after the rule in live view: '
+                'on the tiles of the cameras you pick below, or, for any '
+                'camera, in the toolbar for the whole site. Use it to open '
+                'a barrier, switch lights or start a lockdown.',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            if (probe.isTime) ...[
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('rule-times'),
+                controller: _times,
+                decoration: InputDecoration(
+                  labelText: 'At',
+                  hintText: '18:00, 06:30',
+                  helperText: 'Times of day, in the server’s time zone',
+                  errorText: _timesError,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _days.isEmpty ? 'Every day. Pick days to narrow it.' : 'On:',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final (i, d) in _dayNames.indexed)
+                    FilterChip(
+                      label: Text(d),
+                      selected: _days.contains(i),
+                      onSelected: (v) =>
+                          setState(() => v ? _days.add(i) : _days.remove(i)),
+                    ),
+                ],
+              ),
+            ],
+            if (probe.isData) ...[
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('rule-match'),
+                controller: _match,
+                decoration: const InputDecoration(
+                  labelText: 'Containing (optional)',
+                  hintText: 'AB12CDE',
+                  helperText: 'Only data whose text or fields contain this, in any case',
+                ),
+              ),
+              _section('From'),
+              Text(
+                httpSources.isEmpty
+                    ? 'Any system. Systems send data with an HTTP '
+                          'integration’s token: add one in Integrations.'
+                    : _sources.isEmpty
+                    ? 'Any system. Pick some to narrow it.'
+                    : 'Only from:',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final i in httpSources)
+                    FilterChip(
+                      label: Text(i.name),
+                      selected: _sources.contains(i.id),
+                      onSelected: (v) => setState(
+                        () => v ? _sources.add(i.id) : _sources.remove(i.id),
+                      ),
+                    ),
+                ],
+              ),
+            ],
             if (probe.isDoor) ...[
               _section('Doors'),
               Text(
@@ -814,8 +1008,18 @@ class _RuleDialogState extends State<RuleDialog> {
               _section('Cameras'),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Any camera'),
-                subtitle: probe.isDoor || probe.isPoint
+                title: Text(
+                  probe.isButton
+                      ? 'Site-wide button'
+                      : probe.isTime
+                      ? 'No camera'
+                      : 'Any camera',
+                ),
+                subtitle: probe.isTime
+                    ? const Text(
+                        'Or pick the camera that actions such as record use',
+                      )
+                    : probe.isDoor || probe.isPoint || probe.isData
                     ? const Text(
                         'Or only doors and points linked to cameras you pick',
                       )
@@ -939,14 +1143,15 @@ class _RuleDialogState extends State<RuleDialog> {
                   label: const Text('Add a condition'),
                 ),
               ),
-            _section('Times'),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Only at some times'),
-              value: _scheduled,
-              onChanged: (v) => setState(() => _scheduled = v),
-            ),
-            if (_scheduled)
+            if (!probe.isTime) _section('Times'),
+            if (!probe.isTime)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Only at some times'),
+                value: _scheduled,
+                onChanged: (v) => setState(() => _scheduled = v),
+              ),
+            if (_scheduled && !probe.isTime)
               ScheduleEditor(
                 schedule: _schedule,
                 onChanged: (v) => setState(() => _schedule = v),
@@ -976,6 +1181,8 @@ class _RuleDialogState extends State<RuleDialog> {
                 key: ObjectKey(a),
                 draft: a,
                 cameras: cams,
+                points: points,
+                integrations: widget.integrations,
                 ptz: widget.ptz,
                 mailReady: widget.mailReady,
                 emailGroups: widget.emailGroups,
@@ -1087,6 +1294,8 @@ class _ActionCard extends StatefulWidget {
     required this.cameras,
     required this.onChanged,
     required this.onRemove,
+    this.points = const [],
+    this.integrations = const [],
     this.ptz,
     this.mailReady = true,
     this.emailGroups = const [],
@@ -1095,6 +1304,8 @@ class _ActionCard extends StatefulWidget {
   final List<String> emailGroups;
   final _ActionDraft draft;
   final List<Camera> cameras;
+  final List<Point> points;
+  final List<Integration> integrations;
   final PtzSource? ptz;
   final bool mailReady;
   final VoidCallback onChanged, onRemove;
@@ -1435,9 +1646,9 @@ class _ActionCardState extends State<_ActionCard> {
             isExpanded: true,
             initialValue: d.method,
             decoration: const InputDecoration(labelText: 'Method'),
-            items: const [
-              DropdownMenuItem(value: 'POST', child: Text('POST')),
-              DropdownMenuItem(value: 'GET', child: Text('GET')),
+            items: [
+              for (final m in const ['POST', 'GET', 'PUT', 'DELETE'])
+                DropdownMenuItem(value: m, child: Text(m)),
             ],
             onChanged: (v) => setState(() => d.method = v!),
           ),
@@ -1448,8 +1659,167 @@ class _ActionCardState extends State<_ActionCard> {
             decoration: const InputDecoration(
               labelText: 'URL',
               hintText: 'http://10.0.0.20/siren/on',
-              helperText: 'For an I/O box, siren or another system',
+              helperText: 'For an I/O box, siren, barrier or another system',
             ),
+          ),
+          if (d.method != 'GET') ...[
+            const SizedBox(height: 8),
+            TextField(
+              key: const ValueKey('action-body'),
+              controller: d.body,
+              minLines: 2,
+              maxLines: 6,
+              decoration: const InputDecoration(
+                labelText: 'Body (optional)',
+                hintText: '{"camera": "{camera}", "what": "{event}"}',
+                helperText: 'Sent as JSON when it starts with { or [',
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          TextField(
+            key: const ValueKey('action-headers'),
+            controller: d.headers,
+            minLines: 1,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: 'Headers (optional)',
+              hintText: 'Authorization: Bearer …',
+              helperText: 'One per line, as Name: value',
+            ),
+          ),
+          const SizedBox(height: 8),
+          _placeholderHelp(theme),
+        ]);
+      case 'mqtt':
+        final brokers = [
+          for (final i in widget.integrations)
+            if (i.type == 'mqtt') i,
+        ];
+        fields.addAll([
+          if (brokers.isEmpty)
+            Text(
+              'Add an MQTT integration first (Settings > Integrations).',
+              style: TextStyle(color: theme.colorScheme.error),
+            )
+          else
+            DropdownButtonFormField<int>(
+              isExpanded: true,
+              initialValue: brokers.any((b) => b.id == d.integrationId)
+                  ? d.integrationId
+                  : null,
+              decoration: const InputDecoration(labelText: 'Broker'),
+              items: [
+                for (final b in brokers)
+                  DropdownMenuItem(value: b.id, child: Text(b.name)),
+              ],
+              onChanged: (v) => setState(() => d.integrationId = v!),
+            ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const ValueKey('action-topic'),
+            controller: d.topic,
+            decoration: const InputDecoration(
+              labelText: 'Topic',
+              hintText: 'site/yard/lights/set',
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const ValueKey('action-message'),
+            controller: d.body,
+            minLines: 1,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: 'Message (optional)',
+              hintText: 'ON',
+              helperText:
+                  'Empty sends the rule, event, camera and time as JSON',
+            ),
+          ),
+          const SizedBox(height: 8),
+          _placeholderHelp(theme),
+        ]);
+      case 'record':
+        fields.addAll([
+          DropdownButtonFormField<int>(
+            isExpanded: true,
+            initialValue: d.cameraId,
+            decoration: const InputDecoration(labelText: 'Camera'),
+            items: [
+              const DropdownMenuItem(
+                value: 0,
+                child: Text('The event’s camera'),
+              ),
+              for (final c in widget.cameras)
+                DropdownMenuItem(
+                  value: c.id,
+                  child: Text(c.name.isEmpty ? 'Camera ${c.id}' : c.name),
+                ),
+            ],
+            onChanged: (v) => setState(() {
+              d.cameraId = v!;
+              widget.onChanged();
+            }),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: d.seconds,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Seconds',
+              helperText:
+                  'Records even when its schedule or switch says not to: '
+                  '10 to 3600. It starts when the rule runs, with no '
+                  'recording from before.',
+              helperMaxLines: 3,
+            ),
+          ),
+        ]);
+      case 'set_point':
+        final httpIds = {
+          for (final i in widget.integrations)
+            if (i.type == 'http') i.id,
+        };
+        final virtual = [
+          for (final p in widget.points)
+            if (httpIds.contains(p.integrationId)) p,
+        ];
+        fields.addAll([
+          if (virtual.isEmpty)
+            Text(
+              'Virtual inputs are points of HTTP integrations. Send one '
+              'point to an HTTP integration first, such as “Lockdown”.',
+              style: theme.textTheme.bodySmall,
+            )
+          else
+            DropdownButtonFormField<int>(
+              isExpanded: true,
+              initialValue: virtual.any((p) => p.id == d.pointId)
+                  ? d.pointId
+                  : null,
+              decoration: const InputDecoration(labelText: 'Input'),
+              items: [
+                for (final p in virtual)
+                  DropdownMenuItem(value: p.id, child: Text(p.name)),
+              ],
+              onChanged: (v) => setState(() => d.pointId = v!),
+            ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            initialValue: d.state == 'normal' ? 'normal' : 'active',
+            decoration: const InputDecoration(labelText: 'Set it'),
+            items: const [
+              DropdownMenuItem(value: 'active', child: Text('On (active)')),
+              DropdownMenuItem(value: 'normal', child: Text('Off (normal)')),
+            ],
+            onChanged: (v) => setState(() => d.state = v!),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Other rules can run “only while” it is on, and maps show it.',
+            style: theme.textTheme.bodySmall,
           ),
         ]);
     }
@@ -1488,6 +1858,12 @@ class _ActionCardState extends State<_ActionCard> {
     );
   }
 }
+
+Widget _placeholderHelp(ThemeData theme) => Text(
+  'Can hold ${rulePlaceholders.keys.join(' ')}: '
+  '${rulePlaceholders.values.join(', ')}.',
+  style: theme.textTheme.bodySmall,
+);
 
 /// Sets up the email server rules send through, and sends a test. It pops
 /// the saved settings.
