@@ -94,6 +94,7 @@ func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "HTTPS listen address")
 	fs.StringVar(&cfg.DataDir, "data", cfg.DataDir, "data directory")
+	recordingsDir := fs.String("recordings", "", "folder for recordings, such as one on a separate disk (default: recordings in the data directory); it must hold the "+media.RecordingsMarker+" file that install writes")
 	mediamtxPath := fs.String("mediamtx", "", "path to the mediamtx binary (default: next to amaxvms, then PATH)")
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk, deleting the oldest recordings early if needed (0: 5% of the disk, 1 to 50 GB)")
@@ -213,6 +214,10 @@ func serve(ctx context.Context, args []string) error {
 		log.Warn("live view and recording are off", "reason", err)
 	} else {
 		dataAbs, _ := filepath.Abs(cfg.DataDir)
+		recAbs := ""
+		if *recordingsDir != "" {
+			recAbs, _ = filepath.Abs(*recordingsDir)
+		}
 		// MediaMTX asks this loopback-only listener whether each viewer may watch.
 		authLn, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -226,6 +231,7 @@ func serve(ctx context.Context, args []string) error {
 			AuthURL:       "http://" + authLn.Addr().String() + "/media-auth",
 			Binary:        bin,
 			DataDir:       dataAbs,
+			RecordingsDir: recAbs,
 			CertFile:      filepath.Join(dataAbs, "server.crt"),
 			KeyFile:       filepath.Join(dataAbs, "server.key"),
 			RetentionDays: *retention,

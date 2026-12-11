@@ -194,4 +194,4 @@ func (m *Manager) RunStorageGuard(ctx context.Context, interval time.Duration, m
 }
 
 // RecordingsDir is the folder MediaMTX records into.
-func (m *Manager) RecordingsDir() string { return filepath.Join(m.set.DataDir, "recordings") }
+func (m *Manager) RecordingsDir() string { return m.set.RecordingsDir }

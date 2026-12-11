@@ -74,7 +74,7 @@ To start the server with the computer and restart it if it stops, unpack the rel
 | macOS | `sudo ./amaxvms install` | `/usr/local/amaxvms` | `/Library/Application Support/Amax VMS` | `amaxvms.log` in the data folder |
 | Windows | `amaxvms.exe install` in a command prompt opened with Run as administrator | `C:\Program Files\Amax VMS` | `C:\ProgramData\Amax VMS` | `amaxvms.log` in the data folder |
 
-`install` takes `-data` (for example a large recordings disk), `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. The admin token for the first sign-in is in `admin.token` in the data folder; as a service it is not printed. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
+`install` takes `-data`, `-recordings`, `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. `-recordings` puts video on a disk of its own (for example `-recordings D:\AmaxRecordings` or `-recordings /mnt/video/amaxvms`) while settings, the database and keys stay in `-data` on the system disk. Install marks that folder with a `.amaxvms-recordings` file; the server only records into a folder that has it, so a disk that is not connected stops recording with a clear error instead of filling the system disk. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. The admin token for the first sign-in is in `admin.token` in the data folder; as a service it is not printed. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
 
 ## Users and roles
 

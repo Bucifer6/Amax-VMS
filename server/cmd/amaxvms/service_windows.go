@@ -143,12 +143,17 @@ func stopAndWait(s *mgr.Service) error {
 	return errors.New("the service did not stop within 30 seconds")
 }
 
-func installService(exe, dataDir string, args []string) error {
+func installService(exe, dataDir, recDir string, args []string) error {
 	// Only the system and administrators may read the data folder: it
 	// holds the admin token, the TLS key and the recordings.
-	if err := runCmd("icacls", dataDir, "/inheritance:r",
-		"/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
-		return err
+	for _, d := range []string{dataDir, recDir} {
+		if d == "" {
+			continue
+		}
+		if err := runCmd("icacls", d, "/inheritance:r",
+			"/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
+			return err
+		}
 	}
 	args = append(args, "-log", filepath.Join(dataDir, "amaxvms.log"))
 	m, err := mgr.Connect()
