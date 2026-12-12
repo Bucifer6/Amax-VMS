@@ -2432,9 +2432,10 @@ class StreamSettings {
   final SettingRange? frameRates, gops, bitrates, qualities;
 
   /// The largest picture the camera offers for this stream.
-  (int, int) get fullSize => [...sizes, (width, height)].reduce(
-    (a, b) => a.$1 * a.$2 >= b.$1 * b.$2 ? a : b,
-  );
+  (int, int) get fullSize => [
+    ...sizes,
+    (width, height),
+  ].reduce((a, b) => a.$1 * a.$2 >= b.$1 * b.$2 ? a : b);
 
   factory StreamSettings.fromJson(Map<String, dynamic> j) {
     final o = (j['options'] as Map?)?.cast<String, dynamic>() ?? const {};
