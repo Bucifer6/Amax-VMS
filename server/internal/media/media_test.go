@@ -198,22 +198,25 @@ func TestSyncRewritesChangesMediaMTXWouldMiss(t *testing.T) {
 	if err := m.Sync([]store.Camera{cam(1)}); err != nil {
 		t.Fatal(err)
 	}
-	info, _ := os.Stat(m.ConfigPath())
-	first := info.ModTime()
-	// A second camera straight after: written now, and again after the gap.
+	// A second camera straight after: written now, and again after the
+	// gap. Counted, not timed by file dates, which a slow machine blurs.
 	if err := m.Sync([]store.Camera{cam(1), cam(2)}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(20 * time.Millisecond)
-	info, _ = os.Stat(m.ConfigPath())
-	second := info.ModTime()
-	if !second.After(first) && !second.Equal(first) {
-		t.Fatal("not written")
+	writes := func() int {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.writes
 	}
-	time.Sleep(300 * time.Millisecond)
-	info, _ = os.Stat(m.ConfigPath())
-	if !info.ModTime().After(second) {
-		t.Error("a change right after another was not written again after the reload gap")
+	if n := writes(); n != 2 {
+		t.Fatalf("%d writes after two changes, want 2", n)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for writes() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := writes(); n != 3 {
+		t.Errorf("a change right after another was not written again after the reload gap (%d writes)", n)
 	}
 	b, _ := os.ReadFile(m.ConfigPath())
 	if !strings.Contains(string(b), "cam2_") {
@@ -281,5 +284,30 @@ func TestStopRecordingForEndsItAtOnce(t *testing.T) {
 	}
 	if len(m.RecordingUntil()) != 0 {
 		t.Fatal("still listed after stop")
+	}
+}
+
+func TestRenderConfigPinsRTSPSAndCapsReaders(t *testing.T) {
+	c := []store.Camera{{ID: 7, Username: "root", Password: "pw", Streams: []store.Stream{
+		{Width: 3840, Height: 2160, RTSPURL: "rtsps://10.0.0.7:322/axis-media/media.amp", TLSFingerprint: "ab12"},
+		{Width: 640, Height: 360, RTSPURL: "rtsp://10.0.0.7/low", TLSFingerprint: "ignored"},
+	}}}
+	cfg, err := RenderConfig(Settings{DataDir: "/d", MaxReaders: 25}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(cfg)
+	if !strings.Contains(s, `source: "rtsps://root:pw@10.0.0.7:322/axis-media/media.amp"`+"\n"+`    sourceFingerprint: "ab12"`) {
+		t.Errorf("rtsps source not pinned:\n%s", s)
+	}
+	if strings.Count(s, "sourceFingerprint") != 1 {
+		t.Error("a plain rtsp source got a fingerprint")
+	}
+	if !strings.Contains(s, "  maxReaders: 25") {
+		t.Error("maxReaders missing")
+	}
+	cfg, _ = RenderConfig(Settings{DataDir: "/d"}, c)
+	if strings.Contains(string(cfg), "maxReaders") {
+		t.Error("maxReaders written without a limit")
 	}
 }

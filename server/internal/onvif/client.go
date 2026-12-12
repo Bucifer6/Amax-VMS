@@ -32,17 +32,21 @@ type Client struct {
 	imagingURL string
 	clockSkew  time.Duration // camera clock minus our clock
 	now        func() time.Time
+	pin        *pin
 }
 
 // NewClient returns a client for the device service at deviceURL
 // (for example http://192.168.1.20/onvif/device_service).
+// Over HTTPS it trusts the camera's own certificate: see Pin.
 func NewClient(deviceURL, username, password string) *Client {
+	p := &pin{}
 	return &Client{
 		DeviceURL: deviceURL,
 		Username:  username,
 		Password:  password,
-		HTTP:      &http.Client{Timeout: 10 * time.Second},
+		HTTP:      &http.Client{Timeout: 10 * time.Second, Transport: newTransport(p)},
 		now:       time.Now,
+		pin:       p,
 	}
 }
 
@@ -62,6 +66,11 @@ type DeviceInfo struct {
 	FirmwareVersion string `xml:"FirmwareVersion" json:"firmware_version"`
 	SerialNumber    string `xml:"SerialNumber" json:"serial_number"`
 	HardwareID      string `xml:"HardwareId" json:"hardware_id"`
+	// DeviceURL is the address the camera answered on, which may be the
+	// HTTPS form of the one asked for, and Fingerprint its pinned HTTPS
+	// certificate; ProbeCamera fills them in.
+	DeviceURL   string `xml:"-" json:"-"`
+	Fingerprint string `xml:"-" json:"-"`
 }
 
 // Profile is one media profile with its video encoder settings and RTSP URL.
@@ -74,6 +83,8 @@ type Profile struct {
 	FrameRate int    `json:"frame_rate"`
 	Bitrate   int    `json:"bitrate_kbps"`
 	StreamURI string `json:"stream_uri"`
+	// Fingerprint pins the certificate when StreamURI is rtsps.
+	Fingerprint string `json:"-"`
 }
 
 // Connect reads the camera's clock (to correct for skew in the password
@@ -245,20 +256,7 @@ func (c *Client) streamURI(ctx context.Context, token string) (string, error) {
 		return "", fmt.Errorf("empty stream URL")
 	}
 	// Point the RTSP URL at the host we reached, keeping the camera's port.
-	if u, err := url.Parse(uri); err == nil {
-		if du, err := url.Parse(c.DeviceURL); err == nil && du.Hostname() != "" {
-			port := u.Port()
-			u.Host = du.Hostname()
-			if strings.Contains(u.Host, ":") {
-				u.Host = "[" + u.Host + "]"
-			}
-			if port != "" {
-				u.Host += ":" + port
-			}
-			u.User = nil
-			uri = u.String()
-		}
-	}
+	uri = c.onDeviceHost(uri)
 	return uri, nil
 }
 

@@ -23,7 +23,7 @@ func ONVIFSnapshot(ctx context.Context, cam store.Camera) ([]byte, error) {
 			profile = s
 		}
 	}
-	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	if err := c.Connect(ctx); err != nil {
 		return nil, err
 	}

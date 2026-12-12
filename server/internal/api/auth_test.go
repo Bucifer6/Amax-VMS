@@ -142,6 +142,7 @@ func TestLoginLimiter(t *testing.T) {
 
 func TestMediaAuth(t *testing.T) {
 	s := newCameraAPI(t)
+	s.MediaAPIUser, s.MediaAPIPass = "amaxvms-server", "secret-1"
 	api := httptest.NewTLSServer(s.Handler())
 	defer api.Close()
 	doAs(t, api, token, "POST", "/api/v1/users", map[string]string{"username": "guard", "password": "viewer password 1", "role": "viewer"})
@@ -168,8 +169,11 @@ func TestMediaAuth(t *testing.T) {
 		{"wrong token", map[string]string{"ip": "10.0.0.9", "password": strings.Repeat("a", 64), "action": "read"}, 401},
 		{"no token", map[string]string{"ip": "10.0.0.9", "action": "read"}, 401},
 		{"publish never", map[string]string{"ip": "127.0.0.1", "token": tok, "action": "publish"}, 401},
-		{"api from localhost", map[string]string{"ip": "127.0.0.1", "action": "api"}, 200},
-		{"api from network", map[string]string{"ip": "10.0.0.9", "action": "api"}, 401},
+		{"viewer under another name", map[string]string{"ip": "10.0.0.9", "user": "admin", "password": tok, "action": "read", "path": "cam1_lo"}, 401},
+		{"api from localhost with the server's login", map[string]string{"ip": "127.0.0.1", "user": "amaxvms-server", "password": "secret-1", "action": "api"}, 200},
+		{"api from localhost without it", map[string]string{"ip": "127.0.0.1", "action": "api"}, 401},
+		{"api from localhost, wrong password", map[string]string{"ip": "127.0.0.1", "user": "amaxvms-server", "password": "guess", "action": "api"}, 401},
+		{"api from network", map[string]string{"ip": "10.0.0.9", "user": "amaxvms-server", "password": "secret-1", "action": "api"}, 401},
 	}
 	for _, c := range cases {
 		if got := ask(c.req); got != c.want {
