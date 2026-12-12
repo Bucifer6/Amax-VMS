@@ -40,7 +40,23 @@ const _assets = 'tool/screenshots/assets';
 
 Uint8List _file(String name) => File('$_assets/$name').readAsBytesSync();
 
-class _Source implements VmsSource, AlarmResponseSource {
+class _Source implements VmsSource, AlarmResponseSource, TileActionSource {
+  @override
+  Future<DateTime?> recordNow(int cameraId, int minutes) async =>
+      DateTime.now().add(Duration(minutes: minutes));
+
+  @override
+  Future<void> stopRecordNow(int cameraId) async {}
+
+  @override
+  Future<Map<int, DateTime>> manualRecordings() async => {
+    2: DateTime.now().add(const Duration(minutes: 14)),
+  };
+
+  @override
+  Future<Alarm> raiseAlarm(int cameraId, {String note = ''}) async =>
+      throw UnimplementedError();
+
   static const _cams = [
     (1, 'Main gate', 'Head office/Outside', 'Avigilon', '3.0C-H3A-BO1-IR'),
     (2, 'Car park north', 'Head office/Car park', 'Axis', 'P3268-LVE'),
@@ -868,11 +884,17 @@ void main() {
         views: nine(),
       );
       await _shot(tester, 'desktop-live-${b.name}');
-      await tester.tap(find.byTooltip('View options'));
+      await tester.tap(find.byTooltip('Layout'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Spotlight layout · 1 + 3'));
+      await _shot(tester, 'desktop-layout-picker-${b.name}');
+      await tester.tap(find.textContaining('1 + 5  ·').last);
       await tester.pumpAndSettle();
-      await _shot(tester, 'desktop-spotlight-${b.name}');
+      await _shot(tester, 'desktop-layout-1plus5-${b.name}');
+      await tester.tap(find.byTooltip(RegExp('^Edit view')));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-view-editor-${b.name}');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
       for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
         await tester.tap(find.text(page).first);
         await tester.pumpAndSettle();

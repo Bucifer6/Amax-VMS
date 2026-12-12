@@ -315,6 +315,35 @@ func (m *Manager) RecordFor(cameraID int64, d time.Duration) error {
 	return m.Sync(cams)
 }
 
+// StopRecordingFor ends recording started by RecordFor at once; the
+// camera goes back to its own switch and schedule.
+func (m *Manager) StopRecordingFor(cameraID int64) error {
+	m.mu.Lock()
+	_, had := m.extra[cameraID]
+	delete(m.extra, cameraID)
+	cams := m.cams
+	m.mu.Unlock()
+	if !had || cams == nil {
+		return nil
+	}
+	return m.Sync(cams)
+}
+
+// RecordingUntil lists the cameras recording because of RecordFor, with
+// when each stops.
+func (m *Manager) RecordingUntil() map[int64]time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	out := map[int64]time.Time{}
+	for id, until := range m.extra {
+		if now.Before(until) {
+			out[id] = until
+		}
+	}
+	return out
+}
+
 // withExtra returns cams with those a rule made record switched on.
 // Call with m.mu held.
 func (m *Manager) withExtra(cams []store.Camera) []store.Camera {

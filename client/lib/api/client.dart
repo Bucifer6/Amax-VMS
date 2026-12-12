@@ -127,6 +127,23 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// Quick actions on a live tile: recording on demand and raising an
+/// alarm by hand. Servers before 0.16 have neither.
+abstract interface class TileActionSource {
+  /// Records a camera for [minutes] from now, whatever its schedule says;
+  /// returns when it stops.
+  Future<DateTime?> recordNow(int cameraId, int minutes);
+
+  /// Stops recording started by [recordNow].
+  Future<void> stopRecordNow(int cameraId);
+
+  /// Cameras recording on demand, with when each stops.
+  Future<Map<int, DateTime>> manualRecordings();
+
+  /// Raises an alarm on a camera for operators to deal with.
+  Future<Alarm> raiseAlarm(int cameraId, {String note = ''});
+}
+
 /// Working an alarm through: who has it, notes, and the rule's response
 /// plan. Servers before 0.11 have none of it.
 abstract interface class AlarmResponseSource {
@@ -481,7 +498,8 @@ class ApiClient
         AlarmResponseSource,
         CameraDeviceSource,
         SetupSource,
-        ActionSource {
+        ActionSource,
+        TileActionSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1147,6 +1165,47 @@ class ApiClient
     await _request('POST', '/api/v1/alarms/$alarmId/ack')
         as Map<String, dynamic>,
   );
+
+  @override
+  Future<DateTime?> recordNow(int cameraId, int minutes) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/cameras/$cameraId/record',
+      body: {'minutes': minutes},
+    ) as Map<String, dynamic>;
+    return DateTime.tryParse(j['until'] as String? ?? '')?.toLocal();
+  }
+
+  @override
+  Future<void> stopRecordNow(int cameraId) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/record',
+    body: {'stop': true},
+  );
+
+  @override
+  Future<Map<int, DateTime>> manualRecordings() async {
+    final j = await _request(
+      'GET',
+      '/api/v1/recording/manual',
+    ) as Map<String, dynamic>;
+    return {
+      for (final e in ((j['cameras'] as Map?) ?? const {}).entries)
+        if (int.tryParse('${e.key}') != null &&
+            DateTime.tryParse('${e.value}') != null)
+          int.parse('${e.key}'): DateTime.parse('${e.value}').toLocal(),
+    };
+  }
+
+  @override
+  Future<Alarm> raiseAlarm(int cameraId, {String note = ''}) async =>
+      Alarm.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/cameras/$cameraId/alarm',
+          body: {if (note.trim().isNotEmpty) 'note': note.trim()},
+        ) as Map<String, dynamic>,
+      );
 
   @override
   Future<Alarm> alarm(int id) async => Alarm.fromJson(
