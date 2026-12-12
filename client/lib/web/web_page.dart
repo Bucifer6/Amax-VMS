@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_windows/webview_windows.dart' as win;
+import 'package:webview_flutter_windows/webview_flutter_windows.dart' as win;
 
 /// Shows a web page inside a live tile: with Edge WebView2 on Windows, the
 /// system web view on Android, iOS and macOS, and elsewhere (Linux) a card
