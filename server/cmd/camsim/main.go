@@ -9,10 +9,18 @@
 // app with user admin and password camsim-pass. Cameras send motion every
 // half minute and camera 2 a person detection every minute; camera 1 has
 // PTZ. Needs ffmpeg on the PATH. Not shipped; for testing only.
+//
+// With -tls each camera also answers ONVIF over HTTPS on port+100
+// (https://127.0.0.1:8181/onvif/device_service, ...) and offers RTSPS
+// through Media2, like a camera with encryption turned on; the
+// certificate is self-signed, as cameras' own are.
+//
+// -size sets the main stream's picture size, to load-test with heavier video.
 package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -26,11 +34,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/tlsutil"
 )
 
 var models = []struct{ make, model string }{
@@ -48,6 +58,9 @@ func main() {
 	pass := flag.String("pass", "camsim-pass", "camera password")
 	mtx := flag.String("mediamtx", "mediamtx", "path to the mediamtx binary that streams the test pictures")
 	every := flag.Duration("motion", 30*time.Second, "how often cameras report motion")
+	useTLS := flag.Bool("tls", false, "also answer ONVIF over HTTPS on port+100 and offer RTSPS (on rtsp-port+1)")
+	size := flag.String("size", "960x540", "main stream picture size")
+	rate := flag.Int("fps", 10, "frames per second")
 	flag.Parse()
 
 	dir, err := os.MkdirTemp("", "camsim")
@@ -58,12 +71,32 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	if err := startVideo(ctx, dir, *mtx, *n, *rtspPort); err != nil {
+	var cert tlsCert
+	if *useTLS {
+		c, _, err := tlsutil.EnsureCertificate(dir, []string{"127.0.0.1", "localhost"})
+		if err != nil {
+			log.Fatal(err)
+		}
+		cert = tlsCert{c, filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")}
+		log.Printf("camera certificate %s", onvif.Fingerprint(c.Certificate[0]))
+	}
+	w, h := 960, 540
+	fmt.Sscanf(*size, "%dx%d", &w, &h)
+	if err := startVideo(ctx, dir, *mtx, *n, *rtspPort, cert, w, h, *rate); err != nil {
 		log.Fatal(err)
 	}
 	for i := 1; i <= *n; i++ {
 		c := &camera{n: i, user: *user, pass: *pass, rtsp: fmt.Sprintf("rtsp://127.0.0.1:%d", *rtspPort), every: *every,
-			ptz: i == 1, relay: map[string]bool{"RelayOutput_0": false}}
+			ptz: i == 1, relay: map[string]bool{"RelayOutput_0": false}, w: w, h: h, fps: *rate}
+		if *useTLS {
+			c.rtsps = fmt.Sprintf("rtsps://127.0.0.1:%d", *rtspPort+1)
+			tln, err := tls.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *base+100+i-1), &tls.Config{Certificates: []tls.Certificate{cert.cert}})
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("camera %d: https://%s/onvif/device_service", i, tln.Addr())
+			go http.Serve(tln, c)
+		}
 		addr := fmt.Sprintf("127.0.0.1:%d", *base+i-1)
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
@@ -75,16 +108,25 @@ func main() {
 	<-ctx.Done()
 }
 
+type tlsCert struct {
+	cert          tls.Certificate
+	certFile, key string
+}
+
 // startVideo runs MediaMTX with one moving test picture per stream.
-func startVideo(ctx context.Context, dir, bin string, n, port int) error {
+func startVideo(ctx context.Context, dir, bin string, n, port int, cert tlsCert, w, h, fps int) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "logLevel: warn\nrtspAddress: 127.0.0.1:%d\nrtspTransports: [tcp]\nrtmp: false\nhls: false\nwebrtc: false\nsrt: false\nmoq: false\nplayback: false\napi: false\npaths:\n", port)
+	fmt.Fprintf(&b, "logLevel: warn\nrtspAddress: 127.0.0.1:%d\nrtspTransports: [tcp]\nrtmp: false\nhls: false\nwebrtc: false\nsrt: false\nmoq: false\nplayback: false\napi: false\n", port)
+	if cert.certFile != "" {
+		fmt.Fprintf(&b, "rtspEncryption: optional\nrtspsAddress: 127.0.0.1:%d\nrtspServerCert: %q\nrtspServerKey: %q\n", port+1, cert.certFile, cert.key)
+	}
+	b.WriteString("paths:\n")
 	for i := 1; i <= n; i++ {
 		for _, s := range []struct {
 			name, size string
-		}{{"hi", "960x540"}, {"lo", "480x270"}} {
-			fmt.Fprintf(&b, "  sim%d_%s:\n    runOnInit: >-\n      ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=%s:rate=10\n      -vf \"drawtext=text='Camera %d  %%{localtime}':fontcolor=white:fontsize=24:x=12:y=12:box=1:boxcolor=black@0.6\"\n      -c:v libx264 -preset ultrafast -tune zerolatency -g 20 -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:%d/$MTX_PATH\n    runOnInitRestart: yes\n",
-				i, s.name, s.size, i, port)
+		}{{"hi", fmt.Sprintf("%dx%d", w, h)}, {"lo", "480x270"}} {
+			fmt.Fprintf(&b, "  sim%d_%s:\n    runOnInit: >-\n      ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=%s:rate=%d\n      -vf \"drawtext=text='Camera %d  %%{localtime}':fontcolor=white:fontsize=24:x=12:y=12:box=1:boxcolor=black@0.6\"\n      -c:v libx264 -preset ultrafast -tune zerolatency -g %d -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:%d/$MTX_PATH\n    runOnInitRestart: yes\n",
+				i, s.name, s.size, fps, i, fps*2, port)
 		}
 	}
 	cfg := filepath.Join(dir, "mediamtx.yml")
@@ -105,6 +147,8 @@ type camera struct {
 	masks      int
 	user, pass string
 	rtsp       string
+	rtsps      string // "" without -tls
+	w, h, fps  int
 	every      time.Duration
 	ptz        bool
 
@@ -122,7 +166,7 @@ var (
 	rePass    = regexp.MustCompile(`#PasswordDigest">([^<]*)</Password>`)
 	reNonce   = regexp.MustCompile(`#Base64Binary">([^<]*)</Nonce>`)
 	reCreated = regexp.MustCompile(`<Created[^>]*>([^<]*)</Created>`)
-	reToken   = regexp.MustCompile(`<trt:ProfileToken>([^<]*)</trt:ProfileToken>`)
+	reToken   = regexp.MustCompile(`<tr[t2]:ProfileToken>([^<]*)</tr[t2]:ProfileToken>`)
 	reRelay   = regexp.MustCompile(`<tds:RelayOutputToken>([^<]*)</tds:RelayOutputToken>\s*<tds:LogicalState>([^<]*)</tds:LogicalState>`)
 	reNewPass = regexp.MustCompile(`<tt:Password>([^<]*)</tt:Password>`)
 	reNumber  = regexp.MustCompile(`<tt:(Brightness|ColorSaturation|Contrast|Sharpness)>([^<]*)</tt:`)
@@ -150,6 +194,9 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	body := string(b)
 	base := "http://" + r.Host
+	if r.TLS != nil {
+		base = "https://" + r.Host
+	}
 	if strings.Contains(body, "GetSystemDateAndTime") {
 		now := time.Now().UTC()
 		reply(w, fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
@@ -205,9 +252,20 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ptzConf = `<tt:PTZConfiguration token="ptz0"><tt:Name>PTZ</tt:Name></tt:PTZConfiguration>`
 		}
 		reply(w, `<trt:GetProfilesResponse>`+
-			`<trt:Profiles token="hi" fixed="true">`+ptzConf+`<tt:Name>High</tt:Name><tt:VideoSourceConfiguration token="vs"><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="enc_hi"><tt:Name>enc_hi</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>960</tt:Width><tt:Height>540</tt:Height></tt:Resolution><tt:Quality>70</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>2000</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></tt:VideoEncoderConfiguration></trt:Profiles>`+
+			`<trt:Profiles token="hi" fixed="true">`+ptzConf+`<tt:Name>High</tt:Name><tt:VideoSourceConfiguration token="vs"><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="enc_hi"><tt:Name>enc_hi</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>`+strconv.Itoa(c.w)+`</tt:Width><tt:Height>`+strconv.Itoa(c.h)+`</tt:Height></tt:Resolution><tt:Quality>70</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>2000</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></tt:VideoEncoderConfiguration></trt:Profiles>`+
 			`<trt:Profiles token="lo" fixed="true"><tt:Name>Low</tt:Name><tt:VideoSourceConfiguration token="vs"><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="enc_lo"><tt:Name>enc_lo</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:Resolution><tt:Quality>50</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></tt:VideoEncoderConfiguration></trt:Profiles>`+
 			`</trt:GetProfilesResponse>`)
+	case strings.Contains(body, "GetStreamUri") && strings.Contains(body, "RtspsUnicast"):
+		tok := "hi"
+		if m := reToken.FindStringSubmatch(body); m != nil {
+			tok = m[1]
+		}
+		if c.rtsps == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			reply(w, `<env:Fault><env:Code><env:Value>env:Sender</env:Value></env:Code><env:Reason><env:Text>RTSPS not supported</env:Text></env:Reason></env:Fault>`)
+			return
+		}
+		reply(w, fmt.Sprintf(`<tr2:GetStreamUriResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Uri>%s/sim%d_%s</tr2:Uri></tr2:GetStreamUriResponse>`, c.rtsps, c.n, tok))
 	case strings.Contains(body, "GetStreamUri"):
 		tok := "hi"
 		if m := reToken.FindStringSubmatch(body); m != nil {
@@ -219,9 +277,9 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body, "GetVideoSources"):
 		reply(w, `<trt:GetVideoSourcesResponse><trt:VideoSources token="VideoSource_1"><tt:Framerate>10</tt:Framerate></trt:VideoSources></trt:GetVideoSourcesResponse>`)
 	case strings.Contains(body, "GetVideoEncoderConfigurations"):
-		reply(w, `<trt:GetVideoEncoderConfigurationsResponse><trt:Configurations token="enc_hi"><tt:Name>enc_hi</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>960</tt:Width><tt:Height>540</tt:Height></tt:Resolution><tt:Quality>70</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>2000</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></trt:Configurations><trt:Configurations token="enc_lo"><tt:Name>enc_lo</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:Resolution><tt:Quality>50</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></trt:Configurations></trt:GetVideoEncoderConfigurationsResponse>`)
+		reply(w, `<trt:GetVideoEncoderConfigurationsResponse><trt:Configurations token="enc_hi"><tt:Name>enc_hi</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>`+strconv.Itoa(c.w)+`</tt:Width><tt:Height>`+strconv.Itoa(c.h)+`</tt:Height></tt:Resolution><tt:Quality>70</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>2000</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></trt:Configurations><trt:Configurations token="enc_lo"><tt:Name>enc_lo</tt:Name><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:Resolution><tt:Quality>50</tt:Quality><tt:RateControl><tt:FrameRateLimit>10</tt:FrameRateLimit><tt:BitrateLimit>512</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>20</tt:GovLength><tt:H264Profile>Main</tt:H264Profile></tt:H264></trt:Configurations></trt:GetVideoEncoderConfigurationsResponse>`)
 	case strings.Contains(body, "GetVideoEncoderConfigurationOptions"):
-		reply(w, `<trt:GetVideoEncoderConfigurationOptionsResponse><trt:Options><tt:QualityRange><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:QualityRange><tt:H264><tt:ResolutionsAvailable><tt:Width>960</tt:Width><tt:Height>540</tt:Height></tt:ResolutionsAvailable><tt:ResolutionsAvailable><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:ResolutionsAvailable><tt:GovLengthRange><tt:Min>1</tt:Min><tt:Max>250</tt:Max></tt:GovLengthRange><tt:FrameRateRange><tt:Min>1</tt:Min><tt:Max>30</tt:Max></tt:FrameRateRange><tt:H264ProfilesSupported>Main</tt:H264ProfilesSupported></tt:H264><tt:Extension><tt:H264><tt:BitrateRange><tt:Min>64</tt:Min><tt:Max>16000</tt:Max></tt:BitrateRange></tt:H264></tt:Extension></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>`)
+		reply(w, `<trt:GetVideoEncoderConfigurationOptionsResponse><trt:Options><tt:QualityRange><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:QualityRange><tt:H264><tt:ResolutionsAvailable><tt:Width>`+strconv.Itoa(c.w)+`</tt:Width><tt:Height>`+strconv.Itoa(c.h)+`</tt:Height></tt:ResolutionsAvailable><tt:ResolutionsAvailable><tt:Width>480</tt:Width><tt:Height>270</tt:Height></tt:ResolutionsAvailable><tt:GovLengthRange><tt:Min>1</tt:Min><tt:Max>250</tt:Max></tt:GovLengthRange><tt:FrameRateRange><tt:Min>1</tt:Min><tt:Max>30</tt:Max></tt:FrameRateRange><tt:H264ProfilesSupported>Main</tt:H264ProfilesSupported></tt:H264><tt:Extension><tt:H264><tt:BitrateRange><tt:Min>64</tt:Min><tt:Max>16000</tt:Max></tt:BitrateRange></tt:H264></tt:Extension></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>`)
 	case strings.Contains(body, "SetVideoEncoderConfiguration"):
 		log.Printf("camera %d: stream settings changed", c.n)
 		reply(w, `<trt:SetVideoEncoderConfigurationResponse/>`)
@@ -230,6 +288,24 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body, "<tptz:"):
 		if !c.ptz {
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(body, "GetNodes") {
+			// Offers moves in field-of-view units, for click to point.
+			reply(w, `<tptz:GetNodesResponse><tptz:PTZNode token="node0"><tt:SupportedPTZSpaces>`+
+				`<tt:RelativePanTiltTranslationSpace><tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange><tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange></tt:RelativePanTiltTranslationSpace>`+
+				`<tt:RelativePanTiltTranslationSpace><tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange><tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange></tt:RelativePanTiltTranslationSpace>`+
+				`<tt:RelativeZoomTranslationSpace><tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange></tt:RelativeZoomTranslationSpace>`+
+				`</tt:SupportedPTZSpaces></tptz:PTZNode></tptz:GetNodesResponse>`)
+			return
+		}
+		if strings.Contains(body, "RelativeMove") {
+			move := body
+			if i, j := strings.Index(body, "<tptz:Translation>"), strings.Index(body, "</tptz:Translation>"); i >= 0 && j > i {
+				move = body[i+len("<tptz:Translation>") : j]
+			}
+			log.Printf("camera %d: PTZ RelativeMove %s", c.n, move)
+			reply(w, `<tptz:RelativeMoveResponse/>`)
 			return
 		}
 		if strings.Contains(body, "GetPresets") {

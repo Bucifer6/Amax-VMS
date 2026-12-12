@@ -29,6 +29,8 @@ type fakeCamera struct {
 	relayCalls []string
 	imaging    bool     // offers an imaging service
 	setCalls   []string // Set* request bodies for picture and encoder settings
+	nodes      string   // GetNodesResponse body; empty for a camera without GetNodes
+	isapi      http.HandlerFunc
 }
 
 var (
@@ -68,6 +70,14 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 		f.snapshot(w, r)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/ISAPI/") {
+		if f.isapi == nil {
+			http.NotFound(w, r)
+			return
+		}
+		f.isapi(w, r)
+		return
+	}
 	b, _ := io.ReadAll(r.Body)
 	body := string(b)
 	reply := func(inner string) {
@@ -102,6 +112,19 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("PTZ request sent to %s", r.URL.Path)
 		}
 		f.ptzCalls = append(f.ptzCalls, body[strings.Index(body, "<s:Body>")+8:strings.Index(body, "</s:Body>")])
+		if strings.Contains(body, "GetNodes") {
+			if f.nodes == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				reply(`<env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code><env:Reason><env:Text>not supported</env:Text></env:Reason></env:Fault>`)
+				return
+			}
+			reply(f.nodes)
+			return
+		}
+		if strings.Contains(body, "GetStatus") {
+			reply(`<tptz:GetStatusResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"><tptz:PTZStatus><tt:Position><tt:PanTilt x="0.1" y="0.2"/><tt:Zoom x="0"/></tt:Position></tptz:PTZStatus></tptz:GetStatusResponse>`)
+			return
+		}
 		if strings.Contains(body, "GetPresets") {
 			reply(`<tptz:GetPresetsResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"><tptz:Preset token="1"><tt:Name>Gate</tt:Name></tptz:Preset><tptz:Preset token="2"></tptz:Preset></tptz:GetPresetsResponse>`)
 			return

@@ -421,6 +421,7 @@ func (s *Server) MediaAuthHandler() http.Handler {
 			Token    string `json:"token"`
 			Action   string `json:"action"`
 			Path     string `json:"path"`
+			Protocol string `json:"protocol"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -428,7 +429,12 @@ func (s *Server) MediaAuthHandler() http.Handler {
 		}
 		switch req.Action {
 		case "api", "metrics", "pprof":
-			if ip := net.ParseIP(req.IP); ip != nil && ip.IsLoopback() {
+			// The API lists camera addresses with their passwords: only
+			// the server itself, from this machine, may use it.
+			ip := net.ParseIP(req.IP)
+			if ip != nil && ip.IsLoopback() && s.MediaAPIUser != "" &&
+				subtle.ConstantTimeCompare([]byte(req.User), []byte(s.MediaAPIUser)) == 1 &&
+				subtle.ConstantTimeCompare([]byte(req.Password), []byte(s.MediaAPIPass)) == 1 {
 				w.WriteHeader(http.StatusOK)
 				return
 			}
@@ -437,7 +443,22 @@ func (s *Server) MediaAuthHandler() http.Handler {
 			if token == "" {
 				token = req.Password
 			}
-			if p, ok := s.authenticate(r.Context(), token); ok && p.Role.AtLeast(store.RoleViewer) && s.mayWatchPath(r.Context(), p, req.Path) {
+			p, ok := s.authenticate(r.Context(), token)
+			// The name given must be the token's, so per-user limits count
+			// the right person.
+			if ok && req.Token == "" && req.User != "" && !strings.EqualFold(req.User, p.Name) && p.UserID != 0 {
+				ok = false
+			}
+			if ok && p.Role.AtLeast(store.RoleViewer) && s.mayWatchPath(r.Context(), p, req.Path) {
+				// HLS asks again for every segment, so only stream
+				// openings (WebRTC, RTSPS) are counted against limits.
+				if req.Action == "read" && (req.Protocol == "webrtc" || req.Protocol == "rtsp") {
+					if admitted, why := s.admitLive(r.Context(), p.Name, req.Path); !admitted {
+						s.Log.Info("live stream refused", "user", p.Name, "path", req.Path, "reason", why)
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+				}
 				var exp *time.Time
 				if p.Token != "" {
 					if _, e, err := s.Store.UserForToken(r.Context(), token); err == nil {

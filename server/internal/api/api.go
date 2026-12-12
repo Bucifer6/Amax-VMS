@@ -116,25 +116,16 @@ type Server struct {
 	// from the disk size.
 	MinFree uint64
 
+	// MediaAPIUser and MediaAPIPass are the only credentials media-auth
+	// accepts for MediaMTX's local API.
+	MediaAPIUser, MediaAPIPass string
+
 	usage usageCache
+	admit admission
 
 	setupMu    sync.Mutex
 	limiter    loginLimiter
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
-}
-
-// ProbeCamera is the production ProbeFunc, using the ONVIF client.
-func ProbeCamera(ctx context.Context, deviceURL, username, password string) (onvif.DeviceInfo, []onvif.Profile, error) {
-	c := onvif.NewClient(deviceURL, username, password)
-	if err := c.Connect(ctx); err != nil {
-		return onvif.DeviceInfo{}, nil, err
-	}
-	info, err := c.DeviceInformation(ctx)
-	if err != nil {
-		return onvif.DeviceInfo{}, nil, err
-	}
-	profiles, err := c.Profiles(ctx)
-	return info, profiles, err
 }
 
 // Handler returns the API's HTTP handler.
@@ -171,11 +162,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/cameras/{id}/privacy", s.require(admin, s.putPrivacy))
 	mux.Handle("POST /api/v1/cameras/{id}/password", s.require(admin, s.setDevicePassword))
 	mux.Handle("POST /api/v1/cameras/{id}/replace", s.require(admin, s.replaceDevice))
+	mux.Handle("POST /api/v1/cameras/{id}/encryption", s.require(admin, s.setCameraEncryption))
 	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
 	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))
+	mux.Handle("POST /api/v1/cameras/{id}/ptz/point", s.require(operator, s.ptzPoint))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
@@ -225,6 +218,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/users/{id}", s.require(admin, s.deleteUser))
 	mux.Handle("GET /api/v1/audit", s.require(admin, s.auditLog))
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
+	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
+	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))
 	mux.Handle("GET /api/v1/rules", s.require(admin, s.listRules))
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))

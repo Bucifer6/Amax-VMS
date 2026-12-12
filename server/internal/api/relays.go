@@ -26,7 +26,7 @@ type RelayController interface {
 type ONVIFRelays struct{}
 
 func (ONVIFRelays) client(ctx context.Context, cam store.Camera) (*onvif.Client, error) {
-	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	c.HTTP.Timeout = 5 * time.Second
 	return c, c.Connect(ctx)
 }

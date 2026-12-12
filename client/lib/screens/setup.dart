@@ -194,6 +194,29 @@ class _DevicesTabState extends State<DevicesTab> {
     _snack(context, '${c.name} now uses ${_host(updated)}.');
   }
 
+  Future<void> _encryption(Camera c, CameraEncryptionSource src) async {
+    final video = c.plainVideo || c.videoEncryption != 'rtsps';
+    try {
+      final updated = await src.setCameraEncryption(c.id, video: video);
+      if (!mounted) return;
+      setState(() {
+        final i = _cameras.indexWhere((x) => x.id == c.id);
+        if (i >= 0) _cameras[i] = updated;
+      });
+      _read(c.id);
+      _snack(context, switch (updated.videoEncryption) {
+        'rtsps' => '${c.name} now sends encrypted video (RTSPS).',
+        'mixed' => '${c.name} sends some streams encrypted.',
+        _ when video =>
+          '${c.name} does not offer encrypted video (RTSPS). '
+              'Turn it on in the camera if it can, then try again.',
+        _ => '${c.name} now sends plain video (RTSP).',
+      });
+    } catch (e) {
+      if (mounted) _snack(context, errorText(e));
+    }
+  }
+
   Future<void> _password(Camera c) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -351,6 +374,12 @@ class _DevicesTabState extends State<DevicesTab> {
                 onReplace: () => _replace(sel),
                 onPassword: () => _password(sel),
                 onReboot: () => _reboot(sel),
+                onEncryption: widget.setup is CameraEncryptionSource
+                    ? () => _encryption(
+                        sel,
+                        widget.setup as CameraEncryptionSource,
+                      )
+                    : null,
               );
         if (box.maxWidth >= 900) {
           return Row(
@@ -453,6 +482,7 @@ class _DevicePanel extends StatelessWidget {
     required this.onReplace,
     required this.onPassword,
     required this.onReboot,
+    this.onEncryption,
   });
 
   final Camera camera;
@@ -460,6 +490,9 @@ class _DevicePanel extends StatelessWidget {
   final DeviceDetails? details;
   final bool? online;
   final VoidCallback onRefresh, onReplace, onPassword, onReboot;
+
+  /// Switches the camera's video between encrypted and plain; null hides it.
+  final VoidCallback? onEncryption;
 
   @override
   Widget build(BuildContext context) {
@@ -526,6 +559,13 @@ class _DevicePanel extends StatelessWidget {
             false => 'HTTP (not encrypted)',
             null => '',
           }),
+          if (camera.videoEncryption.isNotEmpty)
+            row('Video', switch (camera.videoEncryption) {
+              'rtsps' => 'RTSPS (encrypted)',
+              'mixed' => 'Some streams encrypted',
+              _ when camera.plainVideo => 'RTSP (not encrypted, as chosen)',
+              _ => 'RTSP (not encrypted)',
+            }),
           row('Signs in as', camera.username),
           if (d != null && d.error.isNotEmpty)
             Padding(
@@ -552,6 +592,21 @@ class _DevicePanel extends StatelessWidget {
                 icon: const Icon(Icons.password),
                 label: const Text('Change password…'),
               ),
+              if (onEncryption != null)
+                OutlinedButton.icon(
+                  key: const ValueKey('device-encryption'),
+                  onPressed: onEncryption,
+                  icon: Icon(
+                    camera.videoEncryption == 'rtsps' && !camera.plainVideo
+                        ? Icons.no_encryption_outlined
+                        : Icons.enhanced_encryption_outlined,
+                  ),
+                  label: Text(
+                    camera.videoEncryption == 'rtsps' && !camera.plainVideo
+                        ? 'Use plain video'
+                        : 'Encrypt video',
+                  ),
+                ),
               OutlinedButton.icon(
                 key: const ValueKey('device-reboot'),
                 onPressed: onReboot,

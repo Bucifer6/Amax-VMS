@@ -173,6 +173,19 @@ abstract interface class ObjectSource {
   Future<void> deleteClass(int id);
 }
 
+/// Live video limits and load (admins).
+abstract interface class StreamingSource {
+  Future<StreamingInfo> streaming();
+  Future<StreamLimits> setStreamLimits(StreamLimits limits);
+}
+
+/// Encrypted links to cameras (admins).
+abstract interface class CameraEncryptionSource {
+  /// With [video] true, checks the camera again and uses HTTPS and RTSPS
+  /// where it can; false moves its video back to plain RTSP.
+  Future<Camera> setCameraEncryption(int cameraId, {required bool video});
+}
+
 /// Training the detector on the site's own pictures (admins).
 abstract interface class TrainingSource {
   Future<TrainingSet> trainingPictures();
@@ -259,6 +272,22 @@ abstract interface class PtzSource {
   });
   Future<void> ptzStop(int cameraId);
   Future<void> ptzPreset(int cameraId, String token);
+
+  /// Turns the camera to a click ([w] and [h] 0) or to a box on its
+  /// picture, zooming so the box fills the view ([out]: the view shrinks
+  /// into the box instead). [x] and [y] are the click or the box's middle;
+  /// all are fractions of the picture from its top-left corner. [aspect] is
+  /// the picture's width over its height. Says whether the camera could
+  /// aim exactly or the server had to estimate.
+  Future<PtzPointResult> ptzPoint(
+    int cameraId, {
+    required double x,
+    required double y,
+    double w = 0,
+    double h = 0,
+    bool out = false,
+    double aspect = 0,
+  });
 
   /// The camera's digital outputs; empty when it has none or did not say.
   Future<List<Relay>> relays(int cameraId);
@@ -481,7 +510,9 @@ class ApiClient
         AlarmResponseSource,
         CameraDeviceSource,
         SetupSource,
-        ActionSource {
+        ActionSource,
+        StreamingSource,
+        CameraEncryptionSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1070,6 +1101,30 @@ class ApiClient
         await _request('POST', '/api/v1/ai/search-model/download')
             as Map<String, dynamic>,
       );
+
+  @override
+  Future<StreamingInfo> streaming() async => StreamingInfo.fromJson(
+    await _request('GET', '/api/v1/streaming') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<StreamLimits> setStreamLimits(StreamLimits limits) async =>
+      StreamLimits.fromJson(
+        await _request('PUT', '/api/v1/streaming', body: limits.toJson())
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Camera> setCameraEncryption(
+    int cameraId, {
+    required bool video,
+  }) async => Camera.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/cameras/$cameraId/encryption',
+      body: {'video': video},
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<SystemInfo> systemInfo() async => SystemInfo.fromJson(
@@ -1761,6 +1816,23 @@ class ApiClient
   Future<PtzInfo> ptzInfo(int cameraId) async => PtzInfo.fromJson(
     await _request('GET', '/api/v1/cameras/$cameraId/ptz')
         as Map<String, dynamic>,
+  );
+
+  @override
+  Future<PtzPointResult> ptzPoint(
+    int cameraId, {
+    required double x,
+    required double y,
+    double w = 0,
+    double h = 0,
+    bool out = false,
+    double aspect = 0,
+  }) async => PtzPointResult.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/cameras/$cameraId/ptz/point',
+      body: {'x': x, 'y': y, 'w': w, 'h': h, 'out': out, 'aspect': aspect},
+    ) as Map<String, dynamic>,
   );
 
   @override

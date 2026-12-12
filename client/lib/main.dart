@@ -10,6 +10,7 @@ import 'screens/connect.dart';
 import 'screens/playback.dart';
 import 'screens/shell.dart';
 import 'state/board.dart';
+import 'state/data_saver.dart';
 import 'state/saved.dart';
 import 'state/views.dart';
 import 'ui/theme.dart';
@@ -22,6 +23,7 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
   final saved = await SavedServer.load();
   final theme = await ThemeChoice.load();
+  await dataSaver.load();
   runApp(AmaxVmsApp(saved: saved, theme: theme));
 }
 
@@ -205,15 +207,28 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         ),
       ),
       video: (context, stream, full) {
-        final view = LiveView(
-          key: ValueKey(stream.path),
-          client: client,
-          port: board.media.webrtcPort,
-          iceServers: board.media.iceServers,
-          path: stream.path,
-          fit: full
-              ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-              : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+        // The small stream: played when "Save data" is on, and when the
+        // server is too busy for this one.
+        final small = board.media.tileStream(stream.cameraId);
+        final smallPath = small == null || small.path == stream.path
+            ? null
+            : small.path;
+        final view = ValueListenableBuilder(
+          valueListenable: dataSaver,
+          builder: (context, saving, _) {
+            final path = saving && smallPath != null ? smallPath : stream.path;
+            return LiveView(
+              key: ValueKey(path),
+              client: client,
+              port: board.media.webrtcPort,
+              iceServers: board.media.iceServers,
+              path: path,
+              fallbackPath: path == smallPath ? null : smallPath,
+              fit: full
+                  ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+                  : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+            );
+          },
         );
         final hide = appPrivacyZones(board.tile(stream.cameraId)?.camera);
         if (hide.isEmpty) return view;

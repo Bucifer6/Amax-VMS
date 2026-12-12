@@ -28,10 +28,47 @@ type Monitor struct {
 	APIURL string // e.g. http://127.0.0.1:9997
 	Bus    *events.Bus
 	HTTP   *http.Client
+	// APIUser and APIPass sign in to MediaMTX's API.
+	APIUser, APIPass string
 
 	mu     sync.Mutex
 	status map[string]PathStatus
 	seeded bool
+	load   Load
+	// bytes is each path's byte counters at the last poll, for rates.
+	bytes   map[string][2]uint64
+	bytesAt time.Time
+}
+
+// PathLoad is the traffic of one stream path.
+type PathLoad struct {
+	// InMbps is what the camera sends (one pull, however many watch).
+	InMbps float64 `json:"in_mbps"`
+	// OutMbps is what goes out to viewers of it in all.
+	OutMbps float64 `json:"out_mbps"`
+	Viewers uint64  `json:"viewers"`
+}
+
+// Load is how busy live video is, as of the last poll.
+type Load struct {
+	At           time.Time           `json:"at"`
+	InboundMbps  float64             `json:"inbound_mbps"`
+	OutboundMbps float64             `json:"outbound_mbps"`
+	Viewers      uint64              `json:"viewers"`
+	Paths        map[string]PathLoad `json:"paths"`
+	// PerUser counts the live streams each user watches (WebRTC and
+	// RTSPS sessions; HLS has no sessions to count).
+	PerUser map[string]int `json:"per_user"`
+	// Seq counts polls, so callers can tell whether a poll has happened
+	// since they last looked (clocks can be too coarse for that).
+	Seq uint64 `json:"-"`
+}
+
+// Load returns the latest traffic figures.
+func (m *Monitor) Load() Load {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.load
 }
 
 // Status returns the latest state of every known path.
@@ -61,13 +98,17 @@ func (m *Monitor) Run(ctx context.Context, interval time.Duration) {
 
 type apiPathList struct {
 	Items []struct {
-		Name        string     `json:"name"`
-		Online      bool       `json:"online"`
-		OnlineTime  *time.Time `json:"onlineTime"`
-		Ready       bool       `json:"ready"` // older MediaMTX versions
-		ReadyTime   *time.Time `json:"readyTime"`
-		Recording   bool       `json:"recording"`
-		ReaderCount uint64     `json:"readerCount"`
+		InboundBytes  uint64     `json:"inboundBytes"`
+		OutboundBytes uint64     `json:"outboundBytes"`
+		BytesReceived uint64     `json:"bytesReceived"` // older MediaMTX versions
+		BytesSent     uint64     `json:"bytesSent"`
+		Name          string     `json:"name"`
+		Online        bool       `json:"online"`
+		OnlineTime    *time.Time `json:"onlineTime"`
+		Ready         bool       `json:"ready"` // older MediaMTX versions
+		ReadyTime     *time.Time `json:"readyTime"`
+		Recording     bool       `json:"recording"`
+		ReaderCount   uint64     `json:"readerCount"`
 	} `json:"items"`
 }
 
@@ -79,21 +120,48 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.APIURL+"/v3/paths/list?itemsPerPage=1000", nil)
-	if err != nil {
-		return err
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("media API returned %d", res.StatusCode)
-	}
 	var list apiPathList
-	if err := json.NewDecoder(res.Body).Decode(&list); err != nil {
+	if err := m.get(ctx, client, "/v3/paths/list?itemsPerPage=1000", &list); err != nil {
 		return err
+	}
+	// Who watches what: WebRTC and RTSPS sessions carry the user name.
+	perUser := map[string]int{}
+	for _, kind := range []string{"webrtcsessions", "rtspssessions"} {
+		var sessions struct {
+			Items []struct {
+				State string `json:"state"`
+				User  string `json:"user"`
+			} `json:"items"`
+		}
+		if err := m.get(ctx, client, "/v3/"+kind+"/list?itemsPerPage=1000", &sessions); err != nil {
+			continue
+		}
+		for _, it := range sessions.Items {
+			if it.State == "read" {
+				perUser[it.User]++
+			}
+		}
+	}
+
+	now := time.Now()
+	m.mu.Lock()
+	prevBytes, prevAt := m.bytes, m.bytesAt
+	m.mu.Unlock()
+	secs := now.Sub(prevAt).Seconds()
+	load := Load{At: now, Paths: map[string]PathLoad{}, PerUser: perUser}
+	bytes := map[string][2]uint64{}
+	for _, it := range list.Items {
+		in, out := max(it.InboundBytes, it.BytesReceived), max(it.OutboundBytes, it.BytesSent)
+		bytes[it.Name] = [2]uint64{in, out}
+		pl := PathLoad{Viewers: it.ReaderCount}
+		if was, ok := prevBytes[it.Name]; ok && secs > 0.5 && in >= was[0] && out >= was[1] {
+			pl.InMbps = float64(in-was[0]) * 8 / secs / 1e6
+			pl.OutMbps = float64(out-was[1]) * 8 / secs / 1e6
+		}
+		load.Paths[it.Name] = pl
+		load.InboundMbps += pl.InMbps
+		load.OutboundMbps += pl.OutMbps
+		load.Viewers += pl.Viewers
 	}
 
 	next := map[string]PathStatus{}
@@ -120,6 +188,12 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	m.mu.Lock()
 	prev, seeded := m.status, m.seeded
 	m.status, m.seeded = next, true
+	m.bytes, m.bytesAt = bytes, now
+	if prevAt.IsZero() {
+		load.InboundMbps, load.OutboundMbps = 0, 0 // no rate yet
+	}
+	load.Seq = m.load.Seq + 1
+	m.load = load
 	m.mu.Unlock()
 	if !seeded || m.Bus == nil {
 		return nil
@@ -143,4 +217,23 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (m *Monitor) get(ctx context.Context, client *http.Client, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.APIURL+path, nil)
+	if err != nil {
+		return err
+	}
+	if m.APIUser != "" {
+		req.SetBasicAuth(m.APIUser, m.APIPass)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("media API returned %d", res.StatusCode)
+	}
+	return json.NewDecoder(res.Body).Decode(out)
 }

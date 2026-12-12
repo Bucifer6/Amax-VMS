@@ -21,6 +21,9 @@ type PTZController interface {
 	Move(ctx context.Context, cam store.Camera, pan, tilt, zoom float64) error
 	Stop(ctx context.Context, cam store.Camera) error
 	GotoPreset(ctx context.Context, cam store.Camera, token string) error
+	// Point turns the camera to a click or a box on its picture, and says
+	// how (onvif.PointFOV, PointHikvision or PointEstimate).
+	Point(ctx context.Context, cam store.Camera, aim onvif.Aim) (string, error)
 }
 
 // MoveTimeout is how long a camera keeps moving after the last move
@@ -39,6 +42,13 @@ type ptzConn struct {
 	key     string // device URL, username and password it was made with
 	client  *onvif.Client
 	profile string
+
+	// Learnt on the first point move: the node's spaces, and whether a
+	// Hikvision camera does 3D positioning.
+	pointMu   sync.Mutex
+	pointKnow bool
+	spaces    onvif.PTZSpaces
+	hik3D     bool
 }
 
 func (p *ONVIFPTZ) conn(ctx context.Context, cam store.Camera) (*ptzConn, error) {
@@ -49,7 +59,7 @@ func (p *ONVIFPTZ) conn(ctx context.Context, cam store.Camera) (*ptzConn, error)
 	if c != nil && c.key == key {
 		return c, nil
 	}
-	cl := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	cl := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	cl.HTTP.Timeout = 5 * time.Second
 	if err := cl.Connect(ctx); err != nil {
 		return nil, err
@@ -107,6 +117,38 @@ func (p *ONVIFPTZ) Stop(ctx context.Context, cam store.Camera) error {
 
 func (p *ONVIFPTZ) GotoPreset(ctx context.Context, cam store.Camera, token string) error {
 	return p.do(ctx, cam, func(c *ptzConn) error { return c.client.GotoPreset(ctx, c.profile, token) })
+}
+
+func (p *ONVIFPTZ) Point(ctx context.Context, cam store.Camera, aim onvif.Aim) (how string, err error) {
+	err = p.do(ctx, cam, func(c *ptzConn) error {
+		c.pointMu.Lock()
+		if !c.pointKnow {
+			sp, err := c.client.Spaces(ctx)
+			if err != nil {
+				// A camera without GetNodes still gets the estimate.
+				sp = onvif.PTZSpaces{GenericZoom: true}
+			}
+			c.spaces = sp
+			if strings.Contains(strings.ToLower(cam.Manufacturer), "hikvision") {
+				c.hik3D, _ = c.client.HikvisionHas3D(ctx)
+			}
+			c.pointKnow = true
+		}
+		sp, hik := c.spaces, c.hik3D
+		c.pointMu.Unlock()
+		switch {
+		case hik:
+			how = onvif.PointHikvision
+			return c.client.PointHikvision(ctx, aim)
+		case sp.FOVPanTilt != "":
+			how = onvif.PointFOV
+			return c.client.PointFOV(ctx, c.profile, sp, aim)
+		default:
+			how = onvif.PointEstimate
+			return c.client.PointEstimate(ctx, c.profile, sp, aim)
+		}
+	})
+	return how, err
 }
 
 // GotoHome turns the camera to its home position.
@@ -230,6 +272,37 @@ func (s *Server) ptzPreset(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "", "ptz.preset", fmt.Sprintf("camera %d (%s) preset %s", cam.ID, cam.Name, req.Token))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ptzPoint turns the camera to a click or a box on its picture: x and y
+// are the click or the box's middle, w and h the box's size, all as
+// fractions of the picture from its top-left corner. out zooms out.
+func (s *Server) ptzPoint(w http.ResponseWriter, r *http.Request) {
+	cam, ok := s.ptzCamera(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		X, Y, W, H, Aspect float64
+		Out                bool
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	in := func(v float64) bool { return v >= 0 && v <= 1 }
+	if !in(req.X) || !in(req.Y) || !in(req.W) || !in(req.H) || req.Aspect < 0 || req.Aspect > 10 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "x, y, w and h must be between 0 and 1"})
+		return
+	}
+	aim := onvif.Aim{X: req.X, Y: req.Y, W: req.W, H: req.H, Out: req.Out, Aspect: req.Aspect}
+	how, err := s.PTZ.Point(r.Context(), cam, aim)
+	if err != nil {
+		s.ptzError(w, cam, err)
+		return
+	}
+	s.auditMove(r, cam)
+	writeJSON(w, http.StatusOK, map[string]any{"method": how, "exact": how != onvif.PointEstimate})
 }
 
 // auditMove writes "ptz.move" to the audit log at most once a minute per
