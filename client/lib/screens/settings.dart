@@ -8,6 +8,7 @@ import '../api/models.dart';
 import '../ui/widgets.dart';
 import 'integrations.dart';
 import 'rules.dart';
+import 'server_log.dart';
 import 'recording_templates.dart';
 import 'setup.dart';
 import 'streaming.dart';
@@ -1273,6 +1274,22 @@ class _SystemTabState extends State<SystemTab> {
                 ),
               ],
             ),
+            if (widget.source case final ServerLogSource logs)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.article_outlined),
+                title: const Text('Server log'),
+                subtitle: const Text(
+                  'What the server and its cameras are doing, including '
+                  'why live video or a camera fails.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ServerLogPage(source: logs),
+                  ),
+                ),
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(

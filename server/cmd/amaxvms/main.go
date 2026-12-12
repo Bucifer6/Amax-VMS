@@ -40,6 +40,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/integrations"
 	"github.com/Bucifer6/amax-vms/server/internal/lan"
+	"github.com/Bucifer6/amax-vms/server/internal/logbuf"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
@@ -126,7 +127,9 @@ func serve(ctx context.Context, args []string) error {
 		defer f.Close()
 		out = f
 	}
-	log := slog.New(slog.NewTextHandler(out, nil))
+	// The newest lines also stay in memory, for Settings > System > Log.
+	recent := logbuf.New(3000)
+	log := slog.New(slog.NewTextHandler(io.MultiWriter(out, recent), nil))
 
 	// A settings backup restored from the app replaces the database, key
 	// and certificate before anything opens them.
@@ -235,6 +238,7 @@ func serve(ctx context.Context, args []string) error {
 		apiServer.Site = site
 	}
 	apiServer.SetupCode = setupCode
+	apiServer.RecentLog = recent.Tail
 	apiServer.Volumes = media.Volumes
 	apiServer.RecordingsDir, apiServer.RecordingsFixed = *recordingsDir, recordingsFixed
 	apiServer.ChooseRecordings = func(dir string) error { return chooseRecordings(cfg.DataDir, dir) }

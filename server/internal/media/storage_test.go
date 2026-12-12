@@ -117,3 +117,17 @@ func TestFreeUpKeepsBookmarkedRecordings(t *testing.T) {
 		t.Error("bookmarked segment was deleted")
 	}
 }
+
+func TestSegmentStartReadsTimeZone(t *testing.T) {
+	got, ok := segmentStart("2026-03-29_01-30-00-000123+0100.mp4")
+	if !ok || !got.Equal(time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC)) {
+		t.Fatalf("with zone: %v %v", got, ok)
+	}
+	got, ok = segmentStart("2026-03-29_01-30-00-000123.mp4")
+	if !ok || !got.Equal(time.Date(2026, 3, 29, 1, 30, 0, 0, time.Local)) {
+		t.Fatalf("old name: %v %v", got, ok)
+	}
+	if _, ok := segmentStart("2026-03-29_01-30-00.mp4"); ok {
+		t.Fatal("name without micros accepted")
+	}
+}

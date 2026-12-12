@@ -1,4 +1,3 @@
-import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -15,7 +14,8 @@ import 'state/saved.dart';
 import 'state/views.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
-import 'video/live_view.dart';
+import 'video/live_engine.dart';
+import 'video/live_video.dart';
 import 'ui/privacy.dart';
 
 Future<void> main() async {
@@ -24,6 +24,7 @@ Future<void> main() async {
   final saved = await SavedServer.load();
   final theme = await ThemeChoice.load();
   await dataSaver.load();
+  await LiveEngineChoice.load();
   runApp(AmaxVmsApp(saved: saved, theme: theme));
 }
 
@@ -217,16 +218,15 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           valueListenable: dataSaver,
           builder: (context, saving, _) {
             final path = saving && smallPath != null ? smallPath : stream.path;
-            return LiveView(
+            return LiveVideo(
               key: ValueKey(path),
               client: client,
-              port: board.media.webrtcPort,
+              webrtcPort: board.media.webrtcPort,
+              rtspsPort: board.media.rtspsPort,
               iceServers: board.media.iceServers,
               path: path,
               fallbackPath: path == smallPath ? null : smallPath,
-              fit: full
-                  ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                  : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+              contain: full,
             );
           },
         );

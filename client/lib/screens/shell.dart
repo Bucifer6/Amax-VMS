@@ -1,3 +1,5 @@
+import '../video/live_engine.dart';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -448,6 +450,50 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  Future<void> _chooseLiveEngine(BuildContext context) async {
+    final choice = LiveEngineChoice.instance;
+    final picked = await showDialog<LiveEngine>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Live video on this device'),
+        children: [
+          RadioGroup<LiveEngine>(
+            groupValue: choice.value,
+            onChanged: (v) => Navigator.of(context).pop(v),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (engine, about) in [
+                  (
+                    LiveEngine.automatic,
+                    'The media player on Windows. Elsewhere WebRTC, switching '
+                        'to the media player if no picture shows.',
+                  ),
+                  (
+                    LiveEngine.webrtc,
+                    'Lowest delay. Needed for remote viewing through the relay.',
+                  ),
+                  (
+                    LiveEngine.player,
+                    'The player that plays recordings, over the server\'s '
+                        'secure RTSP port (8322). Desktop apps on the site '
+                        'network only.',
+                  ),
+                ])
+                  RadioListTile<LiveEngine>(
+                    value: engine,
+                    title: Text(engine.label),
+                    subtitle: Text(about),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (picked != null) await choice.set(picked);
+  }
+
   Future<void> _changePassword(BuildContext context) async {
     final got = await showDialog<(String, String)>(
       context: context,
@@ -528,6 +574,7 @@ class _HomeShellState extends State<HomeShell> {
             'light' => widget.theme.set(ThemeMode.light),
             'dark' => widget.theme.set(ThemeMode.dark),
             'data-saver' => dataSaver.set(!dataSaver.value),
+            'live-engine' => _chooseLiveEngine(context),
             _ => null,
           },
           itemBuilder: (_) => [
@@ -546,6 +593,12 @@ class _HomeShellState extends State<HomeShell> {
                 checked: mode.name == value,
                 child: Text(label),
               ),
+            PopupMenuItem(
+              value: 'live-engine',
+              child: Text(
+                'Live video: ${LiveEngineChoice.instance.value.label}',
+              ),
+            ),
             const PopupMenuDivider(),
             CheckedPopupMenuItem(
               value: 'data-saver',
