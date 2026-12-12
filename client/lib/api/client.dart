@@ -1895,6 +1895,9 @@ class ApiClient
     String? name,
     String? group,
     bool? recordingOff,
+
+    /// True records only the main stream, false both.
+    bool? mainStreamOnly,
     int? retentionDays,
     int? keepAllDays,
 
@@ -1916,6 +1919,8 @@ class ApiClient
         'name': ?name,
         'group': ?group,
         'recording_off': ?recordingOff,
+        if (mainStreamOnly != null)
+          'record_streams': mainStreamOnly ? 'hi' : '',
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
         if (setSchedule) 'record_schedule': schedule?.toJson(),
