@@ -164,6 +164,10 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 	m := &Motion{Sensitivity: a.Sensitivity, Zones: a.Zones}
 	report := a.Motion
 	objects := newObjects(a, e.Detector)
+	var fl *follower
+	if objects != nil {
+		fl = newFollower(a)
+	}
 	var tr *tracker
 	if objects != nil && e.Found != nil {
 		tr = newTracker(cam.ID)
@@ -182,6 +186,9 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		for _, kind := range objects.active() {
 			e.Emit(end, cam.ID, onvif.Alarm{Kind: kind, Source: Source, Active: false, Time: e.Now()})
 		}
+		for _, ev := range fl.active() {
+			e.Emit(end, cam.ID, onvif.Alarm{Kind: ev.kind, Source: ev.source, Active: false, Time: e.Now()})
+		}
 		if tr != nil {
 			found(end, tr.flush())
 		}
@@ -191,6 +198,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 	failures := 0
 	// empty counts looks in a row that found nothing at all.
 	empty, skip := 0, false
+	tick := 0
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -234,8 +242,9 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if is := m.Feed(img); is != was && report {
 			e.Emit(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: is, Time: now})
 		}
-		look := objects != nil && (m.Active() || objects.anyActive())
-		if look && empty >= quietAfter && !objects.anyActive() && tr.idle() {
+		tick++
+		look := objects != nil && (m.Active() || objects.anyActive() || fl.busy(tick))
+		if look && empty >= quietAfter && !objects.anyActive() && tr.idle() && fl.idle() {
 			// Something keeps moving but no one is there, such as trees
 			// or rain: look every other picture until something shows up.
 			skip = !skip
@@ -252,6 +261,9 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 			}
 			for _, ch := range changes {
 				e.Emit(ctx, cam.ID, onvif.Alarm{Kind: ch.kind, Source: Source, Active: ch.active, Time: now})
+			}
+			for _, ev := range fl.feed(dets, img, now) {
+				e.Emit(ctx, cam.ID, onvif.Alarm{Kind: ev.kind, Source: ev.source, Active: ev.active, Pulse: ev.pulse, Time: now})
 			}
 			if tr != nil {
 				found(ctx, tr.update(dets, img, now))
