@@ -1,3 +1,5 @@
+import '../video/live_engine.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -1071,6 +1073,7 @@ class _Cell extends StatelessWidget {
                     board: board,
                     cameraId: tile.camera.id,
                     actions: actions,
+                    single: views.current.cells.length == 1,
                   ),
             menu: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1554,23 +1557,31 @@ class _TileMenu extends StatelessWidget {
 }
 
 /// Adaptive Stream: plays the small stream while the tile is small enough
-/// for it to look sharp, and the best live stream when it is larger.
+/// for it to look sharp, and the best live stream when it is larger. A view
+/// with one tile always plays the best stream.
 class _AdaptiveVideo extends StatelessWidget {
   const _AdaptiveVideo({
     required this.board,
     required this.cameraId,
     required this.actions,
+    this.single = false,
   });
 
   final Board board;
   final int cameraId;
   final VmsActions actions;
+  final bool single;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final px = box.maxWidth * MediaQuery.devicePixelRatioOf(context);
-      final stream = board.media.liveFor(cameraId, px);
+      final anyCodec = LiveEngineChoice.instance.startWithPlayer(
+        board.media.rtspsPort,
+      );
+      final stream = single
+          ? board.media.liveFull(cameraId, anyCodec: anyCodec)
+          : board.media.liveFor(cameraId, px, anyCodec: anyCodec);
       if (stream == null) return const SizedBox.shrink();
       return KeyedSubtree(
         key: ValueKey(stream.path),
