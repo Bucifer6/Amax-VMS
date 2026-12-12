@@ -686,7 +686,7 @@ class _TopTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = selected
-        ? AmaxBrand.gold
+        ? theme.colorScheme.primary
         : theme.colorScheme.onSurfaceVariant;
     return Tooltip(
       message: compact ? label : '',
@@ -704,7 +704,9 @@ class _TopTab extends StatelessWidget {
               border: Border(
                 bottom: BorderSide(
                   width: 2,
-                  color: selected ? AmaxBrand.gold : Colors.transparent,
+                  color: selected
+                      ? theme.colorScheme.primary
+                      : Colors.transparent,
                 ),
               ),
             ),
@@ -773,7 +775,7 @@ class _LiveChip extends StatelessWidget {
   }
 }
 
-/// The signed-in user's initial in a gold circle.
+/// The signed-in user's initial in an Amax navy circle.
 class _Avatar extends StatelessWidget {
   const _Avatar({required this.name});
 
@@ -782,8 +784,8 @@ class _Avatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => CircleAvatar(
     radius: 16,
-    backgroundColor: AmaxBrand.gold,
-    foregroundColor: AmaxBrand.charcoal,
+    backgroundColor: AmaxBrand.navy,
+    foregroundColor: Colors.white,
     child: Text(
       name.isEmpty ? '?' : name.characters.first.toUpperCase(),
       style: const TextStyle(
