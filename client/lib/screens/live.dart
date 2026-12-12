@@ -1,3 +1,5 @@
+import '../video/live_engine.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -1570,7 +1572,13 @@ class _AdaptiveVideo extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final px = box.maxWidth * MediaQuery.devicePixelRatioOf(context);
-      final stream = board.media.liveFor(cameraId, px);
+      final stream = board.media.liveFor(
+        cameraId,
+        px,
+        anyCodec: LiveEngineChoice.instance.startWithPlayer(
+          board.media.rtspsPort,
+        ),
+      );
       if (stream == null) return const SizedBox.shrink();
       return KeyedSubtree(
         key: ValueKey(stream.path),

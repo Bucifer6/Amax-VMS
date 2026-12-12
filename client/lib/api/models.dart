@@ -1,6 +1,7 @@
 /// Data the server sends, parsed from its JSON.
 library;
 
+import 'dart:math' show max;
 import 'dart:ui' show Offset, Rect;
 
 class User {
@@ -423,24 +424,33 @@ class MediaInfo {
 
   /// The best stream live video can play: "hi", unless it is H.265 or
   /// another codec WebRTC can't decode everywhere, then the server's "web"
-  /// H.264 copy, then "lo".
-  StreamPath? liveFull(int cameraId) {
+  /// H.264 copy, then "lo". With [anyCodec] (the desktop media player,
+  /// which decodes H.265 too) it is simply "hi".
+  StreamPath? liveFull(int cameraId, {bool anyCodec = false}) {
     final hi = _pick(cameraId, ['hi']);
-    if (hi != null && hi.playsLive) return hi;
+    if (hi != null && (anyCodec || hi.playsLive)) return hi;
     final alt = _pick(cameraId, ['web', 'lo']);
-    if (alt != null && alt.playsLive) return alt;
+    if (alt != null && (anyCodec || alt.playsLive)) return alt;
     return hi ?? alt;
   }
 
   /// Adaptive Stream: the stream for live video [physicalWidth] device
-  /// pixels wide. The small stream while it is sharp enough (up to 25%
-  /// upscaling), otherwise [liveFull].
-  StreamPath? liveFor(int cameraId, double physicalWidth) {
+  /// pixels wide. Like other VMSs, grid tiles play the camera's secondary
+  /// ("lo") stream and only a large view plays the main one: "lo" up to
+  /// twice its own width or 1000 pixels, whichever is more, so a 2x2 or
+  /// larger grid on a full HD screen stays on "lo" and 1x1 or full size
+  /// switches to [liveFull]. [anyCodec] as for [liveFull].
+  StreamPath? liveFor(
+    int cameraId,
+    double physicalWidth, {
+    bool anyCodec = false,
+  }) {
     final lo = _pick(cameraId, ['lo']);
-    final best = liveFull(cameraId);
+    final best = liveFull(cameraId, anyCodec: anyCodec);
     if (lo == null || best == null || best.role == 'lo') return best ?? lo;
-    if (!lo.playsLive) return best;
-    if (lo.width <= 0 || physicalWidth <= lo.width * 1.25) return lo;
+    if (!anyCodec && !lo.playsLive) return best;
+    final limit = lo.width <= 0 ? 1000.0 : max(lo.width * 2.0, 1000.0);
+    if (physicalWidth <= limit) return lo;
     return best;
   }
 
