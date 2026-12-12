@@ -1,0 +1,624 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'client.dart';
+import 'event_prefs.dart';
+import 'models.dart';
+
+/// Ids from different servers are kept apart by adding a multiple of this:
+/// camera 5 on the server in slot 2 is 2 * [siteStride] + 5 in the app.
+/// Big enough that no server's own ids reach it (2^36), small enough that
+/// the result stays exact everywhere Dart runs.
+const int siteStride = 1 << 36;
+
+/// One server the app is signed in to, as part of a [FleetSource].
+class FleetSite {
+  FleetSite({
+    required this.slot,
+    required this.name,
+    required this.source,
+    required this.offset,
+  });
+
+  /// The server's slot in the saved server list.
+  final int slot;
+
+  /// What the user calls the server; cameras are grouped under it.
+  final String name;
+
+  /// The signed-in connection; an [ApiClient] in the app.
+  final VmsSource source;
+
+  /// What is added to the server's own camera and alarm ids: 0 for the
+  /// home server, whose ids stay as they are.
+  final int offset;
+
+  /// Where to watch this server's cameras, as last loaded.
+  MediaInfo media = const MediaInfo(available: false);
+
+  /// Why the server could not be reached at the last refresh, or null.
+  String? error;
+
+  /// The connection, when it is an [ApiClient] (always in the app).
+  ApiClient? get client => source is ApiClient ? source as ApiClient : null;
+
+  /// The app-wide id for one of this server's ids. 0 (none) stays 0.
+  int global(int id) => id == 0 ? 0 : id + offset;
+
+  /// The server's own id for an app-wide one.
+  int local(int id) => id == 0 ? 0 : id - offset;
+
+  /// Whether an app-wide id belongs to this server.
+  bool owns(int id) => id > 0 && id ~/ siteStride == offset ~/ siteStride;
+
+  Camera camera(Camera c) => c.onSite(global(c.id), name);
+  Alarm alarm(Alarm a) => a.withIds(global(a.id), global(a.cameraId));
+
+  StreamPath stream(StreamPath s) => StreamPath(
+    cameraId: global(s.cameraId),
+    role: s.role,
+    path: s.path,
+    width: s.width,
+    height: s.height,
+    encoding: s.encoding,
+  );
+
+  /// The same stream with the server's own camera id, for pages that talk
+  /// to this server alone (playback).
+  StreamPath localStream(StreamPath s) => StreamPath(
+    cameraId: local(s.cameraId),
+    role: s.role,
+    path: s.path,
+    width: s.width,
+    height: s.height,
+    encoding: s.encoding,
+  );
+}
+
+/// Event types about things only the home server's pages show (maps,
+/// doors, points, rule sounds and saved views); the same events from other
+/// servers are left out, as their ids would mix with the home server's.
+const _homeOnlyEvents = {
+  'map.changed',
+  'door.event',
+  'point.changed',
+  'rule.view',
+};
+
+/// Several servers seen as one: cameras, status, alarms and live events
+/// from all of them, with each server's ids moved into its own range (see
+/// [siteStride]), and calls about a camera or an alarm sent to the server
+/// it belongs to. The first site is the home server: its ids are kept, and
+/// it answers everything that is not about one camera (settings, maps,
+/// event choices).
+class FleetSource
+    implements
+        VmsSource,
+        TileActionSource,
+        AlarmResponseSource,
+        EventPrefsSource,
+        PtzSource,
+        CameraDeviceSource,
+        CameraNetworkSource,
+        SetupSource {
+  FleetSource(this.sites, {this.retryAfter = const Duration(seconds: 30)})
+    : assert(sites.isNotEmpty),
+      assert(sites.first.offset == 0);
+
+  /// The servers, home first.
+  final List<FleetSite> sites;
+
+  /// While a server cannot be reached, live events restart this often so
+  /// the board tries it again.
+  final Duration retryAfter;
+
+  FleetSite get home => sites.first;
+
+  /// The server a camera or alarm id belongs to.
+  FleetSite siteOf(int id) {
+    for (final s in sites) {
+      if (s.owns(id)) return s;
+    }
+    throw const ApiException(
+      404,
+      'That camera is on a server the app is not signed in to.',
+    );
+  }
+
+  /// The site whose source has [T] for [id], or an error saying the
+  /// server is too old.
+  T _as<T>(FleetSite s) {
+    final src = s.source;
+    if (src is T) return src as T;
+    throw ApiException(501, '${s.name} does not offer this yet.');
+  }
+
+  /// Runs [f] on every server; servers that fail are left out, unless all
+  /// do, when the first error is thrown.
+  Future<List<(FleetSite, R)>> _all<R>(
+    Future<R> Function(FleetSite s) f, {
+    bool markErrors = false,
+  }) async {
+    Object? first;
+    final results = await Future.wait([
+      for (final s in sites)
+        f(s).then<(FleetSite, R)?>(
+          (r) {
+            if (markErrors) s.error = null;
+            return (s, r);
+          },
+          onError: (Object e) {
+            if (markErrors) s.error = errorText(e);
+            first ??= e;
+            return null;
+          },
+        ),
+    ]);
+    final ok = results.nonNulls.toList();
+    if (ok.isEmpty && first != null) throw first!;
+    return ok;
+  }
+
+  // ---- VmsSource ----
+
+  @override
+  Future<List<Camera>> cameras() async => [
+    for (final (s, list) in await _all(
+      (s) => s.source.cameras(),
+      markErrors: true,
+    ))
+      for (final c in list) s.camera(c),
+  ];
+
+  @override
+  Future<ServerStatus> status() async {
+    final all = await _all((s) => s.source.status());
+    return ServerStatus(
+      available: all.any((r) => r.$2.available),
+      streams: [
+        for (final (s, st) in all)
+          for (final x in st.streams)
+            StreamStatus(
+              cameraId: s.global(x.cameraId),
+              role: x.role,
+              online: x.online,
+              recording: x.recording,
+              viewers: x.viewers,
+            ),
+      ],
+    );
+  }
+
+  @override
+  Future<MediaInfo> mediaInfo() async {
+    final all = await _all((s) => s.source.mediaInfo());
+    for (final (s, m) in all) {
+      s.media = m;
+    }
+    final h = home.media;
+    return MediaInfo(
+      available: all.any((r) => r.$2.available),
+      webrtcPort: h.webrtcPort,
+      playbackPort: h.playbackPort,
+      rtspsPort: h.rtspsPort,
+      retentionDays: h.retentionDays,
+      objectDetection: all.any((r) => r.$2.objectDetection),
+      iceServers: h.iceServers,
+      streams: [
+        for (final (s, m) in all)
+          for (final x in m.streams) s.stream(x),
+      ],
+    );
+  }
+
+  /// The event as the app sees it, or null when it is left out.
+  VmsEvent? event(FleetSite s, VmsEvent e) {
+    if (s.offset == 0) return e;
+    if (_homeOnlyEvents.contains(e.type)) return null;
+    final data = Map<String, dynamic>.of(e.data);
+    for (final k in const ['alarm_id', 'camera_id']) {
+      final v = data[k];
+      if (v is num) data[k] = s.global(v.toInt());
+    }
+    return VmsEvent(
+      id: e.id.isEmpty ? '' : '${s.slot}:${e.id}',
+      type: e.type,
+      at: e.at,
+      cameraId: s.global(e.cameraId),
+      data: data,
+    );
+  }
+
+  /// Live events from every server that answered at the last refresh.
+  /// The stream fails when any of them drops, so the board catches up on
+  /// all of them; while a server is unreachable it ends after
+  /// [retryAfter], so the board tries that server again.
+  @override
+  Stream<VmsEvent> events() {
+    final subs = <StreamSubscription<VmsEvent>>[];
+    Timer? retry;
+    late final StreamController<VmsEvent> out;
+    void stop() {
+      retry?.cancel();
+      for (final s in subs) {
+        s.cancel();
+      }
+      subs.clear();
+    }
+
+    out = StreamController<VmsEvent>(
+      onListen: () {
+        final live = sites.where((s) => s.error == null).toList();
+        if (live.length < sites.length) {
+          retry = Timer(retryAfter, () {
+            stop();
+            out.close();
+          });
+        }
+        for (final s in live) {
+          subs.add(
+            s.source.events().listen(
+              (e) {
+                final mapped = event(s, e);
+                if (mapped != null) out.add(mapped);
+              },
+              onError: (Object e) {
+                stop();
+                out.addError(e);
+                out.close();
+              },
+              onDone: () {
+                stop();
+                out.close();
+              },
+              cancelOnError: true,
+            ),
+          );
+        }
+        if (live.isEmpty) out.close();
+      },
+      onCancel: stop,
+    );
+    return out.stream;
+  }
+
+  @override
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    bool unacked = false,
+    int limit = 200,
+  }) async {
+    if (cameraId != null) {
+      final s = siteOf(cameraId);
+      return [
+        for (final a in await s.source.alarms(
+          cameraId: s.local(cameraId),
+          after: after,
+          before: before,
+          unacked: unacked,
+          limit: limit,
+        ))
+          s.alarm(a),
+      ];
+    }
+    final all = await _all(
+      (s) => s.source.alarms(
+        after: after,
+        before: before,
+        unacked: unacked,
+        limit: limit,
+      ),
+    );
+    final merged = [
+      for (final (s, list) in all)
+        for (final a in list) s.alarm(a),
+    ]..sort((a, b) => b.started.compareTo(a.started));
+    return merged.take(limit).toList();
+  }
+
+  @override
+  Future<Alarm> acknowledge(int alarmId) async {
+    final s = siteOf(alarmId);
+    return s.alarm(await s.source.acknowledge(s.local(alarmId)));
+  }
+
+  // ---- TileActionSource ----
+
+  @override
+  Future<DateTime?> recordNow(int cameraId, int minutes) {
+    final s = siteOf(cameraId);
+    return _as<TileActionSource>(s).recordNow(s.local(cameraId), minutes);
+  }
+
+  @override
+  Future<void> stopRecordNow(int cameraId) {
+    final s = siteOf(cameraId);
+    return _as<TileActionSource>(s).stopRecordNow(s.local(cameraId));
+  }
+
+  @override
+  Future<Map<int, DateTime>> manualRecordings() async {
+    final all = await _all((s) => _as<TileActionSource>(s).manualRecordings());
+    return {
+      for (final (s, m) in all)
+        for (final e in m.entries) s.global(e.key): e.value,
+    };
+  }
+
+  @override
+  Future<Alarm> raiseAlarm(int cameraId, {String note = ''}) async {
+    final s = siteOf(cameraId);
+    return s.alarm(
+      await _as<TileActionSource>(s).raiseAlarm(s.local(cameraId), note: note),
+    );
+  }
+
+  // ---- AlarmResponseSource ----
+
+  @override
+  Future<Alarm> alarm(int id) async {
+    final s = siteOf(id);
+    return s.alarm(await _as<AlarmResponseSource>(s).alarm(s.local(id)));
+  }
+
+  @override
+  Future<Alarm> claimAlarm(int id, {bool release = false}) async {
+    final s = siteOf(id);
+    return s.alarm(
+      await _as<AlarmResponseSource>(s)
+          .claimAlarm(s.local(id), release: release),
+    );
+  }
+
+  @override
+  Future<AlarmNote> addAlarmNote(int id, String text) {
+    final s = siteOf(id);
+    return _as<AlarmResponseSource>(s).addAlarmNote(s.local(id), text);
+  }
+
+  @override
+  Future<Alarm> acknowledgeWithNote(int id, String note) async {
+    final s = siteOf(id);
+    return s.alarm(
+      await _as<AlarmResponseSource>(s).acknowledgeWithNote(s.local(id), note),
+    );
+  }
+
+  // ---- EventPrefsSource: the home server keeps the user's choices ----
+
+  @override
+  Future<MyEventPrefs> myEventPrefs() =>
+      _as<EventPrefsSource>(home).myEventPrefs();
+
+  @override
+  Future<MyEventPrefs> saveMyEventPrefs(EventPrefs prefs) =>
+      _as<EventPrefsSource>(home).saveMyEventPrefs(prefs);
+
+  @override
+  Future<MyEventPrefs> resetMyEventPrefs() =>
+      _as<EventPrefsSource>(home).resetMyEventPrefs();
+
+  @override
+  Future<Map<String, RoleEventDefault>> eventDefaults() =>
+      _as<EventPrefsSource>(home).eventDefaults();
+
+  @override
+  Future<Map<String, RoleEventDefault>> saveEventDefaults(
+    Map<String, EventPrefs> roles, {
+    bool resetUsers = false,
+  }) =>
+      _as<EventPrefsSource>(home)
+          .saveEventDefaults(roles, resetUsers: resetUsers);
+
+  // ---- PtzSource ----
+
+  /// The source for a camera, as [T], with the server's own camera id.
+  (T, int) _cam<T>(int cameraId) {
+    final s = siteOf(cameraId);
+    return (_as<T>(s), s.local(cameraId));
+  }
+
+  @override
+  Future<PtzInfo> ptzInfo(int cameraId) {
+    final (p, id) = _cam<PtzSource>(cameraId);
+    return p.ptzInfo(id);
+  }
+
+  @override
+  Future<void> ptzMove(
+    int cameraId, {
+    double pan = 0,
+    double tilt = 0,
+    double zoom = 0,
+  }) {
+    final (p, id) = _cam<PtzSource>(cameraId);
+    return p.ptzMove(id, pan: pan, tilt: tilt, zoom: zoom);
+  }
+
+  @override
+  Future<void> ptzStop(int cameraId) {
+    final (p, id) = _cam<PtzSource>(cameraId);
+    return p.ptzStop(id);
+  }
+
+  @override
+  Future<void> ptzPreset(int cameraId, String token) {
+    final (p, id) = _cam<PtzSource>(cameraId);
+    return p.ptzPreset(id, token);
+  }
+
+  @override
+  Future<PtzPointResult> ptzPoint(
+    int cameraId, {
+    required double x,
+    required double y,
+    double w = 0,
+    double h = 0,
+    bool out = false,
+    double aspect = 0,
+  }) {
+    final (p, id) = _cam<PtzSource>(cameraId);
+    return p.ptzPoint(id, x: x, y: y, w: w, h: h, out: out, aspect: aspect);
+  }
+
+  @override
+  Future<List<Relay>> relays(int cameraId) {
+    final (p, id) = _cam<PtzSource>(cameraId);
+    return p.relays(id);
+  }
+
+  @override
+  Future<void> setRelay(
+    int cameraId,
+    String token, {
+    required bool active,
+    int seconds = 0,
+  }) {
+    final (p, id) = _cam<PtzSource>(cameraId);
+    return p.setRelay(id, token, active: active, seconds: seconds);
+  }
+
+  // ---- CameraDeviceSource ----
+
+  @override
+  Future<CameraDeviceSettings> cameraSettings(int cameraId) {
+    final (d, id) = _cam<CameraDeviceSource>(cameraId);
+    return d.cameraSettings(id);
+  }
+
+  @override
+  Future<void> setPicture(int cameraId, PictureSettings change) {
+    final (d, id) = _cam<CameraDeviceSource>(cameraId);
+    return d.setPicture(id, change);
+  }
+
+  @override
+  Future<void> setStream(
+    int cameraId,
+    String token, {
+    int width = 0,
+    int height = 0,
+    int frameRate = 0,
+    int bitrate = 0,
+    int gop = 0,
+    double? quality,
+  }) {
+    final (d, id) = _cam<CameraDeviceSource>(cameraId);
+    return d.setStream(
+      id,
+      token,
+      width: width,
+      height: height,
+      frameRate: frameRate,
+      bitrate: bitrate,
+      gop: gop,
+      quality: quality,
+    );
+  }
+
+  // ---- CameraNetworkSource ----
+
+  @override
+  Future<CameraNetworkReply> cameraNetwork(int cameraId) {
+    final (n, id) = _cam<CameraNetworkSource>(cameraId);
+    return n.cameraNetwork(id);
+  }
+
+  @override
+  Future<NetworkChange> setCameraNetwork(
+    int cameraId,
+    CameraNetworkSettings settings,
+  ) {
+    final (n, id) = _cam<CameraNetworkSource>(cameraId);
+    return n.setCameraNetwork(id, settings);
+  }
+
+  // ---- SetupSource: camera calls go to the camera's server, the rest
+  // to the home server ----
+
+  @override
+  Future<List<DiscoveredDevice>> discover() =>
+      _as<SetupSource>(home).discover();
+
+  @override
+  Future<DeviceDetails> deviceDetails(int cameraId) {
+    final (s, id) = _cam<SetupSource>(cameraId);
+    return s.deviceDetails(id);
+  }
+
+  @override
+  Future<void> rebootCamera(int cameraId) {
+    final (s, id) = _cam<SetupSource>(cameraId);
+    return s.rebootCamera(id);
+  }
+
+  @override
+  Future<void> setCameraPassword(int cameraId, String password) {
+    final (s, id) = _cam<SetupSource>(cameraId);
+    return s.setCameraPassword(id, password);
+  }
+
+  @override
+  Future<Camera> replaceCamera(
+    int cameraId, {
+    required String address,
+    required String username,
+    required String password,
+  }) async {
+    final site = siteOf(cameraId);
+    final c = await _as<SetupSource>(site).replaceCamera(
+      site.local(cameraId),
+      address: address,
+      username: username,
+      password: password,
+    );
+    return site.camera(c);
+  }
+
+  @override
+  Future<List<EmailGroup>> emailGroups() =>
+      _as<SetupSource>(home).emailGroups();
+
+  @override
+  Future<List<EmailGroup>> setEmailGroups(List<EmailGroup> groups) =>
+      _as<SetupSource>(home).setEmailGroups(groups);
+
+  @override
+  Future<List<RecordingTemplate>> recordingTemplates() =>
+      _as<SetupSource>(home).recordingTemplates();
+
+  @override
+  Future<List<RecordingTemplate>> setRecordingTemplates(
+    List<RecordingTemplate> templates,
+  ) => _as<SetupSource>(home).setRecordingTemplates(templates);
+
+  @override
+  Future<Uint8List> backup(String passphrase) =>
+      _as<SetupSource>(home).backup(passphrase);
+
+  @override
+  Future<({BackupManifest manifest, bool restarting})> restore(
+    List<int> file,
+    String passphrase, {
+    bool restart = false,
+  }) => _as<SetupSource>(home).restore(file, passphrase, restart: restart);
+}
+
+/// Gives each signed-in server its id range: the one in the lowest slot
+/// is home and keeps its ids; the rest move up by slot * [siteStride].
+List<FleetSite> fleetSites(
+  List<({int slot, String name, VmsSource source})> signedIn,
+) {
+  final sorted = [...signedIn]..sort((a, b) => a.slot.compareTo(b.slot));
+  return [
+    for (final (i, s) in sorted.indexed)
+      FleetSite(
+        slot: s.slot,
+        name: s.name,
+        source: s.source,
+        offset: i == 0 ? 0 : s.slot * siteStride,
+      ),
+  ];
+}

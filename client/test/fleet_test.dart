@@ -1,0 +1,223 @@
+import 'dart:async';
+
+import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/fleet.dart';
+import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/state/board.dart';
+import 'package:amax_vms/state/groups.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'board_test.dart' show FakeSource, alarmEv;
+
+/// A server with tile actions and PTZ, recording which ids it was asked
+/// about.
+class SiteSource extends FakeSource implements TileActionSource, PtzSource {
+  SiteSource(String prefix) {
+    cams = [
+      Camera(
+        id: 1,
+        name: '$prefix door',
+        manufacturer: 'Axis',
+        model: 'M',
+        streams: const [],
+        group: 'Ground',
+      ),
+      Camera(
+        id: 2,
+        name: '$prefix yard',
+        manufacturer: 'Axis',
+        model: 'M',
+        streams: const [],
+      ),
+    ];
+  }
+
+  final asked = <String>[];
+  bool down = false;
+
+  @override
+  Future<List<Camera>> cameras() async {
+    if (down) throw const ApiException(0, 'Cannot reach the server.');
+    return super.cameras();
+  }
+
+  @override
+  Future<DateTime?> recordNow(int cameraId, int minutes) async {
+    asked.add('record $cameraId');
+    return DateTime(2030);
+  }
+
+  @override
+  Future<void> stopRecordNow(int cameraId) async => asked.add('stop $cameraId');
+
+  @override
+  Future<Map<int, DateTime>> manualRecordings() async => {2: DateTime(2030)};
+
+  @override
+  Future<Alarm> raiseAlarm(int cameraId, {String note = ''}) async =>
+      Alarm(id: 7, cameraId: cameraId, kind: 'manual', started: DateTime(2026));
+
+  @override
+  Future<PtzInfo> ptzInfo(int cameraId) async {
+    asked.add('ptz $cameraId');
+    return const PtzInfo(supported: true);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+void main() {
+  late SiteSource a;
+  late SiteSource b;
+  late FleetSource fleet;
+
+  setUp(() {
+    a = SiteSource('A');
+    b = SiteSource('B');
+    fleet = FleetSource(
+      fleetSites([
+        (slot: 3, name: 'Depot', source: b),
+        (slot: 0, name: 'Head office', source: a),
+      ]),
+      retryAfter: const Duration(milliseconds: 50),
+    );
+  });
+
+  test('the lowest slot is home and keeps its ids', () {
+    expect(fleet.home.name, 'Head office');
+    expect(fleet.home.offset, 0);
+    expect(fleet.sites[1].offset, 3 * siteStride);
+    expect(fleet.siteOf(2).name, 'Head office');
+    expect(fleet.siteOf(3 * siteStride + 2).name, 'Depot');
+    expect(
+      () => fleet.siteOf(9 * siteStride + 1),
+      throwsA(isA<ApiException>()),
+    );
+  });
+
+  test(
+    'cameras from both servers, under their server, with their own ids',
+    () async {
+      final cams = await fleet.cameras();
+      expect(
+        [for (final c in cams) c.id],
+        [1, 2, 3 * siteStride + 1, 3 * siteStride + 2],
+      );
+      expect(cams.first.site, 'Head office');
+      expect(cams[2].site, 'Depot');
+      expect(cams[2].name, 'B door');
+      expect(treePath(cams[2].site, cams[2].group), 'Depot/Ground');
+      expect(treePath(cams[3].site, cams[3].group), 'Depot');
+    },
+  );
+
+  test(
+    'media and status keep each server\'s paths, with app-wide ids',
+    () async {
+      final m = await fleet.mediaInfo();
+      final far = m.tileStream(3 * siteStride + 1);
+      expect(far?.path, 'cam1_lo');
+      expect(fleet.sites[1].localStream(far!).cameraId, 1);
+      expect(fleet.sites[1].media.streams, isNotEmpty);
+      final st = await fleet.status();
+      expect(st.streams.where((s) => s.online).map((s) => s.cameraId), [
+        1,
+        3 * siteStride + 1,
+      ]);
+    },
+  );
+
+  test('a server that is down is left out and marked', () async {
+    b.down = true;
+    final cams = await fleet.cameras();
+    expect(cams.length, 2);
+    expect(fleet.sites[1].error, isNotNull);
+    b.down = false;
+    await fleet.cameras();
+    expect(fleet.sites[1].error, isNull);
+  });
+
+  test('when every server is down the error comes through', () async {
+    a.down = true;
+    b.down = true;
+    await expectLater(fleet.cameras(), throwsA(isA<ApiException>()));
+  });
+
+  test('calls about a camera go to its server with its own id', () async {
+    await fleet.recordNow(3 * siteStride + 2, 5);
+    await fleet.ptzInfo(1);
+    expect(b.asked, ['record 2']);
+    expect(a.asked, ['ptz 1']);
+    final raised = await fleet.raiseAlarm(3 * siteStride + 1);
+    expect(raised.cameraId, 3 * siteStride + 1);
+    expect(raised.id, 3 * siteStride + 7);
+    final manual = await fleet.manualRecordings();
+    expect(manual.keys, unorderedEquals([2, 3 * siteStride + 2]));
+  });
+
+  test('alarms merge newest first and acknowledge on their server', () async {
+    a.alarmList = [
+      Alarm(id: 1, cameraId: 1, kind: 'tamper', started: DateTime(2026, 1, 1)),
+    ];
+    b.alarmList = [
+      Alarm(id: 1, cameraId: 2, kind: 'input', started: DateTime(2026, 1, 2)),
+    ];
+    final all = await fleet.alarms();
+    expect([for (final x in all) x.id], [3 * siteStride + 1, 1]);
+    expect(all.first.cameraId, 3 * siteStride + 2);
+    final one = await fleet.alarms(cameraId: 3 * siteStride + 2);
+    expect(one.single.id, 3 * siteStride + 1);
+    final acked = await fleet.acknowledge(3 * siteStride + 1);
+    expect(b.acked, [1]);
+    expect(a.acked, isEmpty);
+    expect(acked.id, 3 * siteStride + 1);
+  });
+
+  test(
+    'a board over the fleet shows both servers\' alarms and events',
+    () async {
+      final board = Board(fleet);
+      await board.start();
+      expect(board.tiles.length, 4);
+      b.feed.add(alarmEv('alarm.started', 2, 9, 'tamper'));
+      a.feed.add(alarmEv('alarm.started', 2, 9, 'tamper'));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.alarm(3 * siteStride + 9)?.cameraId, 3 * siteStride + 2);
+      expect(board.alarm(9)?.cameraId, 2);
+      expect(board.tile(3 * siteStride + 2)!.alarms, 1);
+      expect(board.tile(2)!.alarms, 1);
+      // Map changes from other servers do not reach the home server's maps.
+      final maps = board.mapsVersion;
+      b.feed.add(VmsEvent(id: 'm', type: 'map.changed', at: DateTime.now()));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.mapsVersion, maps);
+      a.feed.add(VmsEvent(id: 'm', type: 'map.changed', at: DateTime.now()));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.mapsVersion, maps + 1);
+      board.dispose();
+    },
+  );
+
+  test(
+    'live events end while a server is down, so the board retries it',
+    () async {
+      b.down = true;
+      await fleet.cameras();
+      final done = Completer<void>();
+      fleet.events().listen((_) {}, onDone: done.complete);
+      await done.future.timeout(const Duration(seconds: 2));
+    },
+  );
+
+  test('live events fail when any server drops', () async {
+    await fleet.cameras();
+    final failed = Completer<Object>();
+    fleet.events().listen((_) {}, onError: failed.complete);
+    b.feed.addError(const ApiException(0, 'gone'));
+    expect(
+      await failed.future.timeout(const Duration(seconds: 2)),
+      isA<ApiException>(),
+    );
+  });
+}

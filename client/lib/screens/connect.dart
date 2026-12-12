@@ -4,23 +4,17 @@ import '../api/client.dart';
 import '../api/finder.dart';
 import '../api/models.dart';
 import '../state/saved.dart';
+import '../state/sessions.dart';
+
+export '../state/sessions.dart'
+    show
+        ClientFactory,
+        RelayClientFactory,
+        defaultClientFactory,
+        defaultRelayClientFactory;
 import '../ui/brand.dart';
 import '../ui/theme.dart';
 import 'first_run.dart';
-
-/// Opens a client for a server; replaced in tests.
-typedef ClientFactory = ApiClient Function(Uri base, String? fingerprint);
-
-ApiClient defaultClientFactory(Uri base, String? fingerprint) =>
-    ApiClient(base, pinnedFingerprint: fingerprint);
-
-/// Opens a client for a server behind a relay; replaced in tests.
-typedef RelayClientFactory = Future<ApiClient> Function(RelayAddress address);
-
-Future<ApiClient> defaultRelayClientFactory(RelayAddress address) async {
-  final tunnel = await RelayTunnel.open(address);
-  return ApiClient(tunnel.base, tunnel: tunnel);
-}
 
 /// Server address and login.
 class ConnectScreen extends StatefulWidget {
@@ -32,7 +26,15 @@ class ConnectScreen extends StatefulWidget {
     this.relayClientFactory = defaultRelayClientFactory,
     this.onSave,
     this.finder,
+    this.title = 'Sign in',
+    this.footer,
   });
+
+  /// The form's heading, such as "Add a server".
+  final String title;
+
+  /// Shown under the form, such as a link to the server list.
+  final Widget? footer;
 
   final SavedServer saved;
   final void Function(ApiClient client, User user) onConnected;
@@ -287,7 +289,16 @@ class _ConnectScreenState extends State<ConnectScreen> {
         ),
       ),
     );
+    final canPop = ModalRoute.of(context)?.canPop ?? false;
     return Scaffold(
+      appBar: canPop
+          ? AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+            )
+          : null,
+      extendBodyBehindAppBar: true,
       body: LayoutBuilder(
         builder: (context, box) {
           if (box.maxWidth < 820) return form(box);
@@ -336,7 +347,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         const SizedBox(height: 8),
         const SizedBox(height: 16),
         Text(
-          'Sign in',
+          widget.title,
           style: Theme.of(context).textTheme.headlineSmall
               ?.copyWith(fontWeight: FontWeight.w700),
           textAlign: TextAlign.center,
@@ -415,6 +426,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
         ],
+        if (widget.footer case final f?) ...[const SizedBox(height: 12), f],
       ],
     ),
   );

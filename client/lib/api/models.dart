@@ -91,7 +91,40 @@ class Camera {
     this.controlEncryption = '',
     this.videoEncryption = '',
     this.plainVideo = false,
+    this.site = '',
   });
+
+  /// The server the camera is on, by the name the user gave it, when the
+  /// app is signed in to several; empty with one server.
+  final String site;
+
+  /// The same camera under another [id] and [site], as the app shows
+  /// cameras from several servers side by side.
+  Camera onSite(int id, String site) => Camera(
+    id: id,
+    site: site,
+    name: name,
+    manufacturer: manufacturer,
+    model: model,
+    streams: streams,
+    group: group,
+    location: location,
+    recordingOff: recordingOff,
+    mainStreamOnly: mainStreamOnly,
+    retentionDays: retentionDays,
+    keepAllDays: keepAllDays,
+    recordSchedule: recordSchedule,
+    analytics: analytics,
+    deviceUrl: deviceUrl,
+    username: username,
+    firmware: firmware,
+    serial: serial,
+    recordTemplate: recordTemplate,
+    privacy: privacy,
+    controlEncryption: controlEncryption,
+    videoEncryption: videoEncryption,
+    plainVideo: plainVideo,
+  );
 
   /// How the server controls the camera: "https", "http", or "" when the
   /// server is too old to say.
@@ -685,6 +718,24 @@ class Alarm {
   /// Motion and analytics detections are shown but need no
   /// acknowledgement; tampering and inputs do.
   bool get needsAck => !isActivityKind(kind) && acked == null;
+
+  /// The same alarm under other ids, as the app shows alarms from
+  /// several servers together.
+  Alarm withIds(int id, int cameraId) => Alarm(
+    id: id,
+    cameraId: cameraId,
+    kind: kind,
+    source: source,
+    started: started,
+    ended: ended,
+    acked: acked,
+    ackedBy: ackedBy,
+    claimed: claimed,
+    claimedBy: claimedBy,
+    ruleId: ruleId,
+    notes: notes,
+    plan: plan,
+  );
 
   Alarm copyWith({
     DateTime? ended,

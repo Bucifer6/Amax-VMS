@@ -44,7 +44,20 @@ class HomeShell extends StatefulWidget {
     this.twoFactor,
     this.doors,
     this.exports,
+    this.onServers,
+    this.serverName,
+    this.logoutLabel = 'Log out',
   });
+
+  /// Opens the list of servers to sign in to more of them; null hides it.
+  final VoidCallback? onServers;
+
+  /// The server that Server settings change, named when the app shows
+  /// several servers.
+  final String? serverName;
+
+  /// "Log out", or "Close" for one server opened on its own.
+  final String logoutLabel;
 
   /// Checks exported clips; offered to operators and admins when set.
   final ExportSource? exports;
@@ -634,6 +647,7 @@ class _HomeShellState extends State<HomeShell> {
           icon: _Avatar(name: widget.user.username),
           onSelected: (v) => switch (v) {
             'logout' => widget.onLogout(),
+            'servers' => widget.onServers?.call(),
             'password' => _changePassword(context),
             'two-factor' => _twoFactor(context),
             'verify' => showDialog<void>(
@@ -685,9 +699,13 @@ class _HomeShellState extends State<HomeShell> {
             const PopupMenuDivider(),
             const PopupMenuItem(value: 'events', child: Text('Events I see')),
             if (widget.user.isAdmin && widget.admin != null)
-              const PopupMenuItem(
+              PopupMenuItem(
                 value: 'settings',
-                child: Text('Server settings'),
+                child: Text(
+                  widget.serverName == null
+                      ? 'Server settings'
+                      : 'Server settings: ${widget.serverName}',
+                ),
               ),
             if (widget.user.canAcknowledge && widget.exports != null)
               const PopupMenuItem(
@@ -706,7 +724,9 @@ class _HomeShellState extends State<HomeShell> {
                   'Two-factor sign-in: ${_twoFactorOn ? 'on' : 'off'}',
                 ),
               ),
-            const PopupMenuItem(value: 'logout', child: Text('Log out')),
+            if (widget.onServers != null)
+              const PopupMenuItem(value: 'servers', child: Text('Servers')),
+            PopupMenuItem(value: 'logout', child: Text(widget.logoutLabel)),
           ],
         ),
       ),
