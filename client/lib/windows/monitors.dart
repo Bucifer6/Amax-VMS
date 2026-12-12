@@ -1,0 +1,329 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../api/client.dart';
+import '../api/models.dart';
+import '../state/servers.dart';
+import '../state/sessions.dart';
+
+/// Extra windows, one per monitor, each showing a saved view. Each window
+/// runs its own copy of the app, signed in with the main window's
+/// sessions; the main window keeps the views, the windows only show them.
+/// Desktop only.
+bool get monitorsSupported =>
+    !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+/// One signed-in server, handed to a new window. The session token stays
+/// in memory: it goes from one window to another in the same app and is
+/// never saved.
+class MonitorTicket {
+  const MonitorTicket({
+    required this.entry,
+    required this.token,
+    required this.user,
+  });
+
+  final ServerEntry entry;
+  final String token;
+  final User user;
+
+  factory MonitorTicket.of(Session s) =>
+      MonitorTicket(entry: s.entry, token: s.client.token ?? '', user: s.user);
+
+  Map<String, dynamic> toJson() => {
+    'server': entry.toJson(),
+    'token': token,
+    'user': {'id': user.id, 'username': user.username, 'role': user.role},
+  };
+
+  factory MonitorTicket.fromJson(Map<String, dynamic> j) => MonitorTicket(
+    entry: ServerEntry.fromJson((j['server'] as Map).cast<String, dynamic>()),
+    token: j['token'] as String? ?? '',
+    user: User.fromJson((j['user'] as Map).cast<String, dynamic>()),
+  );
+
+  /// Opens a connection that uses the main window's session.
+  Future<Session> connect({
+    ClientFactory clientFactory = defaultClientFactory,
+    RelayClientFactory relayClientFactory = defaultRelayClientFactory,
+  }) async {
+    final relay = RelayAddress.parse(entry.address);
+    final client = relay != null
+        ? await relayClientFactory(relay)
+        : clientFactory(serverUri(entry.address), entry.fingerprint);
+    client
+      ..token = token
+      ..username = user.username;
+    return Session(entry, client, user);
+  }
+}
+
+/// What a new window is told: which saved spot it fills, the view to
+/// show, and the servers to show it from.
+class MonitorArgs {
+  const MonitorArgs({
+    required this.id,
+    required this.view,
+    required this.servers,
+  });
+
+  static const kind = 'amax-vms-monitor';
+
+  /// Names the window's saved place and view.
+  final String id;
+  final String view;
+  final List<MonitorTicket> servers;
+
+  String encode() => jsonEncode({
+    'kind': kind,
+    'id': id,
+    'view': view,
+    'servers': [for (final s in servers) s.toJson()],
+  });
+
+  /// The window's arguments, or null for the main window.
+  static MonitorArgs? decode(String text) {
+    if (text.isEmpty) return null;
+    try {
+      final j = (jsonDecode(text) as Map).cast<String, dynamic>();
+      if (j['kind'] != kind) return null;
+      return MonitorArgs(
+        id: j['id'] as String? ?? '',
+        view: j['view'] as String? ?? '',
+        servers: [
+          for (final s in j['servers'] as List? ?? const [])
+            MonitorTicket.fromJson((s as Map).cast<String, dynamic>()),
+        ],
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
+/// Where a window was and what it showed, kept so it opens there again.
+class MonitorPlace {
+  const MonitorPlace({
+    required this.id,
+    this.view = '',
+    this.bounds,
+    this.fullScreen = false,
+  });
+
+  final String id;
+  final String view;
+  final Rect? bounds;
+  final bool fullScreen;
+
+  static const prefix = 'monitor.';
+
+  MonitorPlace copyWith({String? view, Rect? bounds, bool? fullScreen}) =>
+      MonitorPlace(
+        id: id,
+        view: view ?? this.view,
+        bounds: bounds ?? this.bounds,
+        fullScreen: fullScreen ?? this.fullScreen,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'view': view,
+    if (bounds case final b?) 'bounds': [b.left, b.top, b.width, b.height],
+    'full_screen': fullScreen,
+  };
+
+  factory MonitorPlace.fromJson(String id, Map<String, dynamic> j) {
+    final b = j['bounds'];
+    return MonitorPlace(
+      id: id,
+      view: j['view'] as String? ?? '',
+      bounds: b is List && b.length == 4
+          ? Rect.fromLTWH(
+              (b[0] as num).toDouble(),
+              (b[1] as num).toDouble(),
+              (b[2] as num).toDouble(),
+              (b[3] as num).toDouble(),
+            )
+          : null,
+      fullScreen: j['full_screen'] as bool? ?? false,
+    );
+  }
+
+  /// Each window keeps its own key, so windows saving at once don't
+  /// overwrite each other.
+  Future<void> save() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('$prefix$id', jsonEncode(toJson()));
+  }
+
+  Future<void> forget() async {
+    final p = await SharedPreferences.getInstance();
+    await p.remove('$prefix$id');
+  }
+
+  static Future<MonitorPlace?> load(String id) async {
+    final p = await SharedPreferences.getInstance();
+    await p.reload();
+    final text = p.getString('$prefix$id');
+    if (text == null) return null;
+    try {
+      return MonitorPlace.fromJson(
+        id,
+        (jsonDecode(text) as Map).cast<String, dynamic>(),
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Every window that was open when the app last closed.
+  static Future<List<MonitorPlace>> all() async {
+    final p = await SharedPreferences.getInstance();
+    await p.reload();
+    return [
+      for (final k in p.getKeys().where((k) => k.startsWith(prefix)))
+        ?(await load(k.substring(prefix.length))),
+    ];
+  }
+}
+
+/// Asks a window to close without forgetting its place: when the main
+/// window signs out.
+const _closeMethod = 'monitor_close';
+
+/// Opening and closing extra windows, from the main window.
+class Monitors {
+  Monitors._();
+
+  /// Opens a window showing [view] from [sessions]; with [id], in the
+  /// place that window had before.
+  static Future<void> open(
+    List<Session> sessions, {
+    required String view,
+    String? id,
+  }) async {
+    final args = MonitorArgs(
+      id: id ?? DateTime.now().microsecondsSinceEpoch.toRadixString(36),
+      view: view,
+      servers: [for (final s in sessions) MonitorTicket.of(s)],
+    );
+    if (id == null) await MonitorPlace(id: args.id, view: view).save();
+    final w = await WindowController.create(
+      WindowConfiguration(arguments: args.encode(), hiddenAtLaunch: true),
+    );
+    await w.show();
+  }
+
+  /// Opens again the windows that were open when the app last closed.
+  static Future<void> restore(List<Session> sessions) async {
+    if (!monitorsSupported) return;
+    try {
+      final open = {
+        for (final w in await WindowController.getAll())
+          ?MonitorArgs.decode(w.arguments)?.id,
+      };
+      for (final place in await MonitorPlace.all()) {
+        if (open.contains(place.id)) continue;
+        await Monitors.open(sessions, view: place.view, id: place.id);
+      }
+    } on MissingPluginException {
+      // Not built with multi-window support.
+    }
+  }
+
+  /// Closes every extra window, keeping their places for next time.
+  static Future<void> closeAll() async {
+    if (!monitorsSupported) return;
+    try {
+      for (final w in await WindowController.getAll()) {
+        if (MonitorArgs.decode(w.arguments) == null) continue;
+        try {
+          await w.invokeMethod<void>(_closeMethod);
+        } catch (_) {
+          // Already closing.
+        }
+      }
+    } on MissingPluginException {
+      // Not built with multi-window support.
+    }
+  }
+}
+
+/// Runs in an extra window: puts it where it was, saves where the user
+/// moves it, and closes when asked.
+class MonitorWindow with WindowListener {
+  MonitorWindow(this.controller, this.place);
+
+  final WindowController controller;
+  MonitorPlace place;
+  Timer? _saving;
+
+  /// Set up before the window shows.
+  Future<void> start(String title) async {
+    await windowManager.ensureInitialized();
+    await controller.setWindowMethodHandler((call) async {
+      if (call.method == _closeMethod) {
+        await windowManager.destroy();
+        return null;
+      }
+      throw MissingPluginException(call.method);
+    });
+    windowManager.addListener(this);
+    await windowManager.setPreventClose(true);
+    await windowManager.setTitle(title);
+    final b = place.bounds;
+    if (b != null) {
+      await windowManager.setBounds(b);
+    } else {
+      await windowManager.setSize(const Size(1280, 800));
+      await windowManager.center();
+    }
+    await windowManager.show();
+    if (place.fullScreen) await windowManager.setFullScreen(true);
+  }
+
+  Future<void> setTitle(String title) => windowManager.setTitle(title);
+
+  Future<void> setFullScreen(bool on) async {
+    await windowManager.setFullScreen(on);
+    place = place.copyWith(fullScreen: on);
+    await place.save();
+  }
+
+  Future<bool> get fullScreen => windowManager.isFullScreen();
+
+  /// Shows another view, and opens with it next time.
+  Future<void> showView(String view) async {
+    place = place.copyWith(view: view);
+    await place.save();
+  }
+
+  void _saveBounds() {
+    _saving?.cancel();
+    _saving = Timer(const Duration(milliseconds: 400), () async {
+      if (await windowManager.isFullScreen()) return;
+      place = place.copyWith(bounds: await windowManager.getBounds());
+      await place.save();
+    });
+  }
+
+  @override
+  void onWindowMoved() => _saveBounds();
+
+  @override
+  void onWindowResized() => _saveBounds();
+
+  /// Closed by the user: not opened again next time.
+  @override
+  void onWindowClose() async {
+    _saving?.cancel();
+    await place.forget();
+    await windowManager.destroy();
+  }
+}
