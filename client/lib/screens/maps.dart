@@ -25,7 +25,16 @@ class MapsPage extends StatefulWidget {
     this.actions = const VmsActions(),
     this.pickImage = pickPlanImage,
     this.pdfToImage = pdfToPng,
+    this.mapId,
+    this.embedded = false,
   });
+
+  /// The map to open first; null opens the first map.
+  final int? mapId;
+
+  /// True inside a live tile: just the map, with no list of maps and no
+  /// editing.
+  final bool embedded;
 
   final Board board;
   final User user;
@@ -126,7 +135,7 @@ class _MapsPageState extends State<MapsPage> {
         _list = list;
         _error = null;
       });
-      final id = keep ?? _map?.id;
+      final id = keep ?? _map?.id ?? widget.mapId;
       final pick =
           list.where((m) => m.id == id).firstOrNull ?? list.firstOrNull;
       if (pick == null) {
@@ -477,7 +486,7 @@ class _MapsPageState extends State<MapsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final admin = widget.user.isAdmin;
+    final admin = widget.user.isAdmin && !widget.embedded;
     if (_loading && _map == null) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -513,9 +522,11 @@ class _MapsPageState extends State<MapsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _header(context, admin),
-        if (_draft != null) _editBar(context),
-        const Divider(height: 1),
+        if (!widget.embedded) ...[
+          _header(context, admin),
+          if (_draft != null) _editBar(context),
+          const Divider(height: 1),
+        ],
         Expanded(
           child: ListenableBuilder(
             listenable: widget.board,

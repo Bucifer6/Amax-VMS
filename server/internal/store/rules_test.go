@@ -39,6 +39,9 @@ func TestRuleValidate(t *testing.T) {
 		"bad chat":     func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionChat, Chat: "irc", URL: "https://x.example"} },
 		"http chat":    func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionChat, Chat: "slack", URL: "http://x.example"} },
 		"long popup":   func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionPopup, Note: strings.Repeat("x", 201)} },
+		"long pop-up message": func(r *Rule) {
+			r.Actions[0] = RuleAction{Type: ActionAlarm, Popup: true, Message: strings.Repeat("x", MaxPopupMessage+1)}
+		},
 		"no cond point": func(r *Rule) {
 			r.When.Conditions = []RuleCondition{{Type: "point", State: PointActive}}
 		},
@@ -59,14 +62,17 @@ func TestNewRuleParts(t *testing.T) {
 		When: RuleTrigger{Event: RulePointActive, Kinds: []string{"smoke"}, Points: []int64{3, 2, 3},
 			Conditions: []RuleCondition{{Type: "point", PointID: 9, State: PointActive}}},
 		Actions: []RuleAction{
-			{Type: ActionAlarm, Note: " Evacuate ", URL: "dropped"},
-			{Type: ActionPopup, CameraID: 4},
+			{Type: ActionAlarm, Note: " Evacuate ", URL: "dropped", Popup: true, Message: " Leave now "},
+			{Type: ActionPopup, CameraID: 4, Popup: true, Message: "dropped"},
 			{Type: ActionChat, Chat: "teams", URL: " https://example.webhook.office.com/x "},
 		}}
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.When.Points) != 2 || r.Actions[0].Note != "Evacuate" || r.Actions[0].URL != "" || r.Actions[2].URL != "https://example.webhook.office.com/x" {
+	if a := r.Actions[1]; a.Popup || a.Message != "" {
+		t.Errorf("a camera pop-up kept an alarm's pop-up = %+v", a)
+	}
+	if len(r.When.Points) != 2 || r.Actions[0].Note != "Evacuate" || !r.Actions[0].Popup || r.Actions[0].Message != "Leave now" || r.Actions[0].URL != "" || r.Actions[2].URL != "https://example.webhook.office.com/x" {
 		t.Errorf("cleaned = %+v", r)
 	}
 	if !r.MatchesSubject(RulePointActive, Camera{}, "smoke", 0, 2, time.Now()) || r.MatchesSubject(RulePointActive, Camera{}, "smoke", 0, 5, time.Now()) {

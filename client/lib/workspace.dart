@@ -5,6 +5,7 @@ import 'api/fleet.dart';
 import 'api/models.dart';
 import 'screens/add_camera.dart';
 import 'screens/playback.dart';
+import 'state/alarm_tiles.dart';
 import 'state/board.dart';
 import 'state/data_saver.dart';
 import 'state/sessions.dart';
@@ -12,6 +13,7 @@ import 'state/views.dart';
 import 'ui/privacy.dart';
 import 'ui/widgets.dart';
 import 'video/live_video.dart';
+import 'web/web_page.dart';
 
 /// Where calls about one camera go: its server's connection, media
 /// server and signed-in user, and the camera's id on that server.
@@ -75,6 +77,8 @@ class Workspace {
         views.prune({for (final t in board.tiles) t.camera.id});
       }
     });
+    // New alarms come up on live tiles until acknowledged.
+    AlarmTiles(board, views);
     return Workspace._(sessions, board, views, fleet);
   }
 
@@ -170,6 +174,7 @@ VmsActions workspaceActions(Workspace ws) {
   }
 
   return VmsActions(
+    webPage: platformWebPage,
     recordedSpans: (stream, from, to) {
       final r = ws.route(stream.cameraId);
       return r.client.recordings(r.media.playbackPort, stream.path, from, to);
@@ -185,9 +190,11 @@ VmsActions workspaceActions(Workspace ws) {
       if (added != null) {
         await board.refresh();
         final views = ws.views;
-        final empty = views.current.cells.indexOf(null);
+        final empty = [for (var i = 0; i < views.current.cells.length; i++) i]
+            .where(views.current.isFree)
+            .firstOrNull;
         // Added to the home server, whose ids the board keeps.
-        if (empty >= 0) views.place(empty, added.id);
+        if (empty != null) views.place(empty, added.id);
       }
     },
     removeCamera: (camera) async {

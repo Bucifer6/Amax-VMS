@@ -213,6 +213,15 @@ func Open(dataDir string) (*Store, error) {
 		{"alarms", "claimed_at", "INTEGER"},
 		{"alarms", "claimed_by", "TEXT NOT NULL DEFAULT ''"},
 		{"alarms", "rule_id", "INTEGER NOT NULL DEFAULT 0"},
+		// Access systems the server connects to with an integration user.
+		{"access_systems", "kind", "TEXT NOT NULL DEFAULT 'push'"},
+		{"access_systems", "address", "TEXT NOT NULL DEFAULT ''"},
+		{"access_systems", "username", "TEXT NOT NULL DEFAULT ''"},
+		{"access_systems", "password_enc", "TEXT NOT NULL DEFAULT ''"},
+		{"access_systems", "client_id", "TEXT NOT NULL DEFAULT ''"},
+		{"access_systems", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
+		{"access_systems", "disabled", "INTEGER NOT NULL DEFAULT 0"},
+		{"doors", "controlled", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2]); err != nil {
 			db.Close()
