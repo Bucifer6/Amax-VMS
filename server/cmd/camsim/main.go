@@ -151,14 +151,15 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body := string(b)
 	base := "http://" + r.Host
 	if strings.Contains(body, "GetSystemDateAndTime") {
-		now := time.Now().UTC()
-		reply(w, fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
-			now.Hour(), now.Minute(), now.Second(), now.Year(), int(now.Month()), now.Day()))
+		clockFor(c.n).get(w)
 		return
 	}
 	if !c.authorised(body) {
 		w.WriteHeader(http.StatusBadRequest)
 		reply(w, `<env:Fault><env:Code><env:Value>env:Sender</env:Value><env:Subcode><env:Value>ter:NotAuthorized</env:Value></env:Subcode></env:Code><env:Reason><env:Text>Sender not authorized</env:Text></env:Reason></env:Fault>`)
+		return
+	}
+	if clockFor(c.n).handle(w, body) {
 		return
 	}
 	c.mu.Lock()
