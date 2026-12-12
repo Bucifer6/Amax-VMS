@@ -426,6 +426,7 @@ func (t *adminTool) status(w http.ResponseWriter, r *http.Request) {
 		{"8888", "TCP", "Live video (HLS)"},
 		{"8322", "TCP", "Live video in desktop apps, and streams to other systems (RTSPS)"},
 		{"9996", "TCP", "Recorded video"},
+		{"123", "UDP", "Time for cameras (NTP), from the cameras' network"},
 	}
 	st.SetupCode = config.ReadSetupCode(c.DataDir)
 	st.Backups = listBackups(c.DataDir)

@@ -4,8 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/clocks.dart';
 import '../api/models.dart';
 import '../ui/widgets.dart';
+import 'camera_clocks.dart';
 import 'integrations.dart';
 import 'rules.dart';
 import 'server_log.dart';
@@ -79,6 +81,14 @@ class SettingsPage extends StatelessWidget {
             'Recording schedules',
             RecordingTemplatesTab(setup: s),
           );
+    final clockSource = source;
+    final clocks = clockSource is ClockSource
+        ? add(
+            Icons.schedule,
+            'Camera clocks',
+            CameraClocksTab(source: clockSource as ClockSource),
+          )
+        : null;
     final users = add(
       Icons.people_outline,
       'Users',
@@ -146,6 +156,13 @@ class SettingsPage extends StatelessWidget {
           Icons.event_repeat,
           'Recording schedules',
           'Weekly plans cameras record by, such as office hours',
+        ),
+      if (clocks != null)
+        SetupTile(
+          clocks,
+          Icons.schedule,
+          'Camera clocks',
+          'Keep every camera on the server\'s time',
         ),
       SetupTile(
         integrations,

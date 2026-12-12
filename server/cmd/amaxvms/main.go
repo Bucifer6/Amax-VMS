@@ -47,6 +47,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
+	"github.com/Bucifer6/amax-vms/server/internal/timesync"
 	"github.com/Bucifer6/amax-vms/server/internal/tlsutil"
 )
 
@@ -115,6 +116,7 @@ func serve(ctx context.Context, args []string) error {
 	ortPath := fs.String("onnxruntime", "", "path to the ONNX Runtime library that runs the AI models fast (default: next to amaxvms or in its lib folder; without it a slower built-in engine is used)")
 	aiDevice := fs.String("ai-device", "auto", "where AI models run: auto (a graphics card when the ONNX Runtime library supports one, else the CPU), cpu, cuda, openvino or coreml")
 	analyticsEvery := fs.Duration("analytics-interval", time.Second, "time between the pictures the server's own analytics look at, per camera")
+	ntpListen := fs.String("ntp-listen", ":123", "UDP address of the server's NTP service, which cameras set their clocks from (empty: off; cameras then have their clocks set directly)")
 	logFile := fs.String("log", "", "append the log to this file instead of the console, as the service does on Windows and macOS")
 	fs.Parse(args)
 
@@ -248,6 +250,24 @@ func serve(ctx context.Context, args []string) error {
 		}
 		log.Info("first-run setup done")
 	}
+	// Cameras keep their clocks on the server's: from its NTP service
+	// where they can, else set directly over ONVIF.
+	clocks := &timesync.Syncer{Store: db, Log: log, Bus: bus}
+	if *ntpListen != "" {
+		ntp := &timesync.NTPServer{Addr: *ntpListen}
+		if err := ntp.Listen(); err != nil {
+			clocks.NTPError = "cannot open the NTP port: " + err.Error()
+			log.Info("the server's NTP service is off (another time service may have the port); camera clocks are set directly unless that service answers", "addr", *ntpListen, "err", err)
+		} else {
+			clocks.NTP = ntp
+			go ntp.Serve(ctx)
+			log.Info("NTP service for cameras", "addr", ntp.LocalAddr().String())
+		}
+	} else {
+		clocks.NTPError = "the server's NTP service is turned off"
+	}
+	go clocks.Run(ctx)
+	apiServer.Clocks = clocks
 	host, _ := os.Hostname()
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)
