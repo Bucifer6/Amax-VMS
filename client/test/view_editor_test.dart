@@ -11,7 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'board_test.dart' show FakeSource;
-import 'shell_test.dart' show app, setSize, pickLayout, admin, viewer;
+import 'shell_test.dart'
+    show app, setSize, pickLayout, admin, viewer, hoverOver;
 
 class TileFake extends FakeSource implements TileActionSource {
   final calls = <String>[];
@@ -213,6 +214,7 @@ void main() {
     expect(views.current.cells.first, 1);
 
     // Record now, for 15 minutes; the tile then offers to stop.
+    await hoverOver(tester, find.byType(VideoTile).first);
     await tester.tap(find.byTooltip('Record now'));
     await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
@@ -226,15 +228,8 @@ void main() {
     expect(src.calls.last, 'stop 1');
     expect(find.textContaining('REC till'), findsNothing);
 
-    // Raise an alarm with a note; it shows on the board at once.
-    await tester.tap(find.byTooltip('Raise an alarm'));
-    await tester.pump(kDoubleTapTimeout);
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).last, 'Man at the fence');
-    await tester.tap(find.widgetWithText(FilledButton, 'Raise alarm'));
-    await tester.pumpAndSettle();
-    expect(src.calls.last, 'alarm 1 Man at the fence');
-    expect(board.unacknowledged.map((a) => a.id), contains(99));
+    // The tile no longer raises alarms; Trigger action replaces it.
+    expect(find.byTooltip('Raise an alarm'), findsNothing);
 
     // The editor opens from the bar and can save the view as a new one.
     await tester.tap(find.byTooltip(RegExp('^Edit view')));

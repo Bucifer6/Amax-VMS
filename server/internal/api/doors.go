@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/accessctl"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -57,18 +58,24 @@ func (s *Server) listAccessSystems(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "list access systems", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"systems": list})
+	out := make([]accessSystemView, 0, len(list))
+	for _, a := range list {
+		out = append(out, s.accessView(a))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"systems": out})
 }
 
 func (s *Server) addAccessSystem(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name string `json:"name"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	var req accessRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	sys, err := s.Store.AddAccessSystem(r.Context(), req.Name)
+	if req.Kind != "" && req.Kind != store.AccessPush {
+		s.addConnectedSystem(w, r, req)
+		return
+	}
+	sys, err := s.Store.AddAccessSystem(r.Context(), deref(req.Name))
 	if s.doorError(w, "add access system", err) {
 		return
 	}
@@ -79,6 +86,10 @@ func (s *Server) addAccessSystem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) newAccessSystemToken(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
+		return
+	}
+	if cur, err := s.Store.AccessSystem(r.Context(), id); err == nil && cur.Connected() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the server connects to this system itself; it has no token"})
 		return
 	}
 	sys, err := s.Store.NewAccessSystemToken(r.Context(), id)
@@ -102,6 +113,7 @@ func (s *Server) deleteAccessSystem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "access.system.delete", fmt.Sprintf("system %d %q", id, sys.Name))
+	s.reloadAccess()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -206,6 +218,10 @@ func (s *Server) unlockDoor(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !d.UnlockSet && d.Controlled {
+		s.openConnectedDoor(w, r, d)
+		return
+	}
 	if !d.UnlockSet {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this door has no unlock address; an admin can add one"})
 		return
@@ -239,6 +255,28 @@ func (s *Server) unlockDoor(w http.ResponseWriter, r *http.Request) {
 			msg = err.Error()
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": msg})
+		return
+	}
+	s.audit(r, user, "door.unlock", fmt.Sprintf("door %d %q", d.ID, d.Name))
+	e := store.DoorEvent{DoorID: d.ID, Kind: store.DoorUnlocked, Person: user, At: time.Now()}
+	if err := s.recordDoorEvent(r.Context(), d, &e); err != nil {
+		s.internalError(w, "unlock door", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+}
+
+// openConnectedDoor asks the door's connected system to open it.
+func (s *Server) openConnectedDoor(w http.ResponseWriter, r *http.Request, d store.Door) {
+	user := who(r).Name
+	err := accessctl.ErrNotConnected
+	if s.Access != nil {
+		err = s.Access.Open(r.Context(), d.SystemID, d.ExternalID)
+	}
+	if err != nil {
+		s.Log.Warn("door unlock failed", "door", d.ID, "err", err)
+		s.audit(r, user, "door.unlock.failed", fmt.Sprintf("door %d %q", d.ID, d.Name))
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
 	s.audit(r, user, "door.unlock", fmt.Sprintf("door %d %q", d.ID, d.Name))

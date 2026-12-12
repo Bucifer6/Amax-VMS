@@ -115,3 +115,80 @@ func TestCheckEncoderQuality(t *testing.T) {
 		t.Fatal("quality above the camera's range accepted")
 	}
 }
+
+// fakeLens is a camera with a motorised lens, rotation and an IR lamp.
+type fakeLens struct {
+	fakeSettings
+}
+
+func (f *fakeLens) Lens(context.Context, store.Camera) (onvif.Lens, error) {
+	return onvif.Lens{FocusMove: "continuous", FocusAuto: true, Rotate: "OFF", RotateModes: []string{"OFF", "ON"},
+		Degrees: []int{180}, IRLamp: []string{"On", "Off", "Auto"}}, nil
+}
+
+func (f *fakeLens) Focus(_ context.Context, _ store.Camera, action string) error {
+	f.set = append(f.set, "focus "+action)
+	return nil
+}
+
+func (f *fakeLens) SetOrientation(_ context.Context, _ store.Camera, mode string, degree int) error {
+	f.set = append(f.set, fmt.Sprintf("rotate %s %d", mode, degree))
+	return nil
+}
+
+func (f *fakeLens) SetIRLamp(_ context.Context, _ store.Camera, state string) error {
+	f.set = append(f.set, "ir "+state)
+	return nil
+}
+
+func TestCameraLens(t *testing.T) {
+	s := newCameraAPI(t)
+	fl := &fakeLens{fakeSettings{picture: onvif.Picture{IRCut: "AUTO"}}}
+	s.Settings = fl
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	c := store.Camera{Name: "Gate", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	if err := s.Store.AddCamera(context.Background(), &c); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("/api/v1/cameras/%d/settings", c.ID)
+	if _, body := doAs(t, ts, token, "GET", base, nil); !strings.Contains(string(body), `"focus_move":"continuous"`) ||
+		!strings.Contains(string(body), `"ir_lamp":["On","Off","Auto"]`) {
+		t.Fatalf("get: %s", body)
+	}
+	for _, a := range []string{"near", "stop", "auto"} {
+		if res, body := doAs(t, ts, token, "POST", base+"/focus", map[string]any{"action": a}); res.StatusCode != http.StatusOK {
+			t.Errorf("focus %s: %d %s", a, res.StatusCode, body)
+		}
+	}
+	if res, body := doAs(t, ts, token, "PUT", base+"/orientation", map[string]any{"rotate": "ON", "degree": 180}); res.StatusCode != http.StatusOK {
+		t.Errorf("rotate: %d %s", res.StatusCode, body)
+	}
+	if res, body := doAs(t, ts, token, "PUT", base+"/ir-lamp", map[string]any{"state": "Auto"}); res.StatusCode != http.StatusOK {
+		t.Errorf("ir: %d %s", res.StatusCode, body)
+	}
+	bad := []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"POST", "/focus", map[string]any{"action": "spin"}},
+		{"POST", "/focus", map[string]any{}},
+		{"PUT", "/orientation", map[string]any{"rotate": "ON", "degree": 90}},
+		{"PUT", "/orientation", map[string]any{"rotate": "AUTO"}},
+		{"PUT", "/ir-lamp", map[string]any{"state": "Bright"}},
+	}
+	for _, b := range bad {
+		if res, _ := doAs(t, ts, token, b.method, base+b.path, b.body); res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s %s %v: %d", b.method, b.path, b.body, res.StatusCode)
+		}
+	}
+	if got := strings.Join(fl.set, ","); got != "focus near,focus stop,focus auto,rotate ON 180,ir Auto" {
+		t.Errorf("set = %s", got)
+	}
+
+	// Without lens control the endpoints say so.
+	s.Settings = &fakeSettings{}
+	if res, _ := doAs(t, ts, token, "POST", base+"/focus", map[string]any{"action": "near"}); res.StatusCode != http.StatusConflict {
+		t.Errorf("no lens: %d", res.StatusCode)
+	}
+}

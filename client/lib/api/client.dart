@@ -129,6 +129,12 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// The analytics' outlines over live video. Servers before 0.19 have none.
+abstract interface class LiveBoxSource {
+  /// The latest outlines of each camera the user may see, by camera.
+  Future<Map<int, List<LiveBox>>> liveBoxes();
+}
+
 /// Quick actions on a live tile: recording on demand and raising an
 /// alarm by hand. Servers before 0.16 have neither.
 abstract interface class TileActionSource {
@@ -278,6 +284,19 @@ abstract interface class CameraDeviceSource {
   });
 }
 
+/// A camera's motorised lens focus, picture rotation and IR lamp
+/// (admins).
+abstract interface class CameraLensSource {
+  /// "near" or "far" moves the focus until "stop"; "auto" focuses once.
+  Future<void> cameraFocus(int cameraId, String action);
+
+  /// Turns the picture: [rotate] OFF, ON (by [degree]) or AUTO.
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree);
+
+  /// Sets the IR lamp On, Off or Auto.
+  Future<void> setCameraIrLamp(int cameraId, String state);
+}
+
 /// A camera's own IP settings (admins).
 abstract interface class CameraNetworkSource {
   Future<CameraNetworkReply> cameraNetwork(int cameraId);
@@ -361,6 +380,39 @@ abstract interface class DoorSource {
   Future<AccessSystem> addAccessSystem(String name);
   Future<AccessSystem> newAccessToken(int id);
   Future<void> deleteAccessSystem(int id);
+
+  /// Adds a system the server connects to with an integration user.
+  Future<AccessSystem> addConnectedSystem({
+    required String name,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  });
+
+  /// Changes a system; a blank [password] keeps the saved one.
+  Future<AccessSystem> updateAccessSystem(
+    int id, {
+    String? name,
+    String? address,
+    String? username,
+    String? password,
+    String? clientId,
+    bool? disabled,
+    bool trustNewCertificate = false,
+  });
+
+  /// Connects to a system once without saving it. With [id], a blank
+  /// [password] uses the saved one.
+  Future<AccessTestResult> testAccessSystem({
+    int? id,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  });
 
   /// Changes a door; [unlockUrl] "" removes the unlock address.
   Future<Door> updateDoor(
@@ -553,6 +605,7 @@ class ApiClient
         TwoFactorSource,
         AlarmResponseSource,
         CameraDeviceSource,
+        CameraLensSource,
         SetupSource,
         ActionSource,
         TileActionSource,
@@ -561,7 +614,8 @@ class ApiClient
         ServerLogSource,
         ClockSource,
         CameraNetworkSource,
-        EventPrefsSource {
+        EventPrefsSource,
+        LiveBoxSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -894,6 +948,78 @@ class ApiClient
       _request('DELETE', '/api/v1/access/systems/$id');
 
   @override
+  Future<AccessSystem> addConnectedSystem({
+    required String name,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async => AccessSystem.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/access/systems',
+      body: {
+        'name': name,
+        'kind': kind,
+        'address': address,
+        'username': username,
+        'password': password,
+        if (clientId.isNotEmpty) 'client_id': clientId,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<AccessSystem> updateAccessSystem(
+    int id, {
+    String? name,
+    String? address,
+    String? username,
+    String? password,
+    String? clientId,
+    bool? disabled,
+    bool trustNewCertificate = false,
+  }) async => AccessSystem.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/access/systems/$id',
+      body: {
+        'name': ?name,
+        'address': ?address,
+        'username': ?username,
+        if (password != null && password.isNotEmpty) 'password': password,
+        'client_id': ?clientId,
+        'disabled': ?disabled,
+        if (trustNewCertificate) 'trust_new_certificate': true,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<AccessTestResult> testAccessSystem({
+    int? id,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async => AccessTestResult.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/access/systems/test',
+      body: {
+        'id': ?id,
+        'kind': kind,
+        'address': address,
+        'username': username,
+        'password': password,
+        'client_id': clientId,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
   Future<Door> updateDoor(
     int id, {
     String? name,
@@ -1217,6 +1343,10 @@ class ApiClient
   @override
   Future<ServerStatus> status() async =>
       ServerStatus.fromJson(await _request('GET', '/api/v1/status'));
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async =>
+      liveBoxesFromJson(await _request('GET', '/api/v1/analytics/live'));
 
   /// Live events until the connection drops; the caller reconnects.
   @override
@@ -2119,6 +2249,28 @@ class ApiClient
       if (bitrate > 0) 'bitrate_kbps': bitrate,
       if (gop > 0) 'gop': gop,
     },
+  );
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/settings/focus',
+    body: {'action': action},
+  );
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree) =>
+      _request(
+        'PUT',
+        '/api/v1/cameras/$cameraId/settings/orientation',
+        body: {'rotate': rotate, 'degree': degree},
+      );
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) => _request(
+    'PUT',
+    '/api/v1/cameras/$cameraId/settings/ir-lamp',
+    body: {'state': state},
   );
 
   @override

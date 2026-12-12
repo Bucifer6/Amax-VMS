@@ -1,4 +1,5 @@
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+import 'package:flutter/gestures.dart'
+    show kDoubleTapTimeout, kSecondaryMouseButton, PointerDeviceKind;
 
 // Renders the app's main screens to PNG files with made-up data, for
 // documentation. Not part of the test suite; run it with:
@@ -19,6 +20,7 @@ import 'package:amax_vms/screens/camera_device.dart';
 import 'package:amax_vms/screens/camera_settings.dart';
 import 'package:amax_vms/screens/cameras.dart';
 import 'package:amax_vms/screens/connect.dart';
+import 'package:amax_vms/screens/doors.dart';
 import 'package:amax_vms/screens/maps.dart';
 import 'package:amax_vms/screens/settings.dart';
 import 'package:amax_vms/screens/shell.dart';
@@ -34,6 +36,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
+import '../../test/ptz_test.dart' show FakePtz;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
 
 import 'package:amax_vms/screens/camera_clocks.dart';
@@ -50,8 +53,26 @@ class _Source
         VmsSource,
         AlarmResponseSource,
         TileActionSource,
-        EventPrefsSource {
+        EventPrefsSource,
+        LiveBoxSource {
   EventPrefs? _mine;
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async => {
+    1: const [
+      LiveBox(
+        kind: 'person',
+        score: 0.91,
+        box: Rect.fromLTRB(0.42, 0.38, 0.5, 0.78),
+      ),
+      LiveBox(
+        kind: 'vehicle',
+        score: 0.84,
+        box: Rect.fromLTRB(0.08, 0.5, 0.36, 0.86),
+      ),
+    ],
+    5: const [LiveBox(kind: 'motion', box: Rect.fromLTRB(0.55, 0.3, 0.8, 0.7))],
+  };
 
   @override
   Future<MyEventPrefs> myEventPrefs() async => MyEventPrefs(
@@ -135,6 +156,7 @@ class _Source
           online: id != 8,
           recording: id != 8,
           viewers: 1,
+          audio: id == 1 || id == 6 ? 'G711' : '',
         ),
     ],
   );
@@ -825,6 +847,78 @@ final _scenes = {
   for (final e in _sceneOf.entries) e.key: _file('scene${e.value}.jpg'),
 };
 
+class _ShotButtons implements ActionSource {
+  @override
+  Future<List<ActionButton>> buttons() async => const [
+    ActionButton(id: 1, name: 'Lockdown'),
+    ActionButton(id: 2, name: 'Open main gate', cameras: [1]),
+    ActionButton(id: 3, name: 'Yard lights on'),
+    ActionButton(id: 4, name: 'Sound the siren'),
+    ActionButton(id: 5, name: 'Unlock reception'),
+    ActionButton(id: 6, name: 'Call the keyholder'),
+  ];
+
+  @override
+  Future<void> pressButton(int id, {int cameraId = 0}) async {}
+
+  @override
+  Future<List<DataRecord>> data({
+    String query = '',
+    int? sourceId,
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    int? beforeId,
+    int limit = 200,
+  }) async => const [];
+
+  @override
+  Future<List<DataSource>> dataSources() async => const [];
+}
+
+/// Stands in for a web page in a tile, as the screenshots have no web view.
+Widget _shotPage(BuildContext context, String url) => ColoredBox(
+  color: const Color(0xFFF4F6F8),
+  child: Padding(
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Plant room',
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF1B2733),
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final (k, v) in [
+          ('Boiler 1', 'Running · 68 °C'),
+          ('Boiler 2', 'Standby'),
+          ('Chiller', 'Running · 7 °C'),
+          ('Generator', 'Ready'),
+          ('UPS', 'Mains · 100 %'),
+        ])
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    k,
+                    style: const TextStyle(color: Color(0xFF1B2733)),
+                  ),
+                ),
+                Text(v, style: const TextStyle(color: Color(0xFF2E7D32))),
+              ],
+            ),
+          ),
+      ],
+    ),
+  ),
+);
+
 VmsActions _actions() => VmsActions(
   recordedSpans: (stream, from, to) async => [
     for (final hour in [0, 4, 8, 13, 18])
@@ -836,6 +930,7 @@ VmsActions _actions() => VmsActions(
     gaplessPlayback: true,
   ),
   recordings: (context, camera, stream, {at}) {},
+  ptz: FakePtz(),
   addCamera: (_) {},
   removeCamera: (_) async {},
   editCamera: (_, _) async {},
@@ -869,7 +964,7 @@ Future<void> _shot(WidgetTester tester, String name) async {
 
 /// A server whose cameras' network, image and stream settings can be read.
 class _SettingsSource extends _Source
-    implements CameraNetworkSource, CameraDeviceSource {
+    implements CameraNetworkSource, CameraDeviceSource, CameraLensSource {
   final _device = FakeDevice(quality: 6);
 
   @override
@@ -901,8 +996,75 @@ class _SettingsSource extends _Source
   ) async => const NetworkChange(moving: false);
 
   @override
-  Future<CameraDeviceSettings> cameraSettings(int cameraId) =>
-      _device.cameraSettings(cameraId);
+  Future<CameraDeviceSettings> cameraSettings(int cameraId) async {
+    final d = await _device.cameraSettings(cameraId);
+    StreamSettings extra(String token, String name, int w, int h, int kbps) =>
+        StreamSettings(
+          token: token,
+          name: name,
+          encoding: 'H264',
+          width: w,
+          height: h,
+          frameRate: 15,
+          bitrate: kbps,
+          gop: 30,
+          sizes: [(w, h)],
+          frameRates: const SettingRange(1, 30),
+          gops: const SettingRange(1, 250),
+        );
+    final p = d.picture!;
+    return CameraDeviceSettings(
+      webPage: d.webPage,
+      picture: PictureSettings(
+        brightness: p.brightness,
+        contrast: p.contrast,
+        saturation: p.saturation,
+        sharpness: p.sharpness,
+        irCut: p.irCut,
+        wdr: p.wdr,
+        wdrLevel: p.wdrLevel,
+        backlight: p.backlight,
+        whiteBalance: 'AUTO',
+        defog: 'OFF',
+        noiseReduction: 0.5,
+      ),
+      pictureOptions: PictureOptions(
+        brightness: d.pictureOptions.brightness,
+        contrast: d.pictureOptions.contrast,
+        saturation: d.pictureOptions.saturation,
+        sharpness: d.pictureOptions.sharpness,
+        wdrLevel: d.pictureOptions.wdrLevel,
+        irCut: d.pictureOptions.irCut,
+        wdr: d.pictureOptions.wdr,
+        backlight: d.pictureOptions.backlight,
+        whiteBalance: const ['AUTO', 'MANUAL'],
+        defog: const ['OFF', 'ON', 'AUTO'],
+        noiseReduction: const SettingRange(0, 1),
+      ),
+      streams: [
+        ...d.streams,
+        extra('v2', 'Secondary', 640, 360, 512),
+        extra('v3', 'Mobile', 320, 180, 256),
+      ],
+      lens: const CameraLens(
+        focusMove: 'continuous',
+        focusAuto: true,
+        rotate: 'OFF',
+        rotateModes: ['OFF', 'ON'],
+        degrees: [90, 180, 270],
+        irLamp: ['On', 'Off', 'Auto'],
+      ),
+    );
+  }
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) async {}
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int d) async {}
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) async {}
 
   @override
   Future<void> setPicture(int cameraId, PictureSettings change) async {}
@@ -926,41 +1088,51 @@ void main() {
   for (final (tab, dark) in [
     (CameraSettingsTab.general, false),
     (CameraSettingsTab.network, true),
+    (CameraSettingsTab.image, true),
+    (CameraSettingsTab.image, false),
     (CameraSettingsTab.streams, true),
     (CameraSettingsTab.recording, false),
   ]) {
-    testWidgets('camera settings page: ${tab.name}', (tester) async {
-      tester.view.physicalSize = const Size(1400, 1000);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final board = Board(_SettingsSource());
-      await tester.runAsync(board.refresh);
-      await tester.pumpWidget(
-        MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: buildTheme(dark ? Brightness.dark : Brightness.light),
-          home: CameraSettingsPage(
-            board: board,
-            cameraId: 1,
-            initialTab: tab,
-            templates: const ['Office hours'],
-            actions: VmsActions(editCamera: (c, e) async {}),
+    testWidgets(
+      'camera settings page: ${tab.name} ${dark ? 'dark' : 'light'}',
+      (tester) async {
+        tester.view.physicalSize = const Size(1600, 950);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final board = Board(_SettingsSource());
+        await tester.runAsync(board.refresh);
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: buildTheme(dark ? Brightness.dark : Brightness.light),
+            home: CameraSettingsPage(
+              board: board,
+              cameraId: 1,
+              initialTab: tab,
+              templates: const ['Office hours'],
+              actions: VmsActions(
+                editCamera: (c, e) async {},
+                video: _actions().video,
+                ptz: FakePtz(),
+              ),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await _shot(
-        tester,
-        'camera-settings-${tab.name}-${dark ? 'dark' : 'light'}',
-      );
-    });
+        );
+        await _precache(tester);
+        await _shot(
+          tester,
+          'camera-settings-${tab.name}-${dark ? 'dark' : 'light'}',
+        );
+      },
+    );
   }
 
-  Future<void> shell(
+  Future<Board> shell(
     WidgetTester tester, {
     required Size size,
     required Brightness brightness,
     required Views views,
+    VmsActions? actions,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -980,7 +1152,7 @@ void main() {
             brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
           ),
           onLogout: () {},
-          actions: _actions(),
+          actions: actions ?? _actions(),
           maps: _Maps(),
           bookmarks: _Bookmarks(),
           objects: _Objects(),
@@ -991,6 +1163,7 @@ void main() {
       ),
     );
     await _precache(tester);
+    return board;
   }
 
   Views nine() => Views([
@@ -1005,6 +1178,130 @@ void main() {
   ]);
 
   for (final b in Brightness.values) {
+    testWidgets('panels ${b.name}', (tester) async {
+      final base = _actions();
+      final actions = VmsActions(
+        video: base.video,
+        recordedSpans: base.recordedSpans,
+        recordings: base.recordings,
+        buttons: _ShotButtons(),
+        webPage: _shotPage,
+      );
+      final views = Views([
+        CameraView(
+          name: 'Gatehouse',
+          columns: 2,
+          cells: [1, null, null, null],
+          panels: {
+            1: const TilePanel(kind: PanelKind.map),
+            2: const TilePanel(kind: PanelKind.buttons, title: 'Site controls'),
+            3: const TilePanel(
+              kind: PanelKind.web,
+              url: 'https://bms.example/plant',
+              title: 'Building management',
+            ),
+          },
+          items: {
+            0: const [
+              TileItem(kind: TileItem.button, id: 2, x: 0.18, y: 0.85),
+              TileItem(kind: TileItem.point, id: 1, x: 0.85, y: 0.5),
+              TileItem(kind: TileItem.point, id: 2, x: 0.85, y: 0.78),
+            ],
+          },
+        ),
+      ]);
+      final board = await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        views: views,
+        actions: actions,
+      );
+      board.apply(
+        VmsEvent(
+          id: 'pt',
+          type: 'point.changed',
+          at: _now,
+          cameraId: 0,
+          data: {
+            'point_id': 1,
+            'name': 'Kitchen smoke',
+            'kind': 'smoke',
+            'state': 'active',
+          },
+        ),
+      );
+      for (var i = 0; i < 3; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await _shot(tester, 'desktop-panels-${b.name}');
+      views.placeItems(0);
+      await tester.pump(const Duration(milliseconds: 300));
+      await _shot(tester, 'desktop-place-items-${b.name}');
+      views.placeItems(null);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.byTooltip('Tile options for Building management').first,
+      );
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pump(const Duration(milliseconds: 500));
+      await _shot(tester, 'desktop-panel-menu-${b.name}');
+    });
+
+    testWidgets('alarm tiles ${b.name}', (tester) async {
+      final views = Views([
+        CameraView(
+          name: 'Control room',
+          columns: 3,
+          cells: [1, 2, 3, 4, null, 5, 7, 8, null],
+          armed: {4, 8},
+          alarms: {
+            4: TileAlarm(
+              alarmId: 41,
+              cameraId: 6,
+              at: _now.subtract(const Duration(minutes: 3)),
+            ),
+          },
+        ),
+      ]);
+      final board = await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        views: views,
+      );
+      await _shot(tester, 'desktop-alarm-tiles-${b.name}');
+      await tester.tap(find.byTooltip('Tile options for Loading bay').first);
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-arm-tile-menu-${b.name}');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      board.apply(
+        VmsEvent(
+          id: 'p',
+          type: 'alarm.started',
+          at: _now,
+          cameraId: 3,
+          data: {
+            'alarm_id': 60,
+            'kind': 'rule',
+            'source': 'Smoke detector: Kitchen',
+            'popup': true,
+            'message':
+                'Smoke in the kitchen. Check the camera, then call the fire '
+                'brigade on 999 and the keyholder on 07700 900123.',
+            'rule': 'Kitchen smoke',
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-alarm-popup-${b.name}');
+    });
+
     testWidgets('desktop ${b.name}', (tester) async {
       await shell(
         tester,
@@ -1215,14 +1512,62 @@ void main() {
       brightness: Brightness.dark,
       views: nine(),
     );
-    await tester.tap(find.byTooltip('Tile options for Perimeter east'));
-    // A tile opens full size on a double tap, so a single tap waits.
-    await tester.pump(kDoubleTapTimeout);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Open full size'));
+    // A double click on a tile opens the camera full size.
+    final atPerimeter =
+        tester.getCenter(find.byTooltip('Tile options for Perimeter east')) +
+        const Offset(-150, 120);
+    await tester.tapAt(atPerimeter);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(atPerimeter);
     await tester.pumpAndSettle();
     await _precache(tester);
     await _shot(tester, 'desktop-camera-dark');
+  });
+
+  testWidgets('desktop camera page with PTZ', (tester) async {
+    await shell(
+      tester,
+      size: const Size(1600, 1000),
+      brightness: Brightness.dark,
+      views: nine(),
+    );
+    // A double click on a tile opens the camera full size.
+    final atMain =
+        tester.getCenter(find.byTooltip('Tile options for Main gate')) +
+        const Offset(-150, 120);
+    await tester.tapAt(atMain);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(atMain);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PTZ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Listen to the camera'));
+    await tester.pumpAndSettle();
+    await _precache(tester);
+    await _shot(tester, 'desktop-camera-ptz-dark');
+    await tester.tap(find.byTooltip('Outputs'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-camera-outputs-dark');
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(
+      tester.getCenter(find.byTooltip('Tile options for Main gate')) +
+          const Offset(-150, 120),
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-live-hover-dark');
+    await mouse.removePointer();
+    await tester.tapAt(
+      tester.getCenter(find.byTooltip('Tile options for Car park north')) +
+          const Offset(-150, 120),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-tile-right-click-dark');
   });
 
   testWidgets('phone', (tester) async {
@@ -1586,6 +1931,52 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'verify-export-dark');
   });
+  testWidgets('access control systems', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final board = Board(_Source());
+    await tester.runAsync(board.refresh);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: Scaffold(
+          body: DoorsPage(
+            board: board,
+            user: _john,
+            source: _Doors(),
+            actions: _actions(),
+            wide: true,
+          ),
+        ),
+      ),
+    );
+    await _precache(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Access control systems'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'access-systems-dark');
+    await tester.tap(find.textContaining('Connect a 2N'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Front gate',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Address'),
+      '192.168.1.50',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Integration user'),
+      'vms',
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Password'), 'pw');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Test'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'access-connect-2n-dark');
+  });
+
   testWidgets('map with an active detector', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
@@ -1701,6 +2092,34 @@ class _Doors implements DoorSource {
   @override
   Future<List<AccessSystem>> accessSystems() async => [
     AccessSystem(id: 1, name: 'Head office ACS', lastSeen: _now),
+    AccessSystem(
+      id: 3,
+      name: 'Front gate',
+      kind: '2n',
+      address: 'https://192.168.1.50',
+      username: 'vms',
+      passwordSet: true,
+      lastSeen: _now,
+      status: AccessStatus(
+        connected: true,
+        since: _now,
+        info: '2N IP Verso, firmware 2.50.0.76.2',
+      ),
+    ),
+    AccessSystem(
+      id: 4,
+      name: 'Main building',
+      kind: 'net2',
+      address: 'https://192.168.1.20:8443',
+      username: 'VMS operator',
+      passwordSet: true,
+      clientId: '00000000-0000-0000-0000-000000000000',
+      status: const AccessStatus(
+        error:
+            'Net2 refused the sign-in (HTTP 400); check the operator\'s '
+            'name and password and the API client ID',
+      ),
+    ),
   ];
   @override
   Future<AccessSystem> addAccessSystem(String name) async =>
@@ -1710,6 +2129,41 @@ class _Doors implements DoorSource {
       AccessSystem(id: id, name: 'x');
   @override
   Future<void> deleteAccessSystem(int id) async {}
+
+  @override
+  Future<AccessSystem> addConnectedSystem({
+    required String name,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async => AccessSystem(id: 5, name: name, kind: kind);
+
+  @override
+  Future<AccessSystem> updateAccessSystem(
+    int id, {
+    String? name,
+    String? address,
+    String? username,
+    String? password,
+    String? clientId,
+    bool? disabled,
+    bool trustNewCertificate = false,
+  }) async => AccessSystem(id: id, name: name ?? 'x');
+
+  @override
+  Future<AccessTestResult> testAccessSystem({
+    int? id,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async => const AccessTestResult(
+    info: '2N IP Verso, firmware 2.50.0.76.2',
+    doors: [(id: 'switch1', name: 'Front gate', canOpen: true)],
+  );
   @override
   Future<Door> updateDoor(
     int id, {

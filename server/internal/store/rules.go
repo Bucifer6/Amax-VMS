@@ -120,7 +120,8 @@ const (
 	ActionEmail     = "email"
 	ActionHTTP      = "http"
 	ActionRelay     = "relay"
-	// ActionAlarm raises an alarm for operators to acknowledge, with Note.
+	// ActionAlarm raises an alarm for operators to acknowledge, with Note;
+	// with Popup it also brings up a window showing Message.
 	ActionAlarm = "alarm"
 	// ActionPopup shows a camera (CameraID, 0 for the event's) on every
 	// open app, with Note.
@@ -275,7 +276,14 @@ type RuleAction struct {
 	// PointID and State are what set_point sets.
 	PointID int64  `json:"point_id,omitempty"`
 	State   string `json:"state,omitempty"`
+	// Popup makes an alarm action also bring up a window on every open
+	// app, showing Message (or, when empty, what happened).
+	Popup   bool   `json:"popup,omitempty"`
+	Message string `json:"message,omitempty"`
 }
+
+// MaxPopupMessage is the longest pop-up message an alarm can carry.
+const MaxPopupMessage = 500
 
 // MaxRelaySeconds is the longest an output is switched on: 10 minutes.
 const MaxRelaySeconds = 600
@@ -523,7 +531,14 @@ func (a *RuleAction) validate() error {
 		if len([]rune(a.Note)) > 200 || a.CameraID < 0 {
 			return badRule("a message is at most 200 characters")
 		}
-		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Note: a.Note}
+		a.Message = strings.TrimSpace(a.Message)
+		if len([]rune(a.Message)) > MaxPopupMessage {
+			return badRule("a pop-up message is at most %d characters", MaxPopupMessage)
+		}
+		if a.Type != ActionAlarm || !a.Popup {
+			a.Popup, a.Message = false, ""
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Note: a.Note, Popup: a.Popup, Message: a.Message}
 	case ActionChat:
 		if !slices.Contains(ChatServices, a.Chat) {
 			return badRule("chat is one of %s", strings.Join(ChatServices, ", "))

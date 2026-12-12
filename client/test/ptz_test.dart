@@ -77,7 +77,10 @@ Future<Widget> page(User user, int cameraId, FakePtz ptz) async {
       board: board,
       user: user,
       cameraId: cameraId,
-      actions: VmsActions(ptz: ptz),
+      actions: VmsActions(
+        ptz: ptz,
+        video: (c, s, f) => const ColoredBox(color: Colors.black),
+      ),
     ),
   );
 }
@@ -93,6 +96,10 @@ void main() {
     await tester.pumpWidget(await page(op, 1, ptz));
     await tester.pumpAndSettle();
 
+    // The PTZ pad is hidden until its button turns it on.
+    expect(find.byTooltip('Pan left'), findsNothing);
+    await tester.tap(find.text('PTZ'));
+    await tester.pumpAndSettle();
     final left = find.byTooltip('Pan left');
     expect(left, findsOneWidget);
     final g = await tester.startGesture(tester.getCenter(left));
@@ -107,7 +114,7 @@ void main() {
     ]);
 
     ptz.calls.clear();
-    await tester.tap(find.text('Go to preset'));
+    await tester.tap(find.byTooltip('Go to preset'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Gate'));
     await tester.pumpAndSettle();
@@ -118,11 +125,13 @@ void main() {
     final ptz = FakePtz();
     await tester.pumpWidget(await page(op, 2, ptz));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Pan left'), findsNothing);
+    expect(find.text('PTZ'), findsNothing);
+    expect(find.byTooltip('Outputs'), findsNothing);
 
     await tester.pumpWidget(await page(viewer, 1, ptz));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Pan left'), findsNothing);
+    expect(find.text('PTZ'), findsNothing);
+    expect(find.byTooltip('Outputs'), findsNothing);
     expect(ptz.calls, isEmpty);
   });
 
@@ -133,20 +142,17 @@ void main() {
     final ptz = FakePtz();
     await tester.pumpWidget(await page(op, 1, ptz));
     await tester.pumpAndSettle();
-    expect(find.text('Output Gate'), findsOneWidget);
-    await tester.tap(find.text('On for 5 s'));
+    await tester.tap(find.byTooltip('Outputs'));
     await tester.pumpAndSettle();
-    expect(find.text('Output Gate is on for 5 seconds'), findsOneWidget);
+    expect(find.text('Output 1 (Gate)'), findsOneWidget);
+    await tester.tap(find.text('Trigger for 5 s'));
+    await tester.pumpAndSettle();
+    expect(find.text('Output 1 (Gate) is on for 5 seconds'), findsOneWidget);
     await tester.tap(find.text('Off'));
     await tester.pumpAndSettle();
     expect(ptz.relayCalls, ['1 Gate true 5', '1 Gate false 0']);
 
-    // No outputs, or a viewer: no switches.
-    await tester.pumpWidget(await page(op, 2, ptz));
+    await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
-    expect(find.text('On for 5 s'), findsNothing);
-    await tester.pumpWidget(await page(viewer, 1, ptz));
-    await tester.pumpAndSettle();
-    expect(find.text('On for 5 s'), findsNothing);
   });
 }

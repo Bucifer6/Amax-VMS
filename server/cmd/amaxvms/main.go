@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/accessctl"
 	"github.com/Bucifer6/amax-vms/server/internal/alarms"
 	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/api"
@@ -212,7 +213,8 @@ func serve(ctx context.Context, args []string) error {
 	}
 	watcher := &alarms.Watcher{Store: db, Bus: bus, Log: log}
 	go watcher.Run(ctx)
-	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Interval: max(*analyticsEvery, 200*time.Millisecond)}
+	liveBoxes := &analytics.Live{}
+	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Live: liveBoxes, Interval: max(*analyticsEvery, 200*time.Millisecond)}
 	ai := loadAI(*ortPath, *aiDevice, log)
 	var site *detect.Site
 	if *detectObjects {
@@ -246,6 +248,7 @@ func serve(ctx context.Context, args []string) error {
 	if site != nil {
 		apiServer.Site = site
 	}
+	apiServer.Live = liveBoxes
 	apiServer.SetupCode = setupCode
 	apiServer.RecentLog = recent.Tail
 	apiServer.Volumes = media.Volumes
@@ -279,6 +282,9 @@ func serve(ctx context.Context, args []string) error {
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)
 	apiServer.Integrations = links
+	access := &accessctl.Manager{Store: db, Sink: apiServer.AccessSink(), Log: log}
+	access.Start(ctx)
+	apiServer.Access = access
 	ruleEngine := &rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Devices: api.ONVIFDevices{}, Mail: rules.SMTP, Bus: bus, Log: log, Server: host,
 		MQTT: links, SetPoint: apiServer.SetVirtualPoint}
 	// Rules run until the server has stopped, so "server shutting down"

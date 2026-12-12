@@ -1,13 +1,23 @@
+import '../video/live_engine.dart';
+
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
+import '../state/live_audio.dart';
+import '../state/overlays.dart';
 import '../state/views.dart';
 import '../ui/theme.dart';
 import '../ui/action_buttons.dart';
+import '../ui/alarm_tile.dart';
+import '../ui/panel_tile.dart';
+import '../ui/tile_items.dart';
+import '../ui/live_controls.dart';
 import '../ui/tile_actions.dart';
 import '../ui/widgets.dart';
 import 'camera_settings.dart';
@@ -31,10 +41,14 @@ class LivePage extends StatefulWidget {
     this.openReview,
     this.openAlarms,
     this.returnLive,
+    this.maps,
   });
 
   final Board board;
   final Views views;
+
+  /// Site maps, for tiles that show one; null leaves maps out.
+  final MapSource? maps;
 
   /// Shown under the camera list in wide windows; admins only.
   final void Function(BuildContext context)? onAddCamera;
@@ -137,6 +151,27 @@ class _LivePageState extends State<LivePage> {
     final events = _showEvents ?? width >= 1450;
     final sideBySide = width >= 1320;
     final showExplorer = _showCameras && (!events || sideBySide);
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f11): () {
+          if (review == null) _fullScreen(context);
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: _wide(context, review, events, sideBySide, showExplorer),
+      ),
+    );
+  }
+
+  Widget _wide(
+    BuildContext context,
+    ({int id, DateTime? at, int serial})? review,
+    bool events,
+    bool sideBySide,
+    bool showExplorer,
+  ) {
+    final LivePage(:board, :views, :user, :actions, :onAddCamera) = widget;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -209,6 +244,17 @@ class _LivePageState extends State<LivePage> {
                             views: views,
                             user: user,
                             actions: actions,
+                            maps: widget.maps,
+                            onReplay:
+                                widget.actions.reviewPlayer == null ||
+                                    widget.openReview == null
+                                ? null
+                                : (id) => widget.openReview!(
+                                    id,
+                                    DateTime.now().subtract(
+                                      const Duration(seconds: 30),
+                                    ),
+                                  ),
                           ),
                         ),
                 ),
@@ -351,8 +397,6 @@ class _LivePageState extends State<LivePage> {
     final cell = views.selectedCell;
     final id = views.current.cells[cell];
     final tile = id == null ? null : widget.board.tile(id);
-    final stream = id == null ? null : widget.board.media.fullStream(id);
-    final recordings = widget.actions.recordings;
     final theme = Theme.of(context);
     return ColoredBox(
       color: theme.colorScheme.surfaceContainerLow,
@@ -370,44 +414,51 @@ class _LivePageState extends State<LivePage> {
                 style: theme.textTheme.labelLarge,
               ),
             ),
-            TextButton.icon(
-              onPressed: tile == null
-                  ? null
-                  : () => openCamera(
-                      context,
-                      widget.board,
-                      widget.user,
-                      widget.actions,
-                      tile.camera.id,
-                    ),
-              icon: const Icon(Icons.fullscreen),
-              label: const Text('Full size'),
+            IconButton(
+              tooltip: _panelsShown(events)
+                  ? 'Hide side panels'
+                  : 'Show side panels',
+              icon: Icon(
+                _panelsShown(events)
+                    ? Icons.view_compact_alt_outlined
+                    : Icons.view_quilt_outlined,
+              ),
+              onPressed: () => _setPanels(!_panelsShown(events)),
             ),
-            if (widget.actions.reviewPlayer != null)
-              IconButton(
-                tooltip: 'Instant replay · 30 seconds',
-                icon: const Icon(Icons.replay_30),
-                onPressed: tile == null || stream == null
-                    ? null
-                    : () => widget.openReview?.call(
-                        tile.camera.id,
-                        DateTime.now().subtract(const Duration(seconds: 30)),
-                      ),
-              ),
             _eventToggle(events),
-            if (recordings != null)
-              TextButton.icon(
-                onPressed: tile == null || stream == null
-                    ? null
-                    : () => recordings(context, tile.camera, stream),
-                icon: const Icon(Icons.history),
-                label: const Text('Recordings'),
-              ),
+            IconButton(
+              tooltip: 'Full screen (F11)',
+              icon: const Icon(Icons.fullscreen),
+              onPressed: () => _fullScreen(context),
+            ),
           ],
         ),
       ),
     );
   }
+
+  bool _panelsShown(bool events) => _showCameras || events;
+
+  void _setPanels(bool show) => setState(() {
+    _showCameras = show;
+    _showEvents = show;
+  });
+
+  /// Shows only the view's tiles, on black, filling the window. Escape,
+  /// F11 or the close button go back.
+  Future<void> _fullScreen(BuildContext context) => Navigator.of(context).push(
+    PageRouteBuilder<void>(
+      opaque: true,
+      pageBuilder: (context, _, _) => _FullScreenWall(
+        child: ViewGrid(
+          board: widget.board,
+          views: widget.views,
+          user: widget.user,
+          actions: widget.actions,
+        ),
+      ),
+    ),
+  );
 }
 
 /// Every camera, searchable, with its state. Drag one onto a tile, or
@@ -938,12 +989,18 @@ class ViewGrid extends StatelessWidget {
     required this.views,
     required this.user,
     required this.actions,
+    this.maps,
+    this.onReplay,
   });
+
+  /// Plays a camera's last 30 seconds in the page; null hides the button.
+  final void Function(int cameraId)? onReplay;
 
   final Board board;
   final Views views;
   final User user;
   final VmsActions actions;
+  final MapSource? maps;
 
   @override
   Widget build(BuildContext context) {
@@ -962,6 +1019,8 @@ class ViewGrid extends StatelessWidget {
               views: views,
               user: user,
               actions: actions,
+              maps: maps,
+              onReplay: onReplay,
             ),
           ),
         ),
@@ -1006,16 +1065,26 @@ class _Cell extends StatelessWidget {
     required this.views,
     required this.user,
     required this.actions,
+    this.maps,
+    this.onReplay,
   });
+
+  final void Function(int cameraId)? onReplay;
 
   final int index;
   final Board board;
   final Views views;
   final User user;
   final VmsActions actions;
+  final MapSource? maps;
 
   @override
   Widget build(BuildContext context) {
+    // An alarm on the tile shows its camera until acknowledged.
+    final alarm = views.current.alarms[index];
+    if (alarm != null) return _build(context, alarm.cameraId);
+    final panel = views.current.panels[index];
+    if (panel != null) return _panel(context, panel);
     final tour = views.current.tours[index];
     if (tour == null) return _build(context, views.current.cells[index]);
     return _TourStepper(
@@ -1057,20 +1126,44 @@ class _Cell extends StatelessWidget {
       builder: (context, candidates, _) {
         final hovering = candidates.isNotEmpty;
         final quick = user.canAcknowledge && board.tileActions != null;
+        final armed = views.current.armed.contains(index);
+        final alarm = views.current.alarms[index];
+        final menu = tile == null ? null : _menuFor(context, tile, tour, quick);
         final Widget body;
         if (tile == null) {
-          body = _EmptyCell(selected: selected || hovering);
+          body = _EmptyCell(
+            selected: selected || hovering,
+            armed: armed,
+            onArm: () => views.arm(index, !armed),
+            onPanel: (kind) => _pickPanel(context, kind: kind),
+            onItems: () => views.placeItems(index),
+            panelKinds: [
+              PanelKind.web,
+              if (maps != null) PanelKind.map,
+              if (actions.buttons != null) PanelKind.buttons,
+            ],
+          );
         } else {
-          final stream = board.media.fullStream(tile.camera.id);
           body = VideoTile(
             tile: tile,
             selected: selected || hovering,
             video: actions.video == null
                 ? null
-                : _AdaptiveVideo(
+                : LiveCameraVideo(
                     board: board,
                     cameraId: tile.camera.id,
-                    actions: actions,
+                    controls: user.canAcknowledge ? actions.ptz : null,
+                    compact: true,
+                    cover: true,
+                    onReplay: onReplay == null
+                        ? null
+                        : () => onReplay!(tile.camera.id),
+                    video: _AdaptiveVideo(
+                      board: board,
+                      cameraId: tile.camera.id,
+                      actions: actions,
+                      single: views.current.cells.length == 1,
+                    ),
                   ),
             menu: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1079,6 +1172,14 @@ class _Cell extends StatelessWidget {
                   TileQuickActions(
                     board: board,
                     tile: tile,
+                    onTrigger: actions.buttons == null
+                        ? null
+                        : () => showActionButtons(
+                            context,
+                            actions.buttons!,
+                            cameraId: tile.camera.id,
+                            cameraName: tile.name,
+                          ),
                     onOpen: () => openCamera(
                       context,
                       board,
@@ -1087,50 +1188,7 @@ class _Cell extends StatelessWidget {
                       tile.camera.id,
                     ),
                   ),
-                _TileMenu(
-                  tile: tile,
-                  touring: tour != null,
-                  onOpen: () =>
-                      openCamera(context, board, user, actions, tile.camera.id),
-                  onRecordings: actions.recordings == null || stream == null
-                      ? null
-                      : () => actions.recordings!(context, tile.camera, stream),
-                  onReplay: actions.recordings == null || stream == null
-                      ? null
-                      : () => actions.recordings!(
-                          context,
-                          tile.camera,
-                          stream,
-                          at: DateTime.now().subtract(
-                            const Duration(seconds: 30),
-                          ),
-                        ),
-                  onTour: () => _editTour(context, tile.camera.id),
-                  onRecord: quick
-                      ? () => toggleRecordNow(context, board, tile)
-                      : null,
-                  recordingNow: tile.recordingUntil != null,
-                  onAlarm: quick
-                      ? () => raiseAlarmOn(context, board, tile)
-                      : null,
-                  onClear: () => views.clear(index),
-                  onSettings: user.isAdmin && actions.editCamera != null
-                      ? () => openCameraSettings(
-                          context,
-                          board: board,
-                          actions: actions,
-                          cameraId: tile.camera.id,
-                        )
-                      : null,
-                  onButtons: actions.buttons == null || !user.canAcknowledge
-                      ? null
-                      : () => showActionButtons(
-                          context,
-                          actions.buttons!,
-                          cameraId: tile.camera.id,
-                          cameraName: tile.name,
-                        ),
-                ),
+                _TileMenu(menu!),
               ],
             ),
           );
@@ -1141,25 +1199,188 @@ class _Cell extends StatelessWidget {
           label: tile == null ? 'Empty tile ${index + 1}' : tile.name,
           child: GestureDetector(
             onTap: () => views.selectCell(index),
+            onSecondaryTapUp: menu == null
+                ? null
+                : (d) {
+                    views.selectCell(index);
+                    menu.showAt(context, d.globalPosition);
+                  },
+            onLongPressStart: menu == null
+                ? null
+                : (d) => menu.showAt(context, d.globalPosition),
             onDoubleTap: tile == null
                 ? null
                 : () =>
                       openCamera(context, board, user, actions, tile.camera.id),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
-              child: badge == null
-                  ? body
-                  : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        body,
-                        Positioned(left: 8, bottom: 8, child: badge),
-                      ],
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  body,
+                  _items(tile?.camera.id ?? 0),
+                  if (badge != null)
+                    Positioned(left: 8, bottom: 8, child: badge),
+                  if (armed && tile != null && alarm == null)
+                    Positioned(
+                      left: 8,
+                      bottom: 8 + (badge == null ? 0 : 32),
+                      child: const ArmedBadge(),
                     ),
+                  if (alarm != null)
+                    TileAlarmOverlay(
+                      board: board,
+                      alarm: alarm,
+                      canAcknowledge: user.canAcknowledge,
+                    ),
+                ],
+              ),
             ),
           ),
         );
       },
+    );
+  }
+
+  /// The action buttons and input icons placed on this tile.
+  Widget _items(int cameraId) => TileItemsLayer(
+    views: views,
+    cell: index,
+    board: board,
+    user: user,
+    actions: actions,
+    points: maps,
+    cameraId: cameraId,
+  );
+
+  /// A tile showing a web page, map or buttons.
+  Widget _panel(BuildContext context, TilePanel panel) {
+    final armed = views.current.armed.contains(index);
+    return DragTarget<int>(
+      onAcceptWithDetails: (d) => views.place(index, d.data),
+      builder: (context, candidates, _) => Semantics(
+        selected: views.selectedCell == index,
+        label: '${panel.kind.label}: ${panelTitle(panel)}',
+        child: GestureDetector(
+          onTap: () => views.selectCell(index),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                PanelTile(
+                  panel: panel,
+                  board: board,
+                  user: user,
+                  actions: actions,
+                  maps: maps,
+                  armed: armed,
+                  selected:
+                      views.selectedCell == index || candidates.isNotEmpty,
+                  menu: PopupMenuButton<String>(
+                    tooltip: 'Tile options for ${panelTitle(panel)}',
+                    iconSize: 18,
+                    onSelected: (v) => switch (v) {
+                      'change' => _pickPanel(context, current: panel),
+                      'items' => views.placeItems(index),
+                      'arm' => views.arm(index, !armed),
+                      'clear' => views.clear(index),
+                      _ => null,
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'change',
+                        child: Text('Change…'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'items',
+                        child: Text('Buttons and input icons…'),
+                      ),
+                      PopupMenuItem(
+                        value: 'arm',
+                        child: Text(
+                          armed ? 'Disarm for alarms' : 'Arm for alarms',
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: 'clear',
+                        child: Text('Take off this view'),
+                      ),
+                    ],
+                  ),
+                ),
+                _items(0),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickPanel(
+    BuildContext context, {
+    TilePanel? current,
+    PanelKind kind = PanelKind.web,
+  }) async {
+    final got = await pickPanel(
+      context,
+      current: current,
+      kind: kind,
+      maps: maps,
+      buttons: actions.buttons != null,
+    );
+    if (got != null) views.setPanel(index, got);
+  }
+
+  TileMenuActions _menuFor(
+    BuildContext context,
+    CameraTile tile,
+    CameraTour? tour,
+    bool quick,
+  ) {
+    final stream = board.media.fullStream(tile.camera.id);
+    return TileMenuActions(
+      cameraId: tile.camera.id,
+      name: tile.name,
+      audio: board.hasAudio(tile.camera.id),
+      boxes: board.source is LiveBoxSource,
+      touring: tour != null,
+      onOpen: () => openCamera(context, board, user, actions, tile.camera.id),
+      onRecordings: actions.recordings == null || stream == null
+          ? null
+          : () => actions.recordings!(context, tile.camera, stream),
+      onReplay: actions.recordings == null || stream == null
+          ? null
+          : () => actions.recordings!(
+              context,
+              tile.camera,
+              stream,
+              at: DateTime.now().subtract(const Duration(seconds: 30)),
+            ),
+      onTour: () => _editTour(context, tile.camera.id),
+      onRecord: quick ? () => toggleRecordNow(context, board, tile) : null,
+      recordingNow: tile.recordingUntil != null,
+      onClear: () => views.clear(index),
+      onItems: () => views.placeItems(index),
+      armed: views.current.armed.contains(index),
+      onArm: () => views.arm(index, !views.current.armed.contains(index)),
+      onSettings: user.isAdmin && actions.editCamera != null
+          ? () => openCameraSettings(
+              context,
+              board: board,
+              actions: actions,
+              cameraId: tile.camera.id,
+            )
+          : null,
+      onButtons: actions.buttons == null || !user.canAcknowledge
+          ? null
+          : () => showActionButtons(
+              context,
+              actions.buttons!,
+              cameraId: tile.camera.id,
+              cameraName: tile.name,
+            ),
     );
   }
 
@@ -1438,9 +1659,27 @@ class _TourDialogState extends State<TourDialog> {
 }
 
 class _EmptyCell extends StatelessWidget {
-  const _EmptyCell({required this.selected});
+  const _EmptyCell({
+    required this.selected,
+    this.armed = false,
+    this.onArm,
+    this.onPanel,
+    this.onItems,
+    this.panelKinds = const [],
+  });
+
+  /// Shows a web page, map or buttons here instead of a camera.
+  final void Function(PanelKind kind)? onPanel;
+
+  /// Places action buttons and input icons on the tile.
+  final VoidCallback? onItems;
+  final List<PanelKind> panelKinds;
 
   final bool selected;
+
+  /// True when alarms come up on this tile; [onArm] switches it.
+  final bool armed;
+  final VoidCallback? onArm;
 
   @override
   Widget build(BuildContext context) {
@@ -1454,37 +1693,133 @@ class _EmptyCell extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Text(
-            selected
-                ? 'Pick a camera from the list, or drag one here'
-                : 'Empty tile',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: scheme.onSurfaceVariant),
+      child: Stack(
+        children: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (armed)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 6),
+                      child: ArmedBadge(),
+                    ),
+                  Text(
+                    armed
+                        ? 'Alarms come up here'
+                        : selected
+                        ? 'Pick a camera from the list, or drag one here'
+                        : 'Empty tile',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
+          Positioned(
+            top: 2,
+            right: 2,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onPanel != null && panelKinds.isNotEmpty)
+                  PopupMenuButton<Object>(
+                    tooltip: 'Show a web page, map or buttons here',
+                    iconSize: 18,
+                    iconColor: scheme.onSurfaceVariant,
+                    icon: const Icon(Icons.add_box_outlined),
+                    onSelected: (v) =>
+                        v is PanelKind ? onPanel!(v) : onItems?.call(),
+                    itemBuilder: (_) => [
+                      for (final k in panelKinds)
+                        PopupMenuItem(
+                          value: k,
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(k.icon),
+                            title: Text(switch (k) {
+                              PanelKind.web => 'Show a web page…',
+                              PanelKind.map => 'Show a map…',
+                              PanelKind.buttons => 'Show action buttons…',
+                            }),
+                          ),
+                        ),
+                      if (onItems != null)
+                        const PopupMenuItem(
+                          value: 'items',
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(Icons.sensors),
+                            title: Text('Buttons and input icons…'),
+                          ),
+                        ),
+                    ],
+                  ),
+                if (onArm != null)
+                  IconButton(
+                    tooltip: armed
+                        ? 'Disarm: alarms no longer come here'
+                        : 'Arm for alarms',
+                    iconSize: 18,
+                    visualDensity: VisualDensity.compact,
+                    color: armed ? AmaxBrand.gold : scheme.onSurfaceVariant,
+                    onPressed: onArm,
+                    icon: Icon(
+                      armed
+                          ? Icons.notifications_active
+                          : Icons.notification_add_outlined,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _TileMenu extends StatelessWidget {
-  const _TileMenu({
-    required this.tile,
+/// What a live tile's menu offers. The same list opens from the tile's
+/// menu button and from a right click (or a long press) on the tile.
+class TileMenuActions {
+  const TileMenuActions({
+    required this.cameraId,
+    required this.name,
     required this.onOpen,
     required this.onClear,
     required this.onTour,
     this.touring = false,
+    this.audio = false,
+    this.boxes = false,
     this.onRecordings,
     this.onReplay,
     this.onButtons,
     this.onRecord,
     this.recordingNow = false,
-    this.onAlarm,
     this.onSettings,
+    this.armed = false,
+    this.onArm,
+    this.onItems,
   });
+
+  /// Places action buttons and input icons on the tile; null hides it.
+  final VoidCallback? onItems;
+
+  /// True when the tile is armed for alarms; [onArm] switches it, and
+  /// null hides the item.
+  final bool armed;
+  final VoidCallback? onArm;
+  final int cameraId;
+  final String name;
+
+  /// The camera sends sound: offer listening.
+  final bool audio;
+
+  /// The server draws analytics outlines: offer showing them.
+  final bool boxes;
 
   /// Opens the camera's settings page (admins); null hides it.
   final VoidCallback? onSettings;
@@ -1493,12 +1828,8 @@ class _TileMenu extends StatelessWidget {
   final VoidCallback? onRecord;
   final bool recordingNow;
 
-  /// Raises an alarm on the camera; null hides it.
-  final VoidCallback? onAlarm;
-
   /// Shows the action buttons for this camera.
   final VoidCallback? onButtons;
-  final CameraTile tile;
   final VoidCallback onOpen;
   final VoidCallback onClear;
   final VoidCallback onTour;
@@ -1508,74 +1839,209 @@ class _TileMenu extends StatelessWidget {
   /// Plays the last 30 seconds.
   final VoidCallback? onReplay;
 
+  void handle(String? v) => switch (v) {
+    'open' => onOpen(),
+    'recordings' => onRecordings?.call(),
+    'replay' => onReplay?.call(),
+    'tour' => onTour(),
+    'buttons' => onButtons?.call(),
+    'record' => onRecord?.call(),
+    'arm' => onArm?.call(),
+    'items' => onItems?.call(),
+    'listen' => LiveAudio.instance.toggle(cameraId),
+    'boxes' => OverlayPrefs.instance.toggleBoxes(cameraId),
+    'clear' => onClear(),
+    'settings' => onSettings?.call(),
+    _ => null,
+  };
+
+  List<PopupMenuEntry<String>> items() => [
+    const PopupMenuItem(value: 'open', child: Text('Open full size')),
+    if (onRecord != null)
+      PopupMenuItem(
+        value: 'record',
+        child: Text(recordingNow ? 'Stop recording' : 'Record now…'),
+      ),
+    if (onArm != null)
+      PopupMenuItem(
+        value: 'arm',
+        child: Text(armed ? 'Disarm for alarms' : 'Arm for alarms'),
+      ),
+    if (onItems != null)
+      const PopupMenuItem(
+        value: 'items',
+        child: Text('Buttons and input icons…'),
+      ),
+    if (onReplay != null)
+      const PopupMenuItem(
+        value: 'replay',
+        child: Text('Replay last 30 seconds'),
+      ),
+    if (onRecordings != null)
+      const PopupMenuItem(value: 'recordings', child: Text('Recordings')),
+    if (onButtons != null)
+      const PopupMenuItem(value: 'buttons', child: Text('Trigger action…')),
+    if (audio)
+      PopupMenuItem(
+        value: 'listen',
+        child: Text(
+          LiveAudio.instance.listening(cameraId) ? 'Mute sound' : 'Listen',
+        ),
+      ),
+    if (boxes)
+      PopupMenuItem(
+        value: 'boxes',
+        child: Text(
+          OverlayPrefs.instance.showsBoxes(cameraId)
+              ? 'Hide analytics outlines'
+              : 'Show analytics outlines',
+        ),
+      ),
+    PopupMenuItem(
+      value: 'tour',
+      child: Text(touring ? 'Change camera tour' : 'Camera tour'),
+    ),
+    if (onSettings != null)
+      const PopupMenuItem(value: 'settings', child: Text('Camera settings')),
+    const PopupMenuItem(value: 'clear', child: Text('Take off this view')),
+  ];
+
+  /// Opens the menu where the pointer is.
+  Future<void> showAt(BuildContext context, Offset at) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final local = overlay.globalToLocal(at);
+    final v = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        local.dx,
+        local.dy,
+        overlay.size.width - local.dx,
+        overlay.size.height - local.dy,
+      ),
+      items: items(),
+    );
+    handle(v);
+  }
+}
+
+class _TileMenu extends StatelessWidget {
+  const _TileMenu(this.actions);
+
+  final TileMenuActions actions;
+
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
-    tooltip: 'Tile options for ${tile.name}',
+    tooltip: 'Tile options for ${actions.name}',
     iconColor: Colors.white,
-    onSelected: (v) => switch (v) {
-      'open' => onOpen(),
-      'recordings' => onRecordings?.call(),
-      'replay' => onReplay?.call(),
-      'tour' => onTour(),
-      'buttons' => onButtons?.call(),
-      'record' => onRecord?.call(),
-      'alarm' => onAlarm?.call(),
-      'clear' => onClear(),
-      'settings' => onSettings?.call(),
-      _ => null,
-    },
-    itemBuilder: (_) => [
-      const PopupMenuItem(value: 'open', child: Text('Open full size')),
-      if (onRecord != null)
-        PopupMenuItem(
-          value: 'record',
-          child: Text(recordingNow ? 'Stop recording' : 'Record now…'),
-        ),
-      if (onAlarm != null)
-        const PopupMenuItem(value: 'alarm', child: Text('Raise an alarm…')),
-      if (onReplay != null)
-        const PopupMenuItem(
-          value: 'replay',
-          child: Text('Replay last 30 seconds'),
-        ),
-      if (onRecordings != null)
-        const PopupMenuItem(value: 'recordings', child: Text('Recordings')),
-      if (onButtons != null)
-        const PopupMenuItem(value: 'buttons', child: Text('Action buttons')),
-      PopupMenuItem(
-        value: 'tour',
-        child: Text(touring ? 'Change camera tour' : 'Camera tour'),
-      ),
-      if (onSettings != null)
-        const PopupMenuItem(value: 'settings', child: Text('Camera settings')),
-      const PopupMenuItem(value: 'clear', child: Text('Take off this view')),
-    ],
+    onSelected: actions.handle,
+    itemBuilder: (_) => actions.items(),
   );
 }
 
 /// Adaptive Stream: plays the small stream while the tile is small enough
-/// for it to look sharp, and the best live stream when it is larger.
+/// for it to look sharp, and the best live stream when it is larger. A view
+/// with one tile always plays the best stream.
 class _AdaptiveVideo extends StatelessWidget {
   const _AdaptiveVideo({
     required this.board,
     required this.cameraId,
     required this.actions,
+    this.single = false,
   });
 
   final Board board;
   final int cameraId;
   final VmsActions actions;
+  final bool single;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final px = box.maxWidth * MediaQuery.devicePixelRatioOf(context);
-      final stream = board.media.liveFor(cameraId, px);
+      final anyCodec = LiveEngineChoice.instance.startWithPlayer(
+        board.media.rtspsPort,
+      );
+      final stream = single
+          ? board.media.liveFull(cameraId, anyCodec: anyCodec)
+          : board.media.liveFor(cameraId, px, anyCodec: anyCodec);
       if (stream == null) return const SizedBox.shrink();
       return KeyedSubtree(
         key: ValueKey(stream.path),
         child: actions.video!(context, stream, false),
       );
     },
+  );
+}
+
+/// The view's tiles alone, filling the window, for a video wall.
+class _FullScreenWall extends StatelessWidget {
+  const _FullScreenWall({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    void close() => Navigator.of(context).maybePop();
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): close,
+        const SingleActivator(LogicalKeyboardKey.f11): close,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              child,
+              Positioned(
+                top: 8,
+                right: 8,
+                child: _HoverReveal(
+                  child: Material(
+                    color: Colors.black54,
+                    shape: const StadiumBorder(),
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: close,
+                      icon: const Icon(Icons.fullscreen_exit),
+                      label: const Text('Exit full screen (Esc)'),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Faint until the pointer comes near, so it doesn't cover the wall.
+class _HoverReveal extends StatefulWidget {
+  const _HoverReveal({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_HoverReveal> createState() => _HoverRevealState();
+}
+
+class _HoverRevealState extends State<_HoverReveal> {
+  bool _near = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) => setState(() => _near = true),
+    onExit: (_) => setState(() => _near = false),
+    child: AnimatedOpacity(
+      opacity: _near ? 1 : 0.25,
+      duration: const Duration(milliseconds: 150),
+      child: widget.child,
+    ),
   );
 }

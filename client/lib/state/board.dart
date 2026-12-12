@@ -89,6 +89,18 @@ class RuleNotice {
       [if (rule.isNotEmpty) rule, if (note.isNotEmpty) note].join(': ');
 }
 
+/// An alarm whose rule asked for a pop-up window with a message.
+class AlarmPopup {
+  const AlarmPopup({
+    required this.alarm,
+    required this.message,
+    this.rule = '',
+  });
+
+  final Alarm alarm;
+  final String message, rule;
+}
+
 /// An event the user asked to hear about or have brought up on screen.
 class EventAlert {
   const EventAlert({
@@ -221,6 +233,23 @@ class Board extends ChangeNotifier {
   /// Cameras going offline and back, newest first.
   final List<HealthEvent> health = [];
 
+  /// The latest new alarm, waiting for acknowledgement on a camera this
+  /// user sees and chose to be shown, that live tiles should bring up;
+  /// the count goes up with each.
+  Alarm? tileAlarm;
+  int tileAlarmVersion = 0;
+
+  /// The latest alarm pop-up window a rule asked for, shown only to users
+  /// who chose to see that alarm; the count goes up with each.
+  AlarmPopup? alarmPopup;
+  int alarmPopupVersion = 0;
+
+  /// True once the alarms waiting for acknowledgement have been loaded.
+  bool alarmsLoaded = false;
+
+  /// An alarm this board knows, by id.
+  Alarm? alarmById(int id) => _alarms[id];
+
   /// The latest event to sound or pop up, and a count that goes up with
   /// each.
   EventAlert? alert;
@@ -306,6 +335,10 @@ class Board extends ChangeNotifier {
     _notify();
   }
 
+  /// Whether the camera sends sound with its video.
+  bool hasAudio(int cameraId) =>
+      _status.values.any((s) => s.cameraId == cameraId && s.audio.isNotEmpty);
+
   bool _online(int id) =>
       _status.values.any((s) => s.cameraId == id && s.online);
 
@@ -363,6 +396,7 @@ class Board extends ChangeNotifier {
       _alarms
         ..clear()
         ..addEntries(results.expand((l) => l).map((a) => MapEntry(a.id, a)));
+      alarmsLoaded = true;
     } catch (_) {
       // An older server has no alarms; the rest of the board still works.
     }
@@ -434,6 +468,7 @@ class Board extends ChangeNotifier {
       online: online ?? was?.online ?? false,
       recording: recording ?? was?.recording ?? false,
       viewers: was?.viewers ?? 0,
+      audio: was?.audio ?? '',
     );
     switch (e.type) {
       case 'camera.added':
@@ -533,6 +568,20 @@ class Board extends ChangeNotifier {
               started: e.at.toLocal(),
             );
         _alarms[id] = a;
+        if (was == null && a.needsAck && shows(a)) {
+          if (a.cameraId != 0 && tile(a.cameraId) != null) {
+            tileAlarm = a;
+            tileAlarmVersion++;
+          }
+          if (e.data['popup'] == true) {
+            alarmPopup = AlarmPopup(
+              alarm: a,
+              message: e.data['message'] as String? ?? a.source,
+              rule: e.data['rule'] as String? ?? '',
+            );
+            alarmPopupVersion++;
+          }
+        }
         if (was == null) {
           _raise(
             EventAlert(

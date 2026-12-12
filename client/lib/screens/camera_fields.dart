@@ -677,8 +677,13 @@ class CameraPrivacyFields extends StatelessWidget {
   Future<void> _draw(BuildContext context) async {
     final got = await showDialog<List<Zone>>(
       context: context,
-      builder: (_) =>
-          ZoneEditorDialog(zones: draft.privacy, picture: draft.picture),
+      builder: (_) => ZoneEditorDialog(
+        zones: draft.privacy,
+        picture: draft.picture,
+        title: 'Privacy zones',
+        explain: 'The areas inside the zones are hidden.',
+        empty: 'No zones: nothing is hidden.',
+      ),
     );
     if (got != null) {
       draft.update(() {

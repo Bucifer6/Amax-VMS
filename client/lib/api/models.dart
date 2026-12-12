@@ -1,6 +1,7 @@
 /// Data the server sends, parsed from its JSON.
 library;
 
+import 'dart:math' show max;
 import 'dart:ui' show Offset, Rect;
 
 class User {
@@ -517,6 +518,7 @@ class StreamStatus {
     required this.online,
     required this.recording,
     required this.viewers,
+    this.audio = '',
   });
 
   final int cameraId;
@@ -525,12 +527,16 @@ class StreamStatus {
   final bool recording;
   final int viewers;
 
+  /// The stream's sound track, such as "G711"; empty without sound.
+  final String audio;
+
   factory StreamStatus.fromJson(Map<String, dynamic> j) => StreamStatus(
     cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
     role: j['role'] as String? ?? '',
     online: j['online'] as bool? ?? false,
     recording: j['recording'] as bool? ?? false,
     viewers: (j['viewers'] as num?)?.toInt() ?? 0,
+    audio: j['audio'] as String? ?? '',
   );
 }
 
@@ -653,24 +659,33 @@ class MediaInfo {
 
   /// The best stream live video can play: "hi", unless it is H.265 or
   /// another codec WebRTC can't decode everywhere, then the server's "web"
-  /// H.264 copy, then "lo".
-  StreamPath? liveFull(int cameraId) {
+  /// H.264 copy, then "lo". With [anyCodec] (the desktop media player,
+  /// which decodes H.265 too) it is simply "hi".
+  StreamPath? liveFull(int cameraId, {bool anyCodec = false}) {
     final hi = _pick(cameraId, ['hi']);
-    if (hi != null && hi.playsLive) return hi;
+    if (hi != null && (anyCodec || hi.playsLive)) return hi;
     final alt = _pick(cameraId, ['web', 'lo']);
-    if (alt != null && alt.playsLive) return alt;
+    if (alt != null && (anyCodec || alt.playsLive)) return alt;
     return hi ?? alt;
   }
 
   /// Adaptive Stream: the stream for live video [physicalWidth] device
-  /// pixels wide. The small stream while it is sharp enough (up to 25%
-  /// upscaling), otherwise [liveFull].
-  StreamPath? liveFor(int cameraId, double physicalWidth) {
+  /// pixels wide. Like other VMSs, grid tiles play the camera's secondary
+  /// ("lo") stream and only a large view plays the main one: "lo" up to
+  /// twice its own width or 1000 pixels, whichever is more, so a 2x2 or
+  /// larger grid on a full HD screen stays on "lo" and 1x1 or full size
+  /// switches to [liveFull]. [anyCodec] as for [liveFull].
+  StreamPath? liveFor(
+    int cameraId,
+    double physicalWidth, {
+    bool anyCodec = false,
+  }) {
     final lo = _pick(cameraId, ['lo']);
-    final best = liveFull(cameraId);
+    final best = liveFull(cameraId, anyCodec: anyCodec);
     if (lo == null || best == null || best.role == 'lo') return best ?? lo;
-    if (!lo.playsLive) return best;
-    if (lo.width <= 0 || physicalWidth <= lo.width * 1.25) return lo;
+    if (!anyCodec && !lo.playsLive) return best;
+    final limit = lo.width <= 0 ? 1000.0 : max(lo.width * 2.0, 1000.0);
+    if (physicalWidth <= limit) return lo;
     return best;
   }
 
@@ -1924,9 +1939,16 @@ class RuleAction {
     this.topic = '',
     this.pointId = 0,
     this.state = 'active',
+    this.popup = false,
+    this.message = '',
   });
 
   final String type;
+
+  /// For alarm: also bring up a window on every open app showing
+  /// [message] (or, when empty, what happened).
+  final bool popup;
+  final String message;
 
   /// For email: email groups, by name, as well as [to].
   final List<String> groups;
@@ -1983,6 +2005,8 @@ class RuleAction {
     topic: j['topic'] as String? ?? '',
     pointId: (j['point_id'] as num?)?.toInt() ?? 0,
     state: j['state'] as String? ?? 'active',
+    popup: j['popup'] == true,
+    message: j['message'] as String? ?? '',
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -2018,7 +2042,14 @@ class RuleAction {
       'relay': relay,
       'seconds': seconds,
     },
-    'alarm' || 'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
+    'alarm' => {
+      'type': type,
+      'camera_id': cameraId,
+      'note': note,
+      if (popup) 'popup': true,
+      if (popup && message.isNotEmpty) 'message': message,
+    },
+    'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
     'chat' => {'type': type, 'chat': chat, 'url': url, 'note': note},
     _ => {'type': type},
   };
@@ -2056,29 +2087,118 @@ class MailSettings {
   );
 }
 
-/// An access control system that sends door events to the server.
+/// The kinds of access control system, as the app names them.
+const accessKindLabels = {
+  'push': 'Sends events with a token',
+  '2n': '2N intercom or access unit',
+  'net2': 'Paxton Net2',
+  'acm': 'Avigilon ACM',
+};
+
+/// How the server is doing with a system it connects to.
+class AccessStatus {
+  const AccessStatus({
+    this.connected = false,
+    this.since,
+    this.error = '',
+    this.info = '',
+  });
+
+  final bool connected;
+  final DateTime? since;
+  final String error;
+
+  /// What the system is, such as its model and firmware.
+  final String info;
+
+  factory AccessStatus.fromJson(Map<String, dynamic> j) => AccessStatus(
+    connected: j['connected'] as bool? ?? false,
+    since: DateTime.tryParse(j['since'] as String? ?? '')?.toLocal(),
+    error: j['error'] as String? ?? '',
+    info: j['info'] as String? ?? '',
+  );
+}
+
+/// An access control system: one that sends door events to the server
+/// with a token, or one the server connects to with an integration user.
 class AccessSystem {
   const AccessSystem({
     required this.id,
     required this.name,
+    this.kind = 'push',
     this.token = '',
     this.lastSeen,
+    this.address = '',
+    this.username = '',
+    this.passwordSet = false,
+    this.clientId = '',
+    this.disabled = false,
+    this.status,
   });
 
   final int id;
   final String name;
 
+  /// push, 2n, net2 or acm.
+  final String kind;
+
   /// Only set when the system was just added or given a new token.
   final String token;
 
-  /// When the system last sent an event.
+  /// When the system last sent an event or the server last reached it.
   final DateTime? lastSeen;
+
+  /// Where the server reaches a connected system, and as whom.
+  final String address;
+  final String username;
+  final bool passwordSet;
+
+  /// The API licence's client ID (Paxton Net2).
+  final String clientId;
+
+  /// The server does not connect to it while it is turned off.
+  final bool disabled;
+  final AccessStatus? status;
+
+  /// Whether the server connects to the system itself.
+  bool get connected => kind != 'push';
 
   factory AccessSystem.fromJson(Map<String, dynamic> j) => AccessSystem(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? 'push',
     token: j['token'] as String? ?? '',
     lastSeen: DateTime.tryParse(j['last_seen'] as String? ?? '')?.toLocal(),
+    address: j['address'] as String? ?? '',
+    username: j['username'] as String? ?? '',
+    passwordSet: j['password_set'] as bool? ?? false,
+    clientId: j['client_id'] as String? ?? '',
+    disabled: j['disabled'] as bool? ?? false,
+    status: j['status'] == null
+        ? null
+        : AccessStatus.fromJson(j['status'] as Map<String, dynamic>),
+  );
+}
+
+/// What a test connection to an access control system found.
+class AccessTestResult {
+  const AccessTestResult({required this.info, this.doors = const []});
+
+  final String info;
+
+  /// The doors, by name, with whether the server can open each.
+  final List<({String id, String name, bool canOpen})> doors;
+
+  factory AccessTestResult.fromJson(Map<String, dynamic> j) => AccessTestResult(
+    info: j['info'] as String? ?? '',
+    doors: [
+      for (final d in (j['doors'] as List? ?? const []))
+        (
+          id: (d as Map<String, dynamic>)['id'] as String? ?? '',
+          name: d['name'] as String? ?? '',
+          canOpen: d['can_open'] as bool? ?? false,
+        ),
+    ],
   );
 }
 
@@ -2139,6 +2259,7 @@ class Door {
     required this.name,
     this.cameras = const [],
     this.unlockSet = false,
+    this.canOpen = false,
     this.last,
   });
 
@@ -2150,8 +2271,12 @@ class Door {
   final String name;
   final List<int> cameras;
 
-  /// Whether the door can be unlocked from the app.
+  /// Whether the door has an unlock address.
   final bool unlockSet;
+
+  /// Whether the door can be opened from the app: through its unlock
+  /// address or the system the server connects to.
+  final bool canOpen;
   final DoorEvent? last;
 
   factory Door.fromJson(Map<String, dynamic> j) => Door(
@@ -2163,6 +2288,7 @@ class Door {
       for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
     ],
     unlockSet: j['unlock_set'] as bool? ?? false,
+    canOpen: j['can_open'] as bool? ?? (j['unlock_set'] as bool? ?? false),
     last: j['last_event'] == null
         ? null
         : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),
@@ -2587,6 +2713,13 @@ class PictureSettings {
     this.wdr = '',
     this.wdrLevel,
     this.backlight = '',
+    this.exposure = '',
+    this.focus = '',
+    this.whiteBalance = '',
+    this.stabilization = '',
+    this.defog = '',
+    this.tone = '',
+    this.noiseReduction,
   });
 
   final double? brightness, contrast, saturation, sharpness, wdrLevel;
@@ -2597,6 +2730,15 @@ class PictureSettings {
   /// Wide dynamic range and backlight compensation: ON or OFF.
   final String wdr, backlight;
 
+  /// Exposure, auto focus and white balance modes: AUTO or MANUAL.
+  final String exposure, focus, whiteBalance;
+
+  /// Image stabilisation, defog and tone compensation: OFF, ON or AUTO.
+  final String stabilization, defog, tone;
+
+  /// Noise reduction, from 0 to 1.
+  final double? noiseReduction;
+
   factory PictureSettings.fromJson(Map<String, dynamic> j) => PictureSettings(
     brightness: (j['brightness'] as num?)?.toDouble(),
     contrast: (j['contrast'] as num?)?.toDouble(),
@@ -2606,6 +2748,13 @@ class PictureSettings {
     wdr: j['wdr'] as String? ?? '',
     wdrLevel: (j['wdr_level'] as num?)?.toDouble(),
     backlight: j['backlight'] as String? ?? '',
+    exposure: j['exposure'] as String? ?? '',
+    focus: j['focus'] as String? ?? '',
+    whiteBalance: j['white_balance'] as String? ?? '',
+    stabilization: j['stabilization'] as String? ?? '',
+    defog: j['defog'] as String? ?? '',
+    tone: j['tone'] as String? ?? '',
+    noiseReduction: (j['noise_reduction'] as num?)?.toDouble(),
   );
 
   Map<String, dynamic> toJson() => {
@@ -2617,6 +2766,13 @@ class PictureSettings {
     if (wdr.isNotEmpty) 'wdr': wdr,
     'wdr_level': ?wdrLevel,
     if (backlight.isNotEmpty) 'backlight': backlight,
+    if (exposure.isNotEmpty) 'exposure': exposure,
+    if (focus.isNotEmpty) 'focus': focus,
+    if (whiteBalance.isNotEmpty) 'white_balance': whiteBalance,
+    if (stabilization.isNotEmpty) 'stabilization': stabilization,
+    if (defog.isNotEmpty) 'defog': defog,
+    if (tone.isNotEmpty) 'tone': tone,
+    'noise_reduction': ?noiseReduction,
   };
 }
 
@@ -2631,10 +2787,19 @@ class PictureOptions {
     this.irCut = const [],
     this.wdr = const [],
     this.backlight = const [],
+    this.exposure = const [],
+    this.focus = const [],
+    this.whiteBalance = const [],
+    this.stabilization = const [],
+    this.defog = const [],
+    this.tone = const [],
+    this.noiseReduction,
   });
 
   final SettingRange? brightness, contrast, saturation, sharpness, wdrLevel;
+  final SettingRange? noiseReduction;
   final List<String> irCut, wdr, backlight;
+  final List<String> exposure, focus, whiteBalance, stabilization, defog, tone;
 
   static List<String> _list(Object? j) => [
     for (final s in (j as List? ?? const [])) s as String,
@@ -2649,6 +2814,62 @@ class PictureOptions {
     irCut: _list(j['ir_cut']),
     wdr: _list(j['wdr']),
     backlight: _list(j['backlight']),
+    exposure: _list(j['exposure']),
+    focus: _list(j['focus']),
+    whiteBalance: _list(j['white_balance']),
+    stabilization: _list(j['stabilization']),
+    defog: _list(j['defog']),
+    tone: _list(j['tone']),
+    noiseReduction: SettingRange.fromJson(j['noise_reduction']),
+  );
+}
+
+/// What a camera offers for its lens, picture rotation and IR lamp.
+class CameraLens {
+  const CameraLens({
+    this.focusMove = '',
+    this.focusAuto = false,
+    this.rotate = '',
+    this.degree = 0,
+    this.rotateModes = const [],
+    this.degrees = const [],
+    this.irLamp = const [],
+  });
+
+  /// How the focus moves by hand: "continuous", "relative" or "" (not at
+  /// all).
+  final String focusMove;
+
+  /// True when the camera can focus by itself.
+  final bool focusAuto;
+
+  /// The rotation mode (OFF, ON or AUTO) and how far it is turned.
+  final String rotate;
+  final int degree;
+  final List<String> rotateModes;
+  final List<int> degrees;
+
+  /// IR lamp states it can be set to: On, Off, Auto.
+  final List<String> irLamp;
+
+  bool get canFocus => focusMove.isNotEmpty || focusAuto;
+  bool get canRotate => rotateModes.contains('ON') && degrees.isNotEmpty;
+
+  /// How far the picture is turned now, 0 when not.
+  int get turned => rotate == 'ON' ? degree : 0;
+
+  factory CameraLens.fromJson(Map<String, dynamic> j) => CameraLens(
+    focusMove: j['focus_move'] as String? ?? '',
+    focusAuto: j['focus_auto'] as bool? ?? false,
+    rotate: j['rotate'] as String? ?? '',
+    degree: (j['degree'] as num?)?.toInt() ?? 0,
+    rotateModes: [
+      for (final s in (j['rotate_modes'] as List? ?? const [])) s as String,
+    ],
+    degrees: [
+      for (final d in (j['degrees'] as List? ?? const [])) (d as num).toInt(),
+    ],
+    irLamp: [for (final s in (j['ir_lamp'] as List? ?? const [])) s as String],
   );
 }
 
@@ -2720,9 +2941,13 @@ class CameraDeviceSettings {
     this.pictureError = '',
     this.streams = const [],
     this.streamsError = '',
+    this.lens = const CameraLens(),
   });
 
   final String webPage;
+
+  /// Lens focus, rotation and IR lamp; empty when the camera has none.
+  final CameraLens lens;
   final PictureSettings? picture;
   final PictureOptions pictureOptions;
   final String pictureError;
@@ -2748,6 +2973,9 @@ class CameraDeviceSettings {
             StreamSettings.fromJson((s as Map).cast<String, dynamic>()),
         ],
         streamsError: j['streams_error'] as String? ?? '',
+        lens: j['lens'] is Map
+            ? CameraLens.fromJson((j['lens'] as Map).cast<String, dynamic>())
+            : const CameraLens(),
       );
 }
 
@@ -3376,4 +3604,49 @@ int? maskToPrefix(String mask) {
   // The rest must be zero: 255.0.255.0 is no mask.
   final rest = prefix == 32 ? 0 : bits & ((1 << (32 - prefix)) - 1);
   return rest == 0 ? prefix : null;
+}
+
+/// Something the server's analytics outlined on a camera's latest
+/// picture: a person, a vehicle, what moved, or a site model's class.
+class LiveBox {
+  const LiveBox({required this.kind, required this.box, this.score = 0});
+
+  final String kind;
+
+  /// Left, top, right and bottom as fractions of the picture.
+  final Rect box;
+  final double score;
+
+  factory LiveBox.fromJson(Map<String, dynamic> j) {
+    final b = [
+      for (final v in (j['box'] as List? ?? const [])) (v as num).toDouble(),
+    ];
+    return LiveBox(
+      kind: j['kind'] as String? ?? '',
+      score: (j['score'] as num?)?.toDouble() ?? 0,
+      box: b.length == 4 ? Rect.fromLTRB(b[0], b[1], b[2], b[3]) : Rect.zero,
+    );
+  }
+
+  /// How it is labelled on the video.
+  String get label => switch (kind) {
+    'person' => 'Person',
+    'vehicle' => 'Vehicle',
+    'motion' => 'Motion',
+    _ => kind.isEmpty ? 'Object' : kind[0].toUpperCase() + kind.substring(1),
+  };
+}
+
+/// The latest analytics outlines of each camera, by camera id.
+Map<int, List<LiveBox>> liveBoxesFromJson(Map<String, dynamic> j) {
+  final out = <int, List<LiveBox>>{};
+  for (final e in ((j['cameras'] as Map?) ?? const {}).entries) {
+    final id = int.tryParse('${e.key}');
+    if (id == null) continue;
+    out[id] = [
+      for (final b in ((e.value as Map)['boxes'] as List? ?? const []))
+        LiveBox.fromJson((b as Map).cast<String, dynamic>()),
+    ];
+  }
+  return out;
 }

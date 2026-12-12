@@ -481,9 +481,36 @@ the site's pictures:
 
 ## Access control
 
-Access control systems send their door events to the server, so each door
-shows who came and went and every alarm at a door comes with the video of
-the cameras that watch it.
+Each door shows who came and went, and every alarm at a door comes with
+the video of the cameras that watch it. The server gets door events in one
+of two ways.
+
+### Systems the server connects to (integration user)
+
+For these the installer makes an integration user on the access control
+system, and the admin adds it in **Doors > Access control systems >
+Connect a 2N, Paxton Net2 or ACM system** (kind, address, user, password;
+**Test** shows what the server finds before saving). The server finds the
+doors, follows the events as they happen, reconnects by itself, and
+operators get **Unlock** on doors the system lets it open. The password is
+stored encrypted; the system's HTTPS certificate is trusted the first time
+and pinned (**Trust new certificate** after replacing the device).
+
+| System | Integration user | Doors | Events | Unlock | Licence |
+|---|---|---|---|---|---|
+| 2N IP intercoms and access units | HTTP API account (Services > HTTP API) with System, Switches, Access Control (Monitoring + Control) and Logging (Monitoring) | each enabled switch | live: card, PIN, mobile key, fingerprint, user granted/rejected, door open/closed, door held, forced | switch trigger | none on 2N OS 2.35+ |
+| Paxton Net2 | Net2 operator, plus the Local API client ID | Net2 doors | polled every 3 s: granted, denied, opened, closed, left open | `commands/door/open` | Net2 Local API licence from Paxton (approved integrators) |
+| Avigilon ACM | identity with remote (REST) access and REST rights | ACM doors | not yet: ACM sends events through its XML collaboration licence | not yet | ACM REST API licence |
+
+A new door is linked to any camera at the same address (a 2N intercom's
+own camera). 2N access events don't say which switch they opened, so they
+go to the device's first door. API: `POST /api/v1/access/systems` with
+`kind` (`2n`, `net2`, `acm`), `address`, `username`, `password` and, for
+Net2, `client_id`; `PATCH /api/v1/access/systems/{id}` (also `disabled`,
+`trust_new_certificate`); `POST /api/v1/access/systems/test` checks one
+without saving.
+
+### Systems that send events (token)
 
 1. In the app, an admin opens **Doors > Access control systems**, adds the
    system and copies its token (shown once; **New token** replaces it).

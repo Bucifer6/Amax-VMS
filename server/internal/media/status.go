@@ -20,6 +20,21 @@ type PathStatus struct {
 	Since     *time.Time `json:"online_since,omitempty"`
 	Recording bool       `json:"recording"`
 	Viewers   uint64     `json:"viewers"`
+	// Audio names the stream's sound track, such as "G711" or
+	// "MPEG-4 Audio"; empty when the camera sends no sound.
+	Audio string `json:"audio,omitempty"`
+}
+
+// audioTrack returns the first sound track of a MediaMTX track list.
+func audioTrack(tracks []string) string {
+	for _, t := range tracks {
+		switch t {
+		case "H264", "H265", "AV1", "VP8", "VP9", "M-JPEG", "MPEG-1/2 Video", "MPEG-4 Video", "KLV", "Generic":
+			continue
+		}
+		return t
+	}
+	return ""
 }
 
 // Monitor polls MediaMTX for each stream's state and publishes an event
@@ -109,6 +124,7 @@ type apiPathList struct {
 		ReadyTime     *time.Time `json:"readyTime"`
 		Recording     bool       `json:"recording"`
 		ReaderCount   uint64     `json:"readerCount"`
+		Tracks        []string   `json:"tracks"`
 	} `json:"items"`
 }
 
@@ -182,6 +198,7 @@ func (m *Monitor) Poll(ctx context.Context) error {
 			Path: it.Name, CameraID: id, Role: role,
 			Online: it.Online || it.Ready, Since: since,
 			Recording: it.Recording, Viewers: it.ReaderCount,
+			Audio: audioTrack(it.Tracks),
 		}
 	}
 
