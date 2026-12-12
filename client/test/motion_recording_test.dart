@@ -146,10 +146,7 @@ void main() {
     await tester.pumpAndSettle();
     // Drag end B somewhere else.
     final box = tester.getRect(find.byKey(const ValueKey('line-editor')));
-    final b = Offset(
-      box.left + box.width * 0.8,
-      box.top + box.height * 0.6,
-    );
+    final b = Offset(box.left + box.width * 0.8, box.top + box.height * 0.6);
     await tester.dragFrom(b, const Offset(0, -100));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('rule-done')));
