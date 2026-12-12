@@ -247,7 +247,7 @@ class _DoorsPageState extends State<DoorsPage> {
             door: d,
             selected: widget.wide && _selected == d.id,
             onTap: () => _open(d),
-            onUnlock: widget.user.canAcknowledge && d.unlockSet
+            onUnlock: widget.user.canAcknowledge && d.canOpen
                 ? () => _unlock(d)
                 : null,
             onEdit: admin ? () => _edit(d) : null,
@@ -800,8 +800,11 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Each system sends its door events to this server with its '
-                'own token: POST /api/v1/access/events with the header '
+                'The server can connect to 2N intercoms and access units, '
+                'Paxton Net2 and Avigilon ACM with an integration user made '
+                'on the system: it finds their doors, follows their events '
+                'and opens doors for operators. Other systems send their '
+                'door events to this server with their own token: POST /api/v1/access/events with the header '
                 '"Authorization: Bearer <token>" and a body such as '
                 '{"door": "12", "door_name": "Front door", "event": '
                 '"granted", "person": "Jane Smith"}. Events: granted, '
@@ -847,17 +850,53 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
               for (final s in systems ?? const <AccessSystem>[])
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.settings_input_component),
-                  title: Text(s.name),
-                  subtitle: Text(
-                    s.lastSeen == null
-                        ? 'Has not sent anything yet'
-                        : 'Last event ${formatWhen(context, s.lastSeen!)}',
+                  leading: Icon(
+                    s.connected ? Icons.lan : Icons.settings_input_component,
+                    color: !s.connected
+                        ? null
+                        : s.status?.connected == true
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.error,
                   ),
+                  title: Text(s.name),
+                  subtitle: Text(_systemLine(context, s)),
+                  isThreeLine: s.connected,
                   trailing: PopupMenuButton<String>(
                     tooltip: 'System settings',
                     onSelected: (v) async {
-                      if (v == 'token' &&
+                      if (v == 'edit') {
+                        final saved = await showDialog<bool>(
+                          context: context,
+                          builder: (_) => ConnectSystemDialog(
+                            source: widget.source,
+                            system: s,
+                          ),
+                        );
+                        if (saved == true) _load();
+                      } else if (v == 'toggle') {
+                        _do(() async {
+                          await widget.source.updateAccessSystem(
+                            s.id,
+                            disabled: !s.disabled,
+                          );
+                          return null;
+                        });
+                      } else if (v == 'trust' &&
+                          await _confirm(
+                            'Trust a new certificate for ${s.name}?',
+                            'Only do this when the system was reset or '
+                                'replaced. The server trusts the next '
+                                'certificate it sees.',
+                            'Trust new certificate',
+                          )) {
+                        _do(() async {
+                          await widget.source.updateAccessSystem(
+                            s.id,
+                            trustNewCertificate: true,
+                          );
+                          return null;
+                        });
+                      } else if (v == 'token' &&
                           await _confirm(
                             'New token for ${s.name}?',
                             'The old token stops working at once. Put the '
@@ -877,12 +916,54 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
                         });
                       }
                     },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'token', child: Text('New token')),
-                      PopupMenuItem(value: 'remove', child: Text('Remove')),
+                    itemBuilder: (_) => [
+                      if (s.connected) ...[
+                        const PopupMenuItem(
+                          value: 'edit',
+                          child: Text('Change connection'),
+                        ),
+                        PopupMenuItem(
+                          value: 'toggle',
+                          child: Text(s.disabled ? 'Turn on' : 'Turn off'),
+                        ),
+                        if (s.status?.error.contains('certificate') == true)
+                          const PopupMenuItem(
+                            value: 'trust',
+                            child: Text('Trust new certificate'),
+                          ),
+                      ] else
+                        const PopupMenuItem(
+                          value: 'token',
+                          child: Text('New token'),
+                        ),
+                      const PopupMenuItem(
+                        value: 'remove',
+                        child: Text('Remove'),
+                      ),
                     ],
                   ),
                 ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  onPressed: () async {
+                    final saved = await showDialog<bool>(
+                      context: context,
+                      builder: (_) =>
+                          ConnectSystemDialog(source: widget.source),
+                    );
+                    if (saved == true) _load();
+                  },
+                  icon: const Icon(Icons.add_link),
+                  label: const Text('Connect a 2N, Paxton Net2 or ACM system'),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Or add a system that sends its events to this server:',
+                style: theme.textTheme.bodySmall,
+              ),
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -929,3 +1010,290 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
 }
 
 String _message(Object e) => errorText(e);
+
+/// The line under a system in the list: how it is connected and how it
+/// is doing.
+String _systemLine(BuildContext context, AccessSystem s) {
+  if (!s.connected) {
+    return s.lastSeen == null
+        ? 'Has not sent anything yet'
+        : 'Last event ${formatWhen(context, s.lastSeen!)}';
+  }
+  final kind = accessKindLabels[s.kind] ?? s.kind;
+  final st = s.status;
+  final String state;
+  if (s.disabled) {
+    state = 'Turned off';
+  } else if (st == null) {
+    state = 'Connecting…';
+  } else if (st.connected) {
+    state = st.info.isEmpty ? 'Connected' : 'Connected: ${st.info}';
+  } else {
+    state = st.error.isEmpty ? 'Connecting…' : 'Not connected: ${st.error}';
+  }
+  return '$kind at ${s.address}\n$state';
+}
+
+/// Connects the server to an access control system with an integration
+/// user, or changes how it connects. Test shows what the server finds
+/// before anything is saved.
+class ConnectSystemDialog extends StatefulWidget {
+  const ConnectSystemDialog({super.key, required this.source, this.system});
+
+  final DoorSource source;
+
+  /// The system to change; null adds a new one.
+  final AccessSystem? system;
+
+  @override
+  State<ConnectSystemDialog> createState() => _ConnectSystemDialogState();
+}
+
+class _ConnectSystemDialogState extends State<ConnectSystemDialog> {
+  late String _kind = widget.system?.kind ?? '2n';
+  late final _name = TextEditingController(text: widget.system?.name ?? '');
+  late final _address = TextEditingController(
+    text: widget.system?.address ?? '',
+  );
+  late final _user = TextEditingController(text: widget.system?.username ?? '');
+  final _pass = TextEditingController();
+  late final _clientId = TextEditingController(
+    text: widget.system?.clientId ?? '',
+  );
+  bool _busy = false;
+  String? _error;
+  AccessTestResult? _test;
+
+  @override
+  void dispose() {
+    for (final c in [_name, _address, _user, _pass, _clientId]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  bool get _editing => widget.system != null;
+
+  /// What the installer makes on each kind of system.
+  static const _help = {
+    '2n':
+        'On the 2N web page, Services > HTTP API: turn the API on, then '
+        'make an account with System, Switches and Access Control rights '
+        '(Monitoring and Control) and Logging (Monitoring). Each switch is '
+        'a door; the server opens it with a switch trigger. No licence is '
+        'needed on 2N OS 2.35 or later.',
+    'net2':
+        'Install the Net2 Local API on the Net2 server (port 8443) and use a '
+        'Net2 operator that can see doors and events and open doors. The '
+        'client ID comes with Paxton\'s API licence, which Paxton gives to '
+        'approved integrators.',
+    'acm':
+        'The ACM appliance needs its REST API licence. Make an identity with '
+        'remote access and a role with the REST rights for doors. The server '
+        'lists ACM\'s doors now; live events and opening doors come in a '
+        'later version.',
+  };
+
+  Future<void> _run(Future<void> Function() f) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await f();
+    } catch (e) {
+      if (mounted) setState(() => _error = _message(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _doTest() => _run(() async {
+    setState(() => _test = null);
+    final r = await widget.source.testAccessSystem(
+      id: widget.system?.id,
+      kind: _kind,
+      address: _address.text.trim(),
+      username: _user.text.trim(),
+      password: _pass.text,
+      clientId: _clientId.text.trim(),
+    );
+    if (mounted) setState(() => _test = r);
+  });
+
+  Future<void> _save() => _run(() async {
+    final sys = widget.system;
+    if (sys == null) {
+      await widget.source.addConnectedSystem(
+        name: _name.text.trim(),
+        kind: _kind,
+        address: _address.text.trim(),
+        username: _user.text.trim(),
+        password: _pass.text,
+        clientId: _clientId.text.trim(),
+      );
+    } else {
+      await widget.source.updateAccessSystem(
+        sys.id,
+        name: _name.text.trim(),
+        address: _address.text.trim(),
+        username: _user.text.trim(),
+        password: _pass.text,
+        clientId: _kind == 'net2' ? _clientId.text.trim() : null,
+      );
+    }
+    if (mounted) Navigator.pop(context, true);
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final test = _test;
+    InputDecoration field(String label, {String? hint, String? helper}) =>
+        InputDecoration(
+          labelText: label,
+          hintText: hint,
+          helperText: helper,
+          border: const OutlineInputBorder(),
+          isDense: true,
+        );
+    return AlertDialog(
+      title: Text(
+        _editing ? 'Change ${widget.system!.name}' : 'Connect a system',
+      ),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!_editing) ...[
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: '2n', label: Text('2N')),
+                    ButtonSegment(value: 'net2', label: Text('Paxton Net2')),
+                    ButtonSegment(value: 'acm', label: Text('Avigilon ACM')),
+                  ],
+                  selected: {_kind},
+                  onSelectionChanged: (v) => setState(() {
+                    _kind = v.first;
+                    _test = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Text(_help[_kind] ?? '', style: theme.textTheme.bodySmall),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _name,
+                decoration: field(
+                  'Name',
+                  hint: _kind == '2n' ? 'Front gate' : 'Main building',
+                  helper: _kind == '2n'
+                      ? 'With one switch, the door takes this name'
+                      : null,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _address,
+                keyboardType: TextInputType.url,
+                decoration: field(
+                  'Address',
+                  hint: _kind == 'net2' ? '192.168.1.20:8443' : '192.168.1.50',
+                  helper: 'HTTPS is used unless you write http://',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _user,
+                autocorrect: false,
+                decoration: field(
+                  _kind == 'net2' ? 'Net2 operator' : 'Integration user',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _pass,
+                obscureText: true,
+                autocorrect: false,
+                decoration: field(
+                  'Password',
+                  helper: _editing && widget.system!.passwordSet
+                      ? 'Leave blank to keep the saved password'
+                      : null,
+                ),
+              ),
+              if (_kind == 'net2') ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _clientId,
+                  autocorrect: false,
+                  decoration: field(
+                    'API client ID',
+                    hint: '00000000-0000-0000-0000-000000000000',
+                  ),
+                ),
+              ],
+              if (test != null) ...[
+                const SizedBox(height: 16),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.check_circle,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                test.info,
+                                style: theme.textTheme.titleSmall,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (test.doors.isEmpty)
+                          const Text('No doors found.')
+                        else
+                          for (final d in test.doors)
+                            Text(
+                              '${d.name}${d.canOpen ? '' : ' (events only)'}',
+                            ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        OutlinedButton(
+          onPressed: _busy ? null : _doTest,
+          child: const Text('Test'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: Text(_editing ? 'Save' : 'Connect'),
+        ),
+      ],
+    );
+  }
+}

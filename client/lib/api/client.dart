@@ -362,6 +362,39 @@ abstract interface class DoorSource {
   Future<AccessSystem> newAccessToken(int id);
   Future<void> deleteAccessSystem(int id);
 
+  /// Adds a system the server connects to with an integration user.
+  Future<AccessSystem> addConnectedSystem({
+    required String name,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  });
+
+  /// Changes a system; a blank [password] keeps the saved one.
+  Future<AccessSystem> updateAccessSystem(
+    int id, {
+    String? name,
+    String? address,
+    String? username,
+    String? password,
+    String? clientId,
+    bool? disabled,
+    bool trustNewCertificate = false,
+  });
+
+  /// Connects to a system once without saving it. With [id], a blank
+  /// [password] uses the saved one.
+  Future<AccessTestResult> testAccessSystem({
+    int? id,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  });
+
   /// Changes a door; [unlockUrl] "" removes the unlock address.
   Future<Door> updateDoor(
     int id, {
@@ -887,6 +920,78 @@ class ApiClient
   @override
   Future<void> deleteAccessSystem(int id) =>
       _request('DELETE', '/api/v1/access/systems/$id');
+
+  @override
+  Future<AccessSystem> addConnectedSystem({
+    required String name,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async => AccessSystem.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/access/systems',
+      body: {
+        'name': name,
+        'kind': kind,
+        'address': address,
+        'username': username,
+        'password': password,
+        if (clientId.isNotEmpty) 'client_id': clientId,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<AccessSystem> updateAccessSystem(
+    int id, {
+    String? name,
+    String? address,
+    String? username,
+    String? password,
+    String? clientId,
+    bool? disabled,
+    bool trustNewCertificate = false,
+  }) async => AccessSystem.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/access/systems/$id',
+      body: {
+        'name': ?name,
+        'address': ?address,
+        'username': ?username,
+        if (password != null && password.isNotEmpty) 'password': password,
+        'client_id': ?clientId,
+        'disabled': ?disabled,
+        if (trustNewCertificate) 'trust_new_certificate': true,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<AccessTestResult> testAccessSystem({
+    int? id,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async => AccessTestResult.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/access/systems/test',
+      body: {
+        'id': ?id,
+        'kind': kind,
+        'address': address,
+        'username': username,
+        'password': password,
+        'client_id': clientId,
+      },
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<Door> updateDoor(
