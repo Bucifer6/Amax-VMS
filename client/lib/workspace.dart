@@ -157,6 +157,9 @@ VmsActions workspaceActions(Workspace ws) {
       location: own ? e.location : null,
       recordingOff: e.recordingOff,
       mainStreamOnly: e.mainStreamOnly,
+      recordMode: e.recordMode,
+      preEventSeconds: e.preEventSeconds,
+      postEventSeconds: e.postEventSeconds,
       retentionDays: e.retentionDays,
       keepAllDays: e.keepAllDays,
       setSchedule: true,
@@ -168,7 +171,11 @@ VmsActions workspaceActions(Workspace ws) {
               motion: a.motion,
               sensitivity: a.sensitivity,
               objects: a.objects,
+              targets: a.targets,
+              // Zones and rules are drawn on each camera's own picture,
+              // so each keeps its own.
               zones: other?.analytics?.zones ?? const [],
+              rules: other?.analytics?.rules ?? const [],
             ),
     );
   }

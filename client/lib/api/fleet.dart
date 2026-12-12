@@ -608,6 +608,33 @@ class FleetSource
   ) => _as<SetupSource>(home).setRecordingTemplates(templates);
 
   @override
+  Future<List<int>> applyRecordingDefaults([
+    List<int> cameras = const [],
+  ]) async {
+    if (cameras.isEmpty) {
+      final all = await _all(
+        (s) => _as<SetupSource>(s).applyRecordingDefaults(),
+      );
+      return [
+        for (final (s, ids) in all)
+          for (final id in ids) s.global(id),
+      ];
+    }
+    final out = <int>[];
+    for (final s in sites) {
+      final mine = [
+        for (final id in cameras)
+          if (s.owns(id)) s.local(id),
+      ];
+      if (mine.isEmpty) continue;
+      for (final id in await _as<SetupSource>(s).applyRecordingDefaults(mine)) {
+        out.add(s.global(id));
+      }
+    }
+    return out;
+  }
+
+  @override
   Future<Uint8List> backup(String passphrase) =>
       _as<SetupSource>(home).backup(passphrase);
 

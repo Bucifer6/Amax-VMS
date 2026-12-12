@@ -16,10 +16,12 @@ var objectKinds = []string{onvif.AlarmPerson, onvif.AlarmVehicle}
 // objects keeps whether a person or vehicle is in view, from detections
 // in the zones, starting at once and ending after a few empty frames.
 type objects struct {
-	det    Detector
-	zones  []store.Zone
-	on     map[string]bool
-	misses map[string]int
+	det   Detector
+	zones []store.Zone
+	// targets are what raises alarms; see store.Analytics.Targets.
+	targets []string
+	on      map[string]bool
+	misses  map[string]int
 	// custom are the kinds a site model has raised, in the order seen.
 	custom []string
 	// Hold is how many frames without a kind end it; default 3.
@@ -36,7 +38,7 @@ func newObjects(a *store.Analytics, det Detector) *objects {
 	if det == nil || !a.Objects {
 		return nil
 	}
-	return &objects{det: det, zones: a.Zones, on: map[string]bool{}, misses: map[string]int{}, hold: 3}
+	return &objects{det: det, zones: a.Zones, targets: a.Targets, on: map[string]bool{}, misses: map[string]int{}, hold: 3}
 }
 
 func (o *objects) active() []string {
@@ -95,7 +97,7 @@ func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, c
 				o.custom = append(o.custom, kind)
 			}
 		}
-		if slices.Contains(o.kinds(), kind) && o.inZones(d.Box) {
+		if slices.Contains(o.kinds(), kind) && store.Wants(o.targets, d.Kind, d.Class, d.Custom) && o.inZones(d.Box) {
 			seen[kind] = true
 		}
 	}

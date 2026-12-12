@@ -101,6 +101,18 @@ type Camera struct {
 	// RecordStreams picks the streams recorded: "" both, "hi" the main
 	// stream only (to save disk). The main stream is always recorded.
 	RecordStreams string `json:"record_streams"`
+	// RecordMode says what video is kept: "" all of it (continuous),
+	// "motion" only the minutes around motion and detections, or
+	// "detections" only those around detections and alarms (not plain
+	// motion). New cameras record on motion.
+	RecordMode string `json:"record_mode"`
+	// PreEventSeconds and PostEventSeconds are how much video before and
+	// after an event a motion-recording camera keeps; 0 uses the default.
+	PreEventSeconds  int `json:"pre_event_seconds"`
+	PostEventSeconds int `json:"post_event_seconds"`
+	// RecordModeSince is when RecordMode last changed: video from before
+	// it is kept as the earlier mode left it.
+	RecordModeSince time.Time `json:"-"`
 	// RetentionDays keeps this camera's recordings for a different time
 	// than the server's default; 0 uses the default.
 	RetentionDays int `json:"retention_days"`
@@ -202,6 +214,11 @@ func Open(dataDir string) (*Store, error) {
 		{"streams", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "plain_video", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "location", "TEXT NOT NULL DEFAULT ''"},
+		// Recording on motion: what is kept, and the buffers around events.
+		{"cameras", "record_mode", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "pre_event_seconds", "INTEGER NOT NULL DEFAULT 0"},
+		{"cameras", "post_event_seconds", "INTEGER NOT NULL DEFAULT 0"},
+		{"cameras", "record_mode_since", "INTEGER NOT NULL DEFAULT 0"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
@@ -298,8 +315,12 @@ type CameraUpdate struct {
 	Location      *string
 	RecordingOff  *bool
 	RecordStreams *string
-	RetentionDays *int
-	KeepAllDays   *int
+	// RecordMode is "", "motion" or "detections"; see Camera.RecordMode.
+	RecordMode       *string
+	PreEventSeconds  *int
+	PostEventSeconds *int
+	RetentionDays    *int
+	KeepAllDays      *int
 	// SetSchedule changes RecordSchedule to Schedule (nil: always).
 	SetSchedule bool
 	Schedule    *RuleSchedule
@@ -346,6 +367,14 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 	}
 	if u.RecordStreams != nil && *u.RecordStreams != "" && *u.RecordStreams != "hi" {
 		return Camera{}, ErrBadRecordStreams
+	}
+	if u.RecordMode != nil && !ValidRecordMode(*u.RecordMode) {
+		return Camera{}, ErrBadRecordMode
+	}
+	for _, v := range []*int{u.PreEventSeconds, u.PostEventSeconds} {
+		if v != nil && (*v < 0 || *v > MaxEventBuffer) {
+			return Camera{}, ErrBadRecordMode
+		}
 	}
 	if u.RetentionDays != nil && (*u.RetentionDays < 0 || *u.RetentionDays > MaxRetentionDays) {
 		return Camera{}, ErrBadRetention
@@ -396,8 +425,12 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 		recording_off = COALESCE(?, recording_off), record_streams = COALESCE(?, record_streams), retention_days = COALESCE(?, retention_days),
 		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule),
 		record_template = COALESCE(?, record_template), analytics = COALESCE(?, analytics),
-		location = COALESCE(?, location) WHERE id = ?`,
-		u.Name, u.Group, u.RecordingOff, u.RecordStreams, u.RetentionDays, u.KeepAllDays, schedule, u.RecordTemplate, analytics, u.Location, id)
+		location = COALESCE(?, location),
+		record_mode_since = CASE WHEN ? IS NOT NULL AND ? != record_mode THEN ? ELSE record_mode_since END,
+		record_mode = COALESCE(?, record_mode),
+		pre_event_seconds = COALESCE(?, pre_event_seconds), post_event_seconds = COALESCE(?, post_event_seconds) WHERE id = ?`,
+		u.Name, u.Group, u.RecordingOff, u.RecordStreams, u.RetentionDays, u.KeepAllDays, schedule, u.RecordTemplate, analytics, u.Location,
+		u.RecordMode, u.RecordMode, time.Now().UnixMilli(), u.RecordMode, u.PreEventSeconds, u.PostEventSeconds, id)
 	if err != nil {
 		return Camera{}, err
 	}
@@ -422,10 +455,30 @@ func (s *Store) AddCamera(ctx context.Context, c *Camera) error {
 	}
 	defer tx.Rollback()
 	c.CreatedAt = time.Now().UTC().Truncate(time.Second)
+	if !ValidRecordMode(c.RecordMode) {
+		return ErrBadRecordMode
+	}
+	if c.RecordStreams != "" && c.RecordStreams != "hi" {
+		return ErrBadRecordStreams
+	}
+	analytics := ""
+	if c.Analytics != nil {
+		a := *c.Analytics
+		a.Zones = slices.Clone(a.Zones)
+		if err := a.Validate(); err != nil {
+			return err
+		}
+		b, _ := json.Marshal(a)
+		analytics = string(b)
+		c.Analytics = &a
+	}
+	c.RecordModeSince = c.CreatedAt
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO cameras (name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, created_at, tls_fingerprint)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.Name, c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.Group, c.CreatedAt.Unix(), c.TLSFingerprint)
+		`INSERT INTO cameras (name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, created_at, tls_fingerprint,
+		   record_mode, record_streams, analytics, record_mode_since)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.Name, c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.Group, c.CreatedAt.Unix(), c.TLSFingerprint,
+		c.RecordMode, c.RecordStreams, analytics, c.RecordModeSince.UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -514,7 +567,8 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, record_streams, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video, location
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, record_streams, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video, location,
+		   record_mode, pre_event_seconds, post_event_seconds, record_mode_since
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -523,8 +577,9 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 	for rows.Next() {
 		var c Camera
 		var enc, schedule, analytics, privacy string
-		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RecordStreams, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo, &c.Location); err != nil {
+		var created, modeSince int64
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RecordStreams, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo, &c.Location,
+			&c.RecordMode, &c.PreEventSeconds, &c.PostEventSeconds, &modeSince); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -533,6 +588,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 			return nil, fmt.Errorf("camera %d: %w", c.ID, err)
 		}
 		c.CreatedAt = time.Unix(created, 0).UTC()
+		c.RecordModeSince = time.UnixMilli(modeSince).UTC()
 		if schedule != "" {
 			c.RecordSchedule = &RuleSchedule{}
 			if json.Unmarshal([]byte(schedule), c.RecordSchedule) != nil {
