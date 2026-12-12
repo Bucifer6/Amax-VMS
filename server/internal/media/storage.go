@@ -34,10 +34,16 @@ type segment struct {
 }
 
 // segmentStart reads a segment's start time from its name, which MediaMTX
-// writes in the server's local time.
+// writes in the server's local time followed by its UTC offset (names
+// from before v0.16 have no offset and are read as local time).
 func segmentStart(name string) (time.Time, bool) {
-	if !segmentFile.MatchString(name) {
+	m := segmentFile.FindStringSubmatch(name)
+	if m == nil {
 		return time.Time{}, false
+	}
+	if z := m[1]; z != "" {
+		t, err := time.Parse("2006-01-02_15-04-05-0700", name[:19]+z)
+		return t, err == nil
 	}
 	t, err := time.ParseInLocation("2006-01-02_15-04-05", name[:19], time.Local)
 	return t, err == nil

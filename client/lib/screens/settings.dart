@@ -4,10 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/clocks.dart';
 import '../api/models.dart';
 import '../ui/widgets.dart';
+import 'camera_clocks.dart';
 import 'integrations.dart';
 import 'rules.dart';
+import 'server_log.dart';
 import 'recording_templates.dart';
 import 'setup.dart';
 import 'streaming.dart';
@@ -78,6 +81,14 @@ class SettingsPage extends StatelessWidget {
             'Recording schedules',
             RecordingTemplatesTab(setup: s),
           );
+    final clockSource = source;
+    final clocks = clockSource is ClockSource
+        ? add(
+            Icons.schedule,
+            'Camera clocks',
+            CameraClocksTab(source: clockSource as ClockSource),
+          )
+        : null;
     final users = add(
       Icons.people_outline,
       'Users',
@@ -145,6 +156,13 @@ class SettingsPage extends StatelessWidget {
           Icons.event_repeat,
           'Recording schedules',
           'Weekly plans cameras record by, such as office hours',
+        ),
+      if (clocks != null)
+        SetupTile(
+          clocks,
+          Icons.schedule,
+          'Camera clocks',
+          'Keep every camera on the server\'s time',
         ),
       SetupTile(
         integrations,
@@ -1273,6 +1291,22 @@ class _SystemTabState extends State<SystemTab> {
                 ),
               ],
             ),
+            if (widget.source case final ServerLogSource logs)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.article_outlined),
+                title: const Text('Server log'),
+                subtitle: const Text(
+                  'What the server and its cameras are doing, including '
+                  'why live video or a camera fails.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ServerLogPage(source: logs),
+                  ),
+                ),
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(

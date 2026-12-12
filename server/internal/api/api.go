@@ -70,6 +70,9 @@ type Server struct {
 	// Monitor reports stream state; nil without MediaMTX.
 	Monitor *media.Monitor
 	Log     *slog.Logger
+	// RecentLog returns the newest n lines of the server's log, oldest
+	// first; nil when the log is not kept.
+	RecentLog func(n int) []string
 	// PlaybackURL and PlaybackClient reach the recordings; left empty they
 	// come from Media. Tests set them.
 	PlaybackURL    string
@@ -84,10 +87,15 @@ type Server struct {
 	// Settings reads and changes cameras' picture and stream settings;
 	// nil means they can't be.
 	Settings CameraSettings
+	// Recorder records cameras on demand; nil uses Media.
+	Recorder ManualRecorder
 	// Relays switches camera outputs; nil means none can be.
 	Relays RelayController
 	// Devices restarts cameras and changes their passwords; nil uses ONVIF.
 	Devices DeviceAdmin
+	// Clocks keeps cameras' clocks on the server's time; nil turns the
+	// camera clocks page off.
+	Clocks ClockKeeper
 	// Integrations runs panel, MQTT and other links; nil runs none.
 	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
@@ -165,6 +173,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras/{id}/encryption", s.require(admin, s.setCameraEncryption))
 	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
 	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
+	mux.Handle("POST /api/v1/cameras/{id}/record", s.require(operator, s.recordNow))
+	mux.Handle("POST /api/v1/cameras/{id}/alarm", s.require(operator, s.raiseAlarm))
+	mux.Handle("GET /api/v1/recording/manual", s.require(viewer, s.manualRecordings))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))
@@ -220,6 +231,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
 	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
 	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))
+	mux.Handle("GET /api/v1/system/log", s.require(admin, s.serverLog))
 	mux.Handle("GET /api/v1/rules", s.require(admin, s.listRules))
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))
@@ -230,6 +242,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/data/sources", s.require(viewer, s.dataSources))
 	// Other systems send external data here with an HTTP integration's token.
 	mux.HandleFunc("POST /api/v1/data", s.inboundData)
+	mux.Handle("GET /api/v1/clocks", s.require(admin, s.getClocks))
+	mux.Handle("PUT /api/v1/clocks", s.require(admin, s.putClocks))
+	mux.Handle("POST /api/v1/clocks/sync", s.require(admin, s.syncClocks))
+	mux.Handle("PUT /api/v1/cameras/{id}/clock", s.require(admin, s.putCameraClock))
+	mux.Handle("POST /api/v1/cameras/{id}/clock/sync", s.require(admin, s.syncCameraClock))
 	mux.Handle("GET /api/v1/remote", s.require(admin, s.getRemote))
 	mux.Handle("PUT /api/v1/remote", s.require(admin, s.putRemote))
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))

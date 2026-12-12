@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The grid sizes a view can use, as columns: 1x1, 2x2, 3x3 and 4x4.
@@ -33,30 +34,320 @@ class CameraTour {
   }
 }
 
+/// One tile of a layout: where it starts on the grid and how many grid
+/// rows and columns it covers.
+@immutable
+class TileRect {
+  const TileRect(this.row, this.col, {this.rows = 1, this.cols = 1});
+
+  final int row, col, rows, cols;
+
+  int get bottom => row + rows;
+  int get right => col + cols;
+
+  bool contains(int r, int c) =>
+      r >= row && r < bottom && c >= col && c < right;
+
+  bool overlaps(TileRect o) =>
+      row < o.bottom && o.row < bottom && col < o.right && o.col < right;
+
+  bool inside(TileRect o) =>
+      row >= o.row && col >= o.col && bottom <= o.bottom && right <= o.right;
+
+  /// The smallest rectangle covering both.
+  TileRect union(TileRect o) {
+    final r = row < o.row ? row : o.row;
+    final c = col < o.col ? col : o.col;
+    final b = bottom > o.bottom ? bottom : o.bottom;
+    final ri = right > o.right ? right : o.right;
+    return TileRect(r, c, rows: b - r, cols: ri - c);
+  }
+
+  List<int> toJson() => [row, col, rows, cols];
+
+  static TileRect? fromJson(Object? j) {
+    if (j is! List || j.length != 4 || j.any((v) => v is! num)) return null;
+    final v = [for (final x in j) (x as num).toInt()];
+    if (v[0] < 0 || v[1] < 0 || v[2] < 1 || v[3] < 1) return null;
+    return TileRect(v[0], v[1], rows: v[2], cols: v[3]);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is TileRect &&
+      other.row == row &&
+      other.col == col &&
+      other.rows == rows &&
+      other.cols == cols;
+
+  @override
+  int get hashCode => Object.hash(row, col, rows, cols);
+
+  @override
+  String toString() => 'TileRect($row, $col, ${rows}x$cols)';
+}
+
+/// How a view's tiles are laid out: a grid of [rows] by [cols] where each
+/// tile covers one or more grid squares. Tiles are kept in reading order
+/// (top to bottom, left to right) and always cover the grid exactly.
+@immutable
+class TileLayout {
+  TileLayout._(this.rows, this.cols, List<TileRect> tiles)
+    : tiles = List.unmodifiable(
+        [...tiles]
+          ..sort((a, b) => a.row != b.row ? a.row - b.row : a.col - b.col),
+      );
+
+  /// The largest grid, in rows or columns.
+  static const maxSide = 8;
+
+  final int rows, cols;
+  final List<TileRect> tiles;
+
+  /// Every square its own tile.
+  factory TileLayout.grid(int rows, [int? cols]) {
+    final c = (cols ?? rows).clamp(1, maxSide);
+    final r = rows.clamp(1, maxSide);
+    return TileLayout._(r, c, [
+      for (var i = 0; i < r; i++)
+        for (var j = 0; j < c; j++) TileRect(i, j),
+    ]);
+  }
+
+  /// Builds a layout from tiles, or null when they overlap, leave a gap
+  /// or go off the grid.
+  static TileLayout? of(int rows, int cols, List<TileRect> tiles) {
+    if (rows < 1 || cols < 1 || rows > maxSide || cols > maxSide) return null;
+    final seen = List.filled(rows * cols, false);
+    for (final t in tiles) {
+      if (t.bottom > rows || t.right > cols) return null;
+      for (var r = t.row; r < t.bottom; r++) {
+        for (var c = t.col; c < t.right; c++) {
+          if (seen[r * cols + c]) return null;
+          seen[r * cols + c] = true;
+        }
+      }
+    }
+    if (seen.contains(false)) return null;
+    return TileLayout._(rows, cols, tiles);
+  }
+
+  /// One big tile on the left and three down the right.
+  static final spotlight = TileLayout._(3, 3, const [
+    TileRect(0, 0, rows: 3, cols: 2),
+    TileRect(0, 2),
+    TileRect(1, 2),
+    TileRect(2, 2),
+  ]);
+
+  /// Ready-made layouts for the layout picker, with their names.
+  static final presets = <(String, TileLayout)>[
+    for (final n in viewSizes) ('$n×$n', TileLayout.grid(n)),
+    ('5×5', TileLayout.grid(5)),
+    ('6×6', TileLayout.grid(6)),
+    ('1 + 3', spotlight),
+    ('1 + 5', _big(3, 3, const [TileRect(0, 0, rows: 2, cols: 2)])),
+    ('1 + 7', _big(4, 4, const [TileRect(0, 0, rows: 3, cols: 3)])),
+    ('1 + 12', _big(4, 4, const [TileRect(1, 1, rows: 2, cols: 2)])),
+    (
+      '2 + 8',
+      _big(4, 4, const [
+        TileRect(0, 0, rows: 2, cols: 2),
+        TileRect(0, 2, rows: 2, cols: 2),
+      ]),
+    ),
+    ('1 + 9', _big(4, 5, const [TileRect(0, 0, rows: 3, cols: 3)])),
+  ];
+
+  /// A grid where [big] tiles are merged and every other square is a tile.
+  static TileLayout _big(int rows, int cols, List<TileRect> big) =>
+      TileLayout._(rows, cols, [
+        ...big,
+        for (var r = 0; r < rows; r++)
+          for (var c = 0; c < cols; c++)
+            if (!big.any((b) => b.contains(r, c))) TileRect(r, c),
+      ]);
+
+  /// The name of the preset this matches, if any.
+  String? get presetName =>
+      presets.where((p) => p.$2 == this).map((p) => p.$1).firstOrNull;
+
+  /// For a square grid of single tiles, its side; otherwise null.
+  int? get uniformSide =>
+      rows == cols && tiles.every((t) => t.rows == 1 && t.cols == 1)
+      ? rows
+      : null;
+
+  /// The tile covering a grid square.
+  int tileAt(int row, int col) => tiles.indexWhere((t) => t.contains(row, col));
+
+  /// Merges every tile touching [area] into one, growing the area until
+  /// no tile sticks out of it. Returns the new layout and, for each new
+  /// tile, the old tiles it came from.
+  (TileLayout, List<List<int>>) merge(TileRect area) {
+    var a = area;
+    var grown = true;
+    while (grown) {
+      grown = false;
+      for (final t in tiles) {
+        if (t.overlaps(a) && !t.inside(a)) {
+          a = a.union(t);
+          grown = true;
+        }
+      }
+    }
+    final kept = <TileRect>[];
+    final from = <TileRect, List<int>>{};
+    final merged = <int>[];
+    for (final (i, t) in tiles.indexed) {
+      if (t.inside(a)) {
+        merged.add(i);
+      } else {
+        kept.add(t);
+        from[t] = [i];
+      }
+    }
+    from[a] = merged;
+    final out = TileLayout._(rows, cols, [...kept, a]);
+    return (out, [for (final t in out.tiles) from[t]!]);
+  }
+
+  /// Splits a tile back into single squares. Returns the new layout and,
+  /// for each new tile, the old tile it came from (the split tile's first
+  /// square keeps it; the rest are new and empty).
+  (TileLayout, List<List<int>>) split(int index) {
+    final t = tiles[index];
+    final parts = [
+      for (var r = t.row; r < t.bottom; r++)
+        for (var c = t.col; c < t.right; c++) TileRect(r, c),
+    ];
+    final out = TileLayout._(rows, cols, [
+      for (final (i, x) in tiles.indexed)
+        if (i != index) x,
+      ...parts,
+    ]);
+    return (
+      out,
+      [
+        for (final x in out.tiles)
+          if (x == parts.first)
+            [index]
+          else if (parts.contains(x))
+            <int>[]
+          else
+            [tiles.indexOf(x)],
+      ],
+    );
+  }
+
+  /// The same tiles on a grid of a new size: tiles that no longer fit are
+  /// cut down or dropped and new squares become single tiles. Returns the
+  /// layout and where each new tile came from, as for [merge].
+  (TileLayout, List<List<int>>) resize(int newRows, int newCols) {
+    final r = newRows.clamp(1, maxSide);
+    final c = newCols.clamp(1, maxSide);
+    final kept = <TileRect, int>{};
+    for (final (i, t) in tiles.indexed) {
+      if (t.row >= r || t.col >= c) continue;
+      final cut = TileRect(
+        t.row,
+        t.col,
+        rows: t.bottom > r ? r - t.row : t.rows,
+        cols: t.right > c ? c - t.col : t.cols,
+      );
+      kept[cut] = i;
+    }
+    final all = [
+      ...kept.keys,
+      for (var i = 0; i < r; i++)
+        for (var j = 0; j < c; j++)
+          if (!kept.keys.any((k) => k.contains(i, j))) TileRect(i, j),
+    ];
+    final out = TileLayout._(r, c, all);
+    return (
+      out,
+      [
+        for (final t in out.tiles)
+          if (kept.containsKey(t)) [kept[t]!] else <int>[],
+      ],
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'rows': rows,
+    'cols': cols,
+    'tiles': [for (final t in tiles) t.toJson()],
+  };
+
+  static TileLayout? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final rows = (j['rows'] as num?)?.toInt() ?? 0;
+    final cols = (j['cols'] as num?)?.toInt() ?? 0;
+    final list = j['tiles'];
+    if (list is! List) return null;
+    final tiles = <TileRect>[];
+    for (final t in list) {
+      final r = TileRect.fromJson(t);
+      if (r == null) return null;
+      tiles.add(r);
+    }
+    return of(rows, cols, tiles);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is TileLayout &&
+      other.rows == rows &&
+      other.cols == cols &&
+      listEquals(other.tiles, tiles);
+
+  @override
+  int get hashCode => Object.hash(rows, cols, Object.hashAll(tiles));
+}
+
+/// A named arrangement of cameras on a [TileLayout] that the user builds
+/// and the app remembers.
 class CameraView {
   CameraView({
     required this.name,
-    this.columns = 2,
-    this.spotlight = false,
+    int columns = 2,
+    bool spotlight = false,
+    TileLayout? layout,
     List<int?>? cells,
     Map<int, CameraTour>? tours,
-  }) : cells = List.of(cells ?? List.filled(columns * columns, null)),
-       tours = {...?tours};
+  }) : layout =
+           layout ??
+           (spotlight ? TileLayout.spotlight : TileLayout.grid(columns)),
+       cells = List.of(cells ?? const []),
+       tours = {...?tours} {
+    _fit();
+  }
 
   String name;
-  int columns;
-  bool spotlight;
+  TileLayout layout;
 
-  /// Which camera each tile shows, row by row; null is an empty tile.
+  /// For a square grid, its side; for any other layout, its columns.
+  int get columns => layout.uniformSide ?? layout.cols;
+
+  /// True for the 1 + 3 layout.
+  bool get spotlight => layout == TileLayout.spotlight;
+
+  /// Which camera each tile shows, in the layout's tile order; null is an
+  /// empty tile.
   List<int?> cells;
 
   /// Tiles that step through cameras, by tile index.
   Map<int, CameraTour> tours;
 
+  CameraView copy(String name) =>
+      CameraView(name: name, layout: layout, cells: cells, tours: tours);
+
   Map<String, Object?> toJson() => {
     'name': name,
-    'columns': columns,
+    // Kept so an older app opening these views still gets a grid.
+    'columns': layout.uniformSide ?? 2,
     if (spotlight) 'spotlight': true,
+    if (layout.uniformSide == null && !spotlight) 'layout': layout.toJson(),
     'cells': cells,
     if (tours.isNotEmpty)
       'tours': {for (final e in tours.entries) '${e.key}': e.value.toJson()},
@@ -64,10 +355,12 @@ class CameraView {
 
   factory CameraView.fromJson(Map<String, dynamic> j) {
     final cols = (j['columns'] as num?)?.toInt() ?? 2;
-    final view = CameraView(
+    final layout = TileLayout.fromJson(j['layout']);
+    return CameraView(
       name: j['name'] as String? ?? 'View',
       columns: viewSizes.contains(cols) ? cols : 2,
-      spotlight: cols == 2 && j['spotlight'] == true,
+      spotlight: j['spotlight'] == true,
+      layout: layout,
       cells: [
         for (final c in (j['cells'] as List? ?? const [])) (c as num?)?.toInt(),
       ],
@@ -78,12 +371,39 @@ class CameraView {
             int.parse('${e.key}'): CameraTour.fromJson(e.value)!,
       },
     );
-    view._fit();
-    return view;
+  }
+
+  /// Moves cameras and tours onto a new layout; [from] says, for each new
+  /// tile, which old tiles it came from (the first with a camera wins).
+  void relayout(TileLayout next, List<List<int>> from) {
+    final oldCells = cells;
+    final oldTours = tours;
+    final used = <int>{};
+    cells = [];
+    tours = {};
+    for (final (i, sources) in from.indexed) {
+      int? cam;
+      for (final s in sources) {
+        final tour = oldTours[s];
+        if (tour != null) {
+          tours[i] = tour;
+          cam = tour.cameras.first;
+          break;
+        }
+        final c = s < oldCells.length ? oldCells[s] : null;
+        if (c != null && used.add(c)) {
+          cam = c;
+          break;
+        }
+      }
+      cells.add(cam);
+    }
+    layout = next;
+    _fit();
   }
 
   void _fit() {
-    final n = columns * columns;
+    final n = layout.tiles.length;
     if (cells.length > n) cells = cells.sublist(0, n);
     while (cells.length < n) {
       cells.add(null);
@@ -141,15 +461,55 @@ class Views extends ChangeNotifier {
 
   void setColumns(int columns, {bool spotlight = false}) {
     if (!viewSizes.contains(columns)) return;
+    setLayout(
+      columns == 2 && spotlight
+          ? TileLayout.spotlight
+          : TileLayout.grid(columns),
+    );
+  }
+
+  /// Switches the open view to another layout, keeping cameras in tile
+  /// order (tiles past the end are dropped).
+  void setLayout(TileLayout layout) {
+    final n = layout.tiles.length;
+    current.relayout(layout, [
+      for (var i = 0; i < n; i++) [i],
+    ]);
+    _pointAtEmpty();
+    _changed();
+  }
+
+  /// Replaces the open view's layout, cameras and tours together, as the
+  /// view editor does; [name] renames it when given.
+  void replaceCurrent(CameraView edited) {
     current
-      ..spotlight = columns == 2 && spotlight
-      ..columns = columns
-      .._fit();
-    // Point at the first empty tile, so picking a camera adds rather than
-    // replaces.
+      ..name = edited.name.trim().isEmpty ? current.name : edited.name.trim()
+      ..layout = edited.layout
+      ..cells = List.of(edited.cells)
+      ..tours = {...edited.tours};
+    current._fit();
+    _pointAtEmpty();
+    _changed();
+  }
+
+  /// Saves a copy of the open view under a new name and opens it.
+  void duplicate(String name) {
+    final trimmed = name.trim();
+    views.add(current.copy(trimmed.isEmpty ? '${current.name} copy' : trimmed));
+    select(views.length - 1);
+  }
+
+  /// Adds a ready-made view and opens it.
+  void addView(CameraView view) {
+    views.add(view);
+    select(views.length - 1);
+  }
+
+  // Point at the first empty tile, so picking a camera adds rather than
+  // replaces.
+  void _pointAtEmpty() {
     final empty = current.cells.indexOf(null);
     selectedCell = empty >= 0 ? empty : 0;
-    _changed();
   }
 
   /// Puts a camera in a tile. If the camera is already in another tile of
@@ -180,14 +540,12 @@ class Views extends ChangeNotifier {
     );
     current.tours.clear();
     current
-      ..spotlight = false
-      ..columns = cols
+      ..layout = TileLayout.grid(cols)
       ..cells = [
         for (var i = 0; i < cols * cols; i++)
           i < cameraIds.length ? cameraIds[i] : null,
       ];
-    final empty = current.cells.indexOf(null);
-    selectedCell = empty >= 0 ? empty : 0;
+    _pointAtEmpty();
     _changed();
   }
 

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,5 +76,31 @@ func TestCameraStorageWithoutRecordings(t *testing.T) {
 	out, removed := cameraStorage([]store.Camera{{ID: 1, Name: "Gate"}}, nil)
 	if len(out) != 1 || out[0].Bytes != 0 || out[0].PerDay != 0 || removed != 0 {
 		t.Errorf("%+v %d", out, removed)
+	}
+}
+
+func TestServerLog(t *testing.T) {
+	s := newCameraAPI(t)
+	ts := httptest.NewTLSServer(s.Handler())
+	t.Cleanup(ts.Close)
+
+	res, body := do(t, ts, "GET", "/api/v1/system/log", nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"kept":false`) {
+		t.Fatalf("no log: %d %s", res.StatusCode, body)
+	}
+	s.RecentLog = func(n int) []string {
+		all := []string{"a WebRTC one", "b camera", "c webrtc two"}
+		if n > 0 && n < len(all) {
+			return all[len(all)-n:]
+		}
+		return all
+	}
+	_, body = do(t, ts, "GET", "/api/v1/system/log?lines=2", nil)
+	if !strings.Contains(string(body), `["b camera","c webrtc two"]`) {
+		t.Fatalf("lines=2: %s", body)
+	}
+	_, body = do(t, ts, "GET", "/api/v1/system/log?filter=WEBRTC", nil)
+	if !strings.Contains(string(body), `["a WebRTC one","c webrtc two"]`) {
+		t.Fatalf("filter: %s", body)
 	}
 }

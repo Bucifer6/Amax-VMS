@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'clocks.dart';
 import 'models.dart';
 import 'relay.dart';
 
@@ -125,6 +126,23 @@ abstract interface class VmsSource {
 
   /// Records that the user has seen an alarm (operators and admins).
   Future<Alarm> acknowledge(int alarmId);
+}
+
+/// Quick actions on a live tile: recording on demand and raising an
+/// alarm by hand. Servers before 0.16 have neither.
+abstract interface class TileActionSource {
+  /// Records a camera for [minutes] from now, whatever its schedule says;
+  /// returns when it stops.
+  Future<DateTime?> recordNow(int cameraId, int minutes);
+
+  /// Stops recording started by [recordNow].
+  Future<void> stopRecordNow(int cameraId);
+
+  /// Cameras recording on demand, with when each stops.
+  Future<Map<int, DateTime>> manualRecordings();
+
+  /// Raises an alarm on a camera for operators to deal with.
+  Future<Alarm> raiseAlarm(int cameraId, {String note = ''});
 }
 
 /// Working an alarm through: who has it, notes, and the rule's response
@@ -405,6 +423,13 @@ abstract interface class ActionSource {
 }
 
 /// Server settings for admins: users, webhooks and the audit log.
+/// The server's recent log, for administrators.
+abstract interface class ServerLogSource {
+  /// Up to [lines] of the newest log lines, oldest first, keeping only
+  /// lines that contain [filter] (case ignored) when it isn't empty.
+  Future<List<String>> serverLog({int lines = 500, String filter = ''});
+}
+
 abstract interface class AdminSource {
   /// Whether free-text footage search is ready.
   Future<SearchModelStatus> searchModel();
@@ -511,19 +536,27 @@ class ApiClient
         CameraDeviceSource,
         SetupSource,
         ActionSource,
+        TileActionSource,
         StreamingSource,
-        CameraEncryptionSource {
+        CameraEncryptionSource,
+        ServerLogSource,
+        ClockSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
-    _http.badCertificateCallback = (cert, host, port) {
-      final fp = certificateFingerprint(cert);
-      if (fp == pinnedFingerprint) return true;
-      // Through a relay, the address itself names the server's certificate.
-      if (tunnel?.address.matches(fp) ?? false) return true;
-      _lastRejected = fp;
-      return false;
-    };
+    _http.badCertificateCallback = (cert, host, port) => trusts(cert);
+  }
+
+  /// Whether [cert] is the server's pinned certificate (or, through a
+  /// relay, the one its address names). Other connections to the server,
+  /// such as live video over RTSPS, check it the same way.
+  bool trusts(X509Certificate cert) {
+    final fp = certificateFingerprint(cert);
+    if (fp == pinnedFingerprint) return true;
+    // Through a relay, the address itself names the server's certificate.
+    if (tunnel?.address.matches(fp) ?? false) return true;
+    _lastRejected = fp;
+    return false;
   }
 
   final Uri base;
@@ -1082,6 +1115,18 @@ class ApiClient
   }
 
   @override
+  Future<List<String>> serverLog({int lines = 500, String filter = ''}) async {
+    final q = Uri(
+      queryParameters: {
+        'lines': '$lines',
+        if (filter.trim().isNotEmpty) 'filter': filter.trim(),
+      },
+    ).query;
+    final j = await _request('GET', '/api/v1/system/log?$q') as Map;
+    return [for (final l in (j['lines'] as List? ?? const [])) l as String];
+  }
+
+  @override
   Future<List<AuditEntry>> auditLog({int limit = 200}) async {
     final j = await _request('GET', '/api/v1/audit?limit=$limit');
     return [
@@ -1202,6 +1247,47 @@ class ApiClient
     await _request('POST', '/api/v1/alarms/$alarmId/ack')
         as Map<String, dynamic>,
   );
+
+  @override
+  Future<DateTime?> recordNow(int cameraId, int minutes) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/cameras/$cameraId/record',
+      body: {'minutes': minutes},
+    ) as Map<String, dynamic>;
+    return DateTime.tryParse(j['until'] as String? ?? '')?.toLocal();
+  }
+
+  @override
+  Future<void> stopRecordNow(int cameraId) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/record',
+    body: {'stop': true},
+  );
+
+  @override
+  Future<Map<int, DateTime>> manualRecordings() async {
+    final j = await _request(
+      'GET',
+      '/api/v1/recording/manual',
+    ) as Map<String, dynamic>;
+    return {
+      for (final e in ((j['cameras'] as Map?) ?? const {}).entries)
+        if (int.tryParse('${e.key}') != null &&
+            DateTime.tryParse('${e.value}') != null)
+          int.parse('${e.key}'): DateTime.parse('${e.value}').toLocal(),
+    };
+  }
+
+  @override
+  Future<Alarm> raiseAlarm(int cameraId, {String note = ''}) async =>
+      Alarm.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/cameras/$cameraId/alarm',
+          body: {if (note.trim().isNotEmpty) 'note': note.trim()},
+        ) as Map<String, dynamic>,
+      );
 
   @override
   Future<Alarm> alarm(int id) async => Alarm.fromJson(
@@ -1672,6 +1758,33 @@ class ApiClient
         RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
     ];
   }
+
+  @override
+  Future<ClockOverview> clocks() async => ClockOverview.fromJson(
+    await _request('GET', '/api/v1/clocks') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<ClockOverview> setTimeSync(TimeSyncSettings settings) async =>
+      ClockOverview.fromJson(
+        await _request('PUT', '/api/v1/clocks', body: settings.toJson())
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<ClockOverview> syncClocks() async => ClockOverview.fromJson(
+    await _request('POST', '/api/v1/clocks/sync') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<CameraClock> setCameraClockSync(int cameraId, bool sync) async =>
+      CameraClock.fromJson(
+        await _request(
+          'PUT',
+          '/api/v1/cameras/$cameraId/clock',
+          body: {'sync': sync},
+        ) as Map<String, dynamic>,
+      );
 
   @override
   Future<List<EmailGroup>> emailGroups() async {

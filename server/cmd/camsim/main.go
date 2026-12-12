@@ -125,8 +125,8 @@ func startVideo(ctx context.Context, dir, bin string, n, port int, cert tlsCert,
 		for _, s := range []struct {
 			name, size string
 		}{{"hi", fmt.Sprintf("%dx%d", w, h)}, {"lo", "480x270"}} {
-			fmt.Fprintf(&b, "  sim%d_%s:\n    runOnInit: >-\n      ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=%s:rate=%d\n      -vf \"drawtext=text='Camera %d  %%{localtime}':fontcolor=white:fontsize=24:x=12:y=12:box=1:boxcolor=black@0.6\"\n      -c:v libx264 -preset ultrafast -tune zerolatency -g %d -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:%d/$MTX_PATH\n    runOnInitRestart: yes\n",
-				i, s.name, s.size, fps, i, fps*2, port)
+			fmt.Fprintf(&b, "  sim%d_%s:\n    runOnInit: >-\n      ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=%s:rate=%d\n      -vf \"drawtext=text='Camera %d  %%{localtime}':fontcolor=white:fontsize=24:x=12:y=12:box=1:boxcolor=black@0.6\"\n      -c:v libx264 %s -g %d -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:%d/$MTX_PATH\n    runOnInitRestart: yes\n",
+				i, s.name, s.size, fps, i, h264Options(i), fps*2, port)
 		}
 	}
 	cfg := filepath.Join(dir, "mediamtx.yml")
@@ -198,14 +198,15 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		base = "https://" + r.Host
 	}
 	if strings.Contains(body, "GetSystemDateAndTime") {
-		now := time.Now().UTC()
-		reply(w, fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
-			now.Hour(), now.Minute(), now.Second(), now.Year(), int(now.Month()), now.Day()))
+		clockFor(c.n).get(w)
 		return
 	}
 	if !c.authorised(body) {
 		w.WriteHeader(http.StatusBadRequest)
 		reply(w, `<env:Fault><env:Code><env:Value>env:Sender</env:Value><env:Subcode><env:Value>ter:NotAuthorized</env:Value></env:Subcode></env:Code><env:Reason><env:Text>Sender not authorized</env:Text></env:Reason></env:Fault>`)
+		return
+	}
+	if clockFor(c.n).handle(w, body) {
 		return
 	}
 	c.mu.Lock()
@@ -413,4 +414,19 @@ func (c *camera) snapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Write(out)
+}
+
+// h264Options encodes the cameras the way real ones do: camera 1 in
+// Constrained Baseline (like a phone), camera 2 in High profile (most
+// fixed cameras, such as Avigilon and Hikvision) and camera 3 in Main
+// profile with B-frames, which some cameras send and WebRTC can't play.
+func h264Options(camera int) string {
+	switch camera % 3 {
+	case 2:
+		return "-preset veryfast -profile:v high -bf 0"
+	case 0:
+		return "-preset veryfast -profile:v main -bf 2"
+	default:
+		return "-preset ultrafast -tune zerolatency"
+	}
 }

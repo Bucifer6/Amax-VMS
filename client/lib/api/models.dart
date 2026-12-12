@@ -377,6 +377,7 @@ class MediaInfo {
     required this.available,
     this.webrtcPort = 8889,
     this.playbackPort = 9996,
+    this.rtspsPort = 8322,
     this.retentionDays = 0,
     this.streams = const [],
     this.objectDetection = false,
@@ -393,6 +394,11 @@ class MediaInfo {
   final bool objectDetection;
   final int webrtcPort;
   final int playbackPort;
+
+  /// The media server's RTSPS port, which the desktop media player uses
+  /// for live video where WebRTC can't show it. Zero through a relay,
+  /// which does not carry it.
+  final int rtspsPort;
 
   /// How many days of recordings the server keeps.
   final int retentionDays;
@@ -433,6 +439,7 @@ class MediaInfo {
         available: available,
         webrtcPort: webrtcPort,
         playbackPort: playbackPort,
+        rtspsPort: 0,
         retentionDays: retentionDays,
         streams: streams,
         objectDetection: objectDetection,
@@ -452,6 +459,7 @@ class MediaInfo {
     available: j['available'] as bool? ?? false,
     webrtcPort: (j['webrtc_port'] as num?)?.toInt() ?? 8889,
     playbackPort: (j['playback_port'] as num?)?.toInt() ?? 9996,
+    rtspsPort: (j['rtsps_port'] as num?)?.toInt() ?? 8322,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     objectDetection: j['object_detection'] as bool? ?? false,
     iceServers: [

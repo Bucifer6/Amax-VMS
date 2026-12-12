@@ -47,7 +47,7 @@ func TestRenderConfig(t *testing.T) {
 		`source: "rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/high"`, // credentials escaped
 		`cam1_lo:`, `cam2_hi:`,
 		`rtspEncryption: "strict"`, `webrtcEncryption: true`, `hlsEncryption: true`, `playbackEncryption: true`,
-		`recordDeleteAfter: 0s`, `"/var/amax/recordings/%path/%Y-%m-%d_%H-%M-%S-%f"`,
+		`recordDeleteAfter: 0s`, `"/var/amax/recordings/%path/%Y-%m-%d_%H-%M-%S-%f%z"`,
 		`apiAddress: "127.0.0.1:9997"`, `rtmp: false`, `srt: false`, `moq: false`,
 		`authMethod: http`, `authHTTPAddress: "http://127.0.0.1:7444/media-auth"`,
 	} {
@@ -254,6 +254,36 @@ func TestRecordForSwitchesRecordingOn(t *testing.T) {
 	b, _ = os.ReadFile(m.ConfigPath())
 	if strings.Contains(string(b), "record: true") {
 		t.Fatal("recording still on after its time")
+	}
+}
+
+func TestStopRecordingForEndsItAtOnce(t *testing.T) {
+	m, err := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := cams()
+	for i := range list {
+		list[i].RecordingOff = true
+	}
+	if err := m.Sync(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RecordFor(list[0].ID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.RecordingUntil(); len(got) != 1 || time.Until(got[list[0].ID]) < 59*time.Minute {
+		t.Fatalf("RecordingUntil = %v", got)
+	}
+	if err := m.StopRecordingFor(list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(m.ConfigPath())
+	if strings.Contains(string(b), "record: true") {
+		t.Fatal("recording still on after stop")
+	}
+	if len(m.RecordingUntil()) != 0 {
+		t.Fatal("still listed after stop")
 	}
 }
 

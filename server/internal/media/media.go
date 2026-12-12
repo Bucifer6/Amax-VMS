@@ -190,7 +190,7 @@ func q(s string) string {
 // Every viewer is checked by the server at set.AuthURL.
 func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	set.defaults()
-	rec := filepath.ToSlash(set.RecordingsDir) + "/%path/%Y-%m-%d_%H-%M-%S-%f"
+	rec := filepath.ToSlash(set.RecordingsDir) + "/%path/%Y-%m-%d_%H-%M-%S-%f%z"
 	cert, key := filepath.ToSlash(set.CertFile), filepath.ToSlash(set.KeyFile)
 
 	var b bytes.Buffer
@@ -330,6 +330,35 @@ func (m *Manager) RecordFor(cameraID int64, d time.Duration) error {
 	return m.Sync(cams)
 }
 
+// StopRecordingFor ends recording started by RecordFor at once; the
+// camera goes back to its own switch and schedule.
+func (m *Manager) StopRecordingFor(cameraID int64) error {
+	m.mu.Lock()
+	_, had := m.extra[cameraID]
+	delete(m.extra, cameraID)
+	cams := m.cams
+	m.mu.Unlock()
+	if !had || cams == nil {
+		return nil
+	}
+	return m.Sync(cams)
+}
+
+// RecordingUntil lists the cameras recording because of RecordFor, with
+// when each stops.
+func (m *Manager) RecordingUntil() map[int64]time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	out := map[int64]time.Time{}
+	for id, until := range m.extra {
+		if now.Before(until) {
+			out[id] = until
+		}
+	}
+	return out
+}
+
 // withExtra returns cams with those a rule made record switched on.
 // Call with m.mu held.
 func (m *Manager) withExtra(cams []store.Camera) []store.Camera {
@@ -417,8 +446,43 @@ func (m *Manager) Sync(cams []store.Camera) error {
 		return err
 	}
 	m.written = cfg
+	m.makeRecordingFolders(cams)
 	m.log.Info("media configuration updated", "streams", len(Paths(cams)))
 	return nil
+}
+
+// replaceFile moves tmp over path. On Windows the rename is refused
+// ("Access is denied") while MediaMTX has the file open to reload it, so
+// it is tried again for up to two seconds.
+func replaceFile(tmp, path string) error {
+	var err error
+	for range 20 {
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return err
+}
+
+// makeRecordingFolders creates each recorded stream's folder, so that the
+// app's recording timeline gets an empty list for a camera that has not
+// finished its first segment, rather than an error. Call with m.mu held.
+func (m *Manager) makeRecordingFolders(cams []store.Camera) {
+	set := m.set
+	set.defaults()
+	if _, err := os.Stat(set.RecordingsDir); err != nil {
+		return // a disk that is not connected: don't make folders where it mounts
+	}
+	for _, p := range Paths(cams) {
+		if p.Role == "web" {
+			continue
+		}
+		dir := filepath.Join(set.RecordingsDir, p.Path)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			m.log.Warn("cannot create recording folder", "dir", dir, "err", err)
+		}
+	}
 }
 
 // write replaces the file. MediaMTX ignores changes that come within a
@@ -430,7 +494,7 @@ func (m *Manager) write(cfg []byte) error {
 	if err := os.WriteFile(tmp, cfg, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, m.ConfigPath()); err != nil {
+	if err := replaceFile(tmp, m.ConfigPath()); err != nil {
 		return err
 	}
 	m.writes++
