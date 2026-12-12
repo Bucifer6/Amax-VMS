@@ -18,9 +18,9 @@ Made with sample data and still pictures in place of video (`client/tool/screens
 | **Sign in** | |
 | ![Sign-in screen](docs/screenshots/sign-in-light.png) | |
 
-The app uses the Amax Projects look from the Amax Portal: charcoal and gold,
-the Amax Projects logo (`client/assets/brand`) and the Inter font (SIL Open
-Font Licence, `client/assets/fonts/Inter-OFL.txt`).
+The app uses the standard Amax colours: Amax navy (#003E79, from the logo)
+and white, a deep navy dark theme, the Amax logo (`client/assets/brand`) and
+the Inter font (SIL Open Font Licence, `client/assets/fonts/Inter-OFL.txt`).
 
 ## Layout
 
