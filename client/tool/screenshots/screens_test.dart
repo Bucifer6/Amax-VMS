@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart'
-    show kDoubleTapTimeout, kSecondaryMouseButton, PointerDeviceKind;
+    show kSecondaryMouseButton, PointerDeviceKind;
 
 // Renders the app's main screens to PNG files with made-up data, for
 // documentation. Not part of the test suite; run it with:
@@ -70,9 +70,7 @@ class _Source
         box: Rect.fromLTRB(0.08, 0.5, 0.36, 0.86),
       ),
     ],
-    5: const [
-      LiveBox(kind: 'motion', box: Rect.fromLTRB(0.55, 0.3, 0.8, 0.7)),
-    ],
+    5: const [LiveBox(kind: 'motion', box: Rect.fromLTRB(0.55, 0.3, 0.8, 0.7))],
   };
 
   @override
