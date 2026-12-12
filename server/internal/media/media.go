@@ -302,6 +302,8 @@ type Manager struct {
 	// MediaMTX will notice, after a change it would have ignored.
 	wroteAt time.Time
 	again   *time.Timer
+	// writes counts file replacements, for tests.
+	writes int
 	// extra is when each camera made to record by a rule may stop; cams
 	// is the last list Sync had, to apply such a change at once.
 	extra map[int64]time.Time
@@ -431,6 +433,7 @@ func (m *Manager) write(cfg []byte) error {
 	if err := os.Rename(tmp, m.ConfigPath()); err != nil {
 		return err
 	}
+	m.writes++
 	now := time.Now()
 	soon := !m.wroteAt.IsZero() && now.Sub(m.wroteAt) < reloadGap
 	m.wroteAt = now
