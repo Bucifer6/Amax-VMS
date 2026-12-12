@@ -37,7 +37,6 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../test/camera_device_test.dart' show FakeDevice;
 import '../../test/ptz_test.dart' show FakePtz;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
-import '../../test/ptz_test.dart' show FakePtz;
 
 import 'package:amax_vms/screens/camera_clocks.dart';
 
