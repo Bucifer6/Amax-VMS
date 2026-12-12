@@ -34,6 +34,19 @@ type Picture struct {
 	WDRLevel *float64 `json:"wdr_level,omitempty"`
 	// Backlight is backlight compensation, ON or OFF.
 	Backlight string `json:"backlight,omitempty"`
+	// Exposure (AUTO or MANUAL), Focus (the auto focus mode, AUTO or
+	// MANUAL) and WhiteBalance (AUTO or MANUAL) are the camera's modes.
+	Exposure     string `json:"exposure,omitempty"`
+	Focus        string `json:"focus,omitempty"`
+	WhiteBalance string `json:"white_balance,omitempty"`
+	// Stabilization is electronic image stabilisation: OFF, ON, AUTO or
+	// Extended. IRCutAdjust is not kept here; Defog and Tone (tone
+	// compensation) are OFF, ON or AUTO; NoiseReduction is a level from 0
+	// to 1.
+	Stabilization  string   `json:"stabilization,omitempty"`
+	Defog          string   `json:"defog,omitempty"`
+	Tone           string   `json:"tone,omitempty"`
+	NoiseReduction *float64 `json:"noise_reduction,omitempty"`
 }
 
 // PictureOptions says which settings a camera offers and their ranges.
@@ -46,6 +59,38 @@ type PictureOptions struct {
 	WDR        []string `json:"wdr,omitempty"`
 	WDRLevel   *Range   `json:"wdr_level,omitempty"`
 	Backlight  []string `json:"backlight,omitempty"`
+
+	Exposure       []string `json:"exposure,omitempty"`
+	Focus          []string `json:"focus,omitempty"`
+	WhiteBalance   []string `json:"white_balance,omitempty"`
+	Stabilization  []string `json:"stabilization,omitempty"`
+	Defog          []string `json:"defog,omitempty"`
+	Tone           []string `json:"tone,omitempty"`
+	NoiseReduction *Range   `json:"noise_reduction,omitempty"`
+}
+
+// modeEl is an element holding a Mode, as many imaging settings are.
+type modeEl struct {
+	Mode string `xml:"Mode"`
+}
+
+func (m *modeEl) get() string {
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.Mode)
+}
+
+// modesEl lists the modes a camera offers for a setting.
+type modesEl struct {
+	Mode []string `xml:"Mode"`
+}
+
+func (m *modesEl) get() []string {
+	if m == nil {
+		return nil
+	}
+	return trimAll(m.Mode)
 }
 
 type xmlRange struct {
@@ -118,6 +163,23 @@ func (c *Client) Picture(ctx context.Context, source string) (Picture, PictureOp
 						Mode  string   `xml:"Mode"`
 						Level *float64 `xml:"Level"`
 					} `xml:"WideDynamicRange"`
+					Exposure *modeEl `xml:"Exposure"`
+					Focus    *struct {
+						Mode string `xml:"AutoFocusMode"`
+					} `xml:"Focus"`
+					WhiteBalance *modeEl `xml:"WhiteBalance"`
+					Ext          *struct {
+						Stabilization *modeEl `xml:"ImageStabilization"`
+						Ext           *struct {
+							Ext *struct {
+								Tone  *modeEl `xml:"ToneCompensation"`
+								Defog *modeEl `xml:"Defogging"`
+								Noise *struct {
+									Level *float64 `xml:"Level"`
+								} `xml:"NoiseReduction"`
+							} `xml:"Extension"`
+						} `xml:"Extension"`
+					} `xml:"Extension"`
 				} `xml:"ImagingSettings"`
 			} `xml:"GetImagingSettingsResponse"`
 		} `xml:"Body"`
@@ -141,6 +203,22 @@ func (c *Client) Picture(ctx context.Context, source string) (Picture, PictureOp
 		p.WDR = strings.TrimSpace(s.WDR.Mode)
 		p.WDRLevel = s.WDR.Level
 	}
+	p.Exposure = s.Exposure.get()
+	p.WhiteBalance = s.WhiteBalance.get()
+	if s.Focus != nil {
+		p.Focus = strings.TrimSpace(s.Focus.Mode)
+	}
+	if e := s.Ext; e != nil {
+		p.Stabilization = e.Stabilization.get()
+		if e.Ext != nil && e.Ext.Ext != nil {
+			x := e.Ext.Ext
+			p.Tone = x.Tone.get()
+			p.Defog = x.Defog.get()
+			if x.Noise != nil {
+				p.NoiseReduction = x.Noise.Level
+			}
+		}
+	}
 
 	var o struct {
 		Body struct {
@@ -158,6 +236,23 @@ func (c *Client) Picture(ctx context.Context, source string) (Picture, PictureOp
 						Mode  []string  `xml:"Mode"`
 						Level *xmlRange `xml:"Level"`
 					} `xml:"WideDynamicRange"`
+					Exposure *modesEl `xml:"Exposure"`
+					Focus    *struct {
+						Modes []string `xml:"AutoFocusModes"`
+					} `xml:"Focus"`
+					WhiteBalance *modesEl `xml:"WhiteBalance"`
+					Ext          *struct {
+						Stabilization *modesEl `xml:"ImageStabilization"`
+						Ext           *struct {
+							Ext *struct {
+								Tone  *modesEl `xml:"ToneCompensationOptions"`
+								Defog *modesEl `xml:"DefoggingOptions"`
+								Noise *struct {
+									Level string `xml:"Level"`
+								} `xml:"NoiseReductionOptions"`
+							} `xml:"Extension"`
+						} `xml:"Extension"`
+					} `xml:"Extension"`
 				} `xml:"ImagingOptions"`
 			} `xml:"GetOptionsResponse"`
 		} `xml:"Body"`
@@ -179,6 +274,22 @@ func (c *Client) Picture(ctx context.Context, source string) (Picture, PictureOp
 	if oo.WDR != nil {
 		opts.WDR = trimAll(oo.WDR.Mode)
 		opts.WDRLevel = oo.WDR.Level.get()
+	}
+	opts.Exposure = oo.Exposure.get()
+	opts.WhiteBalance = oo.WhiteBalance.get()
+	if oo.Focus != nil {
+		opts.Focus = trimAll(oo.Focus.Modes)
+	}
+	if e := oo.Ext; e != nil {
+		opts.Stabilization = e.Stabilization.get()
+		if e.Ext != nil && e.Ext.Ext != nil {
+			x := e.Ext.Ext
+			opts.Tone = x.Tone.get()
+			opts.Defog = x.Defog.get()
+			if x.Noise != nil && strings.EqualFold(strings.TrimSpace(x.Noise.Level), "true") {
+				opts.NoiseReduction = &Range{Min: 0, Max: 1}
+			}
+		}
 	}
 	// Settings the camera reports but gives no range for can't be changed
 	// safely, so they are shown read-only by leaving the option out.
@@ -207,6 +318,15 @@ func (c *Client) SetPicture(ctx context.Context, source string, p Picture) error
 	if p.Contrast != nil {
 		b.WriteString(`<tt:Contrast>` + num(*p.Contrast) + `</tt:Contrast>`)
 	}
+	mode := func(el, v string) {
+		if v != "" {
+			b.WriteString(`<tt:` + el + `><tt:Mode>` + xmlEscape(v) + `</tt:Mode></tt:` + el + `>`)
+		}
+	}
+	mode("Exposure", p.Exposure)
+	if p.Focus != "" {
+		b.WriteString(`<tt:Focus><tt:AutoFocusMode>` + xmlEscape(p.Focus) + `</tt:AutoFocusMode></tt:Focus>`)
+	}
 	if p.IRCut != "" {
 		b.WriteString(`<tt:IrCutFilter>` + xmlEscape(p.IRCut) + `</tt:IrCutFilter>`)
 	}
@@ -219,6 +339,22 @@ func (c *Client) SetPicture(ctx context.Context, source string, p Picture) error
 			b.WriteString(`<tt:Level>` + num(*p.WDRLevel) + `</tt:Level>`)
 		}
 		b.WriteString(`</tt:WideDynamicRange>`)
+	}
+	mode("WhiteBalance", p.WhiteBalance)
+	if p.Stabilization != "" || p.Tone != "" || p.Defog != "" || p.NoiseReduction != nil {
+		// Newer settings sit in nested Extension elements, in schema order.
+		b.WriteString(`<tt:Extension>`)
+		mode("ImageStabilization", p.Stabilization)
+		if p.Tone != "" || p.Defog != "" || p.NoiseReduction != nil {
+			b.WriteString(`<tt:Extension><tt:Extension>`)
+			mode("ToneCompensation", p.Tone)
+			mode("Defogging", p.Defog)
+			if p.NoiseReduction != nil {
+				b.WriteString(`<tt:NoiseReduction><tt:Level>` + num(*p.NoiseReduction) + `</tt:Level></tt:NoiseReduction>`)
+			}
+			b.WriteString(`</tt:Extension></tt:Extension>`)
+		}
+		b.WriteString(`</tt:Extension>`)
 	}
 	if b.Len() == 0 {
 		return nil

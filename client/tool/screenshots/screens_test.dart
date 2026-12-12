@@ -34,6 +34,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
+import '../../test/ptz_test.dart' show FakePtz;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
 
 import 'package:amax_vms/screens/camera_clocks.dart';
@@ -869,7 +870,7 @@ Future<void> _shot(WidgetTester tester, String name) async {
 
 /// A server whose cameras' network, image and stream settings can be read.
 class _SettingsSource extends _Source
-    implements CameraNetworkSource, CameraDeviceSource {
+    implements CameraNetworkSource, CameraDeviceSource, CameraLensSource {
   final _device = FakeDevice(quality: 6);
 
   @override
@@ -901,8 +902,75 @@ class _SettingsSource extends _Source
   ) async => const NetworkChange(moving: false);
 
   @override
-  Future<CameraDeviceSettings> cameraSettings(int cameraId) =>
-      _device.cameraSettings(cameraId);
+  Future<CameraDeviceSettings> cameraSettings(int cameraId) async {
+    final d = await _device.cameraSettings(cameraId);
+    StreamSettings extra(String token, String name, int w, int h, int kbps) =>
+        StreamSettings(
+          token: token,
+          name: name,
+          encoding: 'H264',
+          width: w,
+          height: h,
+          frameRate: 15,
+          bitrate: kbps,
+          gop: 30,
+          sizes: [(w, h)],
+          frameRates: const SettingRange(1, 30),
+          gops: const SettingRange(1, 250),
+        );
+    final p = d.picture!;
+    return CameraDeviceSettings(
+      webPage: d.webPage,
+      picture: PictureSettings(
+        brightness: p.brightness,
+        contrast: p.contrast,
+        saturation: p.saturation,
+        sharpness: p.sharpness,
+        irCut: p.irCut,
+        wdr: p.wdr,
+        wdrLevel: p.wdrLevel,
+        backlight: p.backlight,
+        whiteBalance: 'AUTO',
+        defog: 'OFF',
+        noiseReduction: 0.5,
+      ),
+      pictureOptions: PictureOptions(
+        brightness: d.pictureOptions.brightness,
+        contrast: d.pictureOptions.contrast,
+        saturation: d.pictureOptions.saturation,
+        sharpness: d.pictureOptions.sharpness,
+        wdrLevel: d.pictureOptions.wdrLevel,
+        irCut: d.pictureOptions.irCut,
+        wdr: d.pictureOptions.wdr,
+        backlight: d.pictureOptions.backlight,
+        whiteBalance: const ['AUTO', 'MANUAL'],
+        defog: const ['OFF', 'ON', 'AUTO'],
+        noiseReduction: const SettingRange(0, 1),
+      ),
+      streams: [
+        ...d.streams,
+        extra('v2', 'Secondary', 640, 360, 512),
+        extra('v3', 'Mobile', 320, 180, 256),
+      ],
+      lens: const CameraLens(
+        focusMove: 'continuous',
+        focusAuto: true,
+        rotate: 'OFF',
+        rotateModes: ['OFF', 'ON'],
+        degrees: [90, 180, 270],
+        irLamp: ['On', 'Off', 'Auto'],
+      ),
+    );
+  }
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) async {}
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int d) async {}
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) async {}
 
   @override
   Future<void> setPicture(int cameraId, PictureSettings change) async {}
@@ -926,34 +994,43 @@ void main() {
   for (final (tab, dark) in [
     (CameraSettingsTab.general, false),
     (CameraSettingsTab.network, true),
+    (CameraSettingsTab.image, true),
+    (CameraSettingsTab.image, false),
     (CameraSettingsTab.streams, true),
     (CameraSettingsTab.recording, false),
   ]) {
-    testWidgets('camera settings page: ${tab.name}', (tester) async {
-      tester.view.physicalSize = const Size(1400, 1000);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final board = Board(_SettingsSource());
-      await tester.runAsync(board.refresh);
-      await tester.pumpWidget(
-        MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: buildTheme(dark ? Brightness.dark : Brightness.light),
-          home: CameraSettingsPage(
-            board: board,
-            cameraId: 1,
-            initialTab: tab,
-            templates: const ['Office hours'],
-            actions: VmsActions(editCamera: (c, e) async {}),
+    testWidgets(
+      'camera settings page: ${tab.name} ${dark ? 'dark' : 'light'}',
+      (tester) async {
+        tester.view.physicalSize = const Size(1600, 950);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final board = Board(_SettingsSource());
+        await tester.runAsync(board.refresh);
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: buildTheme(dark ? Brightness.dark : Brightness.light),
+            home: CameraSettingsPage(
+              board: board,
+              cameraId: 1,
+              initialTab: tab,
+              templates: const ['Office hours'],
+              actions: VmsActions(
+                editCamera: (c, e) async {},
+                video: _actions().video,
+                ptz: FakePtz(),
+              ),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await _shot(
-        tester,
-        'camera-settings-${tab.name}-${dark ? 'dark' : 'light'}',
-      );
-    });
+        );
+        await _precache(tester);
+        await _shot(
+          tester,
+          'camera-settings-${tab.name}-${dark ? 'dark' : 'light'}',
+        );
+      },
+    );
   }
 
   Future<void> shell(

@@ -278,6 +278,19 @@ abstract interface class CameraDeviceSource {
   });
 }
 
+/// A camera's motorised lens focus, picture rotation and IR lamp
+/// (admins).
+abstract interface class CameraLensSource {
+  /// "near" or "far" moves the focus until "stop"; "auto" focuses once.
+  Future<void> cameraFocus(int cameraId, String action);
+
+  /// Turns the picture: [rotate] OFF, ON (by [degree]) or AUTO.
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree);
+
+  /// Sets the IR lamp On, Off or Auto.
+  Future<void> setCameraIrLamp(int cameraId, String state);
+}
+
 /// A camera's own IP settings (admins).
 abstract interface class CameraNetworkSource {
   Future<CameraNetworkReply> cameraNetwork(int cameraId);
@@ -548,6 +561,7 @@ class ApiClient
         TwoFactorSource,
         AlarmResponseSource,
         CameraDeviceSource,
+        CameraLensSource,
         SetupSource,
         ActionSource,
         TileActionSource,
@@ -2094,6 +2108,28 @@ class ApiClient
       if (bitrate > 0) 'bitrate_kbps': bitrate,
       if (gop > 0) 'gop': gop,
     },
+  );
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/settings/focus',
+    body: {'action': action},
+  );
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree) =>
+      _request(
+        'PUT',
+        '/api/v1/cameras/$cameraId/settings/orientation',
+        body: {'rotate': rotate, 'degree': degree},
+      );
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) => _request(
+    'PUT',
+    '/api/v1/cameras/$cameraId/settings/ir-lamp',
+    body: {'state': state},
   );
 
   @override
