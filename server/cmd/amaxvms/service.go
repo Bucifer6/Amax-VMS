@@ -302,3 +302,15 @@ func runCmd(name string, args ...string) error {
 	}
 	return nil
 }
+
+// serviceControl starts, stops or restarts the installed service, for
+// the installer and the tray icon.
+func serviceControl(args []string) error {
+	if len(args) != 1 || (args[0] != "start" && args[0] != "stop" && args[0] != "restart") {
+		return errors.New("use: amaxvms service start|stop|restart")
+	}
+	if err := checkAdmin(); err != nil {
+		return err
+	}
+	return systemService{}.Control(args[0])
+}

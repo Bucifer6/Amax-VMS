@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/api"
@@ -42,6 +43,11 @@ import (
 
 //go:embed admin.html
 var adminPage []byte
+
+// adminIcon is the window and taskbar icon of the Admin Tool.
+//
+//go:embed admin-icon.png
+var adminIcon []byte
 
 // latestReleaseURL is where the Admin Tool looks for a newer version.
 var latestReleaseURL = "https://api.github.com/repos/Bucifer6/Amax-VMS/releases/latest"
@@ -89,12 +95,18 @@ func admin(args []string) error {
 	url := fmt.Sprintf("http://%s/?t=%s", ln.Addr(), t.token)
 	fmt.Println("Amax Server Admin Tool:", url)
 	fmt.Println("Only this computer can open it. Press Ctrl+C or close this window to quit.")
-	if !*noBrowser {
-		openBrowser(url)
-	}
 	srv := &http.Server{Handler: t, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if !*noBrowser {
+		// The tool opens in a window of its own, and quits when that
+		// window closes; the console it was started from is not needed.
+		if !openAppWindow(url) {
+			openBrowser(url)
+		}
+		hideConsole()
+		go t.quitWhenClosed(ctx, stop)
+	}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -128,6 +140,48 @@ type adminTool struct {
 	token string
 	mux   *http.ServeMux
 	http  *http.Client
+	// seen is when the page last asked for anything and bye when it said
+	// it was closing, in Unix milliseconds, so the tool quits with its
+	// window.
+	seen, bye atomic.Int64
+}
+
+// Closing the window ends the tool: the page says goodbye as it closes
+// (a reload asks again within moments, which keeps the tool), and a page
+// that stops asking for a few minutes is taken as gone too.
+const (
+	adminByeGrace   = 8 * time.Second
+	adminSilence    = 3 * time.Minute
+	adminFirstVisit = 10 * time.Minute
+)
+
+func (t *adminTool) quitWhenClosed(ctx context.Context, quit func()) {
+	start := time.Now()
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			if t.closed(start, now) {
+				fmt.Println("The Admin Tool window was closed.")
+				quit()
+				return
+			}
+		}
+	}
+}
+
+func (t *adminTool) closed(start, now time.Time) bool {
+	seen, bye := t.seen.Load(), t.bye.Load()
+	if seen == 0 {
+		return now.Sub(start) > adminFirstVisit
+	}
+	if bye >= seen && now.UnixMilli()-bye > adminByeGrace.Milliseconds() {
+		return true
+	}
+	return now.UnixMilli()-seen > adminSilence.Milliseconds()
 }
 
 const adminCookie = "amax_admin"
@@ -145,6 +199,14 @@ func newAdminTool(svc adminService, host string) *adminTool {
 	t.mux.HandleFunc("POST /api/backup", t.backup)
 	t.mux.HandleFunc("POST /api/restore", t.restore)
 	t.mux.HandleFunc("GET /api/update", t.update)
+	t.mux.HandleFunc("POST /api/bye", func(w http.ResponseWriter, _ *http.Request) {
+		t.bye.Store(time.Now().UnixMilli())
+		w.WriteHeader(http.StatusNoContent)
+	})
+	t.mux.HandleFunc("GET /icon.png", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(adminIcon)
+	})
 	return t
 }
 
@@ -175,6 +237,9 @@ func (t *adminTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Header.Get("X-Amax-Admin") != "1" {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
+	}
+	if r.URL.Path != "/api/bye" {
+		t.seen.Store(time.Now().UnixMilli())
 	}
 	t.mux.ServeHTTP(w, r)
 }

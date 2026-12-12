@@ -103,6 +103,26 @@ class _FirstRunPageState extends State<FirstRunPage> {
   String _working = '';
   User? _user;
 
+  /// Goes up when the server comes back after a slow restart, so the
+  /// camera step searches the network again.
+  int _serverBack = 0;
+
+  /// Keeps waiting for a server slow to start again, then clears the
+  /// warning and searches for cameras.
+  Future<void> _waitLonger() async {
+    for (var i = 0; i < 10 && mounted; i++) {
+      if (await widget.source.waitUntilUp(limit: const Duration(minutes: 1))) {
+        if (mounted) {
+          setState(() {
+            _error = null;
+            _serverBack++;
+          });
+        }
+        return;
+      }
+    }
+  }
+
   /// The volume picked for recordings; -1 is "another folder".
   late int _volume = _defaultVolume();
 
@@ -187,10 +207,13 @@ class _FirstRunPageState extends State<FirstRunPage> {
             setState(() {
               _step = _Step.cameras;
               _error =
-                  'The server has not come back yet. Your account is made; '
-                  'if adding cameras fails, wait a minute and sign in again.';
+                  'The server is taking longer than usual to start again. '
+                  'Your account is made. This page keeps waiting and looks '
+                  'for cameras as soon as it is back; if it is not back in a '
+                  'few minutes, start it in the Amax Server Admin Tool.';
             });
           }
+          _waitLonger();
           return;
         }
       }
@@ -256,6 +279,7 @@ class _FirstRunPageState extends State<FirstRunPage> {
                       _Step.cameras => [
                         if (_error != null) _errorText(theme),
                         CameraSetupStep(
+                          key: ValueKey(_serverBack),
                           source: widget.source,
                           onDone: () => Navigator.of(context).pop(_user),
                         ),
@@ -708,7 +732,10 @@ class _CameraSetupStepState extends State<CameraSetupStep> {
                     controller: _range,
                     decoration: const InputDecoration(
                       labelText: 'Address range',
-                      hintText: '192.168.1.0/24 or 192.168.1.10-60',
+                      hintText: '192.168.1.0/24 or 192.168.1.10-200',
+                      helperText:
+                          'Also 192.168.1.10 - 192.168.1.200, 192.168.1.* '
+                          'or several, separated by commas',
                       isDense: true,
                     ),
                     onSubmitted: (_) => _searching ? null : _scan(),

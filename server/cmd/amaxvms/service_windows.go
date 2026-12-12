@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -43,7 +44,29 @@ func runningAsService() bool {
 // runService runs the server under the service manager, which asks it to
 // stop through Execute rather than a signal.
 func runService(args []string) error {
+	restartOnErrorExit()
 	return svc.Run(serviceName, &handler{args: args})
+}
+
+// restartOnErrorExit makes sure Windows starts the service again when it
+// stops itself with an error, for services installed by 0.15.0 and
+// earlier, which lacked that setting. It runs as the service, which may
+// change its own settings; a failure only means a restart waits for the
+// next start.
+func restartOnErrorExit() {
+	m, err := mgr.Connect()
+	if err != nil {
+		return
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return
+	}
+	defer s.Close()
+	if on, err := s.RecoveryActionsOnNonCrashFailures(); err == nil && !on {
+		s.SetRecoveryActionsOnNonCrashFailures(true)
+	}
 }
 
 type handler struct{ args []string }
@@ -185,12 +208,19 @@ func installService(exe, dataDir, recDir string, args []string) error {
 		return err
 	}
 	defer s.Close()
-	// Start again after a failure: at once, then after 10 s and 60 s.
+	// Start again after a failure: after 5 s, then 10 s and 60 s.
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
 		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
 		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
 	}, uint32((24 * time.Hour).Seconds())); err != nil {
+		return err
+	}
+	// Without this, Windows only restarts a service that crashes, not one
+	// that stops itself with an error code, which is how the server asks to
+	// be started again after first-run setup picks a recordings disk or a
+	// settings backup is restored. Without it the server stayed stopped.
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
 		return err
 	}
 	return s.Start()
@@ -239,7 +269,8 @@ func elevate(args []string) (bool, error) {
 		cmdline += " " + windows.EscapeArg(a)
 	}
 	params, _ := windows.UTF16PtrFromString(cmdline)
-	if err := windows.ShellExecute(0, verb, file, params, nil, windows.SW_NORMAL); err != nil {
+	// Its console starts minimised: the tool opens a window of its own.
+	if err := windows.ShellExecute(0, verb, file, params, nil, windows.SW_SHOWMINNOACTIVE); err != nil {
 		return true, fmt.Errorf("the Admin Tool needs an administrator: %w", err)
 	}
 	return true, nil
@@ -282,16 +313,37 @@ func (systemService) State() (svcState, error) {
 
 func (systemService) Control(action string) error {
 	return withService(func(s *mgr.Service) error {
-		if action == "stop" || action == "restart" {
+		// Services installed by 0.15.0 and earlier lack this setting.
+		s.SetRecoveryActionsOnNonCrashFailures(true)
+		q, err := s.Query()
+		if err != nil {
+			return err
+		}
+		// A service still stopping can't be started: let it finish.
+		if action == "stop" || action == "restart" || q.State == svc.StopPending {
 			if err := stopAndWait(s); err != nil {
 				return err
 			}
+		} else if action == "start" && (q.State == svc.Running || q.State == svc.StartPending) {
+			return nil
 		}
 		if action == "start" || action == "restart" {
 			return s.Start()
 		}
 		return nil
 	})
+}
+
+// hideConsole closes the console window the program was started with,
+// when nothing else uses it (such as a command prompt someone typed in).
+func hideConsole() {
+	k := windows.NewLazySystemDLL("kernel32.dll")
+	list := k.NewProc("GetConsoleProcessList")
+	var pids [4]uint32
+	n, _, _ := list.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids)))
+	if n == 1 {
+		k.NewProc("FreeConsole").Call()
+	}
 }
 
 func (systemService) Definition() (string, []string, error) {

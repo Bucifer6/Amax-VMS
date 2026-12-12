@@ -92,8 +92,12 @@ func run(cmd string, args []string) error {
 		err = probe(args)
 	case "ai-benchmark":
 		err = aiBenchmark(args)
+	case "service":
+		err = serviceControl(args)
+	case "tray":
+		err = tray(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve, admin, setup-code, discover, probe, ai-benchmark, install or uninstall)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, admin, tray, setup-code, discover, probe, ai-benchmark, service, install or uninstall)", cmd)
 	}
 	return err
 }

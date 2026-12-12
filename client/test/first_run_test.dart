@@ -14,9 +14,19 @@ const fp = 'aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11';
 /// A new server: needs setup, has two cameras on its network and one more
 /// at 10.0.5.9.
 class NewServer extends ApiClient {
-  NewServer(super.base, {super.pinnedFingerprint, this.thisComputer = true});
+  NewServer(
+    super.base, {
+    super.pinnedFingerprint,
+    this.thisComputer = true,
+    this.slow = false,
+  });
 
   final bool thisComputer;
+
+  /// The restarted server is back only after the first wait times out.
+  final bool slow;
+  int _waits = 0;
+  bool get up => !slow || _waits >= 2;
   final setups = <Map<String, String>>[];
   final added = <String>[];
   bool done = false;
@@ -77,10 +87,20 @@ class NewServer extends ApiClient {
   @override
   Future<bool> waitUntilUp({
     Duration limit = const Duration(seconds: 90),
-  }) async => true;
+  }) async {
+    if (!slow) return true;
+    await Future<void>.delayed(const Duration(seconds: 1));
+    _waits++;
+    return up;
+  }
 
   @override
-  Future<List<DiscoveredDevice>> discover() async => const [
+  Future<List<DiscoveredDevice>> discover() async {
+    if (!up) throw const SocketException('connection refused');
+    return _found;
+  }
+
+  static const _found = [
     DiscoveredDevice(
       addresses: ['http://10.0.0.21/onvif/device_service'],
       name: 'Gate',
@@ -241,6 +261,56 @@ void main() {
       expect(saved?.address, 'localhost');
       expect(saved?.fingerprint, fp);
       expect(saved?.username, 'john');
+    },
+  );
+
+  testWidgets(
+    'a server slow to restart is waited for, then cameras are searched for',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectScreen(
+            saved: const SavedServer(),
+            finder: () async => const [
+              FoundServer(
+                host: 'localhost',
+                port: 7443,
+                name: 'nvr1',
+                setupNeeded: true,
+                fingerprint: fp,
+                thisComputer: true,
+              ),
+            ],
+            clientFactory: (base, pin) =>
+                NewServer(base, pinnedFingerprint: pin, slow: true),
+            onConnected: (_, u) {},
+          ),
+        ),
+      );
+      await settle(tester);
+      await tester.enterText(
+        find.byKey(const Key('setup-password')),
+        'a-long-password',
+      );
+      await tester.enterText(
+        find.byKey(const Key('setup-confirm')),
+        'a-long-password',
+      );
+      await tapKey(tester, 'setup-next');
+      await tapKey(tester, 'setup-finish');
+      // The first wait timed out: the cameras step says so, and its
+      // network search failed while the server was down.
+      expect(find.textContaining('taking longer than usual'), findsOneWidget);
+      expect(find.text('10.0.0.21'), findsNothing);
+      // The longer wait finds it back: the warning goes and the search
+      // runs again.
+      await tester.pump(const Duration(seconds: 1));
+      await settle(tester);
+      expect(find.textContaining('taking longer than usual'), findsNothing);
+      expect(find.text('10.0.0.21'), findsOneWidget);
     },
   );
 
