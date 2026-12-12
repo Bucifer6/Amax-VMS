@@ -146,8 +146,8 @@ class _RaiseAlarmDialogState extends State<_RaiseAlarmDialog> {
   );
 }
 
-/// The always-visible buttons on a live tile: record now, raise an alarm
-/// and open full size.
+/// The buttons on a live tile: record now and raise an alarm. A double
+/// click opens the camera full size.
 class TileQuickActions extends StatelessWidget {
   const TileQuickActions({
     super.key,
@@ -210,7 +210,6 @@ class TileQuickActions extends StatelessWidget {
           () => raiseAlarmOn(context, board, tile),
           color: AmaxBrand.gold,
         ),
-        button('Open full size', Icons.open_in_full, onOpen),
       ],
     );
   }

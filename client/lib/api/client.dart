@@ -129,6 +129,12 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// The analytics' outlines over live video. Servers before 0.19 have none.
+abstract interface class LiveBoxSource {
+  /// The latest outlines of each camera the user may see, by camera.
+  Future<Map<int, List<LiveBox>>> liveBoxes();
+}
+
 /// Quick actions on a live tile: recording on demand and raising an
 /// alarm by hand. Servers before 0.16 have neither.
 abstract interface class TileActionSource {
@@ -556,7 +562,8 @@ class ApiClient
         ServerLogSource,
         ClockSource,
         CameraNetworkSource,
-        EventPrefsSource {
+        EventPrefsSource,
+        LiveBoxSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1212,6 +1219,10 @@ class ApiClient
   @override
   Future<ServerStatus> status() async =>
       ServerStatus.fromJson(await _request('GET', '/api/v1/status'));
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async =>
+      liveBoxesFromJson(await _request('GET', '/api/v1/analytics/live'));
 
   /// Live events until the connection drops; the caller reconnects.
   @override

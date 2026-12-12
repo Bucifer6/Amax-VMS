@@ -1,4 +1,5 @@
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+import 'package:flutter/gestures.dart'
+    show kDoubleTapTimeout, kSecondaryMouseButton, PointerDeviceKind;
 
 // Renders the app's main screens to PNG files with made-up data, for
 // documentation. Not part of the test suite; run it with:
@@ -35,6 +36,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
+import '../../test/ptz_test.dart' show FakePtz;
 
 import 'package:amax_vms/screens/camera_clocks.dart';
 
@@ -50,8 +52,28 @@ class _Source
         VmsSource,
         AlarmResponseSource,
         TileActionSource,
-        EventPrefsSource {
+        EventPrefsSource,
+        LiveBoxSource {
   EventPrefs? _mine;
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async => {
+    1: const [
+      LiveBox(
+        kind: 'person',
+        score: 0.91,
+        box: Rect.fromLTRB(0.42, 0.38, 0.5, 0.78),
+      ),
+      LiveBox(
+        kind: 'vehicle',
+        score: 0.84,
+        box: Rect.fromLTRB(0.08, 0.5, 0.36, 0.86),
+      ),
+    ],
+    5: const [
+      LiveBox(kind: 'motion', box: Rect.fromLTRB(0.55, 0.3, 0.8, 0.7)),
+    ],
+  };
 
   @override
   Future<MyEventPrefs> myEventPrefs() async => MyEventPrefs(
@@ -135,6 +157,7 @@ class _Source
           online: id != 8,
           recording: id != 8,
           viewers: 1,
+          audio: id == 1 || id == 6 ? 'G711' : '',
         ),
     ],
   );
@@ -836,6 +859,7 @@ VmsActions _actions() => VmsActions(
     gaplessPlayback: true,
   ),
   recordings: (context, camera, stream, {at}) {},
+  ptz: FakePtz(),
   addCamera: (_) {},
   removeCamera: (_) async {},
   editCamera: (_, _) async {},
@@ -1215,14 +1239,62 @@ void main() {
       brightness: Brightness.dark,
       views: nine(),
     );
-    await tester.tap(find.byTooltip('Tile options for Perimeter east'));
-    // A tile opens full size on a double tap, so a single tap waits.
-    await tester.pump(kDoubleTapTimeout);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Open full size'));
+    // A double click on a tile opens the camera full size.
+    final atPerimeter =
+        tester.getCenter(find.byTooltip('Tile options for Perimeter east')) +
+        const Offset(-150, 120);
+    await tester.tapAt(atPerimeter);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(atPerimeter);
     await tester.pumpAndSettle();
     await _precache(tester);
     await _shot(tester, 'desktop-camera-dark');
+  });
+
+  testWidgets('desktop camera page with PTZ', (tester) async {
+    await shell(
+      tester,
+      size: const Size(1600, 1000),
+      brightness: Brightness.dark,
+      views: nine(),
+    );
+    // A double click on a tile opens the camera full size.
+    final atMain =
+        tester.getCenter(find.byTooltip('Tile options for Main gate')) +
+        const Offset(-150, 120);
+    await tester.tapAt(atMain);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(atMain);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PTZ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Listen to the camera'));
+    await tester.pumpAndSettle();
+    await _precache(tester);
+    await _shot(tester, 'desktop-camera-ptz-dark');
+    await tester.tap(find.byTooltip('Outputs'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-camera-outputs-dark');
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(
+      tester.getCenter(find.byTooltip('Tile options for Main gate')) +
+          const Offset(-150, 120),
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-live-hover-dark');
+    await mouse.removePointer();
+    await tester.tapAt(
+      tester.getCenter(find.byTooltip('Tile options for Car park north')) +
+          const Offset(-150, 120),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-tile-right-click-dark');
   });
 
   testWidgets('phone', (tester) async {

@@ -306,6 +306,10 @@ class Board extends ChangeNotifier {
     _notify();
   }
 
+  /// Whether the camera sends sound with its video.
+  bool hasAudio(int cameraId) =>
+      _status.values.any((s) => s.cameraId == cameraId && s.audio.isNotEmpty);
+
   bool _online(int id) =>
       _status.values.any((s) => s.cameraId == id && s.online);
 
@@ -434,6 +438,7 @@ class Board extends ChangeNotifier {
       online: online ?? was?.online ?? false,
       recording: recording ?? was?.recording ?? false,
       viewers: was?.viewers ?? 0,
+      audio: was?.audio ?? '',
     );
     switch (e.type) {
       case 'camera.added':

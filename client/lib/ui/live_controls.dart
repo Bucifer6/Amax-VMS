@@ -1,0 +1,500 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../api/client.dart';
+import '../api/models.dart';
+import '../state/board.dart';
+import '../state/live_audio.dart';
+import '../state/live_boxes.dart';
+import '../state/overlays.dart';
+import 'camera_caps.dart';
+import 'ptz.dart';
+import 'ptz_point.dart';
+import 'relays.dart';
+import 'widgets.dart';
+
+/// Live video of one camera with the controls that sit on the picture:
+/// the mouse wheel zooms into the picture; buttons turn on the PTZ pad
+/// (and pointing by clicking), trigger an output, play the camera's sound
+/// with its volume, and show or hide the analytics outlines. Each button
+/// only shows when the camera has that ability. Used by live tiles and
+/// the camera page.
+class LiveCameraVideo extends StatefulWidget {
+  const LiveCameraVideo({
+    super.key,
+    required this.board,
+    required this.cameraId,
+    required this.video,
+    this.controls,
+    this.compact = false,
+    this.cover = false,
+    this.onReplay,
+  });
+
+  /// Plays the last 30 seconds; null hides the button.
+  final VoidCallback? onReplay;
+
+  final Board board;
+  final int cameraId;
+  final Widget video;
+
+  /// PTZ and outputs, for users who may use them; null for viewers.
+  final PtzSource? controls;
+
+  /// A live tile: smaller buttons, no hint line.
+  final bool compact;
+
+  /// True when the video fills the space, cropping the picture.
+  final bool cover;
+
+  @override
+  State<LiveCameraVideo> createState() => _LiveCameraVideoState();
+}
+
+class _LiveCameraVideoState extends State<LiveCameraVideo> {
+  bool _ptzOn = false;
+  bool _ptz = false;
+  bool _outputs = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(LiveCameraVideo old) {
+    super.didUpdateWidget(old);
+    if (old.cameraId != widget.cameraId || old.controls != widget.controls) {
+      _ptzOn = _ptz = _outputs = false;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final src = widget.controls;
+    if (src == null) return;
+    final id = widget.cameraId;
+    final (info, relays) = await (
+      CameraCaps.ptz(src, id),
+      CameraCaps.relays(src, id),
+    ).wait;
+    if (!mounted || id != widget.cameraId) return;
+    setState(() {
+      _ptz = info.supported;
+      _outputs = relays.isNotEmpty;
+    });
+  }
+
+  double get _aspect {
+    final s = widget.board.media.fullStream(widget.cameraId);
+    return s != null && s.width > 0 && s.height > 0
+        ? s.width / s.height
+        : 16 / 9;
+  }
+
+  String get _name =>
+      widget.board.tile(widget.cameraId)?.name ?? 'Camera ${widget.cameraId}';
+
+  @override
+  Widget build(BuildContext context) {
+    final src = widget.controls;
+    final boxSource = widget.board.source is LiveBoxSource
+        ? widget.board.source as LiveBoxSource
+        : null;
+    final audio = widget.board.hasAudio(widget.cameraId);
+    final ptzOn = _ptzOn && _ptz && src != null;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        PtzVideo(
+          cameraId: widget.cameraId,
+          source: src,
+          aspect: _aspect,
+          pointing: ptzOn,
+          compact: widget.compact,
+          cover: widget.cover,
+          child: boxSource == null
+              ? widget.video
+              : Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    widget.video,
+                    BoxesOverlay(
+                      boxes: LiveBoxes.of(boxSource),
+                      cameraId: widget.cameraId,
+                      aspect: _aspect,
+                      cover: widget.cover,
+                    ),
+                  ],
+                ),
+        ),
+        Positioned(
+          left: 8,
+          bottom: 8,
+          child: HoverOnly(
+            child: _ControlBar(
+              compact: widget.compact,
+              children: [
+                if (widget.onReplay != null)
+                  _BarButton(
+                    tooltip: 'Instant replay · 30 seconds',
+                    icon: Icons.replay_30,
+                    compact: widget.compact,
+                    onPressed: widget.onReplay!,
+                  ),
+                if (_ptz && src != null)
+                  _BarButton(
+                    tooltip: ptzOn ? 'Hide PTZ controls' : 'PTZ controls',
+                    icon: Icons.control_camera,
+                    label: 'PTZ',
+                    on: ptzOn,
+                    compact: widget.compact,
+                    onPressed: () => setState(() => _ptzOn = !_ptzOn),
+                  ),
+                if (_outputs && src != null)
+                  _BarButton(
+                    tooltip: 'Outputs',
+                    icon: Icons.power_settings_new,
+                    compact: widget.compact,
+                    onPressed: () => showOutputs(
+                      context,
+                      source: src,
+                      cameraId: widget.cameraId,
+                      cameraName: _name,
+                    ),
+                  ),
+                if (audio)
+                  _AudioButton(
+                    cameraId: widget.cameraId,
+                    compact: widget.compact,
+                  ),
+                if (boxSource != null)
+                  ListenableBuilder(
+                    listenable: OverlayPrefs.instance,
+                    builder: (context, _) {
+                      final on = OverlayPrefs.instance.showsBoxes(
+                        widget.cameraId,
+                      );
+                      return _BarButton(
+                        tooltip: on
+                            ? 'Hide analytics outlines'
+                            : 'Show analytics outlines',
+                        icon: on
+                            ? Icons.center_focus_strong
+                            : Icons.center_focus_weak,
+                        on: on,
+                        compact: widget.compact,
+                        onPressed: () =>
+                            OverlayPrefs.instance.toggleBoxes(widget.cameraId),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (ptzOn)
+          Positioned(
+            right: 8,
+            bottom: widget.compact ? 8 : 64,
+            child: HoverOnly(
+              child: PtzPanel(
+                source: src,
+                cameraId: widget.cameraId,
+                compact: true,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The see-through strip of buttons on the picture.
+class _ControlBar extends StatelessWidget {
+  const _ControlBar({required this.children, required this.compact});
+
+  final List<Widget> children;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Material(
+      color: Colors.black54,
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
+        child: Row(mainAxisSize: MainAxisSize.min, children: children),
+      ),
+    );
+  }
+}
+
+class _BarButton extends StatelessWidget {
+  const _BarButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    required this.compact,
+    this.label,
+    this.on = false,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final String? label;
+  final bool on, compact;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = on ? const Color(0xFF9CC3EE) : Colors.white;
+    if (label != null && !compact) {
+      return Semantics(
+        toggled: on,
+        child: TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: color,
+            backgroundColor: on ? Colors.white12 : null,
+          ),
+          onPressed: onPressed,
+          icon: Icon(icon, size: 20),
+          label: Text(label!),
+        ),
+      );
+    }
+    return IconButton(
+      tooltip: tooltip,
+      isSelected: on,
+      color: color,
+      selectedIcon: Icon(icon, color: color),
+      visualDensity: compact ? VisualDensity.compact : null,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(
+        width: compact ? 30 : 40,
+        height: compact ? 30 : 40,
+      ),
+      iconSize: compact ? 18 : 22,
+      onPressed: onPressed,
+      icon: Icon(icon),
+    );
+  }
+}
+
+/// Plays or mutes the camera's sound; while it plays, a volume slider.
+class _AudioButton extends StatelessWidget {
+  const _AudioButton({required this.cameraId, required this.compact});
+
+  final int cameraId;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final audio = LiveAudio.instance;
+    return ListenableBuilder(
+      listenable: audio,
+      builder: (context, _) {
+        final on = audio.listening(cameraId);
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _BarButton(
+              tooltip: on ? 'Mute the camera\'s sound' : 'Listen to the camera',
+              icon: on ? Icons.volume_up : Icons.volume_off,
+              on: on,
+              compact: compact,
+              onPressed: () => audio.toggle(cameraId),
+            ),
+            if (on)
+              SizedBox(
+                width: compact ? 80 : 120,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    activeTrackColor: const Color(0xFF9CC3EE),
+                    inactiveTrackColor: Colors.white24,
+                    thumbColor: Colors.white,
+                    overlayShape: SliderComponentShape.noOverlay,
+                    trackHeight: 3,
+                  ),
+                  child: Slider(
+                    value: audio.volume,
+                    semanticFormatterCallback: (v) =>
+                        'Volume ${(v * 100).round()}%',
+                    onChanged: (v) => audio.volume = v,
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Draws the analytics' outlines over the picture: people, vehicles and
+/// what moved, each labelled. Follows the app's setting and the camera's
+/// own toggle.
+class BoxesOverlay extends StatefulWidget {
+  const BoxesOverlay({
+    super.key,
+    required this.boxes,
+    required this.cameraId,
+    required this.aspect,
+    this.cover = false,
+  });
+
+  final LiveBoxes boxes;
+  final int cameraId;
+  final double aspect;
+  final bool cover;
+
+  @override
+  State<BoxesOverlay> createState() => _BoxesOverlayState();
+}
+
+class _BoxesOverlayState extends State<BoxesOverlay> {
+  bool _watching = false;
+
+  @override
+  void initState() {
+    super.initState();
+    OverlayPrefs.instance.addListener(_sync);
+    _follow();
+  }
+
+  @override
+  void didUpdateWidget(BoxesOverlay old) {
+    super.didUpdateWidget(old);
+    if (old.boxes != widget.boxes) {
+      if (_watching) old.boxes.unwatch();
+      _watching = false;
+    }
+    _follow();
+  }
+
+  /// Watches the outlines while they are wanted.
+  void _follow() {
+    final want = OverlayPrefs.instance.showsBoxes(widget.cameraId);
+    if (want == _watching) return;
+    _watching = want;
+    want ? widget.boxes.watch() : widget.boxes.unwatch();
+  }
+
+  void _sync() {
+    _follow();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    OverlayPrefs.instance.removeListener(_sync);
+    if (_watching) widget.boxes.unwatch();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_watching) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: ListenableBuilder(
+        listenable: widget.boxes,
+        builder: (context, _) {
+          final list = widget.boxes.boxesFor(widget.cameraId);
+          if (list.isEmpty) return const SizedBox.shrink();
+          return CustomPaint(
+            painter: BoxesPainter(
+              boxes: list,
+              aspect: widget.aspect,
+              cover: widget.cover,
+              font: DefaultTextStyle.of(context).style.fontFamily,
+            ),
+            size: Size.infinite,
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Paints outlines, placed on the picture as the video fits it.
+class BoxesPainter extends CustomPainter {
+  BoxesPainter({
+    required this.boxes,
+    required this.aspect,
+    this.cover = false,
+    this.font,
+  });
+
+  final List<LiveBox> boxes;
+  final double aspect;
+  final bool cover;
+
+  /// The app's font, for the labels.
+  final String? font;
+
+  static Color colorOf(String kind) => switch (kind) {
+    'person' => const Color(0xFF4CC38A),
+    'vehicle' => const Color(0xFF5AB0FF),
+    'motion' => const Color(0xFFE5AD4A),
+    _ => const Color(0xFFD38CFF),
+  };
+
+  /// The picture's rectangle in a space of [size].
+  Rect picture(Size size) {
+    final a = aspect > 0 ? aspect : 16 / 9;
+    var w = size.width, h = size.width / a;
+    if (cover ? h < size.height : h > size.height) {
+      h = size.height;
+      w = h * a;
+    }
+    return Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pic = picture(size);
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    for (final b in boxes) {
+      final r = Rect.fromLTRB(
+        pic.left + b.box.left * pic.width,
+        pic.top + b.box.top * pic.height,
+        pic.left + b.box.right * pic.width,
+        pic.top + b.box.bottom * pic.height,
+      );
+      final color = colorOf(b.kind);
+      canvas.drawRect(
+        r,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = b.kind == 'motion' ? 1.5 : 2,
+      );
+      final text = TextPainter(
+        text: TextSpan(
+          text: b.score > 0
+              ? '${b.label} ${(b.score * 100).round()}%'
+              : b.label,
+          style: TextStyle(
+            fontFamily: font,
+            color: Colors.black,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final top = r.top - text.height - 2 < 0 ? r.top : r.top - text.height - 2;
+      final label = Rect.fromLTWH(r.left, top, text.width + 6, text.height + 2);
+      canvas.drawRect(label, Paint()..color = color);
+      text.paint(canvas, label.topLeft + const Offset(3, 1));
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(BoxesPainter old) =>
+      old.boxes != boxes || old.aspect != aspect || old.cover != cover;
+}

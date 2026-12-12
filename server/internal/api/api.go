@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
@@ -100,6 +101,9 @@ type Server struct {
 	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
+	// Live keeps the analytics' latest outlines for drawing over live
+	// video; nil draws none.
+	Live *analytics.Live
 	// AI says what runs the AI models, for the system page.
 	AI AIStatus
 	// SearchModel is the free-text footage search model; nil turns
@@ -190,6 +194,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/point", s.require(operator, s.ptzPoint))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
+	mux.Handle("GET /api/v1/analytics/live", s.require(viewer, s.liveBoxes))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))
 

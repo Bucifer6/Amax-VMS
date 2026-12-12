@@ -5,15 +5,24 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import 'camera_caps.dart';
 
 /// Pan, tilt and zoom controls for one camera. Shows nothing for a camera
 /// that can't move. Hold a button to keep moving; a tap, Enter or Space
 /// moves a short step.
 class PtzPanel extends StatefulWidget {
-  const PtzPanel({super.key, required this.source, required this.cameraId});
+  const PtzPanel({
+    super.key,
+    required this.source,
+    required this.cameraId,
+    this.compact = false,
+  });
 
   final PtzSource source;
   final int cameraId;
+
+  /// A small see-through pad laid over live video, for a tile.
+  final bool compact;
 
   /// How often a held button repeats its move. The server tells the camera
   /// to stop a second after the last one.
@@ -53,7 +62,7 @@ class _PtzPanelState extends State<PtzPanel> {
 
   Future<void> _load() async {
     try {
-      final info = await widget.source.ptzInfo(widget.cameraId);
+      final info = await CameraCaps.ptz(widget.source, widget.cameraId);
       if (mounted) setState(() => _info = info);
     } catch (e) {
       // A camera that can't be reached shows no controls, not an error:
@@ -113,6 +122,7 @@ class _PtzPanelState extends State<PtzPanel> {
       _HoldButton(
         label: label,
         icon: icon,
+        size: widget.compact ? 30 : 44,
         onStart: () => _start(p, t, z),
         onEnd: _halt,
         onNudge: () => _nudge(p, t, z),
@@ -122,7 +132,8 @@ class _PtzPanelState extends State<PtzPanel> {
   Widget build(BuildContext context) {
     final info = _info;
     if (info == null || !info.supported) return const SizedBox.shrink();
-    const gap = SizedBox(width: 44, height: 44);
+    final d = widget.compact ? 30.0 : 44.0;
+    final gap = SizedBox(width: d, height: d);
     final pad = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -156,11 +167,51 @@ class _PtzPanelState extends State<PtzPanel> {
       mainAxisSize: MainAxisSize.min,
       children: [
         _button('Zoom in', Icons.zoom_in, 0, 0, 1),
-        const SizedBox(height: 8),
+        SizedBox(height: widget.compact ? 4 : 8),
         _button('Zoom out', Icons.zoom_out, 0, 0, -1),
       ],
     );
     final theme = Theme.of(context);
+    if (widget.compact) {
+      return Material(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              pad,
+              const SizedBox(width: 6),
+              zoom,
+              if (info.presets.isNotEmpty)
+                PopupMenuButton<PtzPreset>(
+                  tooltip: 'Go to preset',
+                  iconColor: Colors.white,
+                  icon: const Icon(Icons.bookmark_outline, size: 20),
+                  onSelected: _preset,
+                  itemBuilder: (_) => [
+                    for (final p in info.presets)
+                      PopupMenuItem(value: p, child: Text(p.name)),
+                  ],
+                ),
+              if (_error != null)
+                Tooltip(
+                  message: _error!,
+                  child: const Padding(
+                    padding: EdgeInsets.only(left: 4),
+                    child: Icon(
+                      Icons.error_outline,
+                      color: Color(0xFFFFB4AB),
+                      size: 20,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
     return Material(
       color: const Color(0xFF242424),
       child: Theme(
@@ -258,10 +309,12 @@ class _HoldButton extends StatefulWidget {
     required this.onStart,
     required this.onEnd,
     required this.onNudge,
+    this.size = 44,
   });
 
   final String label;
   final IconData icon;
+  final double size;
   final VoidCallback onStart, onEnd, onNudge;
 
   @override
@@ -313,8 +366,8 @@ class _HoldButtonState extends State<_HoldButton> {
             onPointerCancel: (_) => _up(),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 100),
-              width: 44,
-              height: 44,
+              width: widget.size,
+              height: widget.size,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: _held ? Colors.white24 : Colors.white10,
@@ -323,7 +376,7 @@ class _HoldButtonState extends State<_HoldButton> {
                   width: _focused ? 2 : 1,
                 ),
               ),
-              child: Icon(widget.icon, color: fg, size: 28),
+              child: Icon(widget.icon, color: fg, size: widget.size * 0.64),
             ),
           ),
         ),

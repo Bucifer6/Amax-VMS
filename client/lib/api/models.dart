@@ -287,6 +287,7 @@ class StreamStatus {
     required this.online,
     required this.recording,
     required this.viewers,
+    this.audio = '',
   });
 
   final int cameraId;
@@ -295,12 +296,16 @@ class StreamStatus {
   final bool recording;
   final int viewers;
 
+  /// The stream's sound track, such as "G711"; empty without sound.
+  final String audio;
+
   factory StreamStatus.fromJson(Map<String, dynamic> j) => StreamStatus(
     cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
     role: j['role'] as String? ?? '',
     online: j['online'] as bool? ?? false,
     recording: j['recording'] as bool? ?? false,
     viewers: (j['viewers'] as num?)?.toInt() ?? 0,
+    audio: j['audio'] as String? ?? '',
   );
 }
 
@@ -3133,4 +3138,49 @@ int? maskToPrefix(String mask) {
   // The rest must be zero: 255.0.255.0 is no mask.
   final rest = prefix == 32 ? 0 : bits & ((1 << (32 - prefix)) - 1);
   return rest == 0 ? prefix : null;
+}
+
+/// Something the server's analytics outlined on a camera's latest
+/// picture: a person, a vehicle, what moved, or a site model's class.
+class LiveBox {
+  const LiveBox({required this.kind, required this.box, this.score = 0});
+
+  final String kind;
+
+  /// Left, top, right and bottom as fractions of the picture.
+  final Rect box;
+  final double score;
+
+  factory LiveBox.fromJson(Map<String, dynamic> j) {
+    final b = [
+      for (final v in (j['box'] as List? ?? const [])) (v as num).toDouble(),
+    ];
+    return LiveBox(
+      kind: j['kind'] as String? ?? '',
+      score: (j['score'] as num?)?.toDouble() ?? 0,
+      box: b.length == 4 ? Rect.fromLTRB(b[0], b[1], b[2], b[3]) : Rect.zero,
+    );
+  }
+
+  /// How it is labelled on the video.
+  String get label => switch (kind) {
+    'person' => 'Person',
+    'vehicle' => 'Vehicle',
+    'motion' => 'Motion',
+    _ => kind.isEmpty ? 'Object' : kind[0].toUpperCase() + kind.substring(1),
+  };
+}
+
+/// The latest analytics outlines of each camera, by camera id.
+Map<int, List<LiveBox>> liveBoxesFromJson(Map<String, dynamic> j) {
+  final out = <int, List<LiveBox>>{};
+  for (final e in ((j['cameras'] as Map?) ?? const {}).entries) {
+    final id = int.tryParse('${e.key}');
+    if (id == null) continue;
+    out[id] = [
+      for (final b in ((e.value as Map)['boxes'] as List? ?? const []))
+        LiveBox.fromJson((b as Map).cast<String, dynamic>()),
+    ];
+  }
+  return out;
 }

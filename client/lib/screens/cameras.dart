@@ -9,9 +9,7 @@ import 'camera_fields.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
 import '../ui/theme.dart';
-import '../ui/ptz.dart';
-import '../ui/ptz_point.dart';
-import '../ui/relays.dart';
+import '../ui/live_controls.dart';
 import '../ui/widgets.dart';
 
 /// Every camera as a card, for phones and narrow windows.
@@ -334,19 +332,15 @@ class CameraPage extends StatelessWidget {
                               'media service running, or this camera has no '
                               'streams.',
                             )
-                          : PtzVideo(
+                          : LiveCameraVideo(
+                              board: board,
                               cameraId: cameraId,
-                              source: user.canAcknowledge ? actions.ptz : null,
-                              aspect: live.width > 0 && live.height > 0
-                                  ? live.width / live.height
-                                  : 16 / 9,
-                              child: actions.video!(context, live, true),
+                              controls: user.canAcknowledge
+                                  ? actions.ptz
+                                  : null,
+                              video: actions.video!(context, live, true),
                             ),
                     ),
-                    if (user.canAcknowledge && actions.ptz != null)
-                      PtzPanel(source: actions.ptz!, cameraId: cameraId),
-                    if (user.canAcknowledge && actions.ptz != null)
-                      RelayPanel(source: actions.ptz!, cameraId: cameraId),
                     if (live != null)
                       Padding(
                         padding: const EdgeInsets.all(8),
