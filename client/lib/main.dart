@@ -10,6 +10,7 @@ import 'screens/playback.dart';
 import 'screens/shell.dart';
 import 'state/board.dart';
 import 'state/data_saver.dart';
+import 'state/overlays.dart';
 import 'state/saved.dart';
 import 'state/views.dart';
 import 'ui/theme.dart';
@@ -24,6 +25,7 @@ Future<void> main() async {
   final saved = await SavedServer.load();
   final theme = await ThemeChoice.load();
   await dataSaver.load();
+  await OverlayPrefs.instance.load();
   await LiveEngineChoice.load();
   runApp(AmaxVmsApp(saved: saved, theme: theme));
 }
@@ -228,6 +230,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
               rtspsPort: board.media.rtspsPort,
               iceServers: board.media.iceServers,
               path: path,
+              cameraId: stream.cameraId,
               fallbackPath: path == smallPath ? null : smallPath,
               contain: full,
             );

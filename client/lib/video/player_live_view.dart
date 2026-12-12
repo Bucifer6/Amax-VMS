@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../api/client.dart';
+import '../state/live_audio.dart';
 import 'rtsp_tunnel.dart';
 
 /// Plays one live stream with the media player (libmpv) over the server's
@@ -19,6 +20,7 @@ class PlayerLiveView extends StatefulWidget {
     required this.client,
     required this.port,
     required this.path,
+    this.cameraId,
     this.fit = BoxFit.cover,
   });
 
@@ -29,6 +31,10 @@ class PlayerLiveView extends StatefulWidget {
 
   /// The media server path, such as "cam1_lo".
   final String path;
+
+  /// The app's id for the camera, for its sound; read from [path] when
+  /// not given.
+  final int? cameraId;
   final BoxFit fit;
 
   @override
@@ -54,9 +60,30 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   bool _disposed = false;
   String? _lastError;
 
+  late int? _camera = widget.cameraId ?? LiveAudio.cameraOfPath(widget.path);
+  bool? _audioOn;
+
+  /// Plays the camera's sound while the user listens to it here.
+  Future<void> _applyAudio() async {
+    if (_disposed || !_configured) return;
+    final on = _camera != null && LiveAudio.instance.plays(_camera!, this);
+    try {
+      if (on != _audioOn) {
+        _audioOn = on;
+        final p = _player.platform;
+        if (p is NativePlayer) await p.setProperty('aid', on ? 'auto' : 'no');
+      }
+      await _player.setVolume(on ? LiveAudio.instance.volume * 100 : 0);
+    } catch (_) {
+      // Sound is a bonus: video carries on without it.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    if (_camera != null) LiveAudio.instance.join(_camera!, this);
+    LiveAudio.instance.addListener(_applyAudio);
     _subs
       ..add(
         _player.stream.width.listen((w) {
@@ -92,6 +119,12 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   void didUpdateWidget(PlayerLiveView old) {
     super.didUpdateWidget(old);
     if (old.path != widget.path || old.port != widget.port) {
+      final cam = widget.cameraId ?? LiveAudio.cameraOfPath(widget.path);
+      if (cam != _camera) {
+        if (_camera != null) LiveAudio.instance.leave(_camera!, this);
+        _camera = cam;
+        if (cam != null) LiveAudio.instance.join(cam, this);
+      }
       _failures = 0;
       _restart(Duration.zero);
     }
@@ -100,7 +133,8 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   Future<void> _configure() async {
     final p = _player.platform;
     if (p is! NativePlayer) return;
-    // Low latency: no cache, no audio, start as soon as a picture decodes.
+    // Low latency: no cache, no sound until asked for, start as soon as a
+    // picture decodes.
     for (final (k, v) in [
       ('profile', 'low-latency'),
       ('hwdec', 'auto-safe'),
@@ -127,6 +161,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
       if (!_configured) {
         await _configure();
         _configured = true;
+        await _applyAudio();
       }
       final tunnel = await RtspTunnel.forClient(widget.client, widget.port);
       if (_disposed) return;
@@ -174,6 +209,8 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   @override
   void dispose() {
     _disposed = true;
+    LiveAudio.instance.removeListener(_applyAudio);
+    if (_camera != null) LiveAudio.instance.leave(_camera!, this);
     _retry?.cancel();
     _watchdog?.cancel();
     for (final s in _subs) {

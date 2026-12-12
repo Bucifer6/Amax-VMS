@@ -391,7 +391,9 @@ class CameraView {
           break;
         }
         final c = s < oldCells.length ? oldCells[s] : null;
-        if (c != null && used.add(c)) {
+        // Each old tile's camera goes to one new tile only (splitting a
+        // tile doesn't copy it), but a camera shown twice stays twice.
+        if (c != null && used.add(s)) {
           cam = c;
           break;
         }
@@ -512,16 +514,11 @@ class Views extends ChangeNotifier {
     selectedCell = empty >= 0 ? empty : 0;
   }
 
-  /// Puts a camera in a tile. If the camera is already in another tile of
-  /// this view, the two tiles swap, so a camera appears only once.
+  /// Puts a camera in a tile. A camera may be in several tiles of a view,
+  /// such as a wide shot beside a zoomed-in one.
   void place(int cell, int cameraId) {
     final cells = current.cells;
     if (cell < 0 || cell >= cells.length) return;
-    final from = cells.indexOf(cameraId);
-    if (from >= 0 && from != cell) {
-      cells[from] = cells[cell];
-      current.tours.remove(from);
-    }
     cells[cell] = cameraId;
     current.tours.remove(cell);
     // Move on to the next empty tile, so picking cameras fills the grid.

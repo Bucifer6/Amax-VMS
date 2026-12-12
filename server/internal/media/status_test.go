@@ -22,7 +22,7 @@ func TestMonitorPublishesChanges(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"itemCount":3,"items":[
 			{"name":"cam1_hi","online":%t,"recording":%t,"readerCount":2},
-			{"name":"cam1_lo","online":true,"recording":true},
+			{"name":"cam1_lo","online":true,"recording":true,"tracks":["H264","G711"]},
 			{"name":"other","online":true}]}`, online.Load(), online.Load())
 	}))
 	defer api.Close()
@@ -38,6 +38,11 @@ func TestMonitorPublishesChanges(t *testing.T) {
 	}
 	if len(m.Status()) != 2 {
 		t.Fatalf("status = %+v (non-camera path should be ignored)", m.Status())
+	}
+	for _, st := range m.Status() {
+		if want := map[string]string{"hi": "", "lo": "G711"}[st.Role]; st.Audio != want {
+			t.Fatalf("%s audio = %q, want %q", st.Path, st.Audio, want)
+		}
 	}
 	select {
 	case e := <-ch:

@@ -16,6 +16,7 @@ class LiveVideo extends StatefulWidget {
     required this.webrtcPort,
     required this.rtspsPort,
     required this.path,
+    this.cameraId,
     this.iceServers = const [],
     this.fallbackPath,
     this.contain = false,
@@ -31,6 +32,10 @@ class LiveVideo extends StatefulWidget {
   /// The media server's RTSPS port; 0 when it can't be reached (relay).
   final int rtspsPort;
   final String path;
+
+  /// The app's id for the camera, for its sound; read from [path] when
+  /// not given.
+  final int? cameraId;
   final List<String> iceServers;
 
   /// Show the whole picture (full view) rather than filling the tile.
@@ -69,6 +74,7 @@ class _LiveVideoState extends State<LiveVideo> {
         client: widget.client,
         port: widget.rtspsPort,
         path: widget.path,
+        cameraId: widget.cameraId,
         fit: widget.contain ? BoxFit.contain : BoxFit.cover,
       );
     }
@@ -77,6 +83,7 @@ class _LiveVideoState extends State<LiveVideo> {
       port: widget.webrtcPort,
       iceServers: widget.iceServers,
       path: widget.path,
+      cameraId: widget.cameraId,
       fallbackPath: widget.fallbackPath,
       fit: widget.contain
           ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain

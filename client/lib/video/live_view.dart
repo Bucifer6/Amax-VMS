@@ -4,6 +4,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../state/live_audio.dart';
 
 /// Plays one stream from the media server over WebRTC (WHEP), and
 /// reconnects by itself if the stream stops.
@@ -20,6 +21,7 @@ class LiveView extends StatefulWidget {
     required this.client,
     required this.port,
     required this.path,
+    this.cameraId,
     this.fit = RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
     this.iceServers = const [],
     this.fallbackPath,
@@ -41,6 +43,10 @@ class LiveView extends StatefulWidget {
 
   /// The media server path, such as "cam1_lo".
   final String path;
+
+  /// The app's id for the camera, for its sound; read from [path] when
+  /// not given.
+  final int? cameraId;
   final RTCVideoViewObjectFit fit;
 
   @override
@@ -70,9 +76,41 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
   bool _disposed = false;
   Timer? _noPicture;
 
+  // Sound: asked for only while the user listens to this camera, so other
+  // tiles don't play it or spend the bandwidth.
+  late int? _camera = widget.cameraId ?? LiveAudio.cameraOfPath(widget.path);
+  MediaStreamTrack? _audioTrack;
+  bool _withAudio = false;
+
+  bool get _wantsAudio =>
+      _camera != null && LiveAudio.instance.plays(_camera!, this);
+
+  void _audioChanged() {
+    if (_disposed) return;
+    final want = _wantsAudio;
+    if (want && !_withAudio && _pc != null) {
+      _restart(Duration.zero); // connect again, asking for the sound
+      return;
+    }
+    _applyAudio();
+  }
+
+  void _applyAudio() {
+    final t = _audioTrack;
+    if (t == null) return;
+    final on = _wantsAudio;
+    t.enabled = on;
+    if (on) {
+      // The native volume runs 0 to 10.
+      Helper.setVolume(LiveAudio.instance.volume * 10, t).catchError((_) {});
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    if (_camera != null) LiveAudio.instance.join(_camera!, this);
+    LiveAudio.instance.addListener(_audioChanged);
     WidgetsBinding.instance.addObserver(this);
     final life = WidgetsBinding.instance.lifecycleState;
     _foreground = life == null || life == AppLifecycleState.resumed;
@@ -124,6 +162,12 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
     if (old.path != widget.path || old.port != widget.port) {
       _backToBest?.cancel();
       _path = widget.path;
+      final cam = widget.cameraId ?? LiveAudio.cameraOfPath(widget.path);
+      if (cam != _camera) {
+        if (_camera != null) LiveAudio.instance.leave(_camera!, this);
+        _camera = cam;
+        if (cam != null) LiveAudio.instance.join(cam, this);
+      }
       _restart(Duration.zero);
     }
   }
@@ -155,6 +199,9 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
       pc.onTrack = (e) {
         if (e.track.kind == 'video' && e.streams.isNotEmpty) {
           _renderer.srcObject = e.streams.first;
+        } else if (e.track.kind == 'audio') {
+          _audioTrack = e.track;
+          _applyAudio();
         }
       };
       pc.onConnectionState = (s) {
@@ -174,6 +221,13 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
         kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
+      _withAudio = _wantsAudio;
+      if (_withAudio) {
+        await pc.addTransceiver(
+          kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
+          init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+        );
+      }
       await pc.setLocalDescription(await pc.createOffer());
       // On a local network host candidates arrive at once; don't wait long.
       await gathered.future.timeout(
@@ -245,6 +299,7 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
     final pc = _pc, session = _session;
     _pc = null;
     _session = null;
+    _audioTrack = null;
     if (session != null) widget.client.whepClose(session);
     pc?.onConnectionState = null;
     pc?.close();
@@ -254,6 +309,8 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    LiveAudio.instance.removeListener(_audioChanged);
+    if (_camera != null) LiveAudio.instance.leave(_camera!, this);
     WidgetsBinding.instance.removeObserver(this);
     _pause?.cancel();
     _backToBest?.cancel();

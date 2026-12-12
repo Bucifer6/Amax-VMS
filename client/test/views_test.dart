@@ -8,15 +8,15 @@ void main() {
     expect(Views.starter(List.generate(10, (i) => i)).current.columns, 4);
   });
 
-  test('placing cameras fills tiles, swaps duplicates and is saved', () {
+  test('placing cameras fills tiles, allows duplicates and is saved', () {
     String? saved;
     final v = Views([CameraView(name: 'Gate')], onSave: (s) => saved = s);
     v.place(0, 7);
     expect(v.current.cells, [7, null, null, null]);
     expect(v.selectedCell, 1, reason: 'moves on to the next empty tile');
     v.place(1, 8);
-    v.place(0, 8); // already in tile 1: the two swap
-    expect(v.current.cells, [8, 7, null, null]);
+    v.place(0, 8); // already in tile 1: now in both
+    expect(v.current.cells, [8, 8, null, null]);
     v.setColumns(1);
     expect(v.current.cells, [8]);
     v.setColumns(3);

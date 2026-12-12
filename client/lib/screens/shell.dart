@@ -10,6 +10,7 @@ import '../state/board.dart';
 import '../state/views.dart';
 import '../ui/brand.dart';
 import '../state/data_saver.dart';
+import '../state/overlays.dart';
 import '../ui/theme.dart';
 import '../ui/two_factor.dart';
 import '../ui/verify_export.dart';
@@ -84,7 +85,7 @@ class HomeShell extends StatefulWidget {
 
 enum _Page {
   live('Live', Icons.grid_view_outlined, Icons.grid_view),
-  focus('Focus', Icons.hexagon_outlined, Icons.hexagon),
+  focus('Focus', Icons.radar_outlined, Icons.radar),
   alarms('Alarms', Icons.notifications_outlined, Icons.notifications),
   search('Search', Icons.manage_search_outlined, Icons.manage_search),
   doors('Doors', Icons.door_front_door_outlined, Icons.door_front_door),
@@ -646,6 +647,9 @@ class _HomeShellState extends State<HomeShell> {
             'light' => widget.theme.set(ThemeMode.light),
             'dark' => widget.theme.set(ThemeMode.dark),
             'data-saver' => dataSaver.set(!dataSaver.value),
+            'boxes' => OverlayPrefs.instance.setBoxes(
+              !OverlayPrefs.instance.boxes,
+            ),
             'live-engine' => _chooseLiveEngine(context),
             _ => null,
           },
@@ -680,6 +684,17 @@ class _HomeShellState extends State<HomeShell> {
                     'Live video uses each camera\'s small stream, even full '
                     'screen: for mobile data or a slow connection.',
                 child: Text('Save data'),
+              ),
+            ),
+            CheckedPopupMenuItem(
+              value: 'boxes',
+              checked: OverlayPrefs.instance.boxes,
+              child: const Tooltip(
+                message:
+                    'Outlines people, vehicles and movement the server\'s '
+                    'analytics find, on live video. Each tile can still turn '
+                    'its own on or off.',
+                child: Text('Show analytics outlines'),
               ),
             ),
             const PopupMenuDivider(),

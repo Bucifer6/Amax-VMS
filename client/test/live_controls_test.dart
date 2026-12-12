@@ -1,0 +1,173 @@
+import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/state/board.dart';
+import 'package:amax_vms/state/live_audio.dart';
+import 'package:amax_vms/state/overlays.dart';
+import 'package:amax_vms/state/views.dart';
+import 'package:amax_vms/ui/live_controls.dart';
+import 'package:amax_vms/ui/widgets.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'board_test.dart' show FakeSource;
+import 'shell_test.dart' show app, setSize, admin, hoverOver;
+
+/// A server with analytics outlines and sound on camera 1.
+class OverlayFake extends FakeSource implements LiveBoxSource {
+  int asked = 0;
+
+  @override
+  Future<ServerStatus> status() async => const ServerStatus(
+    available: true,
+    streams: [
+      StreamStatus(
+        cameraId: 1,
+        role: 'hi',
+        online: true,
+        recording: true,
+        viewers: 0,
+        audio: 'G711',
+      ),
+      StreamStatus(
+        cameraId: 2,
+        role: 'hi',
+        online: true,
+        recording: false,
+        viewers: 0,
+      ),
+    ],
+  );
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async {
+    asked++;
+    return {
+      1: [
+        const LiveBox(
+          kind: 'person',
+          score: 0.9,
+          box: Rect.fromLTRB(0.1, 0.2, 0.3, 0.8),
+        ),
+      ],
+    };
+  }
+}
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('outlines follow the app setting and each camera\'s own', () async {
+    final p = OverlayPrefs.instance;
+    await p.load();
+    expect(p.showsBoxes(1), isTrue);
+    await p.toggleBoxes(1);
+    expect(p.showsBoxes(1), isFalse);
+    expect(p.showsBoxes(2), isTrue);
+    await p.setBoxes(false);
+    expect(p.showsBoxes(1), isFalse);
+    await p.toggleBoxes(2);
+    expect(p.showsBoxes(2), isTrue, reason: 'one camera on against the app');
+    await p.load();
+    expect(p.showsBoxes(2), isTrue, reason: 'kept on the device');
+    await p.setBoxes(true);
+  });
+
+  test('sound plays from one camera, in its newest player only', () async {
+    final a = LiveAudio.instance;
+    final tile = Object(), page = Object();
+    a.join(1, tile);
+    a.join(1, page);
+    expect(a.plays(1, tile), isFalse, reason: 'all quiet at first');
+    a.toggle(1);
+    expect(a.plays(1, page), isTrue);
+    expect(a.plays(1, tile), isFalse, reason: 'not heard twice');
+    a.leave(1, page);
+    expect(a.plays(1, tile), isTrue);
+    a.toggle(2);
+    expect(a.listening(1), isFalse, reason: 'one camera at a time');
+    a.stop();
+    a.leave(1, tile);
+    expect(LiveAudio.cameraOfPath('cam12_lo'), 12);
+    expect(LiveAudio.cameraOfPath('other'), isNull);
+  });
+
+  test('outlines are placed on the picture as the video fits it', () {
+    final p = BoxesPainter(boxes: const [], aspect: 4 / 3, cover: true);
+    // A 4:3 picture covering a 16:9 space is cropped top and bottom.
+    expect(
+      p.picture(const Size(1600, 900)),
+      const Rect.fromLTWH(0, -150, 1600, 1200),
+    );
+    final fit = BoxesPainter(boxes: const [], aspect: 4 / 3);
+    expect(
+      fit.picture(const Size(1600, 900)),
+      const Rect.fromLTWH(200, 0, 1200, 900),
+    );
+  });
+
+  testWidgets('tiles: right click menu, sound, outlines, duplicates', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1600, 1000));
+    await OverlayPrefs.instance.load();
+    final src = OverlayFake();
+    final board = Board(src);
+    await board.refresh();
+    final views = Views.starter([1, 1]);
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        admin,
+        actions: VmsActions(video: (c, s, f) => Text('tile:${s.path}')),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    // The same camera in two tiles.
+    expect(views.current.cells.take(2), [1, 1]);
+    expect(find.byType(LiveCameraVideo), findsNWidgets(2));
+    expect(find.byType(BoxesOverlay), findsNWidgets(2));
+    expect(src.asked, greaterThan(0), reason: 'outlines asked for');
+
+    // Sound: a listen button on camera 1, which has it.
+    expect(find.byTooltip('Listen to the camera'), findsNWidgets(2));
+    await hoverOver(tester, find.byType(LiveCameraVideo).first);
+    await tester.tap(find.byTooltip('Listen to the camera').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(LiveAudio.instance.listening(1), isTrue);
+    expect(find.byType(Slider), findsNWidgets(2), reason: 'volume');
+    LiveAudio.instance.stop();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // A right click opens the tile's menu where the pointer is.
+    final at = tester.getCenter(find.byType(LiveCameraVideo).first);
+    await tester.tapAt(at, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Open full size'), findsOneWidget);
+    expect(find.text('Hide analytics outlines'), findsOneWidget);
+    await tester.tap(find.text('Hide analytics outlines'));
+    await tester.pumpAndSettle();
+    expect(OverlayPrefs.instance.showsBoxes(1), isFalse);
+    await OverlayPrefs.instance.setBoxes(true);
+    await tester.pump(const Duration(seconds: 1));
+
+    // Side panels hide together; full screen shows only the tiles.
+    expect(find.text('Find a camera'), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide side panels'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find a camera'), findsNothing);
+    await tester.tap(find.byTooltip('Full screen (F11)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Exit full screen (Esc)'), findsOneWidget);
+    expect(find.byType(LiveCameraVideo), findsNWidgets(2));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Exit full screen (Esc)'), findsNothing);
+    board.dispose();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+}

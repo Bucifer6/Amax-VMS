@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
@@ -48,6 +49,26 @@ void setSize(WidgetTester tester, Size size) {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 }
+
+/// Moves a mouse over [target], so a tile shows its buttons.
+Future<void> hoverOver(WidgetTester tester, Finder target) async {
+  var g = _mice[tester];
+  if (g == null) {
+    g = _mice[tester] = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await g.addPointer(location: Offset.zero);
+    final added = g;
+    addTearDown(() async {
+      _mice.remove(tester);
+      await added.removePointer();
+    });
+  }
+  await g.moveTo(tester.getCenter(target));
+  await tester.pump(const Duration(milliseconds: 200));
+}
+
+final _mice = <WidgetTester, TestGesture>{};
 
 void main() {
   testWidgets('phone: cards for every camera; opening one plays the best', (
@@ -155,17 +176,15 @@ void main() {
         actions: videoActions(onRecordings: (s) => replay = s),
       ),
     );
-    await tester.tap(find.widgetWithText(TextButton, 'Recordings').last);
+    // The bar under the grid has no Recordings button of its own (the
+    // Live / Recordings switch at the top does it); the tile menu does.
+    await hoverOver(tester, find.byType(VideoTile).first);
+    await tester.tap(find.byTooltip(RegExp('^Tile options for')).first);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Recordings').last);
+    await tester.pumpAndSettle();
     expect(replay, 'cam1_hi@null');
-    await pickLayout(tester, '2×2');
-    expect(
-      tester
-          .widget<TextButton>(
-            find.widgetWithText(TextButton, 'Recordings').last,
-          )
-          .onPressed,
-      isNull,
-    );
     board.dispose();
   });
 

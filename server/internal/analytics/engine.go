@@ -59,6 +59,9 @@ type Engine struct {
 	// Found, when set, is given each person and vehicle once it has left
 	// a camera's view, described, for searching footage.
 	Found func(ctx context.Context, o store.Object)
+	// Live, when set, keeps each picture's outlines (what moved, who and
+	// what was found) for drawing over live video.
+	Live *Live
 	// Interval is the time between frames; default 1 s.
 	Interval time.Duration
 	// Reconcile is how often settings are read again; default 15 s.
@@ -185,6 +188,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if tr != nil {
 			found(end, tr.flush())
 		}
+		e.Live.Put(cam.ID, nil)
 	}()
 	backoff := 5 * time.Second
 	var grab Grab
@@ -235,6 +239,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 			e.Emit(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: is, Time: now})
 		}
 		look := objects != nil && (m.Active() || objects.anyActive())
+		var dets []Detection
 		if look && empty >= quietAfter && !objects.anyActive() && tr.idle() {
 			// Something keeps moving but no one is there, such as trees
 			// or rain: look every other picture until something shows up.
@@ -244,7 +249,8 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if look {
 			// Only look for objects while something moves, which keeps the
 			// detector's work to the moments that matter.
-			changes, dets := objects.feed(ctx, img, e.Log, cam.ID)
+			var changes []change
+			changes, dets = objects.feed(ctx, img, e.Log, cam.ID)
 			if len(dets) == 0 {
 				empty++
 			} else {
@@ -258,6 +264,11 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 			}
 		} else if tr != nil {
 			found(ctx, tr.expire(now))
+		}
+		if e.Live != nil && (look || !objects.anyActive()) {
+			// While objects are in view but this picture was skipped, the
+			// last outlines stay until they expire.
+			e.Live.Put(cam.ID, liveBoxes(m, m.Active(), dets))
 		}
 	}
 }
