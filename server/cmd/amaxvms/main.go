@@ -7,6 +7,7 @@
 //	amaxvms uninstall stop and remove the service, keeping its data
 //	amaxvms admin     open the Amax Server Admin Tool on this computer
 //	amaxvms setup-code  print the code for setting a new server up from another computer
+//	amaxvms reset-password [username]  give an account a new password (run as administrator)
 package main
 
 import (
@@ -86,6 +87,8 @@ func run(cmd string, args []string) error {
 		err = admin(args)
 	case "setup-code":
 		err = setupCode(args)
+	case "reset-password":
+		err = resetPassword(args)
 	case "discover":
 		err = discover(args)
 	case "probe":
@@ -97,7 +100,7 @@ func run(cmd string, args []string) error {
 	case "tray":
 		err = tray(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve, admin, tray, setup-code, discover, probe, ai-benchmark, service, install or uninstall)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, admin, tray, setup-code, reset-password, discover, probe, ai-benchmark, service, install or uninstall)", cmd)
 	}
 	return err
 }

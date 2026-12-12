@@ -130,6 +130,18 @@
   </section>
 
   <section>
+    <h2>Reset a password</h2>
+    <p class="hint" style="margin-top:0">For an account that can't sign in any more. It gets a new password, shown here once, and is signed out everywhere.</p>
+    <form id="reset">
+      <label for="account">Account</label>
+      <select id="account" required style="width:100%;font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)"></select>
+      <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:14px"><input id="keep2fa" type="checkbox"> Keep two-factor sign-in (untick if the phone was lost)</label>
+      <div class="row"><button class="primary" type="submit">Reset password</button></div>
+    </form>
+    <p id="newpw" class="hint" style="display:none"></p>
+  </section>
+
+  <section>
     <h2>Updates</h2>
     <p id="update" class="hint" style="margin-top:0">This tool only looks for updates when you ask.</p>
     <div class="row"><button id="check">Look for an update</button><a id="download" class="button" target="_blank" rel="noopener" style="display:none">Download</a></div>
@@ -338,6 +350,42 @@ async function restore(btn, name) {
 }
 $('restore').onsubmit = e => { e.preventDefault(); restore(e.submitter); };
 
+async function loadAccounts() {
+  try {
+    const j = await call('GET', '/api/accounts');
+    const sel = $('account');
+    const was = sel.value;
+    sel.replaceChildren(...j.accounts.map(a => {
+      const o = document.createElement('option');
+      o.value = a.username;
+      o.textContent = a.username + ' (' + a.role + (a.disabled ? ', turned off' : '') + (a.two_factor ? ', two-factor' : '') + ')';
+      return o;
+    }));
+    if (was) sel.value = was;
+    if (!j.accounts.length) $('reset').querySelector('button').disabled = true;
+  } catch (e) { toast(e.message, true); }
+}
+
+$('reset').onsubmit = e => {
+  e.preventDefault();
+  const user = $('account').value;
+  if (!user || !confirm('Give ' + user + ' a new password? They are signed out on every device.')) return;
+  busy(e.submitter, async () => {
+    const j = await call('POST', '/api/reset-password', { username: user, keep_two_factor: $('keep2fa').checked });
+    const p = $('newpw');
+    p.replaceChildren();
+    const code = document.createElement('code');
+    code.style.fontSize = '18px';
+    code.style.userSelect = 'all';
+    code.textContent = j.password;
+    p.append('New password for ' + j.username + ': ', code, document.createElement('br'),
+      'Sign in with it, then choose your own: account menu (top right) > Change my password.' +
+      (j.two_factor ? '' : ' Two-factor sign-in is off for this account.'));
+    p.style.display = '';
+    loadAccounts();
+  });
+};
+
 $('check').onclick = e => busy(e.target, async () => {
   const j = await call('GET', '/api/update');
   const dl = $('download');
@@ -354,6 +402,7 @@ $('check').onclick = e => busy(e.target, async () => {
 $('refresh-log').onclick = loadLog;
 refresh();
 loadLog();
+loadAccounts();
 setInterval(refresh, 10000);
 // Closing this window ends the Admin Tool.
 addEventListener('pagehide', () => {

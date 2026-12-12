@@ -268,3 +268,61 @@ func TestSetFlagsKeepsOthers(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestAdminResetPassword(t *testing.T) {
+	store.SetBcryptCostForTests(4)
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	svc := &fakeService{exe: "/opt/amaxvms/amaxvms", args: []string{"serve", "-data", dataDir}}
+	tool := newAdminTool(svc, "127.0.0.1:5000")
+	call := adminClient(t, tool)
+
+	// A data folder without a database lists no accounts and makes none.
+	w := call("GET", "/api/accounts", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"accounts":[]`) {
+		t.Fatalf("no database: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "amaxvms.db")); err == nil {
+		t.Fatal("listing accounts made a database")
+	}
+
+	s, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUser(ctx, "john", "forgotten password", store.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	w = call("GET", "/api/accounts", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"username":"john"`) {
+		t.Fatalf("accounts: %d %s", w.Code, w.Body)
+	}
+	if w = call("POST", "/api/reset-password", map[string]any{"username": "nobody"}); w.Code != 404 {
+		t.Errorf("unknown account: %d %s", w.Code, w.Body)
+	}
+	w = call("POST", "/api/reset-password", map[string]any{"username": "john"})
+	var got struct{ Username, Password string }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || got.Username != "john" || len(got.Password) != 14 {
+		t.Fatalf("reset: %d %s", w.Code, w.Body)
+	}
+	if len(svc.owned) == 0 {
+		t.Error("database files not given back to the service")
+	}
+	s, err = store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.CheckPassword(ctx, "john", got.Password); err != nil {
+		t.Errorf("new password doesn't work: %v", err)
+	}
+}
+
+func TestNewPassword(t *testing.T) {
+	a, b := newPassword(), newPassword()
+	if a == b || len(a) != 14 || strings.Count(a, "-") != 2 || strings.ContainsAny(a, "01ilo") {
+		t.Errorf("passwords %q %q", a, b)
+	}
+}
