@@ -120,6 +120,7 @@ class _HomeShellState extends State<HomeShell> {
       snapshot: source.snapshot,
       buttons: source.buttons,
       recordTemplates: source.recordTemplates,
+      webPage: source.webPage,
       removeCamera: source.removeCamera,
       addCamera: source.addCamera,
       recordings: (context, camera, stream, {at}) {
@@ -516,6 +517,7 @@ class _HomeShellState extends State<HomeShell> {
         user: widget.user,
         actions: actions,
         wide: wide,
+        maps: widget.maps,
       ),
       _Page.focus => FocusPage(
         board: board,

@@ -305,6 +305,91 @@ class TileLayout {
   int get hashCode => Object.hash(rows, cols, Object.hashAll(tiles));
 }
 
+/// What a tile shows in place of a camera.
+enum PanelKind {
+  /// A web page, such as a building management or weather page.
+  web('web', 'Web page', Icons.language),
+
+  /// One of the site maps.
+  map('map', 'Map', Icons.map_outlined),
+
+  /// The action buttons, to run rules with one press.
+  buttons('buttons', 'Action buttons', Icons.touch_app_outlined);
+
+  const PanelKind(this.wire, this.label, this.icon);
+  final String wire, label;
+  final IconData icon;
+
+  static PanelKind? parse(Object? s) {
+    for (final k in values) {
+      if (k.wire == s) return k;
+    }
+    return null;
+  }
+}
+
+/// A tile's content other than a camera: a web page, a map or buttons.
+class TilePanel {
+  const TilePanel({
+    required this.kind,
+    this.title = '',
+    this.url = '',
+    this.mapId = 0,
+  });
+
+  final PanelKind kind;
+
+  /// Shown at the top of the tile; empty uses the kind's name (or the
+  /// page's address, or the map's name).
+  final String title;
+
+  /// For [PanelKind.web]: an http or https address.
+  final String url;
+
+  /// For [PanelKind.map]: the site map; 0 shows the first.
+  final int mapId;
+
+  Map<String, Object?> toJson() => {
+    'kind': kind.wire,
+    if (title.isNotEmpty) 'title': title,
+    if (url.isNotEmpty) 'url': url,
+    if (mapId != 0) 'map': mapId,
+  };
+
+  static TilePanel? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final kind = PanelKind.parse(j['kind']);
+    if (kind == null) return null;
+    final url = j['url'] as String? ?? '';
+    if (kind == PanelKind.web && !isWebAddress(url)) return null;
+    return TilePanel(
+      kind: kind,
+      title: j['title'] as String? ?? '',
+      url: url,
+      mapId: (j['map'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is TilePanel &&
+      other.kind == kind &&
+      other.title == title &&
+      other.url == url &&
+      other.mapId == mapId;
+
+  @override
+  int get hashCode => Object.hash(kind, title, url, mapId);
+}
+
+/// True for an http or https address with a host.
+bool isWebAddress(String s) {
+  final u = Uri.tryParse(s.trim());
+  return u != null &&
+      (u.scheme == 'http' || u.scheme == 'https') &&
+      u.host.isNotEmpty;
+}
+
 /// An alarm brought up on a tile. The tile shows the alarm's camera
 /// until someone acknowledges the alarm, then goes back to what it showed.
 class TileAlarm {
@@ -369,6 +454,7 @@ class CameraView {
     Map<int, CameraTour>? tours,
     Set<int>? armed,
     Map<int, TileAlarm>? alarms,
+    Map<int, TilePanel>? panels,
     this.forAlarms = false,
   }) : layout =
            layout ??
@@ -376,12 +462,17 @@ class CameraView {
        cells = List.of(cells ?? const []),
        tours = {...?tours},
        armed = {...?armed},
-       alarms = {...?alarms} {
+       alarms = {...?alarms},
+       panels = {...?panels} {
     _fit();
   }
 
   /// Tiles armed for alarms, by tile index: alarms go to them first.
   Set<int> armed;
+
+  /// Tiles showing a web page, map or buttons in place of a camera, by
+  /// tile index.
+  Map<int, TilePanel> panels;
 
   /// Alarms shown on tiles until acknowledged, by tile index.
   Map<int, TileAlarm> alarms;
@@ -396,6 +487,7 @@ class CameraView {
       cell < cells.length &&
       cells[cell] == null &&
       !tours.containsKey(cell) &&
+      !panels.containsKey(cell) &&
       !alarms.containsKey(cell);
 
   String name;
@@ -421,6 +513,7 @@ class CameraView {
     tours: tours,
     armed: armed,
     alarms: alarms,
+    panels: panels,
     forAlarms: forAlarms,
   );
 
@@ -436,6 +529,8 @@ class CameraView {
     if (armed.isNotEmpty) 'armed': (armed.toList()..sort()),
     if (alarms.isNotEmpty)
       'alarms': {for (final e in alarms.entries) '${e.key}': e.value.toJson()},
+    if (panels.isNotEmpty)
+      'panels': {for (final e in panels.entries) '${e.key}': e.value.toJson()},
     if (forAlarms) 'for_alarms': true,
   };
 
@@ -466,6 +561,12 @@ class CameraView {
               TileAlarm.fromJson(e.value) != null)
             int.parse('${e.key}'): TileAlarm.fromJson(e.value)!,
       },
+      panels: {
+        for (final e in ((j['panels'] as Map?) ?? const {}).entries)
+          if (int.tryParse('${e.key}') != null &&
+              TilePanel.fromJson(e.value) != null)
+            int.parse('${e.key}'): TilePanel.fromJson(e.value)!,
+      },
       forAlarms: j['for_alarms'] == true,
     );
   }
@@ -477,11 +578,13 @@ class CameraView {
     final oldTours = tours;
     final oldArmed = armed;
     final oldAlarms = alarms;
+    final oldPanels = panels;
     final used = <int>{};
     cells = [];
     tours = {};
     armed = {};
     alarms = {};
+    panels = {};
     for (final (i, sources) in from.indexed) {
       if (sources.any(oldArmed.contains)) armed.add(i);
       for (final s in sources) {
@@ -493,6 +596,11 @@ class CameraView {
       }
       int? cam;
       for (final s in sources) {
+        final panel = oldPanels[s];
+        if (panel != null) {
+          panels[i] = panel;
+          break;
+        }
         final tour = oldTours[s];
         if (tour != null) {
           tours[i] = tour;
@@ -520,6 +628,12 @@ class CameraView {
     tours.removeWhere((cell, _) => cell >= n);
     armed.removeWhere((cell) => cell < 0 || cell >= n);
     alarms.removeWhere((cell, _) => cell < 0 || cell >= n);
+    panels.removeWhere((cell, _) => cell < 0 || cell >= n);
+    // A tile shows one thing: a panel wins over a camera or tour.
+    for (final cell in panels.keys) {
+      cells[cell] = null;
+      tours.remove(cell);
+    }
   }
 
   /// The tile in this view showing [alarmId], or -1.
@@ -657,7 +771,10 @@ class Views extends ChangeNotifier {
       ..name = edited.name.trim().isEmpty ? current.name : edited.name.trim()
       ..layout = edited.layout
       ..cells = List.of(edited.cells)
-      ..tours = {...edited.tours};
+      ..tours = {...edited.tours}
+      ..armed = {...edited.armed}
+      ..alarms = {...edited.alarms}
+      ..panels = {...edited.panels};
     current._fit();
     _pointAtEmpty();
     _changed();
@@ -695,6 +812,7 @@ class Views extends ChangeNotifier {
     }
     cells[cell] = cameraId;
     current.tours.remove(cell);
+    current.panels.remove(cell);
     // Move on to the next empty tile, so picking cameras fills the grid.
     final next = cells.indexOf(null);
     selectedCell = next >= 0 ? next : cell;
@@ -724,6 +842,7 @@ class Views extends ChangeNotifier {
     if (cell < 0 || cell >= current.cells.length) return;
     current.cells[cell] = null;
     current.tours.remove(cell);
+    current.panels.remove(cell);
     selectedCell = cell;
     _changed();
   }
@@ -736,6 +855,21 @@ class Views extends ChangeNotifier {
     } else {
       current.tours[cell] = tour;
       current.cells[cell] = tour.cameras.first;
+      current.panels.remove(cell);
+    }
+    _changed();
+  }
+
+  /// Shows a web page, map or buttons in a tile of the open view, in place
+  /// of its camera; null takes the panel off.
+  void setPanel(int cell, TilePanel? panel) {
+    if (cell < 0 || cell >= current.cells.length) return;
+    if (panel == null) {
+      if (current.panels.remove(cell) == null) return;
+    } else {
+      current.panels[cell] = panel;
+      current.cells[cell] = null;
+      current.tours.remove(cell);
     }
     _changed();
   }

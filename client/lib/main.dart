@@ -18,6 +18,7 @@ import 'ui/widgets.dart';
 import 'video/live_engine.dart';
 import 'video/live_video.dart';
 import 'ui/privacy.dart';
+import 'web/web_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -126,6 +127,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       ),
     );
     return VmsActions(
+      webPage: platformWebPage,
       recordedSpans: (stream, from, to) =>
           client.recordings(board.media.playbackPort, stream.path, from, to),
       reviewPlayer: (camera, stream, at, onPosition) =>
@@ -139,8 +141,10 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         if (added != null) {
           await board.refresh();
           final views = _views!;
-          final empty = views.current.cells.indexOf(null);
-          if (empty >= 0) views.place(empty, added.id);
+          final empty = [for (var i = 0; i < views.current.cells.length; i++) i]
+              .where(views.current.isFree)
+              .firstOrNull;
+          if (empty != null) views.place(empty, added.id);
         }
       },
       removeCamera: (camera) async {

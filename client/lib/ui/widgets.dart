@@ -37,7 +37,12 @@ class VmsActions {
     this.snapshot,
     this.buttons,
     this.recordTemplates,
+    this.webPage,
   });
+
+  /// Shows a web page inside a live tile; null shows its address with an
+  /// Open in browser button, as in tests.
+  final Widget Function(BuildContext context, String url)? webPage;
 
   /// Names of the server's recording schedules, for the camera dialog;
   /// offered to admins only.
