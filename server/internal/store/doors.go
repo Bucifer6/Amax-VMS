@@ -18,12 +18,44 @@ import (
 // server. It signs in with a token, which is shown once, when the system
 // is added or its token is replaced.
 type AccessSystem struct {
-	ID       int64      `json:"id"`
-	Name     string     `json:"name"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	// Kind says how the server and the system talk: AccessPush systems
+	// send events with a token; the others are reached by the server,
+	// which signs in with an integration user (see AccessKinds).
+	Kind     string     `json:"kind"`
 	Token    string     `json:"token,omitempty"`
 	LastSeen *time.Time `json:"last_seen,omitempty"`
 	Created  time.Time  `json:"created_at"`
+	// Address, Username and Password reach a connected system. The
+	// password is kept encrypted and never sent to clients.
+	Address     string `json:"address,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"-"`
+	PasswordSet bool   `json:"password_set,omitempty"`
+	// ClientID is the API licence id some systems ask for (Paxton Net2).
+	ClientID string `json:"client_id,omitempty"`
+	// Fingerprint pins the system's HTTPS certificate (SHA-256, hex),
+	// trusted the first time the server connects.
+	Fingerprint string `json:"tls_fingerprint,omitempty"`
+	// Disabled stops the server connecting to the system.
+	Disabled bool `json:"disabled,omitempty"`
 }
+
+// Access system kinds.
+const (
+	AccessPush = "push"
+	Access2N   = "2n"
+	AccessNet2 = "net2"
+	AccessACM  = "acm"
+)
+
+// AccessKinds lists the access system kinds.
+var AccessKinds = []string{AccessPush, Access2N, AccessNet2, AccessACM}
+
+// Connected reports whether the server connects to the system, rather
+// than the system sending events.
+func (a AccessSystem) Connected() bool { return a.Kind != "" && a.Kind != AccessPush }
 
 // Door is a door of an access control system, linked to the cameras that
 // watch it.
@@ -36,9 +68,14 @@ type Door struct {
 	Cameras    []int64 `json:"cameras"`
 	// Unlock is an address the server calls to open the door; it can hold
 	// a password, so it is kept encrypted and never sent to clients.
-	Unlock    string     `json:"-"`
-	UnlockSet bool       `json:"unlock_set"`
-	Last      *DoorEvent `json:"last_event,omitempty"`
+	Unlock    string `json:"-"`
+	UnlockSet bool   `json:"unlock_set"`
+	// CanOpen says the server can open the door, through its unlock
+	// address or the connected system it belongs to.
+	CanOpen bool `json:"can_open"`
+	// Controlled says the connected system can open the door itself.
+	Controlled bool       `json:"-"`
+	Last       *DoorEvent `json:"last_event,omitempty"`
 }
 
 // DoorEvent is something that happened at a door.
@@ -182,7 +219,13 @@ func (s *Store) AccessSystem(ctx context.Context, id int64) (AccessSystem, error
 }
 
 func (s *Store) accessSystems(ctx context.Context, where string, args ...any) ([]AccessSystem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, last_seen, created_at FROM access_systems `+where, args...)
+	return s.readAccessSystems(ctx, false, where, args...)
+}
+
+// readAccessSystems reads systems; withSecrets decrypts their passwords.
+func (s *Store) readAccessSystems(ctx context.Context, withSecrets bool, where string, args ...any) ([]AccessSystem, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, last_seen, created_at, kind, address, username, password_enc,
+		client_id, tls_fingerprint, disabled FROM access_systems `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +235,9 @@ func (s *Store) accessSystems(ctx context.Context, where string, args ...any) ([
 		var a AccessSystem
 		var seen sql.NullInt64
 		var created int64
-		if err := rows.Scan(&a.ID, &a.Name, &seen, &created); err != nil {
+		var pass string
+		if err := rows.Scan(&a.ID, &a.Name, &seen, &created, &a.Kind, &a.Address, &a.Username, &pass,
+			&a.ClientID, &a.Fingerprint, &a.Disabled); err != nil {
 			return nil, err
 		}
 		if seen.Valid {
@@ -200,6 +245,12 @@ func (s *Store) accessSystems(ctx context.Context, where string, args ...any) ([
 			a.LastSeen = &t
 		}
 		a.Created = time.UnixMilli(created).UTC()
+		a.PasswordSet = pass != ""
+		if withSecrets && pass != "" {
+			if a.Password, err = s.decrypt(pass); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -245,7 +296,7 @@ func (s *Store) Door(ctx context.Context, id int64) (Door, error) {
 }
 
 func (s *Store) doors(ctx context.Context, where string, args ...any) ([]Door, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT d.id, d.system_id, d.external_id, d.name, d.cameras, d.unlock_enc,
+	rows, err := s.db.QueryContext(ctx, `SELECT d.id, d.system_id, d.external_id, d.name, d.cameras, d.unlock_enc, d.controlled,
 		e.id, e.kind, e.person, e.credential, e.at
 		FROM doors d LEFT JOIN door_events e ON e.id = (SELECT MAX(id) FROM door_events WHERE door_id = d.id) `+where, args...)
 	if err != nil {
@@ -258,7 +309,7 @@ func (s *Store) doors(ctx context.Context, where string, args ...any) ([]Door, e
 		var cams, unlock string
 		var eid, eat sql.NullInt64
 		var ekind, eperson, ecred sql.NullString
-		if err := rows.Scan(&d.ID, &d.SystemID, &d.ExternalID, &d.Name, &cams, &unlock, &eid, &ekind, &eperson, &ecred, &eat); err != nil {
+		if err := rows.Scan(&d.ID, &d.SystemID, &d.ExternalID, &d.Name, &cams, &unlock, &d.Controlled, &eid, &ekind, &eperson, &ecred, &eat); err != nil {
 			return nil, err
 		}
 		if json.Unmarshal([]byte(cams), &d.Cameras) != nil || d.Cameras == nil {
@@ -270,6 +321,7 @@ func (s *Store) doors(ctx context.Context, where string, args ...any) ([]Door, e
 			}
 			d.UnlockSet = true
 		}
+		d.CanOpen = d.UnlockSet || d.Controlled
 		if eid.Valid {
 			d.Last = &DoorEvent{ID: eid.Int64, DoorID: d.ID, Kind: ekind.String, Person: eperson.String,
 				Credential: ecred.String, At: time.UnixMilli(eat.Int64).UTC()}

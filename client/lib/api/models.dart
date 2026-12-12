@@ -1828,29 +1828,118 @@ class MailSettings {
   );
 }
 
-/// An access control system that sends door events to the server.
+/// The kinds of access control system, as the app names them.
+const accessKindLabels = {
+  'push': 'Sends events with a token',
+  '2n': '2N intercom or access unit',
+  'net2': 'Paxton Net2',
+  'acm': 'Avigilon ACM',
+};
+
+/// How the server is doing with a system it connects to.
+class AccessStatus {
+  const AccessStatus({
+    this.connected = false,
+    this.since,
+    this.error = '',
+    this.info = '',
+  });
+
+  final bool connected;
+  final DateTime? since;
+  final String error;
+
+  /// What the system is, such as its model and firmware.
+  final String info;
+
+  factory AccessStatus.fromJson(Map<String, dynamic> j) => AccessStatus(
+    connected: j['connected'] as bool? ?? false,
+    since: DateTime.tryParse(j['since'] as String? ?? '')?.toLocal(),
+    error: j['error'] as String? ?? '',
+    info: j['info'] as String? ?? '',
+  );
+}
+
+/// An access control system: one that sends door events to the server
+/// with a token, or one the server connects to with an integration user.
 class AccessSystem {
   const AccessSystem({
     required this.id,
     required this.name,
+    this.kind = 'push',
     this.token = '',
     this.lastSeen,
+    this.address = '',
+    this.username = '',
+    this.passwordSet = false,
+    this.clientId = '',
+    this.disabled = false,
+    this.status,
   });
 
   final int id;
   final String name;
 
+  /// push, 2n, net2 or acm.
+  final String kind;
+
   /// Only set when the system was just added or given a new token.
   final String token;
 
-  /// When the system last sent an event.
+  /// When the system last sent an event or the server last reached it.
   final DateTime? lastSeen;
+
+  /// Where the server reaches a connected system, and as whom.
+  final String address;
+  final String username;
+  final bool passwordSet;
+
+  /// The API licence's client ID (Paxton Net2).
+  final String clientId;
+
+  /// The server does not connect to it while it is turned off.
+  final bool disabled;
+  final AccessStatus? status;
+
+  /// Whether the server connects to the system itself.
+  bool get connected => kind != 'push';
 
   factory AccessSystem.fromJson(Map<String, dynamic> j) => AccessSystem(
     id: (j['id'] as num).toInt(),
     name: j['name'] as String? ?? '',
+    kind: j['kind'] as String? ?? 'push',
     token: j['token'] as String? ?? '',
     lastSeen: DateTime.tryParse(j['last_seen'] as String? ?? '')?.toLocal(),
+    address: j['address'] as String? ?? '',
+    username: j['username'] as String? ?? '',
+    passwordSet: j['password_set'] as bool? ?? false,
+    clientId: j['client_id'] as String? ?? '',
+    disabled: j['disabled'] as bool? ?? false,
+    status: j['status'] == null
+        ? null
+        : AccessStatus.fromJson(j['status'] as Map<String, dynamic>),
+  );
+}
+
+/// What a test connection to an access control system found.
+class AccessTestResult {
+  const AccessTestResult({required this.info, this.doors = const []});
+
+  final String info;
+
+  /// The doors, by name, with whether the server can open each.
+  final List<({String id, String name, bool canOpen})> doors;
+
+  factory AccessTestResult.fromJson(Map<String, dynamic> j) => AccessTestResult(
+    info: j['info'] as String? ?? '',
+    doors: [
+      for (final d in (j['doors'] as List? ?? const []))
+        (
+          id: (d as Map<String, dynamic>)['id'] as String? ?? '',
+          name: d['name'] as String? ?? '',
+          canOpen: d['can_open'] as bool? ?? false,
+        ),
+    ],
   );
 }
 
@@ -1911,6 +2000,7 @@ class Door {
     required this.name,
     this.cameras = const [],
     this.unlockSet = false,
+    this.canOpen = false,
     this.last,
   });
 
@@ -1922,8 +2012,12 @@ class Door {
   final String name;
   final List<int> cameras;
 
-  /// Whether the door can be unlocked from the app.
+  /// Whether the door has an unlock address.
   final bool unlockSet;
+
+  /// Whether the door can be opened from the app: through its unlock
+  /// address or the system the server connects to.
+  final bool canOpen;
   final DoorEvent? last;
 
   factory Door.fromJson(Map<String, dynamic> j) => Door(
@@ -1935,6 +2029,7 @@ class Door {
       for (final c in (j['cameras'] as List? ?? const [])) (c as num).toInt(),
     ],
     unlockSet: j['unlock_set'] as bool? ?? false,
+    canOpen: j['can_open'] as bool? ?? (j['unlock_set'] as bool? ?? false),
     last: j['last_event'] == null
         ? null
         : DoorEvent.fromJson(j['last_event'] as Map<String, dynamic>),

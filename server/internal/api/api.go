@@ -114,6 +114,9 @@ type Server struct {
 	Site SiteModel
 	// Snapshot takes a still picture from a camera; nil uses ONVIF.
 	Snapshot func(ctx context.Context, cam store.Camera) ([]byte, error)
+	// Access connects to access systems with an integration user; nil
+	// connects to none.
+	Access AccessRunner
 	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
 	DoorClient *http.Client
 	// DataDir is the server's data directory, where a restored backup
@@ -277,6 +280,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/v1/access/systems", s.require(admin, s.listAccessSystems))
 	mux.Handle("POST /api/v1/access/systems", s.require(admin, s.addAccessSystem))
+	mux.Handle("POST /api/v1/access/systems/test", s.require(admin, s.testAccessSystem))
+	mux.Handle("PATCH /api/v1/access/systems/{id}", s.require(admin, s.updateAccessSystem))
 	mux.Handle("DELETE /api/v1/access/systems/{id}", s.require(admin, s.deleteAccessSystem))
 	mux.Handle("POST /api/v1/access/systems/{id}/token", s.require(admin, s.newAccessSystemToken))
 	// Access control systems send door events here with their own token.

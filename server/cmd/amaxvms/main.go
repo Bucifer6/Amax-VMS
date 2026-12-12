@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/accessctl"
 	"github.com/Bucifer6/amax-vms/server/internal/alarms"
 	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/api"
@@ -281,6 +282,9 @@ func serve(ctx context.Context, args []string) error {
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
 	links.Start(ctx)
 	apiServer.Integrations = links
+	access := &accessctl.Manager{Store: db, Sink: apiServer.AccessSink(), Log: log}
+	access.Start(ctx)
+	apiServer.Access = access
 	ruleEngine := &rules.Engine{Store: db, PTZ: apiServer.PTZ, Relays: apiServer.Relays, Devices: api.ONVIFDevices{}, Mail: rules.SMTP, Bus: bus, Log: log, Server: host,
 		MQTT: links, SetPoint: apiServer.SetVirtualPoint}
 	// Rules run until the server has stopped, so "server shutting down"

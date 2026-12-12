@@ -19,6 +19,7 @@ class FakeDoors implements DoorSource {
       name: 'Front door',
       cameras: const [1],
       unlockSet: true,
+      canOpen: true,
       last: DoorEvent(
         id: 2,
         doorId: 1,
@@ -93,6 +94,66 @@ class FakeDoors implements DoorSource {
   @override
   Future<void> deleteAccessSystem(int id) async =>
       systems.removeWhere((s) => s.id == id);
+
+  final tested = <Map<String, Object?>>[];
+
+  @override
+  Future<AccessSystem> addConnectedSystem({
+    required String name,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async {
+    final s = AccessSystem(
+      id: systems.length + 1,
+      name: name,
+      kind: kind,
+      address: 'https://$address',
+      username: username,
+      passwordSet: true,
+      clientId: clientId,
+      status: const AccessStatus(
+        connected: true,
+        info: '2N IP Verso, firmware 2.50',
+      ),
+    );
+    systems.add(s);
+    return s;
+  }
+
+  @override
+  Future<AccessSystem> updateAccessSystem(
+    int id, {
+    String? name,
+    String? address,
+    String? username,
+    String? password,
+    String? clientId,
+    bool? disabled,
+    bool trustNewCertificate = false,
+  }) async {
+    updates.add({'system': id, 'disabled': disabled, 'password': password});
+    return systems.firstWhere((s) => s.id == id);
+  }
+
+  @override
+  Future<AccessTestResult> testAccessSystem({
+    int? id,
+    required String kind,
+    required String address,
+    required String username,
+    required String password,
+    String clientId = '',
+  }) async {
+    tested.add({'kind': kind, 'address': address, 'client_id': clientId});
+    if (password != 'pw') throw Exception('the system refused the password');
+    return const AccessTestResult(
+      info: '2N IP Verso, firmware 2.50',
+      doors: [(id: 'switch1', name: 'Front gate', canOpen: true)],
+    );
+  }
 
   @override
   Future<Door> updateDoor(
@@ -223,6 +284,66 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('acs_secret'), findsOneWidget);
     expect(find.text('Has not sent anything yet'), findsOneWidget);
+  });
+
+  testWidgets('admins connect a 2N with an integration user', (tester) async {
+    final (_, doors) = await pumpDoors(tester);
+    await tester.tap(find.text('Access control systems'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Connect a 2N'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Services > HTTP API'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'API client ID'), findsNothing);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Front gate',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Address'),
+      '192.168.1.50',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Integration user'),
+      'vms',
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Password'), 'bad');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Test'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('refused the password'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Password'), 'pw');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Test'));
+    await tester.pumpAndSettle();
+    expect(find.text('2N IP Verso, firmware 2.50'), findsOneWidget);
+    expect(doors.tested.last['address'], '192.168.1.50');
+    await tester.tap(find.widgetWithText(FilledButton, 'Connect'));
+    await tester.pumpAndSettle();
+    expect(doors.systems.single.kind, '2n');
+    expect(
+      find.textContaining('Connected: 2N IP Verso, firmware 2.50'),
+      findsOneWidget,
+    );
+
+    // Net2 asks for the API client ID too.
+    await tester.tap(find.textContaining('Connect a 2N'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Paxton Net2'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'API client ID'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Net2 operator'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    // A connected system is turned off from its menu.
+    await tester.tap(find.byTooltip('System settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('New token'), findsNothing);
+    await tester.tap(find.text('Turn off'));
+    await tester.pumpAndSettle();
+    expect(doors.updates.last, {
+      'system': 1,
+      'disabled': true,
+      'password': null,
+    });
   });
 
   testWidgets('a door event from the server reloads the page', (tester) async {
