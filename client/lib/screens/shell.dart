@@ -285,43 +285,51 @@ class _HomeShellState extends State<HomeShell> {
                 )
               : null;
           if (rail) {
+            // One slim bar across the top: logo, pages, then status and
+            // account, so the whole width below is left for video.
             return Scaffold(
-              backgroundColor: AmaxBrand.rail,
-              body: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SafeArea(
-                    right: false,
-                    child: NavigationRail(
-                      minWidth: 88,
-                      groupAlignment: -1,
-                      leading: const Padding(
-                        padding: EdgeInsets.fromLTRB(0, 14, 0, 24),
-                        child: AmaxLogo(width: 70),
+              appBar: AppBar(
+                toolbarHeight: 52,
+                titleSpacing: 0,
+                automaticallyImplyLeading: false,
+                title: Row(
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 14),
+                      child: AmaxLogo(width: 56),
+                    ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final p in pages)
+                              _TopTab(
+                                label: p.title,
+                                icon: _icon(p, p == _current, badge),
+                                selected: p == _current,
+                                compact: !wide,
+                                onTap: () => _go(p),
+                              ),
+                          ],
+                        ),
                       ),
-                      trailing: _railFoot(context),
-                      selectedIndex: index,
-                      onDestinationSelected: (i) => _go(pages[i]),
-                      destinations: [
-                        for (final p in pages)
-                          NavigationRailDestination(
-                            icon: _icon(p, false, badge),
-                            selectedIcon: _icon(p, true, badge),
-                            label: Text(p.title),
-                            padding: const EdgeInsets.only(bottom: 6),
-                          ),
-                      ],
                     ),
-                  ),
-                  Expanded(
-                    child: Scaffold(
-                      appBar: appBar,
-                      body: body,
-                      floatingActionButton: fab,
+                  ],
+                ),
+                actions: [
+                  ..._barActions(context, waiting, wide),
+                  if (widget.user.isAdmin && widget.admin != null)
+                    IconButton(
+                      tooltip: 'Server settings',
+                      icon: const Icon(Icons.settings_outlined),
+                      onPressed: () => _openSettings(context),
                     ),
-                  ),
+                  const SizedBox(width: 8),
                 ],
               ),
+              body: body,
+              floatingActionButton: fab,
             );
           }
           return Scaffold(
@@ -641,23 +649,6 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   /// Server settings at the foot of the side menu, for admins.
-  Widget? _railFoot(BuildContext context) {
-    if (!widget.user.isAdmin || widget.admin == null) return null;
-    return Expanded(
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: IconButton(
-            tooltip: 'Server settings',
-            color: AmaxBrand.railText,
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => _openSettings(context),
-          ),
-        ),
-      ),
-    );
-  }
 
   void _openSettings(BuildContext context) => Navigator.of(context).push(
     MaterialPageRoute<void>(
@@ -673,6 +664,73 @@ class _HomeShellState extends State<HomeShell> {
       ),
     ),
   );
+}
+
+/// A page link in the top bar: icon and label, underlined in gold when
+/// open.
+class _TopTab extends StatelessWidget {
+  const _TopTab({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final String label;
+  final Widget icon;
+  final bool selected, compact;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = selected
+        ? AmaxBrand.gold
+        : theme.colorScheme.onSurfaceVariant;
+    return Tooltip(
+      message: compact ? label : '',
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: label,
+        excludeSemantics: true,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            height: 52,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  width: 2,
+                  color: selected ? AmaxBrand.gold : Colors.transparent,
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                IconTheme.merge(
+                  data: IconThemeData(color: color, size: 20),
+                  child: icon,
+                ),
+                if (!compact) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    label,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: color,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Whether live updates are flowing, as a small pill with a dot.

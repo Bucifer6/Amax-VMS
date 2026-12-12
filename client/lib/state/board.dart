@@ -16,9 +16,14 @@ class CameraTile {
     this.recording = false,
     this.motion = false,
     this.alarms = 0,
+    this.recordingUntil,
   });
 
   final Camera camera;
+
+  /// When recording started from a tile (or by a rule) stops; null when
+  /// the camera is not recording on demand.
+  final DateTime? recordingUntil;
 
   /// Null when the server has no media server, so the state is unknown.
   final bool? online;
@@ -158,12 +163,46 @@ class Board extends ChangeNotifier {
             (a) => a.cameraId == c.id && isActivityKind(a.kind) && a.active,
           ),
           alarms: open.where((a) => a.cameraId == c.id && a.needsAck).length,
+          recordingUntil: _manualFor(c.id),
         ),
     ];
   }
 
   CameraTile? tile(int cameraId) =>
       tiles.where((t) => t.camera.id == cameraId).firstOrNull;
+
+  /// Recording on demand, by camera, with when it stops.
+  final Map<int, DateTime> _manual = {};
+
+  DateTime? _manualFor(int id) {
+    final until = _manual[id];
+    return until != null && until.isAfter(DateTime.now()) ? until : null;
+  }
+
+  /// Quick tile actions, when the server has them.
+  TileActionSource? get tileActions =>
+      source is TileActionSource ? source as TileActionSource : null;
+
+  /// Records a camera for [minutes] from now.
+  Future<void> recordNow(int cameraId, int minutes) async {
+    final until = await tileActions!.recordNow(cameraId, minutes);
+    if (until != null) _manual[cameraId] = until;
+    _notify();
+  }
+
+  /// Stops recording started from a tile.
+  Future<void> stopRecordNow(int cameraId) async {
+    await tileActions!.stopRecordNow(cameraId);
+    _manual.remove(cameraId);
+    _notify();
+  }
+
+  /// Raises an alarm on a camera; it arrives back as a live event.
+  Future<void> raiseAlarm(int cameraId, {String note = ''}) async {
+    final a = await tileActions!.raiseAlarm(cameraId, note: note);
+    _alarms[a.id] = a;
+    _notify();
+  }
 
   bool _online(int id) =>
       _status.values.any((s) => s.cameraId == id && s.online);
@@ -195,6 +234,17 @@ class Board extends ChangeNotifier {
       error = errorText(e);
     }
     await _loadAlarms();
+    final t = tileActions;
+    if (t != null) {
+      try {
+        final m = await t.manualRecordings();
+        _manual
+          ..clear()
+          ..addAll(m);
+      } catch (_) {
+        // An older server records only by schedule.
+      }
+    }
     loading = false;
     _notify();
   }
@@ -294,6 +344,13 @@ class Board extends ChangeNotifier {
         _status[key] = update(recording: true);
       case 'recording.stopped':
         _status[key] = update(recording: false);
+      case 'recording.manual':
+        final until = DateTime.tryParse(e.data['until'] as String? ?? '');
+        if (until == null) {
+          _manual.remove(e.cameraId);
+        } else {
+          _manual[e.cameraId] = until.toLocal();
+        }
       case 'alarm.started':
       case 'alarm.ended':
       case 'alarm.acknowledged':

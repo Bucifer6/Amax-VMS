@@ -257,6 +257,36 @@ func TestRecordForSwitchesRecordingOn(t *testing.T) {
 	}
 }
 
+func TestStopRecordingForEndsItAtOnce(t *testing.T) {
+	m, err := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := cams()
+	for i := range list {
+		list[i].RecordingOff = true
+	}
+	if err := m.Sync(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RecordFor(list[0].ID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.RecordingUntil(); len(got) != 1 || time.Until(got[list[0].ID]) < 59*time.Minute {
+		t.Fatalf("RecordingUntil = %v", got)
+	}
+	if err := m.StopRecordingFor(list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(m.ConfigPath())
+	if strings.Contains(string(b), "record: true") {
+		t.Fatal("recording still on after stop")
+	}
+	if len(m.RecordingUntil()) != 0 {
+		t.Fatal("still listed after stop")
+	}
+}
+
 func TestRenderConfigPinsRTSPSAndCapsReaders(t *testing.T) {
 	c := []store.Camera{{ID: 7, Username: "root", Password: "pw", Streams: []store.Stream{
 		{Width: 3840, Height: 2160, RTSPURL: "rtsps://10.0.0.7:322/axis-media/media.amp", TLSFingerprint: "ab12"},

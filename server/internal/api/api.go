@@ -87,6 +87,8 @@ type Server struct {
 	// Settings reads and changes cameras' picture and stream settings;
 	// nil means they can't be.
 	Settings CameraSettings
+	// Recorder records cameras on demand; nil uses Media.
+	Recorder ManualRecorder
 	// Relays switches camera outputs; nil means none can be.
 	Relays RelayController
 	// Devices restarts cameras and changes their passwords; nil uses ONVIF.
@@ -171,6 +173,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras/{id}/encryption", s.require(admin, s.setCameraEncryption))
 	mux.Handle("GET /api/v1/cameras/{id}/relays", s.require(operator, s.listRelays))
 	mux.Handle("POST /api/v1/cameras/{id}/relays/{token}", s.require(operator, s.setRelay))
+	mux.Handle("POST /api/v1/cameras/{id}/record", s.require(operator, s.recordNow))
+	mux.Handle("POST /api/v1/cameras/{id}/alarm", s.require(operator, s.raiseAlarm))
+	mux.Handle("GET /api/v1/recording/manual", s.require(viewer, s.manualRecordings))
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))

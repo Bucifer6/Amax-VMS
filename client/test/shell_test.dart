@@ -106,13 +106,14 @@ void main() {
         actions: VmsActions(video: videoActions().video, addCamera: (_) {}),
       ),
     );
-    expect(find.byType(NavigationRail), findsOneWidget);
+    // Pages sit in the top bar; there is no side rail taking width.
+    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.text('Focus'), findsOneWidget);
     expect(find.text('Add camera'), findsOneWidget);
     // The starter view shows camera 1 in a single tile, at best quality.
     expect(find.text('tile:cam1_hi'), findsOneWidget);
 
-    await tester.tap(find.text('2×2'));
-    await tester.pumpAndSettle();
+    await pickLayout(tester, '2×2');
     expect(views.current.cells, [1, null, null, null]);
     // Selecting a camera in the list fills the selected tile.
     await tester.tap(find.widgetWithText(ListTile, 'Yard'));
@@ -154,13 +155,14 @@ void main() {
         actions: videoActions(onRecordings: (s) => replay = s),
       ),
     );
-    await tester.tap(find.text('Recordings'));
+    await tester.tap(find.widgetWithText(TextButton, 'Recordings').last);
     expect(replay, 'cam1_hi@null');
-    await tester.tap(find.text('2×2'));
-    await tester.pumpAndSettle();
+    await pickLayout(tester, '2×2');
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Recordings'))
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, 'Recordings').last,
+          )
           .onPressed,
       isNull,
     );
@@ -201,7 +203,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Review camera 2'), findsOneWidget);
       expect(requested, time.add(const Duration(seconds: 15)));
-      await tester.tap(find.text('Return to live'));
+      await tester.tap(modeSwitch('Live'));
       await tester.pumpAndSettle();
       expect(views.encode(), wall);
       expect(find.text('Review camera 2'), findsNothing);
@@ -234,19 +236,25 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // Live view has no timeline; it comes with recordings.
       final timeline = find.bySemanticsLabel(RegExp('Recordings timeline'));
+      expect(timeline, findsNothing);
+      await tester.tap(modeSwitch('Recordings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Archive playback'), findsOneWidget);
       expect(timeline, findsOneWidget);
+      final first = requested;
       await board.refresh();
       await tester.pumpAndSettle();
-      // Refreshing the board can briefly replace the workspace while loading.
-      final afterRefresh = loads;
-      views.selectCell(0);
-      await tester.pumpAndSettle();
-      expect(loads, afterRefresh);
+      expect(loads, greaterThan(0));
       await tester.tap(timeline);
       await tester.pumpAndSettle();
       expect(find.text('Archive playback'), findsOneWidget);
-      expect(requested, isNotNull);
+      expect(requested, isNot(first));
+      await tester.tap(modeSwitch('Live'));
+      await tester.pumpAndSettle();
+      expect(find.text('Archive playback'), findsNothing);
+      expect(timeline, findsNothing);
       board.dispose();
     },
   );
@@ -376,4 +384,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('full:cam1_hi'), findsOneWidget);
   });
+}
+
+Finder modeSwitch(String label) => find.descendant(
+  of: find.byType(SegmentedButton<bool>),
+  matching: find.text(label),
+);
+
+Future<void> pickLayout(WidgetTester tester, String name) async {
+  await tester.tap(find.byTooltip('Layout'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.textContaining('$name  ·').last);
+  await tester.pumpAndSettle();
 }
