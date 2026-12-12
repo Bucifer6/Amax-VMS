@@ -129,3 +129,47 @@ func TestRoles(t *testing.T) {
 		t.Error("role ordering wrong")
 	}
 }
+
+func TestResetPassword(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	u, _ := s.AddUser(ctx, "boss", "forgotten password", RoleAdmin)
+	tok, _, _, err := s.Login(ctx, "boss", "forgotten password", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE users SET totp_secret = 'x', disabled = 1 WHERE id = ?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResetPassword(ctx, "nobody", "a new password!", false); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown user: %v", err)
+	}
+	if _, err := s.ResetPassword(ctx, "boss", "short", false); !errors.Is(err, ErrWeakPassword) {
+		t.Errorf("short password: %v", err)
+	}
+	got, err := s.ResetPassword(ctx, " boss ", "a new password!", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Disabled || got.TwoFactor {
+		t.Errorf("after reset: %+v", got)
+	}
+	if _, _, err := s.UserForToken(ctx, tok); err == nil {
+		t.Error("old session still valid after reset")
+	}
+	if _, _, _, err := s.Login(ctx, "boss", "a new password!", ""); err != nil {
+		t.Errorf("new password: %v", err)
+	}
+	// Keeping two-factor sign-in.
+	if _, err := s.db.Exec(`UPDATE users SET totp_secret = 'x' WHERE id = ?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResetPassword(ctx, "boss", "another password", true); err != nil || !got.TwoFactor {
+		t.Errorf("keep two-factor: %+v %v", got, err)
+	}
+	log, _ := s.AuditLog(ctx, 10)
+	if len(log) < 2 || log[0].Action != "user.password_reset" || log[0].Target != "boss" ||
+		log[1].Target != "boss (two-factor sign-in turned off)" || log[0].Actor != "server computer" {
+		t.Errorf("audit: %+v", log)
+	}
+}
