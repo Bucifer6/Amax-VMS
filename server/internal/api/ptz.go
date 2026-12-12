@@ -49,7 +49,7 @@ func (p *ONVIFPTZ) conn(ctx context.Context, cam store.Camera) (*ptzConn, error)
 	if c != nil && c.key == key {
 		return c, nil
 	}
-	cl := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	cl := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	cl.HTTP.Timeout = 5 * time.Second
 	if err := cl.Connect(ctx); err != nil {
 		return nil, err

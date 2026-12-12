@@ -173,6 +173,19 @@ abstract interface class ObjectSource {
   Future<void> deleteClass(int id);
 }
 
+/// Live video limits and load (admins).
+abstract interface class StreamingSource {
+  Future<StreamingInfo> streaming();
+  Future<StreamLimits> setStreamLimits(StreamLimits limits);
+}
+
+/// Encrypted links to cameras (admins).
+abstract interface class CameraEncryptionSource {
+  /// With [video] true, checks the camera again and uses HTTPS and RTSPS
+  /// where it can; false moves its video back to plain RTSP.
+  Future<Camera> setCameraEncryption(int cameraId, {required bool video});
+}
+
 /// Training the detector on the site's own pictures (admins).
 abstract interface class TrainingSource {
   Future<TrainingSet> trainingPictures();
@@ -481,7 +494,9 @@ class ApiClient
         AlarmResponseSource,
         CameraDeviceSource,
         SetupSource,
-        ActionSource {
+        ActionSource,
+        StreamingSource,
+        CameraEncryptionSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1070,6 +1085,30 @@ class ApiClient
         await _request('POST', '/api/v1/ai/search-model/download')
             as Map<String, dynamic>,
       );
+
+  @override
+  Future<StreamingInfo> streaming() async => StreamingInfo.fromJson(
+    await _request('GET', '/api/v1/streaming') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<StreamLimits> setStreamLimits(StreamLimits limits) async =>
+      StreamLimits.fromJson(
+        await _request('PUT', '/api/v1/streaming', body: limits.toJson())
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Camera> setCameraEncryption(
+    int cameraId, {
+    required bool video,
+  }) async => Camera.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/cameras/$cameraId/encryption',
+      body: {'video': video},
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<SystemInfo> systemInfo() async => SystemInfo.fromJson(

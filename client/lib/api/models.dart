@@ -86,7 +86,21 @@ class Camera {
     this.serial = '',
     this.recordTemplate = '',
     this.privacy,
+    this.controlEncryption = '',
+    this.videoEncryption = '',
+    this.plainVideo = false,
   });
+
+  /// How the server controls the camera: "https", "http", or "" when the
+  /// server is too old to say.
+  final String controlEncryption;
+
+  /// How video comes from the camera: "rtsps" (encrypted), "rtsp",
+  /// "mixed" (some streams each way) or "".
+  final String videoEncryption;
+
+  /// True when an admin chose plain RTSP video for this camera.
+  final bool plainVideo;
 
   /// Areas hidden from operators; null when none.
   final Privacy? privacy;
@@ -139,6 +153,9 @@ class Camera {
     firmware: j['firmware'] as String? ?? '',
     serial: j['serial'] as String? ?? '',
     recordTemplate: j['record_template'] as String? ?? '',
+    controlEncryption: (j['encryption'] as Map?)?['control'] as String? ?? '',
+    videoEncryption: (j['encryption'] as Map?)?['video'] as String? ?? '',
+    plainVideo: j['plain_video'] as bool? ?? false,
     privacy: j['privacy'] is Map
         ? Privacy.fromJson((j['privacy'] as Map).cast<String, dynamic>())
         : null,
@@ -2793,4 +2810,93 @@ class SetupResult {
 
   /// The server restarts to record onto the disk picked.
   final bool restarting;
+}
+
+/// Limits that keep live video from overloading the server or its network.
+class StreamLimits {
+  const StreamLimits({
+    this.maxOutboundMbps = 0,
+    this.maxStreamsPerUser = 0,
+    this.maxViewersPerStream = 0,
+  });
+
+  /// Live video the server sends out in all; 0 means no limit.
+  final double maxOutboundMbps;
+
+  /// Streams one user may watch at once, on all devices; 0 means no limit.
+  final int maxStreamsPerUser;
+
+  /// Viewers of any one camera stream; 0 means no limit.
+  final int maxViewersPerStream;
+
+  factory StreamLimits.fromJson(Map<String, dynamic> j) => StreamLimits(
+    maxOutboundMbps: (j['max_outbound_mbps'] as num?)?.toDouble() ?? 0,
+    maxStreamsPerUser: (j['max_streams_per_user'] as num?)?.toInt() ?? 0,
+    maxViewersPerStream: (j['max_viewers_per_stream'] as num?)?.toInt() ?? 0,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'max_outbound_mbps': maxOutboundMbps,
+    'max_streams_per_user': maxStreamsPerUser,
+    'max_viewers_per_stream': maxViewersPerStream,
+  };
+}
+
+/// How busy live video is, the limits, and how cameras are reached.
+class StreamingInfo {
+  const StreamingInfo({
+    required this.limits,
+    this.available = false,
+    this.inboundMbps = 0,
+    this.outboundMbps = 0,
+    this.viewers = 0,
+    this.cameraPulls = 0,
+    this.perUser = const {},
+    this.cameras = 0,
+    this.controlEncrypted = 0,
+    this.videoEncrypted = 0,
+  });
+
+  final StreamLimits limits;
+
+  /// False when the server has no media server running.
+  final bool available;
+
+  /// Video coming in from cameras, once per stream however many watch.
+  final double inboundMbps;
+
+  /// Live video going out to apps.
+  final double outboundMbps;
+  final int viewers;
+
+  /// Camera streams the server is pulling now.
+  final int cameraPulls;
+
+  /// Live streams each user is watching.
+  final Map<String, int> perUser;
+  final int cameras;
+  final int controlEncrypted;
+  final int videoEncrypted;
+
+  factory StreamingInfo.fromJson(Map<String, dynamic> j) {
+    final load = (j['load'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final enc = (j['encryption'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return StreamingInfo(
+      limits: StreamLimits.fromJson(
+        (j['limits'] as Map?)?.cast<String, dynamic>() ?? const {},
+      ),
+      available: j['available'] as bool? ?? false,
+      inboundMbps: (load['inbound_mbps'] as num?)?.toDouble() ?? 0,
+      outboundMbps: (load['outbound_mbps'] as num?)?.toDouble() ?? 0,
+      viewers: (load['viewers'] as num?)?.toInt() ?? 0,
+      cameraPulls: (load['camera_pulls'] as num?)?.toInt() ?? 0,
+      perUser: {
+        for (final e in ((load['per_user'] as Map?) ?? const {}).entries)
+          e.key as String: (e.value as num).toInt(),
+      },
+      cameras: (enc['cameras'] as num?)?.toInt() ?? 0,
+      controlEncrypted: (enc['control_encrypted'] as num?)?.toInt() ?? 0,
+      videoEncrypted: (enc['video_encrypted'] as num?)?.toInt() ?? 0,
+    );
+  }
 }

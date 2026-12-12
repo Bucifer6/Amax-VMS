@@ -178,6 +178,9 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 	deviceURL := onvif.DeviceURLForHost(req.Address)
 
 	exists, err := s.Store.HasDeviceURL(r.Context(), deviceURL)
+	if err == nil && !exists {
+		exists, err = s.Store.HasDeviceURL(r.Context(), otherScheme(deviceURL))
+	}
 	if err != nil {
 		s.internalError(w, "check camera", err)
 		return
@@ -205,32 +208,29 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	deviceURL, fingerprint := reachedAt(deviceURL, info)
 	cam := store.Camera{
-		Group:        group,
-		Name:         strings.TrimSpace(req.Name),
-		DeviceURL:    deviceURL,
-		Username:     req.Username,
-		Password:     req.Password,
-		Manufacturer: info.Manufacturer,
-		Model:        info.Model,
-		Firmware:     info.FirmwareVersion,
-		Serial:       info.SerialNumber,
+		Group:          group,
+		Name:           strings.TrimSpace(req.Name),
+		DeviceURL:      deviceURL,
+		TLSFingerprint: fingerprint,
+		Username:       req.Username,
+		Password:       req.Password,
+		Manufacturer:   info.Manufacturer,
+		Model:          info.Model,
+		Firmware:       info.FirmwareVersion,
+		Serial:         info.SerialNumber,
 	}
 	if cam.Name == "" {
 		cam.Name = strings.TrimSpace(info.Manufacturer + " " + info.Model)
 	}
-	for _, p := range profiles {
-		cam.Streams = append(cam.Streams, store.Stream{
-			ProfileToken: p.Token, Name: p.Name, Encoding: p.Encoding,
-			Width: p.Width, Height: p.Height, FrameRate: p.FrameRate, BitrateKbps: p.Bitrate,
-			RTSPURL: p.StreamURI,
-		})
-	}
+	cam.Streams = streamsFrom(profiles)
 	if err := s.Store.AddCamera(r.Context(), &cam); err != nil {
 		s.internalError(w, "save camera", err)
 		return
 	}
-	s.Log.Info("camera added", "id", cam.ID, "model", cam.Model, "streams", len(cam.Streams))
+	cam.Secure = cam.Encryption()
+	s.Log.Info("camera added", "id", cam.ID, "model", cam.Model, "streams", len(cam.Streams), "control", cam.Secure.Control, "video", cam.Secure.Video)
 	s.audit(r, "", "camera.add", "camera "+strconv.FormatInt(cam.ID, 10)+" "+cam.Name)
 	s.publish(events.CameraAdded, cam.ID, map[string]any{"name": cam.Name, "model": cam.Model})
 	s.syncMedia(r.Context())

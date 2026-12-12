@@ -253,3 +253,28 @@ func TestRecordForSwitchesRecordingOn(t *testing.T) {
 		t.Fatal("recording still on after its time")
 	}
 }
+
+func TestRenderConfigPinsRTSPSAndCapsReaders(t *testing.T) {
+	c := []store.Camera{{ID: 7, Username: "root", Password: "pw", Streams: []store.Stream{
+		{Width: 3840, Height: 2160, RTSPURL: "rtsps://10.0.0.7:322/axis-media/media.amp", TLSFingerprint: "ab12"},
+		{Width: 640, Height: 360, RTSPURL: "rtsp://10.0.0.7/low", TLSFingerprint: "ignored"},
+	}}}
+	cfg, err := RenderConfig(Settings{DataDir: "/d", MaxReaders: 25}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(cfg)
+	if !strings.Contains(s, `source: "rtsps://root:pw@10.0.0.7:322/axis-media/media.amp"`+"\n"+`    sourceFingerprint: "ab12"`) {
+		t.Errorf("rtsps source not pinned:\n%s", s)
+	}
+	if strings.Count(s, "sourceFingerprint") != 1 {
+		t.Error("a plain rtsp source got a fingerprint")
+	}
+	if !strings.Contains(s, "  maxReaders: 25") {
+		t.Error("maxReaders missing")
+	}
+	cfg, _ = RenderConfig(Settings{DataDir: "/d"}, c)
+	if strings.Contains(string(cfg), "maxReaders") {
+		t.Error("maxReaders written without a limit")
+	}
+}
