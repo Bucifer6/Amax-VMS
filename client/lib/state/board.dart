@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/event_prefs.dart';
 import '../api/models.dart';
 
 /// What most needs an operator's attention on a camera, most urgent first.
@@ -88,6 +89,36 @@ class RuleNotice {
       [if (rule.isNotEmpty) rule, if (note.isNotEmpty) note].join(': ');
 }
 
+/// An event the user asked to hear about or have brought up on screen.
+class EventAlert {
+  const EventAlert({
+    required this.kind,
+    required this.cameraId,
+    required this.level,
+    required this.at,
+    this.source = '',
+  });
+
+  final String kind;
+  final int cameraId;
+  final EventLevel level;
+  final DateTime at;
+  final String source;
+}
+
+/// A camera going offline or coming back, as the Event monitor lists it.
+class HealthEvent {
+  const HealthEvent({
+    required this.cameraId,
+    required this.online,
+    required this.at,
+  });
+
+  final int cameraId;
+  final bool online;
+  final DateTime at;
+}
+
 class Board extends ChangeNotifier {
   Board(this.source, {this.retryDelay = const Duration(seconds: 5)});
 
@@ -132,6 +163,75 @@ class Board extends ChangeNotifier {
   /// The latest events, newest first.
   final List<VmsEvent> recent = [];
 
+  /// Which events this user wants to see, hear or have brought up, as
+  /// kept on the server (or the standard default for older servers).
+  EventPrefs prefs = builtInEventPrefs;
+  PrefsOrigin prefsOrigin = PrefsOrigin.builtIn;
+  EventPrefs prefsDefault = builtInEventPrefs;
+
+  /// Saving choices, when the server keeps them.
+  EventPrefsSource? get eventPrefsSource =>
+      source is EventPrefsSource ? source as EventPrefsSource : null;
+
+  void _takePrefs(MyEventPrefs p) {
+    prefs = p.prefs;
+    prefsOrigin = p.origin;
+    prefsDefault = p.roleDefault;
+  }
+
+  Future<void> _loadPrefs() async {
+    final s = eventPrefsSource;
+    if (s == null) return;
+    try {
+      _takePrefs(await s.myEventPrefs());
+    } catch (_) {
+      // An older server keeps no choices; the standard default applies.
+    }
+  }
+
+  /// Saves the user's own choices on the server.
+  Future<void> savePrefs(EventPrefs p) async {
+    _takePrefs(await eventPrefsSource!.saveMyEventPrefs(p));
+    _notify();
+  }
+
+  /// Goes back to the role's default.
+  Future<void> resetPrefs() async {
+    _takePrefs(await eventPrefsSource!.resetMyEventPrefs());
+    _notify();
+  }
+
+  final Map<int, Camera> _byId = {};
+
+  /// How an event of [kind] on [cameraId] reaches this user.
+  EventLevel levelOf(String kind, int cameraId) => prefs.levelOf(
+    kind,
+    cameraId: cameraId,
+    group: _byId[cameraId]?.group ?? '',
+  );
+
+  bool shows(Alarm a) => levelOf(a.kind, a.cameraId).visible;
+
+  /// Recent alarms this user chose to see, newest first.
+  List<Alarm> get shownAlarms => alarms.where(shows).toList();
+
+  /// Alarms waiting for acknowledgement that this user chose to see.
+  List<Alarm> get shownWaiting => unacknowledged.where(shows).toList();
+
+  /// Cameras going offline and back, newest first.
+  final List<HealthEvent> health = [];
+
+  /// The latest event to sound or pop up, and a count that goes up with
+  /// each.
+  EventAlert? alert;
+  int alertVersion = 0;
+
+  void _raise(EventAlert a) {
+    if (!a.level.audible) return;
+    alert = a;
+    alertVersion++;
+  }
+
   /// Recent alarms and every unacknowledged one, by id.
   final Map<int, Alarm> _alarms = {};
 
@@ -150,7 +250,9 @@ class Board extends ChangeNotifier {
   bool _disposed = false;
 
   List<CameraTile> get tiles {
-    final open = _alarms.values.where((a) => a.active || a.needsAck);
+    final open = _alarms.values.where(
+      (a) => (a.active || a.needsAck) && shows(a),
+    );
     return [
       for (final c in _cameras)
         CameraTile(
@@ -221,6 +323,9 @@ class Board extends ChangeNotifier {
         source.mediaInfo(),
       ]);
       _cameras = results[0] as List<Camera>;
+      _byId
+        ..clear()
+        ..addEntries(_cameras.map((c) => MapEntry(c.id, c)));
       final st = results[1] as ServerStatus;
       media = results[2] as MediaInfo;
       _mediaAvailable = st.available;
@@ -233,7 +338,7 @@ class Board extends ChangeNotifier {
     } catch (e) {
       error = errorText(e);
     }
-    await _loadAlarms();
+    await Future.wait([_loadAlarms(), _loadPrefs()]);
     final t = tileActions;
     if (t != null) {
       try {
@@ -337,9 +442,15 @@ class Board extends ChangeNotifier {
         refresh();
         return;
       case 'camera.online':
+        final before = _online(e.cameraId);
         _status[key] = update(online: true);
+        if (!before && health.any((h) => h.cameraId == e.cameraId)) {
+          _health(e, true);
+        }
       case 'camera.offline':
+        final before = _online(e.cameraId);
         _status[key] = update(online: false);
+        if (before && !_online(e.cameraId)) _health(e, false);
       case 'recording.started':
         _status[key] = update(recording: true);
       case 'recording.stopped':
@@ -386,13 +497,33 @@ class Board extends ChangeNotifier {
     _notify();
   }
 
+  void _health(VmsEvent e, bool online) {
+    final level = levelOf('offline', e.cameraId);
+    if (!level.visible) return;
+    health.insert(
+      0,
+      HealthEvent(cameraId: e.cameraId, online: online, at: e.at.toLocal()),
+    );
+    if (health.length > 100) health.removeLast();
+    if (!online) {
+      _raise(
+        EventAlert(
+          kind: 'offline',
+          cameraId: e.cameraId,
+          level: level,
+          at: e.at.toLocal(),
+        ),
+      );
+    }
+  }
+
   void _alarmEvent(VmsEvent e) {
     final id = (e.data['alarm_id'] as num?)?.toInt();
     if (id == null) return;
     final was = _alarms[id];
     switch (e.type) {
       case 'alarm.started':
-        _alarms[id] =
+        final a =
             was ??
             Alarm(
               id: id,
@@ -401,6 +532,18 @@ class Board extends ChangeNotifier {
               source: e.data['source'] as String? ?? '',
               started: e.at.toLocal(),
             );
+        _alarms[id] = a;
+        if (was == null) {
+          _raise(
+            EventAlert(
+              kind: a.kind,
+              cameraId: a.cameraId,
+              level: levelOf(a.kind, a.cameraId),
+              at: a.started,
+              source: a.source,
+            ),
+          );
+        }
       case 'alarm.ended':
         _alarms[id] =
             (was ??

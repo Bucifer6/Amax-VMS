@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/event_prefs.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/state/board.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -212,6 +213,8 @@ void main() {
         ];
       final board = Board(src);
       await board.start();
+      // This operator chose to see raw motion.
+      board.prefs = builtInEventPrefs.withKind('motion', EventLevel.show);
       // An ended alarm nobody acknowledged still needs attention.
       expect(board.unacknowledged.map((a) => a.id), [1]);
       expect(board.tiles[1].attention, Attention.alarm);
@@ -242,4 +245,112 @@ void main() {
       board.dispose();
     },
   );
+
+  test('the standard choices log raw motion and sound alarms', () async {
+    final src = FakeSource();
+    final board = Board(src);
+    await board.start();
+    expect(board.prefsOrigin, PrefsOrigin.builtIn);
+
+    src.feed.add(alarmEv('alarm.started', 1, 2, 'motion'));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.tiles[0].attention, Attention.normal);
+    expect(board.shownAlarms, isEmpty);
+    expect(board.alarms, hasLength(1), reason: 'still kept and searchable');
+    expect(board.alertVersion, 0);
+
+    src.feed.add(alarmEv('alarm.started', 1, 3, 'tamper'));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.shownWaiting.map((a) => a.id), [3]);
+    expect(board.alertVersion, 1);
+    expect(board.alert!.level, EventLevel.sound);
+
+    // A repeat of the same alarm does not sound again.
+    src.feed.add(alarmEv('alarm.started', 1, 3, 'tamper'));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.alertVersion, 1);
+    board.dispose();
+  });
+
+  test('choices limit events to cameras, groups and priority', () {
+    const p = EventPrefs(
+      kinds: {'person': EventLevel.popup},
+      cameras: {1},
+      groups: {'Gate'},
+      minPriority: 2,
+    );
+    expect(p.levelOf('person', cameraId: 1), EventLevel.popup);
+    expect(p.levelOf('person', cameraId: 2), EventLevel.log);
+    expect(p.levelOf('person', cameraId: 2, group: 'Gate'), EventLevel.popup);
+    expect(p.levelOf('person'), EventLevel.popup, reason: 'no camera');
+    expect(p.levelOf('motion', cameraId: 1), EventLevel.log);
+    expect(p.levelOf('fire'), EventLevel.show, reason: 'other kinds');
+    final back = EventPrefs.fromJson(p.toJson());
+    expect(back, p);
+  });
+
+  test('cameras going offline are listed when chosen', () async {
+    final src = FakeSource();
+    final board = Board(src);
+    await board.start();
+    src.feed.add(ev('camera.offline', 1));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.health.single.online, isFalse);
+    src.feed.add(ev('camera.online', 1));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.health.first.online, isTrue);
+
+    board.prefs = builtInEventPrefs.withKind('offline', EventLevel.log);
+    src.feed.add(ev('camera.offline', 1));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.health, hasLength(2));
+    board.dispose();
+  });
+
+  test('choices load from and save to the server', () async {
+    final src = PrefsSource();
+    final board = Board(src);
+    await board.start();
+    expect(board.prefsOrigin, PrefsOrigin.role);
+    expect(board.prefs.levelFor('motion'), EventLevel.show);
+    await board.savePrefs(board.prefs.withKind('person', EventLevel.popup));
+    expect(src.saved!.levelFor('person'), EventLevel.popup);
+    expect(board.prefsOrigin, PrefsOrigin.mine);
+    await board.resetPrefs();
+    expect(board.prefsOrigin, PrefsOrigin.role);
+    board.dispose();
+  });
+}
+
+class PrefsSource extends FakeSource implements EventPrefsSource {
+  EventPrefs? saved;
+  final roleDefault = builtInEventPrefs.withKind('motion', EventLevel.show);
+
+  @override
+  Future<MyEventPrefs> myEventPrefs() async => MyEventPrefs(
+    prefs: saved ?? roleDefault,
+    origin: saved == null ? PrefsOrigin.role : PrefsOrigin.mine,
+    roleDefault: roleDefault,
+  );
+
+  @override
+  Future<MyEventPrefs> saveMyEventPrefs(EventPrefs prefs) async {
+    saved = prefs;
+    return myEventPrefs();
+  }
+
+  @override
+  Future<MyEventPrefs> resetMyEventPrefs() async {
+    saved = null;
+    return myEventPrefs();
+  }
+
+  @override
+  Future<Map<String, RoleEventDefault>> eventDefaults() async => {};
+
+  @override
+  Future<Map<String, RoleEventDefault>> saveEventDefaults(
+    Map<String, EventPrefs> roles, {
+    bool resetUsers = false,
+  }) async => {};
 }

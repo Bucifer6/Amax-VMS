@@ -291,7 +291,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel(RegExp('Front, Alarm')), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('Yard, Offline')), findsOneWidget);
-    expect(find.text('Point at a camera to preview it'), findsOneWidget);
+    expect(find.text('Needs attention'), findsOneWidget);
+    expect(find.text('Tampering · Front'), findsOneWidget);
 
     await tester.tap(find.bySemanticsLabel(RegExp('Front, Alarm')));
     await tester.pumpAndSettle();

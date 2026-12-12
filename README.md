@@ -144,6 +144,9 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `POST /api/v1/me/two-factor/setup` `{"password"}` | viewer | Start two-factor sign-in: returns `secret` and an `otpauth://` `uri` for a QR code. Nothing changes until it is enabled |
 | `POST /api/v1/me/two-factor/enable` `{"code"}` | viewer | Turn two-factor sign-in on with a code from the app |
 | `POST /api/v1/me/two-factor/disable` `{"code"}` | viewer | Turn it off with a current code |
+| `GET /api/v1/me/event-prefs` | viewer | Which events this user sees: `prefs` (`kinds` map of kind to `log`/`show`/`sound`/`popup`, `other`, `cameras`, `groups`, `min_priority` 0-4), `source` (`mine`, `role` or `built-in`) and `role_default` |
+| `PUT /api/v1/me/event-prefs` | viewer | Save this user's own choices; `DELETE` goes back to the role default |
+| `GET/PUT /api/v1/event-prefs/defaults` `{"roles":{"operator":{...}},"reset_users":false}` | admin | Defaults per role; `reset_users` also clears the choices users of those roles made |
 | `GET /api/v1/cameras` | viewer | Lists cameras and their streams |
 | `GET /api/v1/cameras/{id}` | viewer | One camera |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |

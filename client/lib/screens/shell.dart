@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
@@ -16,6 +17,7 @@ import '../ui/widgets.dart';
 import 'alarms.dart';
 import 'cameras.dart';
 import 'doors.dart';
+import 'event_prefs.dart';
 import 'focus.dart';
 import 'live.dart';
 import 'maps.dart';
@@ -145,7 +147,56 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     _popupSeen = widget.board.popupVersion;
     _noticeSeen = widget.board.noticeVersion;
+    _alertSeen = widget.board.alertVersion;
     widget.board.addListener(_onBoard);
+  }
+
+  int _alertSeen = 0;
+  DateTime _lastSound = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Sounds, or brings up, an event the user chose to hear about. Sounds
+  /// are at most one every three seconds, so a burst stays bearable.
+  void _onAlert() {
+    final board = widget.board;
+    if (board.alertVersion == _alertSeen || !mounted) return;
+    _alertSeen = board.alertVersion;
+    final a = board.alert;
+    if (a == null || !a.level.audible) return;
+    final now = DateTime.now();
+    if (now.difference(_lastSound) > const Duration(seconds: 3)) {
+      _lastSound = now;
+      SystemSound.play(SystemSoundType.alert);
+    }
+    final where = a.cameraId == 0
+        ? alarmSourceLabel(a.source)
+        : board.tile(a.cameraId)?.name ?? 'Camera ${a.cameraId}';
+    final text = [
+      eventKindName(a.kind),
+      if (where.isNotEmpty) where,
+    ].join(' · ');
+    if (a.level == EventLevel.popup &&
+        a.cameraId != 0 &&
+        board.tile(a.cameraId) != null) {
+      _showCamera(a.cameraId, text);
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(text),
+        duration: const Duration(seconds: 10),
+        showCloseIcon: true,
+        action: SnackBarAction(
+          label: a.cameraId != 0 && board.tile(a.cameraId) != null
+              ? 'View'
+              : 'Alarms',
+          onPressed: () => a.cameraId != 0 && board.tile(a.cameraId) != null
+              ? _showCamera(a.cameraId, '')
+              : _go(_Page.alarms),
+        ),
+      ),
+    );
   }
 
   int _noticeSeen = 0;
@@ -189,6 +240,7 @@ class _HomeShellState extends State<HomeShell> {
       widget.board.addListener(_onBoard);
       _popupSeen = widget.board.popupVersion;
       _noticeSeen = widget.board.noticeVersion;
+      _alertSeen = widget.board.alertVersion;
     }
   }
 
@@ -202,17 +254,24 @@ class _HomeShellState extends State<HomeShell> {
   /// opened before, with the rule's message.
   void _onBoard() {
     _onNotice();
+    _onAlert();
     final board = widget.board;
     if (board.popupVersion == _popupSeen || !mounted) return;
     _popupSeen = board.popupVersion;
     final p = board.popup;
     if (p == null || board.tile(p.cameraId) == null) return;
+    _showCamera(p.cameraId, p.message);
+  }
+
+  /// Brings a camera up full size, in place of one brought up before.
+  void _showCamera(int cameraId, String message) {
+    final board = widget.board;
     final nav = Navigator.of(context);
     final route = MaterialPageRoute<void>(
       builder: (_) => CameraPage(
         board: board,
         user: widget.user,
-        cameraId: p.cameraId,
+        cameraId: cameraId,
         actions: widget.actions,
       ),
     );
@@ -223,10 +282,10 @@ class _HomeShellState extends State<HomeShell> {
     } else {
       nav.push(route);
     }
-    if (p.message.isNotEmpty) {
+    if (message.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(p.message),
+          content: Text(message),
           duration: const Duration(seconds: 20),
           showCloseIcon: true,
         ),
@@ -252,7 +311,7 @@ class _HomeShellState extends State<HomeShell> {
         builder: (context, box) {
           final rail = box.maxWidth >= 600;
           final wide = box.maxWidth >= 900;
-          final waiting = widget.board.unacknowledged.length;
+          final waiting = widget.board.shownWaiting.length;
           final badge = waiting == 0 ? null : '$waiting';
           final pages = _pages;
           if (!pages.contains(_current)) _current = _Page.live;
@@ -578,6 +637,7 @@ class _HomeShellState extends State<HomeShell> {
               builder: (_) => VerifyExportDialog(source: widget.exports!),
             ),
             'settings' => _openSettings(context),
+            'events' => openEventPrefs(context, widget.board),
             'system' => widget.theme.set(ThemeMode.system),
             'light' => widget.theme.set(ThemeMode.light),
             'dark' => widget.theme.set(ThemeMode.dark),
@@ -619,6 +679,7 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
             const PopupMenuDivider(),
+            const PopupMenuItem(value: 'events', child: Text('Events I see')),
             if (widget.user.isAdmin && widget.admin != null)
               const PopupMenuItem(
                 value: 'settings',

@@ -41,6 +41,11 @@ List<Alarm> queueOrder(Iterable<Alarm> alarms) {
 
 class _AlarmsPageState extends State<AlarmsPage> {
   _Show _show = _Show.waiting;
+
+  /// The queue lists only what the user chose to see, unless they ask
+  /// for everything. History always lists everything.
+  bool _everything = false;
+  int _hiddenWaiting = 0;
   final Set<String> _kinds = {...alarmKinds};
   int? _selected;
 
@@ -97,7 +102,11 @@ class _AlarmsPageState extends State<AlarmsPage> {
       listenable: widget.board,
       builder: (context, _) {
         final board = widget.board;
-        final waiting = queueOrder(board.unacknowledged);
+        final waiting = queueOrder(
+          _everything ? board.unacknowledged : board.shownWaiting,
+        );
+        _hiddenWaiting =
+            board.unacknowledged.length - board.shownWaiting.length;
         final seen = <int>{};
         final all = [
           for (final a in [...board.alarms, ..._older])
@@ -197,6 +206,36 @@ class _AlarmsPageState extends State<AlarmsPage> {
               ],
             ),
           ),
+          if (_show == _Show.waiting && (_hiddenWaiting > 0 || _everything))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Row(
+                children: [
+                  Icon(
+                    _everything
+                        ? Icons.filter_alt_off_outlined
+                        : Icons.filter_alt,
+                    size: 16,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _everything
+                          ? 'Showing every alarm, not just the ones you chose'
+                          : '$_hiddenWaiting more hidden by the events you chose',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() => _everything = !_everything),
+                    child: Text(_everything ? 'Only mine' : 'Show all'),
+                  ),
+                ],
+              ),
+            ),
           Divider(height: 1, color: theme.colorScheme.outlineVariant),
           Expanded(
             child: list.isEmpty
