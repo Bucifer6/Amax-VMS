@@ -99,8 +99,11 @@ The Admin Tool looks after the service on the server computer itself, and works 
 - the ports to open in the firewall;
 - the certificate's fingerprint, remote access site ID and expiry date;
 - encrypted settings backups saved in the data folder's `backups` folder, and restoring one (from that list or a file), which restarts the server;
+- resetting an account's password when nobody can sign in (the new password is shown once; two-factor sign-in is turned off unless you tick to keep it);
 - looking for a newer release, only when asked;
 - the end of the server log.
+
+**Forgotten password.** An administrator of the server computer can give any account a new password: in the Admin Tool (**Reset a password**), or from a command prompt opened with **Run as administrator** with `"C:\Program Files\Amax VMS\amaxvms.exe" reset-password` (`sudo /opt/amaxvms/amaxvms reset-password` on Linux, `sudo /usr/local/amaxvms/amaxvms reset-password` on macOS). With no username it resets the only admin account, or lists the accounts to choose from. It prints a new random password, signs the account out everywhere, turns the account back on and turns off its two-factor sign-in (`-keep-2fa` keeps it). The audit log records it. Nobody on the network can do this; only someone who can already open the server's data folder.
 
 Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in a window of its own (Edge or Chrome in app mode, without tabs or an address bar; the default browser when neither is installed), and quits when that window closes. The link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
 

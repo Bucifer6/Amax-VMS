@@ -486,3 +486,32 @@ func (s *Store) HasUsers(ctx context.Context) (bool, error) {
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&n)
 	return n == 1, err
 }
+
+// ResetPassword gives a user a new password, for someone at the server
+// computer itself who can no longer sign in. It also turns the account
+// back on and, unless keepTwoFactor, turns off its two-factor sign-in, in
+// case the authenticator was lost too. Every session of the user ends,
+// and the audit log records it.
+func (s *Store) ResetPassword(ctx context.Context, username, password string, keepTwoFactor bool) (User, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, strings.TrimSpace(username)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	enabled := false
+	u, err := s.UpdateUser(ctx, id, UserUpdate{Password: &password, Disabled: &enabled, TwoFactorOff: !keepTwoFactor})
+	if err != nil {
+		return User{}, err
+	}
+	target := u.Username
+	if !keepTwoFactor {
+		target += " (two-factor sign-in turned off)"
+	}
+	if err := s.Audit(ctx, "server computer", "user.password_reset", target, "local"); err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
