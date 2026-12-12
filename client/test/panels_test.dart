@@ -5,7 +5,12 @@ import 'package:amax_vms/ui/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/shell.dart';
+import 'package:amax_vms/ui/theme.dart';
+
 import 'axis_features_test.dart' show FakeButtons;
+import 'maps_test.dart' show FakeMaps;
 import 'board_test.dart' show FakeSource;
 import 'shell_test.dart' show admin, app, setSize, viewer;
 import 'view_editor_test.dart' show TileFake;
@@ -162,6 +167,101 @@ void main() {
       await tester.tap(find.text('Lockdown'));
       await tester.pumpAndSettle();
       expect(buttons.pressed, ['1@1']);
+      board.dispose();
+    });
+
+    testWidgets('buttons and live input icons placed on a camera tile', (
+      tester,
+    ) async {
+      setSize(tester, const Size(1400, 900));
+      final board = Board(FakeSource());
+      await board.refresh();
+      final buttons = FakeButtons();
+      final maps = FakeMaps()
+        ..points_ = [
+          const Point(
+            id: 7,
+            integrationId: 1,
+            key: 'zone7',
+            name: 'Warehouse PIR',
+            kind: 'pir',
+          ),
+        ];
+      final views = Views([
+        CameraView(name: 'Site', columns: 2, cells: [1, null, null, null]),
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: admin,
+            theme: ThemeChoice(),
+            onLogout: () {},
+            maps: maps,
+            actions: VmsActions(
+              buttons: buttons,
+              video: (c, s, f) => Text('tile:${s.path}'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      views.placeItems(0);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add button'));
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Lockdown'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add input icon'));
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Warehouse PIR'));
+      await tester.pumpAndSettle();
+      expect(views.current.items[0]!.map((i) => i.kind), [
+        TileItem.button,
+        TileItem.point,
+      ]);
+      // Drag the button somewhere else.
+      final before = views.current.items[0]![0];
+      await tester.drag(
+        find.byKey(const ValueKey('tile-button-1')),
+        const Offset(80, 40),
+      );
+      await tester.pumpAndSettle();
+      expect(views.current.items[0]![0].x, greaterThan(before.x));
+      await tester.tap(find.text('Done'));
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      expect(views.placingItems, isNull);
+      expect(Views.decode(views.encode())!.current.items[0], hasLength(2));
+
+      // Pressing the button runs it for this tile's camera.
+      await tester.tap(find.byKey(const ValueKey('tile-button-1')));
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      expect(buttons.pressed, ['1@1']);
+
+      // The icon follows the input's state.
+      expect(find.bySemanticsLabel('Warehouse PIR'), findsOneWidget);
+      board.apply(
+        VmsEvent(
+          id: 'p',
+          type: 'point.changed',
+          at: DateTime.now(),
+          cameraId: 0,
+          data: {
+            'point_id': 7,
+            'name': 'Warehouse PIR',
+            'kind': 'pir',
+            'state': 'active',
+          },
+        ),
+      );
+      await tester.pump();
+      expect(find.bySemanticsLabel('Warehouse PIR, active'), findsOneWidget);
       board.dispose();
     });
   });

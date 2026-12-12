@@ -11,6 +11,7 @@ import '../ui/action_buttons.dart';
 import '../api/client.dart' show MapSource;
 import '../ui/alarm_tile.dart';
 import '../ui/panel_tile.dart';
+import '../ui/tile_items.dart';
 import '../ui/tile_actions.dart';
 import '../ui/widgets.dart';
 import 'camera_settings.dart';
@@ -1084,6 +1085,7 @@ class _Cell extends StatelessWidget {
             armed: armed,
             onArm: () => views.arm(index, !armed),
             onPanel: (kind) => _pickPanel(context, kind: kind),
+            onItems: () => views.placeItems(index),
             panelKinds: [
               PanelKind.web,
               if (maps != null) PanelKind.map,
@@ -1149,6 +1151,7 @@ class _Cell extends StatelessWidget {
                       : null,
                   recordingNow: tile.recordingUntil != null,
                   onClear: () => views.clear(index),
+                  onItems: () => views.placeItems(index),
                   armed: armed,
                   onArm: () => views.arm(index, !armed),
                   onSettings: user.isAdmin && actions.editCamera != null
@@ -1184,34 +1187,44 @@ class _Cell extends StatelessWidget {
                       openCamera(context, board, user, actions, tile.camera.id),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
-              child: badge == null && alarm == null && (!armed || tile == null)
-                  ? body
-                  : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        body,
-                        if (badge != null)
-                          Positioned(left: 8, bottom: 8, child: badge),
-                        if (armed && tile != null && alarm == null)
-                          Positioned(
-                            left: 8,
-                            bottom: 8 + (badge == null ? 0 : 32),
-                            child: const ArmedBadge(),
-                          ),
-                        if (alarm != null)
-                          TileAlarmOverlay(
-                            board: board,
-                            alarm: alarm,
-                            canAcknowledge: user.canAcknowledge,
-                          ),
-                      ],
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  body,
+                  _items(tile?.camera.id ?? 0),
+                  if (badge != null)
+                    Positioned(left: 8, bottom: 8, child: badge),
+                  if (armed && tile != null && alarm == null)
+                    Positioned(
+                      left: 8,
+                      bottom: 8 + (badge == null ? 0 : 32),
+                      child: const ArmedBadge(),
                     ),
+                  if (alarm != null)
+                    TileAlarmOverlay(
+                      board: board,
+                      alarm: alarm,
+                      canAcknowledge: user.canAcknowledge,
+                    ),
+                ],
+              ),
             ),
           ),
         );
       },
     );
   }
+
+  /// The action buttons and input icons placed on this tile.
+  Widget _items(int cameraId) => TileItemsLayer(
+    views: views,
+    cell: index,
+    board: board,
+    user: user,
+    actions: actions,
+    points: maps,
+    cameraId: cameraId,
+  );
 
   /// A tile showing a web page, map or buttons.
   Widget _panel(BuildContext context, TilePanel panel) {
@@ -1225,35 +1238,52 @@ class _Cell extends StatelessWidget {
           onTap: () => views.selectCell(index),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(4),
-            child: PanelTile(
-              panel: panel,
-              board: board,
-              user: user,
-              actions: actions,
-              maps: maps,
-              armed: armed,
-              selected: views.selectedCell == index || candidates.isNotEmpty,
-              menu: PopupMenuButton<String>(
-                tooltip: 'Tile options for ${panelTitle(panel)}',
-                iconSize: 18,
-                onSelected: (v) => switch (v) {
-                  'change' => _pickPanel(context, current: panel),
-                  'arm' => views.arm(index, !armed),
-                  'clear' => views.clear(index),
-                  _ => null,
-                },
-                itemBuilder: (_) => [
-                  const PopupMenuItem(value: 'change', child: Text('Change…')),
-                  PopupMenuItem(
-                    value: 'arm',
-                    child: Text(armed ? 'Disarm for alarms' : 'Arm for alarms'),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                PanelTile(
+                  panel: panel,
+                  board: board,
+                  user: user,
+                  actions: actions,
+                  maps: maps,
+                  armed: armed,
+                  selected:
+                      views.selectedCell == index || candidates.isNotEmpty,
+                  menu: PopupMenuButton<String>(
+                    tooltip: 'Tile options for ${panelTitle(panel)}',
+                    iconSize: 18,
+                    onSelected: (v) => switch (v) {
+                      'change' => _pickPanel(context, current: panel),
+                      'items' => views.placeItems(index),
+                      'arm' => views.arm(index, !armed),
+                      'clear' => views.clear(index),
+                      _ => null,
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'change',
+                        child: Text('Change…'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'items',
+                        child: Text('Buttons and input icons…'),
+                      ),
+                      PopupMenuItem(
+                        value: 'arm',
+                        child: Text(
+                          armed ? 'Disarm for alarms' : 'Arm for alarms',
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: 'clear',
+                        child: Text('Take off this view'),
+                      ),
+                    ],
                   ),
-                  const PopupMenuItem(
-                    value: 'clear',
-                    child: Text('Take off this view'),
-                  ),
-                ],
-              ),
+                ),
+                _items(0),
+              ],
             ),
           ),
         ),
@@ -1556,11 +1586,15 @@ class _EmptyCell extends StatelessWidget {
     this.armed = false,
     this.onArm,
     this.onPanel,
+    this.onItems,
     this.panelKinds = const [],
   });
 
   /// Shows a web page, map or buttons here instead of a camera.
   final void Function(PanelKind kind)? onPanel;
+
+  /// Places action buttons and input icons on the tile.
+  final VoidCallback? onItems;
   final List<PanelKind> panelKinds;
 
   final bool selected;
@@ -1614,12 +1648,13 @@ class _EmptyCell extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (onPanel != null && panelKinds.isNotEmpty)
-                  PopupMenuButton<PanelKind>(
+                  PopupMenuButton<Object>(
                     tooltip: 'Show a web page, map or buttons here',
                     iconSize: 18,
                     iconColor: scheme.onSurfaceVariant,
                     icon: const Icon(Icons.add_box_outlined),
-                    onSelected: onPanel,
+                    onSelected: (v) =>
+                        v is PanelKind ? onPanel!(v) : onItems?.call(),
                     itemBuilder: (_) => [
                       for (final k in panelKinds)
                         PopupMenuItem(
@@ -1632,6 +1667,15 @@ class _EmptyCell extends StatelessWidget {
                               PanelKind.map => 'Show a map…',
                               PanelKind.buttons => 'Show action buttons…',
                             }),
+                          ),
+                        ),
+                      if (onItems != null)
+                        const PopupMenuItem(
+                          value: 'items',
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(Icons.sensors),
+                            title: Text('Buttons and input icons…'),
                           ),
                         ),
                     ],
@@ -1675,7 +1719,11 @@ class _TileMenu extends StatelessWidget {
     this.onSettings,
     this.armed = false,
     this.onArm,
+    this.onItems,
   });
+
+  /// Places action buttons and input icons on the tile; null hides it.
+  final VoidCallback? onItems;
 
   /// True when the tile is armed for alarms; [onArm] switches it, and
   /// null hides the item.
@@ -1715,6 +1763,7 @@ class _TileMenu extends StatelessWidget {
       'clear' => onClear(),
       'settings' => onSettings?.call(),
       'arm' => onArm?.call(),
+      'items' => onItems?.call(),
       _ => null,
     },
     itemBuilder: (_) => [
@@ -1728,6 +1777,11 @@ class _TileMenu extends StatelessWidget {
         PopupMenuItem(
           value: 'arm',
           child: Text(armed ? 'Disarm for alarms' : 'Arm for alarms'),
+        ),
+      if (onItems != null)
+        const PopupMenuItem(
+          value: 'items',
+          child: Text('Buttons and input icons…'),
         ),
       if (onReplay != null)
         const PopupMenuItem(

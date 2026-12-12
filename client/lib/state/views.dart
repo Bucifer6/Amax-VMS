@@ -382,6 +382,70 @@ class TilePanel {
   int get hashCode => Object.hash(kind, title, url, mapId);
 }
 
+/// An action button or an input's icon placed on a tile, where the
+/// operator dragged it.
+class TileItem {
+  const TileItem({
+    required this.kind,
+    required this.id,
+    this.x = 0.5,
+    this.y = 0.5,
+    this.label = '',
+    this.icon = '',
+  });
+
+  /// button (an action button) or point (an input or device whose icon
+  /// shows its state).
+  final String kind;
+
+  /// The action button's or point's id.
+  final int id;
+
+  /// Where its centre is, as fractions of the tile's width and height.
+  final double x, y;
+
+  /// Shown on it; empty uses the button's or point's name.
+  final String label;
+
+  /// For a point, the map symbol to draw; empty uses the point's kind.
+  final String icon;
+
+  static const button = 'button', point = 'point';
+
+  TileItem moved(double x, double y) => TileItem(
+    kind: kind,
+    id: id,
+    x: x.clamp(0.0, 1.0),
+    y: y.clamp(0.0, 1.0),
+    label: label,
+    icon: icon,
+  );
+
+  Map<String, Object?> toJson() => {
+    'kind': kind,
+    'id': id,
+    'x': double.parse(x.toStringAsFixed(4)),
+    'y': double.parse(y.toStringAsFixed(4)),
+    if (label.isNotEmpty) 'label': label,
+    if (icon.isNotEmpty) 'icon': icon,
+  };
+
+  static TileItem? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final kind = j['kind'];
+    final id = (j['id'] as num?)?.toInt() ?? 0;
+    if ((kind != button && kind != point) || id <= 0) return null;
+    return TileItem(
+      kind: kind as String,
+      id: id,
+      x: ((j['x'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+      y: ((j['y'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+      label: j['label'] as String? ?? '',
+      icon: j['icon'] as String? ?? '',
+    );
+  }
+}
+
 /// True for an http or https address with a host.
 bool isWebAddress(String s) {
   final u = Uri.tryParse(s.trim());
@@ -455,6 +519,7 @@ class CameraView {
     Set<int>? armed,
     Map<int, TileAlarm>? alarms,
     Map<int, TilePanel>? panels,
+    Map<int, List<TileItem>>? items,
     this.forAlarms = false,
   }) : layout =
            layout ??
@@ -463,7 +528,11 @@ class CameraView {
        tours = {...?tours},
        armed = {...?armed},
        alarms = {...?alarms},
-       panels = {...?panels} {
+       panels = {...?panels},
+       items = {
+         for (final e in (items ?? const <int, List<TileItem>>{}).entries)
+           e.key: List.of(e.value),
+       } {
     _fit();
   }
 
@@ -473,6 +542,9 @@ class CameraView {
   /// Tiles showing a web page, map or buttons in place of a camera, by
   /// tile index.
   Map<int, TilePanel> panels;
+
+  /// Action buttons and input icons placed over tiles, by tile index.
+  Map<int, List<TileItem>> items;
 
   /// Alarms shown on tiles until acknowledged, by tile index.
   Map<int, TileAlarm> alarms;
@@ -514,6 +586,7 @@ class CameraView {
     armed: armed,
     alarms: alarms,
     panels: panels,
+    items: items,
     forAlarms: forAlarms,
   );
 
@@ -531,6 +604,12 @@ class CameraView {
       'alarms': {for (final e in alarms.entries) '${e.key}': e.value.toJson()},
     if (panels.isNotEmpty)
       'panels': {for (final e in panels.entries) '${e.key}': e.value.toJson()},
+    if (items.values.any((l) => l.isNotEmpty))
+      'items': {
+        for (final e in items.entries)
+          if (e.value.isNotEmpty)
+            '${e.key}': [for (final i in e.value) i.toJson()],
+      },
     if (forAlarms) 'for_alarms': true,
   };
 
@@ -567,6 +646,14 @@ class CameraView {
               TilePanel.fromJson(e.value) != null)
             int.parse('${e.key}'): TilePanel.fromJson(e.value)!,
       },
+      items: {
+        for (final e in ((j['items'] as Map?) ?? const {}).entries)
+          if (int.tryParse('${e.key}') != null && e.value is List)
+            int.parse('${e.key}'): [
+              for (final i in e.value as List)
+                if (TileItem.fromJson(i) != null) TileItem.fromJson(i)!,
+            ],
+      },
       forAlarms: j['for_alarms'] == true,
     );
   }
@@ -579,14 +666,18 @@ class CameraView {
     final oldArmed = armed;
     final oldAlarms = alarms;
     final oldPanels = panels;
+    final oldItems = items;
     final used = <int>{};
     cells = [];
     tours = {};
     armed = {};
     alarms = {};
     panels = {};
+    items = {};
     for (final (i, sources) in from.indexed) {
       if (sources.any(oldArmed.contains)) armed.add(i);
+      final placed = [for (final s in sources) ...?oldItems[s]];
+      if (placed.isNotEmpty) items[i] = placed;
       for (final s in sources) {
         final a = oldAlarms[s];
         if (a != null) {
@@ -629,6 +720,7 @@ class CameraView {
     armed.removeWhere((cell) => cell < 0 || cell >= n);
     alarms.removeWhere((cell, _) => cell < 0 || cell >= n);
     panels.removeWhere((cell, _) => cell < 0 || cell >= n);
+    items.removeWhere((cell, l) => cell < 0 || cell >= n || l.isEmpty);
     // A tile shows one thing: a panel wins over a camera or tour.
     for (final cell in panels.keys) {
       cells[cell] = null;
@@ -736,6 +828,7 @@ class Views extends ChangeNotifier {
   void select(int index) {
     _selected = index.clamp(0, views.length - 1);
     selectedCell = 0;
+    placingItems = null;
     _changed();
   }
 
@@ -774,7 +867,8 @@ class Views extends ChangeNotifier {
       ..tours = {...edited.tours}
       ..armed = {...edited.armed}
       ..alarms = {...edited.alarms}
-      ..panels = {...edited.panels};
+      ..panels = {...edited.panels}
+      ..items = {for (final e in edited.items.entries) e.key: List.of(e.value)};
     current._fit();
     _pointAtEmpty();
     _changed();
@@ -873,6 +967,43 @@ class Views extends ChangeNotifier {
     }
     _changed();
   }
+
+  /// The tile whose buttons and icons are being placed, or null. Not
+  /// saved.
+  int? placingItems;
+
+  /// Starts or stops placing buttons and icons on a tile.
+  void placeItems(int? cell) {
+    placingItems = cell;
+    notifyListeners();
+  }
+
+  /// Puts an action button or input icon on a tile of the open view.
+  void addItem(int cell, TileItem item) {
+    if (cell < 0 || cell >= current.cells.length) return;
+    (current.items[cell] ??= []).add(item);
+    _changed();
+  }
+
+  /// Moves or changes the [i]th item on a tile; null removes it.
+  void setItem(int cell, int i, TileItem? item, {bool save = true}) {
+    final list = current.items[cell];
+    if (list == null || i < 0 || i >= list.length) return;
+    if (item == null) {
+      list.removeAt(i);
+      if (list.isEmpty) current.items.remove(cell);
+    } else {
+      list[i] = item;
+    }
+    if (save) {
+      _changed();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Saves after items were moved without saving.
+  void saveItems() => _changed();
 
   /// Arms a tile of the open view for alarms, or disarms it.
   void arm(int cell, bool on) {
