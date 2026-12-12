@@ -51,7 +51,7 @@ A new server has no accounts. When the app starts it looks for servers on its ow
 
 1. **Administrator account**: the first admin's username and password. From another computer the app also asks for the server's **setup code**, which only the server computer shows: at the end of the install, in the Admin Tool, or by `sudo amaxvms setup-code`. So nobody else on the network can claim a new server.
 2. **Where to keep video**: the server's disks, with their free space; a disk of its own is picked when there is a big one. The server marks the folder and restarts to record there.
-3. **Cameras**: the cameras that answered the network-wide ONVIF search, ticked; **Scan an address range** (`192.168.1.0/24` or `192.168.1.10-60`) finds cameras on another subnet or with discovery off; a camera can be added by its address. One camera login adds every camera ticked; ones that refuse it stay ticked to try again.
+3. **Cameras**: the cameras that answered the network-wide ONVIF search, ticked; The search goes out of every network card the server has, so a camera network on a second card (or beside a VPN) is reached. **Scan an address range** (`192.168.1.0/24`, `192.168.1.10-60`, `192.168.1.10 - 192.168.1.60`, `192.168.1.*`, or several separated by commas) finds cameras on another subnet or with discovery off; a camera can be added by its address. One camera login adds every camera ticked; ones that refuse it stay ticked to try again.
 
 After that the app is signed in. Setup can't be run again once an account exists; there is no admin token any more (one left by an older version is deleted).
 
@@ -102,7 +102,9 @@ The Admin Tool looks after the service on the server computer itself, and works 
 - looking for a newer release, only when asked;
 - the end of the server log.
 
-Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in the browser; the link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
+Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in a window of its own (Edge or Chrome in app mode, without tabs or an address bar; the default browser when neither is installed), and quits when that window closes. The link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
+
+On Windows the server also has an icon by the clock (**Amax VMS server icon**, started at sign-in for every user): its dot is green when the server runs, amber while it starts or stops and red when it is stopped, and its menu opens the app and the Admin Tool and starts, stops or restarts the server (Windows asks for an administrator). `amaxvms service start|stop|restart` does the same from an administrator's command prompt.
 
 ## Users and roles
 

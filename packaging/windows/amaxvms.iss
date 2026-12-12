@@ -71,25 +71,33 @@ Source: "{#Client}\*"; DestDir: "{app}\App"; Flags: ignoreversion recursesubdirs
 [Icons]
 Name: "{autoprograms}\Amax VMS"; Filename: "{app}\App\amax_vms.exe"; Components: app
 Name: "{autodesktop}\Amax VMS"; Filename: "{app}\App\amax_vms.exe"; Tasks: desktopicon
-Name: "{group}\Amax Server Admin Tool"; Filename: "{app}\amaxvms.exe"; Parameters: "admin"; IconFilename: "{app}\amaxvms.exe"; Components: server\admintool
+Name: "{group}\Amax Server Admin Tool"; Filename: "{app}\amaxvms.exe"; Parameters: "admin"; IconFilename: "{app}\amaxvms.exe"; Flags: runminimized; Components: server\admintool
+; The server's icon by the clock shows whether it runs, for everyone who signs in.
+Name: "{group}\Amax VMS server icon"; Filename: "{app}\amaxvms.exe"; Parameters: "tray"; IconFilename: "{app}\amaxvms.exe"; Flags: runminimized; Components: server\admintool
+Name: "{commonstartup}\Amax VMS server icon"; Filename: "{app}\amaxvms.exe"; Parameters: "tray"; IconFilename: "{app}\amaxvms.exe"; Flags: runminimized; Components: server\admintool
 Name: "{group}\Server data folder"; Filename: "{commonappdata}\Amax VMS"; Components: server
 Name: "{group}\Uninstall Amax VMS"; Filename: "{uninstallexe}"
 
 [Run]
 ; A new install sets up the service; an upgrade starts the one it has.
 Filename: "{app}\amaxvms.exe"; Parameters: "install"; StatusMsg: "Setting up the Amax VMS service..."; Flags: runhidden waituntilterminated; Components: server; Check: not ServiceExists
-Filename: "{sys}\sc.exe"; Parameters: "start amaxvms"; Flags: runhidden waituntilterminated; Components: server; Check: ServiceExists
+; "service start" waits for a service still stopping, and turns on the
+; restart-after-error setting that services from 0.15.0 and earlier lack.
+Filename: "{app}\amaxvms.exe"; Parameters: "service start"; StatusMsg: "Starting the Amax VMS service..."; Flags: runhidden waituntilterminated; Components: server; Check: ServiceExists
 ; Apps and cameras reach the server over TCP; apps find it over UDP.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Amax VMS"""; Flags: runhidden waituntilterminated; Components: server
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Amax VMS"" dir=in action=allow program=""{app}\amaxvms.exe"" enable=yes"; Flags: runhidden waituntilterminated; Components: server
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Amax VMS"" dir=in action=allow program=""{app}\mediamtx.exe"" enable=yes"; Flags: runhidden waituntilterminated; Components: server
 ; Then the app opens, finds the server and sets it up. Without the app,
 ; the Admin Tool shows the setup code for an app on another computer.
+Filename: "{app}\amaxvms.exe"; Parameters: "tray"; Flags: nowait runasoriginaluser runminimized; Components: server\admintool
 Filename: "{app}\App\amax_vms.exe"; Description: "Open Amax VMS and set up the server"; Flags: nowait postinstall skipifsilent runasoriginaluser; Components: app and server
 Filename: "{app}\App\amax_vms.exe"; Description: "{cm:LaunchProgram,Amax VMS}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Components: app and not server
 Filename: "{app}\amaxvms.exe"; Parameters: "admin"; Description: "Open the Amax Server Admin Tool (it shows the setup code)"; Flags: nowait postinstall skipifsilent; Components: server and not app
 
 [UninstallRun]
+; The tray icon and Admin Tool run in the users' sessions, the service in session 0.
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM amaxvms.exe /FI ""SESSION ne 0"""; Flags: runhidden waituntilterminated; RunOnceId: "StopTray"
 Filename: "{app}\amaxvms.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveService"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Amax VMS"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewall"
 
@@ -118,13 +126,23 @@ end;
 // A running service holds its program files: stop it before replacing them.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Code: Integer;
+  Code, I: Integer;
 begin
   Result := '';
+  // The tray icon and Admin Tool hold the program file too.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM amaxvms.exe /FI "SESSION ne 0"', '', SW_HIDE, ewWaitUntilTerminated, Code);
   if WizardIsComponentSelected('server') and ServiceExists then
   begin
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop amaxvms', '', SW_HIDE, ewWaitUntilTerminated, Code);
-    Sleep(4000);
+    // Wait until it has stopped, up to 40 seconds: it can take a while to
+    // stop its media server and finish sending alerts.
+    for I := 1 to 40 do
+    begin
+      Sleep(1000);
+      if Exec(ExpandConstant('{cmd}'), '/C sc query amaxvms | find "STOPPED"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+        Break;
+    end;
+    Sleep(500);
   end;
   if WizardIsComponentSelected('app') then
     RemoveOldApp;

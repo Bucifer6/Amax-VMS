@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Amax Server Admin Tool</title>
+<link rel="icon" href="/icon.png">
 <style>
   :root {
     --charcoal: #1a1a1a; --gold: #c9a84c; --gold-deep: #8a6a14;
@@ -354,6 +355,10 @@ $('refresh-log').onclick = loadLog;
 refresh();
 loadLog();
 setInterval(refresh, 10000);
+// Closing this window ends the Admin Tool.
+addEventListener('pagehide', () => {
+  fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-Amax-Admin': '1' } }).catch(() => {});
+});
 </script>
 </body>
 </html>

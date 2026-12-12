@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,65 +21,127 @@ import (
 // MaxScan is the most addresses one range scan covers.
 const MaxScan = 1024
 
-// ExpandRange turns a range into addresses: one address (192.168.1.20),
-// a subnet (192.168.1.0/24), a span (192.168.1.10-192.168.1.60) or a
-// span in the last part (192.168.1.10-60). IPv4 only.
+// ExpandRange turns a range into addresses. It takes the forms people
+// type: one address (192.168.1.20), a subnet (192.168.1.0/24), a span
+// (192.168.1.10-192.168.1.60, also with "to", an en dash or a /24 on
+// either end, as in "192.168.1.10/24 - 192.168.1.60/24"), a span in the
+// last part (192.168.1.10-60), a whole subnet by wildcard (192.168.1.*,
+// 192.168.1.x or just 192.168.1), and several of these separated by
+// commas or spaces. IPv4 only.
 func ExpandRange(s string) ([]string, error) {
-	s = strings.TrimSpace(s)
-	bad := fmt.Errorf("%q is not an address range; use 192.168.1.0/24, 192.168.1.10-60 or one address", s)
-	var first, last uint32
-	switch {
-	case strings.Contains(s, "/"):
-		p, err := netip.ParsePrefix(s)
-		if err != nil || !p.Addr().Is4() {
-			return nil, bad
+	in := strings.TrimSpace(s)
+	bad := fmt.Errorf("%q is not an address range; use 192.168.1.0/24, 192.168.1.10-60, 192.168.1.10-192.168.1.60 or one address", in)
+	t := strings.NewReplacer("\u2013", "-", "\u2014", "-", "\u2212", "-", "..", "-", " to ", "-", " TO ", "-", " To ", "-").Replace(in)
+	t = spacedDash.ReplaceAllString(t, "-")
+	parts := strings.FieldsFunc(t, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' })
+	if len(parts) == 0 {
+		return nil, bad
+	}
+	seen := map[uint32]bool{}
+	var all []uint32
+	for _, p := range parts {
+		first, last, err := spanOf(p)
+		if err != nil {
+			if err == errBadRange {
+				return nil, bad
+			}
+			return nil, err
 		}
-		p = p.Masked()
-		first = v4(p.Addr())
-		last = first | (1<<(32-p.Bits()) - 1)
-		if p.Bits() <= 30 {
-			// Leave out the network and broadcast addresses.
-			first, last = first+1, last-1
+		if last-first+1 > MaxScan || len(all)+int(last-first+1) > MaxScan {
+			return nil, fmt.Errorf("the range %q has more than %d addresses; scan at most %d (a /22) at a time", in, MaxScan, MaxScan)
 		}
-	case strings.Contains(s, "-"):
-		a, b, _ := strings.Cut(s, "-")
-		from, err := netip.ParseAddr(strings.TrimSpace(a))
-		if err != nil || !from.Is4() {
-			return nil, bad
+		for n := first; ; n++ {
+			if !seen[n] {
+				seen[n] = true
+				all = append(all, n)
+			}
+			if n == last {
+				break
+			}
 		}
-		b = strings.TrimSpace(b)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
+	out := make([]string, len(all))
+	for i, n := range all {
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], n)
+		out[i] = netip.AddrFrom4(b).String()
+	}
+	return out, nil
+}
+
+var (
+	spacedDash  = regexp.MustCompile(`\s*-\s*`)
+	errBadRange = errors.New("not a range")
+)
+
+// spanOf turns one part of a range into its first and last address.
+func spanOf(p string) (first, last uint32, err error) {
+	if a, b, ok := strings.Cut(p, "-"); ok {
+		from, err := parseV4(stripBits(a))
+		if err != nil {
+			return 0, 0, errBadRange
+		}
+		b = stripBits(b)
 		var to netip.Addr
 		if n, err := strconv.Atoi(b); err == nil && n >= 0 && n <= 255 {
 			x := from.As4()
 			x[3] = byte(n)
 			to = netip.AddrFrom4(x)
-		} else if to, err = netip.ParseAddr(b); err != nil || !to.Is4() {
-			return nil, bad
+		} else if to, err = parseV4(b); err != nil {
+			return 0, 0, errBadRange
 		}
 		first, last = v4(from), v4(to)
-	default:
-		a, err := netip.ParseAddr(s)
-		if err != nil || !a.Is4() {
-			return nil, bad
+		if last < first {
+			return 0, 0, fmt.Errorf("the range %q ends before it starts", p)
 		}
-		first, last = v4(a), v4(a)
+		return first, last, nil
 	}
-	if last < first {
-		return nil, fmt.Errorf("the range %q ends before it starts", s)
+	low := strings.ToLower(p)
+	if strings.HasSuffix(low, ".*") || strings.HasSuffix(low, ".x") {
+		p = p[:len(p)-2] + ".0/24"
+	} else if strings.Count(p, ".") == 2 && !strings.Contains(p, "/") {
+		p += ".0/24" // 192.168.1 means the whole subnet
 	}
-	if last-first+1 > MaxScan {
-		return nil, fmt.Errorf("the range %q has %d addresses; scan at most %d (a /22) at a time", s, last-first+1, MaxScan)
-	}
-	out := make([]string, 0, last-first+1)
-	for n := first; ; n++ {
-		var b [4]byte
-		binary.BigEndian.PutUint32(b[:], n)
-		out = append(out, netip.AddrFrom4(b).String())
-		if n == last {
-			break
+	if strings.Contains(p, "/") {
+		pre, err := netip.ParsePrefix(p)
+		if err != nil || !pre.Addr().Is4() {
+			return 0, 0, errBadRange
 		}
+		if pre.Bits() < 32-10 { // more than MaxScan addresses
+			return 0, 0, fmt.Errorf("the subnet %s has %d addresses; scan at most %d (a /22) at a time", p, uint64(1)<<(32-pre.Bits()), MaxScan)
+		}
+		pre = pre.Masked()
+		first = v4(pre.Addr())
+		last = first | (1<<(32-pre.Bits()) - 1)
+		if pre.Bits() <= 30 {
+			// Leave out the network and broadcast addresses.
+			first, last = first+1, last-1
+		}
+		return first, last, nil
 	}
-	return out, nil
+	a, err := parseV4(p)
+	if err != nil {
+		return 0, 0, errBadRange
+	}
+	return v4(a), v4(a), nil
+}
+
+// stripBits drops a /24 typed after an address that ends a span.
+func stripBits(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+func parseV4(s string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil || !a.Is4() {
+		return netip.Addr{}, errBadRange
+	}
+	return a, nil
 }
 
 func v4(a netip.Addr) uint32 {
