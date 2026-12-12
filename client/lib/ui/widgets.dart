@@ -92,6 +92,13 @@ typedef CameraEdit = ({
 
   /// Records only the main stream, not the low one.
   bool mainStreamOnly,
+
+  /// What video it keeps: "" all, "motion" or "detections".
+  String recordMode,
+
+  /// Video kept before and after events; 0 uses the default.
+  int preEventSeconds,
+  int postEventSeconds,
   int retentionDays,
   int keepAllDays,
 

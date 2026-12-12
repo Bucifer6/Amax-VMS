@@ -58,6 +58,10 @@ const minPriorityChoices = [
 /// Event kinds as the settings list them, in groups.
 const eventKindGroups = <(String, List<String>)>[
   ('Activity in view', ['motion', 'person', 'vehicle', 'object']),
+  (
+    'Enhanced analytics',
+    ['line_crossing', 'intrusion', 'loitering', 'crowd', 'left_object'],
+  ),
   ('Camera alarms', ['tamper', 'input', 'offline', 'manual', 'rule']),
   ('Doors', ['door_forced', 'door_held', 'access_denied']),
   (
@@ -183,6 +187,11 @@ const builtInEventPrefs = EventPrefs(
     'person': EventLevel.show,
     'vehicle': EventLevel.show,
     'object': EventLevel.show,
+    'line_crossing': EventLevel.show,
+    'intrusion': EventLevel.sound,
+    'loitering': EventLevel.show,
+    'crowd': EventLevel.show,
+    'left_object': EventLevel.sound,
     'tamper': EventLevel.sound,
     'input': EventLevel.sound,
     'door_forced': EventLevel.sound,

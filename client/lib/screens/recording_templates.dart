@@ -12,8 +12,15 @@ const _gridDays = [1, 2, 3, 4, 5, 6, 0];
 /// Named weekly recording plans, such as "Office hours", that cameras
 /// pick in their settings. Changing one changes every camera using it.
 class RecordingTemplatesTab extends StatefulWidget {
-  const RecordingTemplatesTab({super.key, required this.setup});
+  const RecordingTemplatesTab({
+    super.key,
+    required this.setup,
+    this.cameras = const [],
+  });
   final SetupSource setup;
+
+  /// The server's cameras, to show which schedule each records by.
+  final List<Camera> cameras;
 
   @override
   State<RecordingTemplatesTab> createState() => _RecordingTemplatesTabState();
@@ -50,6 +57,55 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
     }
   }
 
+  Future<void> _applyDefaults(List<Camera> cams) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Record on motion?'),
+        content: Text(
+          '${cams.length == 1 ? '1 camera' : '${cams.length} cameras'} will '
+          'record on motion and keep only the main (full resolution) '
+          'stream, with the server\'s motion detection on. From now on '
+          'only the video around motion, detections and alarms is kept '
+          '(10 seconds before, 30 after). Video already recorded is not '
+          'touched. Each camera can be changed back in its settings.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('apply-recording-defaults'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Record on motion'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final done = await widget.setup.applyRecordingDefaults([
+        for (final c in cams) c.id,
+      ]);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${done.length == 1 ? '1 camera now records' : '${done.length} cameras now record'} '
+              'on motion',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(errorText(e))));
+      }
+    }
+  }
+
   Future<void> _edit([RecordingTemplate? t]) async {
     final out = await showDialog<RecordingTemplate>(
       context: context,
@@ -64,6 +120,20 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
       list.add(out);
     }
     await _save(list);
+  }
+
+  Widget _usedBy(String name) {
+    final cams = [
+      for (final c in widget.cameras)
+        if (c.recordTemplate.toLowerCase() == name.toLowerCase()) c,
+    ];
+    if (cams.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        'Used by ${cams.map((c) => '${c.name} (${RecordMode.label(c.recordMode).toLowerCase()})').join(', ')}',
+      ),
+    );
   }
 
   @override
@@ -91,6 +161,7 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
           ),
         ),
         const SizedBox(height: 12),
+        _DefaultScheduleCard(cameras: widget.cameras, onApply: _applyDefaults),
         for (final t in items)
           Card(
             child: ListTile(
@@ -98,7 +169,13 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
               title: Text(t.name),
               subtitle: Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: WeekStrip(grid: t.grid),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    WeekStrip(grid: t.grid),
+                    _usedBy(t.name),
+                  ],
+                ),
               ),
               onTap: () => _edit(t),
               trailing: IconButton(
@@ -413,6 +490,125 @@ class _RecordingTemplateDialogState extends State<RecordingTemplateDialog> {
         ),
         FilledButton(onPressed: _done, child: const Text('Done')),
       ],
+    );
+  }
+}
+
+/// The schedule every camera follows unless it picks another: record on
+/// motion, all week. Lists the cameras on it and what each keeps, and
+/// offers to put cameras that record all the time on motion recording.
+class _DefaultScheduleCard extends StatelessWidget {
+  const _DefaultScheduleCard({required this.cameras, required this.onApply});
+
+  final List<Camera> cameras;
+  final void Function(List<Camera> cameras) onApply;
+
+  static final _allWeek = [for (var d = 0; d < 7; d++) List.filled(24, true)];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final onDefault = [
+      for (final c in cameras)
+        if (c.recordTemplate.isEmpty && c.recordSchedule == null) c,
+    ];
+    final notOnMotion = [
+      for (final c in cameras)
+        if (!c.recordingOff &&
+            (c.recordMode == RecordMode.continuous || !c.mainStreamOnly))
+          c,
+    ];
+    return Card(
+      key: const ValueKey('default-schedule'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.directions_run),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Default: record on motion, all week',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Cameras record on motion unless they pick another schedule '
+              'or mode in their settings. Only the main (full resolution) '
+              'stream is kept, with ${RecordMode.defaultPre} seconds before '
+              'and ${RecordMode.defaultPost} seconds after each motion, '
+              'detection or alarm.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            WeekStrip(grid: _allWeek),
+            const SizedBox(height: 8),
+            if (cameras.isEmpty)
+              const Text('No cameras yet.')
+            else ...[
+              Text(
+                onDefault.isEmpty
+                    ? 'No camera uses it: each follows another schedule.'
+                    : 'Cameras on it:',
+                style: theme.textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final c in onDefault)
+                    Chip(
+                      key: ValueKey('default-camera-${c.id}'),
+                      avatar: Icon(
+                        c.recordingOff
+                            ? Icons.videocam_off_outlined
+                            : c.recordMode == RecordMode.continuous
+                            ? Icons.fiber_manual_record
+                            : Icons.directions_run,
+                        size: 18,
+                      ),
+                      label: Text(
+                        '${c.name}: ${c.recordingOff ? 'not recording' : RecordMode.label(c.recordMode).toLowerCase()}',
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            if (notOnMotion.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                '${notOnMotion.length == 1 ? '1 camera records' : '${notOnMotion.length} cameras record'} '
+                'all the time or both streams (added before motion '
+                'recording was the default).',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  key: const ValueKey('record-all-on-motion'),
+                  onPressed: () => onApply(notOnMotion),
+                  icon: const Icon(Icons.directions_run),
+                  label: Text(
+                    notOnMotion.length == 1
+                        ? 'Record it on motion'
+                        : 'Record all ${notOnMotion.length} on motion',
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

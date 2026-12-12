@@ -159,6 +159,9 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           location: e.location,
           recordingOff: e.recordingOff,
           mainStreamOnly: e.mainStreamOnly,
+          recordMode: e.recordMode,
+          preEventSeconds: e.preEventSeconds,
+          postEventSeconds: e.postEventSeconds,
           retentionDays: e.retentionDays,
           keepAllDays: e.keepAllDays,
           setSchedule: true,
@@ -182,6 +185,9 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
               recordTemplate: e.recordTemplate,
               recordingOff: e.recordingOff,
               mainStreamOnly: e.mainStreamOnly,
+              recordMode: e.recordMode,
+              preEventSeconds: e.preEventSeconds,
+              postEventSeconds: e.postEventSeconds,
               retentionDays: e.retentionDays,
               keepAllDays: e.keepAllDays,
               setSchedule: true,
@@ -193,7 +199,11 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                       motion: a.motion,
                       sensitivity: a.sensitivity,
                       objects: a.objects,
+                      targets: a.targets,
+                      // Zones and rules are drawn on each camera's own
+                      // picture, so each keeps its own.
                       zones: other.analytics?.zones ?? const [],
+                      rules: other.analytics?.rules ?? const [],
                     ),
             );
           } catch (_) {

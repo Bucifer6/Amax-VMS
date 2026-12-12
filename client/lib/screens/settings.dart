@@ -92,7 +92,7 @@ class SettingsPage extends StatelessWidget {
         : add(
             Icons.event_repeat,
             'Recording schedules',
-            RecordingTemplatesTab(setup: s),
+            RecordingTemplatesTab(setup: s, cameras: cameras),
           );
     final clockSource = source;
     final clocks = clockSource is ClockSource

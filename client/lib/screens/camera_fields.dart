@@ -6,6 +6,7 @@ import '../api/models.dart';
 import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
 import '../ui/zones.dart';
+import 'analytics_rules.dart';
 import 'cameras.dart' show ApplyToCamerasDialog;
 
 /// The settings of one camera that the server keeps, while an admin
@@ -20,6 +21,9 @@ class CameraDraft extends ChangeNotifier {
     this.groups = const [],
     bool recordingOff = false,
     this.mainStreamOnly = false,
+    this.recordMode = '',
+    this.preEvent = 0,
+    this.postEvent = 0,
     int retentionDays = 0,
     int keepAllDays = 0,
     RuleSchedule? recordSchedule,
@@ -47,6 +51,8 @@ class CameraDraft extends ChangeNotifier {
            ),
        motion = analytics?.motion ?? false,
        objects = analytics?.objects ?? false,
+       targets = analytics?.targets ?? const [],
+       rules = analytics?.rules ?? const [],
        sensitivity = analytics?.sensitivity ?? 5,
        zones = analytics?.zones ?? const [],
        privacy = privacyBefore?.zones ?? const [],
@@ -73,6 +79,9 @@ class CameraDraft extends ChangeNotifier {
     groups: groups,
     recordingOff: c.recordingOff,
     mainStreamOnly: c.mainStreamOnly,
+    recordMode: c.recordMode,
+    preEvent: c.preEventSeconds,
+    postEvent: c.postEventSeconds,
     retentionDays: c.retentionDays,
     keepAllDays: c.keepAllDays,
     recordSchedule: c.recordSchedule,
@@ -117,6 +126,16 @@ class CameraDraft extends ChangeNotifier {
 
   /// Records only the main (full resolution) stream, to save disk.
   bool mainStreamOnly;
+
+  /// What video is kept: "" all, "motion" or "detections" (see
+  /// [RecordMode]); and the seconds kept around events (0: default).
+  String recordMode;
+  int preEvent, postEvent;
+
+  /// What detection looks for (empty: people, vehicles and site
+  /// classes), and the enhanced analytics rules.
+  List<String> targets;
+  List<AnalyticsRule> rules;
   int days, keepAll, sensitivity;
   String template;
   RuleSchedule schedule;
@@ -171,6 +190,9 @@ class CameraDraft extends ChangeNotifier {
           : null,
       recordingOff: !recording,
       mainStreamOnly: mainStreamOnly,
+      recordMode: recordMode,
+      preEventSeconds: preEvent,
+      postEventSeconds: postEvent,
       retentionDays: days,
       keepAllDays: keepAll,
       recordSchedule: recording && scheduled ? schedule : null,
@@ -181,6 +203,8 @@ class CameraDraft extends ChangeNotifier {
               sensitivity: sensitivity,
               zones: zones,
               objects: objects,
+              targets: targets,
+              rules: rules,
             )
           : null,
       privacy: privacyChanged ? privacy : null,
@@ -309,15 +333,87 @@ class CameraRecordingFields extends StatelessWidget {
           subtitle: Text(
             !d.recording
                 ? 'Not recording; live video still works'
-                : d.template.isNotEmpty
-                ? 'Recording by the schedule “${d.template}”'
-                : d.scheduled
-                ? 'Recording ${describeSchedule(d.schedule)}'
-                : 'Recording all the time',
+                : '${_modeText(d.recordMode)}, '
+                      '${d.template.isNotEmpty
+                          ? 'by the schedule “${d.template}”'
+                          : d.scheduled
+                          ? describeSchedule(d.schedule)
+                          : 'all week'}',
           ),
           value: d.recording,
           onChanged: (v) => d.update(() => d.recording = v),
         ),
+        if (d.recording) ...[
+          const SizedBox(height: 4),
+          SegmentedButton<String>(
+            key: const ValueKey('record-mode'),
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: RecordMode.motion,
+                icon: Icon(Icons.directions_run),
+                label: Text('On motion'),
+              ),
+              ButtonSegment(
+                value: RecordMode.detections,
+                icon: Icon(Icons.person_search),
+                label: Text('On detections'),
+              ),
+              ButtonSegment(
+                value: RecordMode.continuous,
+                icon: Icon(Icons.fiber_manual_record),
+                label: Text('All the time'),
+              ),
+            ],
+            selected: {d.recordMode},
+            onSelectionChanged: (v) => d.update(() => d.recordMode = v.first),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(0, 6, 0, 8),
+            child: Text(switch (d.recordMode) {
+              RecordMode.motion =>
+                'Keeps the video around motion, detections and alarms. '
+                    'Needs the camera\'s own motion events or motion '
+                    'detection on the server (Motion and AI).',
+              RecordMode.detections =>
+                'Keeps the video around people, vehicles and other '
+                    'detections and alarms, not plain motion: for busy '
+                    'scenes such as trees or traffic.',
+              _ => 'Keeps all video. Uses the most disk.',
+            }, style: Theme.of(context).textTheme.bodySmall),
+          ),
+          if (d.recordMode != RecordMode.continuous)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _BufferField(
+                      key: const ValueKey('pre-event'),
+                      label: 'Keep before',
+                      value: d.preEvent > 0
+                          ? d.preEvent
+                          : RecordMode.defaultPre,
+                      choices: const [3, 5, 10, 15, 30, 60],
+                      onChanged: (v) => d.update(() => d.preEvent = v),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _BufferField(
+                      key: const ValueKey('post-event'),
+                      label: 'Keep after',
+                      value: d.postEvent > 0
+                          ? d.postEvent
+                          : RecordMode.defaultPost,
+                      choices: const [5, 10, 15, 30, 60, 120, 300],
+                      onChanged: (v) => d.update(() => d.postEvent = v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
         if (d.recording && d.templates.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -429,6 +525,40 @@ class CameraRecordingFields extends StatelessWidget {
   });
 }
 
+String _modeText(String mode) => switch (mode) {
+  RecordMode.motion => 'Recording on motion',
+  RecordMode.detections => 'Recording on detections',
+  _ => 'Recording all the time',
+};
+
+/// How many seconds of video to keep before or after events.
+class _BufferField extends StatelessWidget {
+  const _BufferField({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.choices,
+    required this.onChanged,
+  });
+
+  final String label;
+  final int value;
+  final List<int> choices;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) => DropdownButtonFormField<int>(
+    initialValue: value,
+    isExpanded: true,
+    decoration: InputDecoration(labelText: label),
+    items: [
+      for (final s in {...choices, value}.toList()..sort())
+        DropdownMenuItem(value: s, child: Text(secondsText(s))),
+    ],
+    onChanged: (v) => onChanged(v ?? 0),
+  );
+}
+
 /// The server's own motion detection and people and vehicle detection.
 class CameraAnalyticsFields extends StatelessWidget {
   const CameraAnalyticsFields({super.key, required this.draft});
@@ -474,6 +604,23 @@ class CameraAnalyticsFields extends StatelessWidget {
             value: d.objects,
             onChanged: (v) => d.update(() => d.objects = v),
           ),
+        if (d.objects) ...[
+          Text('Look for', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 6),
+          TargetChips(
+            value: d.targets,
+            showSite: d.objectDetection,
+            onChanged: (t) => d.update(() => d.targets = t),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 8),
+            child: Text(
+              'Only these raise events and count for recording on '
+              'detections. ${targetsText(d.targets)}.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
         if (d.motion || d.objects) ...[
           Row(
             children: [
@@ -500,6 +647,20 @@ class CameraAnalyticsFields extends StatelessWidget {
               icon: const Icon(Icons.pentagon_outlined),
               label: Text(d.zones.isEmpty ? 'Draw zones' : 'Change zones'),
             ),
+          ),
+        ],
+        if (d.objects) ...[
+          const Divider(height: 32),
+          Text(
+            'Enhanced analytics',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 4),
+          AnalyticsRulesList(
+            rules: d.rules,
+            cameraTargets: d.targets,
+            picture: d.picture,
+            onChanged: (r) => d.update(() => d.rules = r),
           ),
         ],
       ],
