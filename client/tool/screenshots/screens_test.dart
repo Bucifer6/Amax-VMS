@@ -15,6 +15,7 @@ import 'package:amax_vms/api/finder.dart';
 import 'package:amax_vms/screens/first_run.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/camera_device.dart';
+import 'package:amax_vms/screens/camera_settings.dart';
 import 'package:amax_vms/screens/cameras.dart';
 import 'package:amax_vms/screens/connect.dart';
 import 'package:amax_vms/screens/maps.dart';
@@ -33,6 +34,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
+
 import 'package:amax_vms/screens/camera_clocks.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -826,8 +828,94 @@ Future<void> _shot(WidgetTester tester, String name) async {
   );
 }
 
+/// A server whose cameras' network, image and stream settings can be read.
+class _SettingsSource extends _Source
+    implements CameraNetworkSource, CameraDeviceSource {
+  final _device = FakeDevice(quality: 6);
+
+  @override
+  Future<CameraNetworkReply> cameraNetwork(int cameraId) async =>
+      const CameraNetworkReply(
+        settings: CameraNetworkSettings(
+          interface: 'eth0',
+          name: 'eth0',
+          mac: '00:18:85:32:5C:33',
+          address: '192.168.100.64',
+          prefix: 24,
+          gateway: '192.168.100.1',
+          dns: ['192.168.100.1', '8.8.8.8'],
+          httpPort: 80,
+          httpsPort: 443,
+          rtspPort: 554,
+        ),
+        move: NetworkMove(
+          state: 'done',
+          address: '192.168.100.64',
+          message: 'The camera answered at 192.168.100.64',
+        ),
+      );
+
+  @override
+  Future<NetworkChange> setCameraNetwork(
+    int cameraId,
+    CameraNetworkSettings settings,
+  ) async => const NetworkChange(moving: false);
+
+  @override
+  Future<CameraDeviceSettings> cameraSettings(int cameraId) =>
+      _device.cameraSettings(cameraId);
+
+  @override
+  Future<void> setPicture(int cameraId, PictureSettings change) async {}
+
+  @override
+  Future<void> setStream(
+    int cameraId,
+    String token, {
+    int width = 0,
+    int height = 0,
+    int frameRate = 0,
+    int bitrate = 0,
+    int gop = 0,
+    double? quality,
+  }) async {}
+}
+
 void main() {
   setUpAll(_loadFonts);
+
+  for (final (tab, dark) in [
+    (CameraSettingsTab.general, false),
+    (CameraSettingsTab.network, true),
+    (CameraSettingsTab.streams, true),
+    (CameraSettingsTab.recording, false),
+  ]) {
+    testWidgets('camera settings page: ${tab.name}', (tester) async {
+      tester.view.physicalSize = const Size(1400, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final board = Board(_SettingsSource());
+      await tester.runAsync(board.refresh);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(dark ? Brightness.dark : Brightness.light),
+          home: CameraSettingsPage(
+            board: board,
+            cameraId: 1,
+            initialTab: tab,
+            templates: const ['Office hours'],
+            actions: VmsActions(editCamera: (c, e) async {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shot(
+        tester,
+        'camera-settings-${tab.name}-${dark ? 'dark' : 'light'}',
+      );
+    });
+  }
 
   Future<void> shell(
     WidgetTester tester, {

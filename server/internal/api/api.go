@@ -134,6 +134,7 @@ type Server struct {
 	setupMu    sync.Mutex
 	limiter    loginLimiter
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
+	moves      sync.Map // camera id -> networkMove after a network change
 }
 
 // Handler returns the API's HTTP handler.
@@ -167,6 +168,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
 	mux.Handle("GET /api/v1/cameras/{id}/device", s.require(admin, s.getDevice))
 	mux.Handle("POST /api/v1/cameras/{id}/reboot", s.require(admin, s.rebootDevice))
+	mux.Handle("GET /api/v1/cameras/{id}/network", s.require(admin, s.getCameraNetwork))
+	mux.Handle("PUT /api/v1/cameras/{id}/network", s.require(admin, s.putCameraNetwork))
 	mux.Handle("PUT /api/v1/cameras/{id}/privacy", s.require(admin, s.putPrivacy))
 	mux.Handle("POST /api/v1/cameras/{id}/password", s.require(admin, s.setDevicePassword))
 	mux.Handle("POST /api/v1/cameras/{id}/replace", s.require(admin, s.replaceDevice))

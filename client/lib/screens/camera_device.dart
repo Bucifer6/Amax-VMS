@@ -86,7 +86,7 @@ class _CameraDeviceDialogState extends State<CameraDeviceDialog> {
               ),
               Flexible(
                 child: _loadError != null
-                    ? _Message(
+                    ? CameraMessage(
                         text: 'Could not read the camera: $_loadError',
                         onRetry: _load,
                       )
@@ -98,20 +98,20 @@ class _CameraDeviceDialogState extends State<CameraDeviceDialog> {
                     : TabBarView(
                         children: [
                           s.picture == null
-                              ? _Message(text: s.pictureError)
-                              : _PictureTab(
+                              ? CameraMessage(text: s.pictureError)
+                              : CameraPictureForm(
                                   source: widget.source,
                                   cameraId: widget.camera.id,
                                   picture: s.picture!,
                                   options: s.pictureOptions,
                                 ),
                           s.streams.isEmpty
-                              ? _Message(
+                              ? CameraMessage(
                                   text: s.streamsError.isEmpty
                                       ? 'The camera did not list its streams.'
                                       : s.streamsError,
                                 )
-                              : _StreamsTab(
+                              : CameraStreamsForm(
                                   source: widget.source,
                                   cameraId: widget.camera.id,
                                   streams: s.streams,
@@ -146,8 +146,8 @@ class _CameraDeviceDialogState extends State<CameraDeviceDialog> {
   }
 }
 
-class _Message extends StatelessWidget {
-  const _Message({required this.text, this.onRetry});
+class CameraMessage extends StatelessWidget {
+  const CameraMessage({super.key, required this.text, this.onRetry});
   final String text;
   final VoidCallback? onRetry;
 
@@ -188,8 +188,9 @@ mixin _Applying<T extends StatefulWidget> on State<T> {
   }
 }
 
-class _PictureTab extends StatefulWidget {
-  const _PictureTab({
+class CameraPictureForm extends StatefulWidget {
+  const CameraPictureForm({
+    super.key,
     required this.source,
     required this.cameraId,
     required this.picture,
@@ -202,10 +203,10 @@ class _PictureTab extends StatefulWidget {
   final PictureOptions options;
 
   @override
-  State<_PictureTab> createState() => _PictureTabState();
+  State<CameraPictureForm> createState() => _CameraPictureFormState();
 }
 
-class _PictureTabState extends State<_PictureTab>
+class _CameraPictureFormState extends State<CameraPictureForm>
     with _Applying, AutomaticKeepAliveClientMixin {
   late double? _brightness = widget.picture.brightness;
   late double? _contrast = widget.picture.contrast;
@@ -370,31 +371,96 @@ class _PictureTabState extends State<_PictureTab>
   }
 }
 
-class _StreamsTab extends StatelessWidget {
-  const _StreamsTab({
+/// The stream a camera's video is recorded from: its largest one, as the
+/// server picks it (Motion JPEG only when there is nothing else).
+String recordedStreamToken(List<StreamSettings> streams) {
+  if (streams.isEmpty) return '';
+  final pool = streams.where((s) => !s.encoding.toUpperCase().contains('JPEG'));
+  final list = pool.isEmpty ? streams : pool.toList();
+  return list
+      .reduce((a, b) => a.width * a.height >= b.width * b.height ? a : b)
+      .token;
+}
+
+/// A bandwidth in words: 2.60 Mbit/s, or 800 kbit/s.
+String bandwidthText(int kbps) => kbps >= 1000
+    ? '${(kbps / 1000).toStringAsFixed(2)} Mbit/s'
+    : '$kbps kbit/s';
+
+/// Every stream of a camera, as its compression and image rate settings:
+/// format, image rate, quality, bit rate, resolution and key frames.
+class CameraStreamsForm extends StatelessWidget {
+  const CameraStreamsForm({
+    super.key,
     required this.source,
     required this.cameraId,
     required this.streams,
+    this.onApplyToOthers,
   });
 
   final CameraDeviceSource source;
   final int cameraId;
   final List<StreamSettings> streams;
 
+  /// Copies the recorded stream's settings to other cameras; null hides
+  /// the button.
+  final void Function(StreamSettings recorded)? onApplyToOthers;
+
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
-    children: [
-      Text(
-        'Changing a stream restarts its live video and recording for a few '
-        'seconds.',
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
-      const SizedBox(height: 8),
-      for (final s in streams)
-        _StreamCard(source: source, cameraId: cameraId, stream: s),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final recorded = recordedStreamToken(streams);
+    final total = streams.fold<int>(0, (n, s) => n + s.bitrate);
+    final rec = streams.where((s) => s.token == recorded).firstOrNull;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+      children: [
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 24,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (total > 0)
+                      Text(
+                        'Total camera bandwidth: ${bandwidthText(total)} at most',
+                        key: const ValueKey('total-bandwidth'),
+                        style: theme.textTheme.titleSmall,
+                      ),
+                    if (onApplyToOthers != null && rec != null)
+                      OutlinedButton.icon(
+                        key: const ValueKey('streams-apply-others'),
+                        onPressed: () => onApplyToOthers!(rec),
+                        icon: const Icon(Icons.copy_all_outlined),
+                        label: const Text('Apply to other cameras…'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'The recorded stream is the camera\'s largest. Changing a stream '
+                  'restarts its live video and recording for a few seconds.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                for (final s in streams)
+                  _StreamCard(
+                    source: source,
+                    cameraId: cameraId,
+                    stream: s,
+                    recorded: s.token == recorded,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _StreamCard extends StatefulWidget {
@@ -402,11 +468,15 @@ class _StreamCard extends StatefulWidget {
     required this.source,
     required this.cameraId,
     required this.stream,
+    this.recorded = false,
   });
 
   final CameraDeviceSource source;
   final int cameraId;
   final StreamSettings stream;
+
+  /// True for the stream the server records.
+  final bool recorded;
 
   @override
   State<_StreamCard> createState() => _StreamCardState();
@@ -415,12 +485,20 @@ class _StreamCard extends StatefulWidget {
 class _StreamCardState extends State<_StreamCard> with _Applying {
   late (int, int) _size = (widget.stream.width, widget.stream.height);
   late double _fps = widget.stream.frameRate.toDouble();
+  late double? _quality = widget.stream.quality;
   late final _bitrate = TextEditingController(
     text: widget.stream.bitrate > 0 ? '${widget.stream.bitrate}' : '',
   );
   late final _gop = TextEditingController(
     text: widget.stream.gop > 0 ? '${widget.stream.gop}' : '',
   );
+
+  @override
+  void initState() {
+    super.initState();
+    // The key frame period follows what is typed.
+    _gop.addListener(() => setState(() {}));
+  }
 
   @override
   void dispose() {
@@ -443,10 +521,32 @@ class _StreamCardState extends State<_StreamCard> with _Applying {
         frameRate: _fps.round() != s.frameRate ? _fps.round() : 0,
         bitrate: bitrate != s.bitrate ? bitrate : 0,
         gop: gop != s.gop ? gop : 0,
+        quality: _quality != s.quality ? _quality : null,
       ),
       '${s.name.isEmpty ? 'Stream' : s.name} saved in the camera.',
     );
   }
+
+  /// Seconds between key frames, as "1.00 seconds".
+  String? get _period {
+    final gop = int.tryParse(_gop.text.trim()) ?? 0;
+    final fps = _fps.round();
+    if (gop <= 0 || fps <= 0) return null;
+    final secs = (gop / fps).toStringAsFixed(2);
+    return '$secs ${secs == '1.00' ? 'second' : 'seconds'}';
+  }
+
+  Widget _row(String label, Widget field, {String? trailing}) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: Row(
+      children: [
+        SizedBox(width: 130, child: Text(label)),
+        Expanded(child: field),
+        if (trailing != null)
+          SizedBox(width: 64, child: Text(trailing, textAlign: TextAlign.end)),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -454,105 +554,182 @@ class _StreamCardState extends State<_StreamCard> with _Applying {
     final theme = Theme.of(context);
     final sizes = {...s.sizes, (s.width, s.height)}.toList()
       ..sort((a, b) => (b.$1 * b.$2).compareTo(a.$1 * a.$2));
+    final full = s.fullSize;
     final fps = s.frameRates;
+    final q = s.qualities;
+    final belowFull = widget.recorded && _size != full;
+    final period = _period;
     return Card(
+      key: ValueKey('stream-${s.token}'),
       margin: const EdgeInsets.only(top: 12),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
                   s.name.isEmpty ? s.token : s.name,
                   style: theme.textTheme.titleMedium,
                 ),
-                const SizedBox(width: 8),
-                Chip(label: Text(s.encoding)),
-                const Spacer(),
+                if (widget.recorded)
+                  const Chip(
+                    avatar: Icon(Icons.fiber_manual_record, size: 14),
+                    label: Text('Recorded'),
+                  ),
                 Text(
-                  '${s.width} × ${s.height}, ${s.frameRate} fps',
+                  '${s.width} × ${s.height}, ${s.frameRate} fps'
+                  '${s.bitrate > 0 ? ', up to ${bandwidthText(s.bitrate)}' : ''}',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<(int, int)>(
-              isExpanded: true,
-              initialValue: _size,
-              decoration: const InputDecoration(labelText: 'Picture size'),
-              items: [
-                for (final z in sizes)
-                  DropdownMenuItem(
-                    value: z,
-                    child: Text('${z.$1} × ${z.$2}${_label(z)}'),
-                  ),
-              ],
-              onChanged: busy || sizes.length < 2
-                  ? null
-                  : (v) => setState(() => _size = v!),
+            _row(
+              'Format',
+              Text(switch (s.encoding.toUpperCase()) {
+                'H264' => 'H.264',
+                'H265' => 'H.265',
+                'JPEG' => 'Motion JPEG',
+                final e => e,
+              }),
             ),
-            if (fps != null && s.frameRate > 0) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  const SizedBox(width: 110, child: Text('Frame rate')),
-                  Expanded(
-                    child: Slider(
-                      value: _fps.clamp(fps.min, fps.max).toDouble(),
-                      min: fps.min,
-                      max: fps.max,
-                      divisions: (fps.max - fps.min).round().clamp(1, 120),
-                      label: '${_fps.round()}',
-                      onChanged: busy
-                          ? null
-                          : (v) => setState(() => _fps = v.roundToDouble()),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 56,
-                    child: Text(
-                      '${_fps.round()} fps',
-                      textAlign: TextAlign.end,
-                    ),
-                  ),
-                ],
+            if (fps != null && s.frameRate > 0)
+              _row(
+                'Image rate',
+                Slider(
+                  value: _fps.clamp(fps.min, fps.max).toDouble(),
+                  min: fps.min,
+                  max: fps.max,
+                  divisions: (fps.max - fps.min).round().clamp(1, 120),
+                  label: '${_fps.round()}',
+                  semanticFormatterCallback: (v) =>
+                      '${v.round()} frames a second',
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() => _fps = v.roundToDouble()),
+                ),
+                trailing: '${_fps.round()} fps',
               ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _bitrate,
-                    enabled: !busy,
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(
-                      labelText: 'Bitrate limit (kbit/s)',
-                      helperText: s.bitrates == null
-                          ? null
-                          : '${s.bitrates!.min.round()} to '
-                                '${s.bitrates!.max.round()}',
-                    ),
-                  ),
+            if (q != null && _quality != null)
+              _row(
+                'Image quality',
+                DropdownButtonFormField<double>(
+                  key: ValueKey('quality-${s.token}'),
+                  isExpanded: true,
+                  initialValue: _quality,
+                  items: [
+                    for (final v in {
+                      for (var i = q.min.ceil(); i <= q.max.floor(); i++)
+                        i.toDouble(),
+                      _quality!,
+                    }.toList()..sort())
+                      DropdownMenuItem(
+                        value: v,
+                        child: Text(
+                          '${v % 1 == 0 ? v.toInt() : v}'
+                          '${v == q.max
+                              ? ' (best)'
+                              : v == q.min
+                              ? ' (smallest files)'
+                              : ''}',
+                        ),
+                      ),
+                  ],
+                  onChanged: busy ? null : (v) => setState(() => _quality = v),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextField(
-                    controller: _gop,
-                    enabled: !busy && (s.gop > 0 || s.gops != null),
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(
-                      labelText: 'Key frame every (frames)',
-                      helperText: s.gops == null
-                          ? null
-                          : '${s.gops!.min.round()} to ${s.gops!.max.round()}',
-                    ),
-                  ),
+              ),
+            _row(
+              'Max bit rate',
+              TextField(
+                controller: _bitrate,
+                enabled: !busy,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: 'Max bit rate (kbit/s)',
+                  helperText: s.bitrates == null
+                      ? null
+                      : '${s.bitrates!.min.round()} to '
+                            '${s.bitrates!.max.round()}',
                 ),
-              ],
+              ),
             ),
+            _row(
+              'Resolution',
+              DropdownButtonFormField<(int, int)>(
+                isExpanded: true,
+                initialValue: _size,
+                items: [
+                  for (final z in sizes)
+                    DropdownMenuItem(
+                      value: z,
+                      child: Text('${z.$1} × ${z.$2}${_label(z)}'),
+                    ),
+                ],
+                onChanged: busy || sizes.length < 2
+                    ? null
+                    : (v) => setState(() => _size = v!),
+              ),
+            ),
+            if (belowFull)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Material(
+                  color: theme.colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Recordings should be at full resolution: this '
+                            'camera can do ${full.$1} × ${full.$2}.',
+                            style: TextStyle(
+                              color: theme.colorScheme.onErrorContainer,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          key: ValueKey('full-res-${s.token}'),
+                          onPressed: busy
+                              ? null
+                              : () => setState(() => _size = full),
+                          child: const Text('Use full resolution'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            _row(
+              'Keyframe interval',
+              TextField(
+                controller: _gop,
+                enabled: !busy && (s.gop > 0 || s.gops != null),
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: 'Key frame every (frames)',
+                  helperText: s.gops == null
+                      ? null
+                      : '${s.gops!.min.round()} to ${s.gops!.max.round()}',
+                ),
+              ),
+              trailing: 'frames',
+            ),
+            if (period != null)
+              _row(
+                'Keyframe period',
+                Text(period, key: ValueKey('period-${s.token}')),
+              ),
             const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerRight,

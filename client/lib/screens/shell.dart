@@ -14,6 +14,7 @@ import '../ui/two_factor.dart';
 import '../ui/verify_export.dart';
 import '../ui/widgets.dart';
 import 'alarms.dart';
+import 'camera_settings.dart';
 import 'cameras.dart';
 import 'doors.dart';
 import 'focus.dart';
@@ -113,6 +114,9 @@ class _HomeShellState extends State<HomeShell> {
       recordedSpans: source.recordedSpans,
       ptz: source.ptz,
       editCamera: source.editCamera,
+      snapshot: source.snapshot,
+      buttons: source.buttons,
+      recordTemplates: source.recordTemplates,
       removeCamera: source.removeCamera,
       addCamera: source.addCamera,
       recordings: (context, camera, stream, {at}) {
@@ -661,6 +665,12 @@ class _HomeShellState extends State<HomeShell> {
             ? widget.admin! as SetupSource
             : null,
         online: (id) => widget.board.tile(id)?.online,
+        onCameraSettings: (context, c) => openCameraSettings(
+          context,
+          board: widget.board,
+          actions: widget.actions,
+          cameraId: c.id,
+        ),
       ),
     ),
   );

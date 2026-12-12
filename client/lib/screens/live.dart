@@ -10,6 +10,7 @@ import '../ui/theme.dart';
 import '../ui/action_buttons.dart';
 import '../ui/tile_actions.dart';
 import '../ui/widgets.dart';
+import 'camera_settings.dart';
 import 'cameras.dart';
 import 'event_dock.dart';
 import 'recording_strip.dart';
@@ -154,6 +155,15 @@ class _LivePageState extends State<LivePage> {
                 }
               },
               onShowAll: review == null ? views.showAll : null,
+              onOpen: (id) => openCamera(context, board, user, actions, id),
+              onSettings: user.isAdmin && actions.editCamera != null
+                  ? (id) => openCameraSettings(
+                      context,
+                      board: board,
+                      actions: actions,
+                      cameraId: id,
+                    )
+                  : null,
               footer: onAddCamera == null
                   ? null
                   : Padding(
@@ -410,10 +420,19 @@ class CameraList extends StatefulWidget {
     this.onShowAll,
     this.reviewing = false,
     this.footer,
+    this.onOpen,
+    this.onSettings,
   });
 
   final Board board;
   final ValueChanged<int> onPick;
+
+  /// Opens a camera full size, from its right-click menu.
+  final ValueChanged<int>? onOpen;
+
+  /// Opens a camera's settings page, from its right-click or long-press
+  /// menu (admins); null leaves the menu out.
+  final ValueChanged<int>? onSettings;
   final bool reviewing;
 
   /// Shows a whole group's cameras in the view.
@@ -520,7 +539,16 @@ class _CameraListState extends State<CameraList> {
                       ),
                     if (!headed || !_collapsed.contains(g.path) || q.isNotEmpty)
                       for (final t in g.tiles)
-                        _CameraRow(t, onPick: () => widget.onPick(t.camera.id)),
+                        _CameraRow(
+                          t,
+                          onPick: () => widget.onPick(t.camera.id),
+                          onOpen: widget.onOpen == null
+                              ? null
+                              : () => widget.onOpen!(t.camera.id),
+                          onSettings: widget.onSettings == null
+                              ? null
+                              : () => widget.onSettings!(t.camera.id),
+                        ),
                   ],
                 ];
                 return ListView(children: items);
@@ -602,10 +630,45 @@ class _GroupHeader extends StatelessWidget {
 }
 
 class _CameraRow extends StatelessWidget {
-  const _CameraRow(this.tile, {required this.onPick});
+  const _CameraRow(
+    this.tile, {
+    required this.onPick,
+    this.onOpen,
+    this.onSettings,
+  });
 
   final CameraTile tile;
   final VoidCallback onPick;
+  final VoidCallback? onOpen, onSettings;
+
+  Future<void> _menu(BuildContext context, Offset at) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final v = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        at & const Size(1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        const PopupMenuItem(value: 'pick', child: Text('Show in the view')),
+        if (onOpen != null)
+          const PopupMenuItem(value: 'open', child: Text('Open full size')),
+        if (onSettings != null)
+          const PopupMenuItem(
+            value: 'settings',
+            child: Text('Camera settings'),
+          ),
+      ],
+    );
+    switch (v) {
+      case 'pick':
+        onPick();
+      case 'open':
+        onOpen?.call();
+      case 'settings':
+        onSettings?.call();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -624,6 +687,13 @@ class _CameraRow extends StatelessWidget {
       ),
       onTap: onPick,
     );
+    final menu = onOpen == null && onSettings == null
+        ? row
+        : GestureDetector(
+            onSecondaryTapUp: (d) => _menu(context, d.globalPosition),
+            onLongPressStart: (d) => _menu(context, d.globalPosition),
+            child: row,
+          );
     return Draggable<int>(
       data: tile.camera.id,
       dragAnchorStrategy: pointerDragAnchorStrategy,
@@ -635,7 +705,7 @@ class _CameraRow extends StatelessWidget {
           child: Text(tile.name),
         ),
       ),
-      child: row,
+      child: menu,
     );
   }
 }
@@ -1044,6 +1114,14 @@ class _Cell extends StatelessWidget {
                       ? () => raiseAlarmOn(context, board, tile)
                       : null,
                   onClear: () => views.clear(index),
+                  onSettings: user.isAdmin && actions.editCamera != null
+                      ? () => openCameraSettings(
+                          context,
+                          board: board,
+                          actions: actions,
+                          cameraId: tile.camera.id,
+                        )
+                      : null,
                   onButtons: actions.buttons == null || !user.canAcknowledge
                       ? null
                       : () => showActionButtons(
@@ -1405,7 +1483,11 @@ class _TileMenu extends StatelessWidget {
     this.onRecord,
     this.recordingNow = false,
     this.onAlarm,
+    this.onSettings,
   });
+
+  /// Opens the camera's settings page (admins); null hides it.
+  final VoidCallback? onSettings;
 
   /// Starts or stops recording on demand; null hides it.
   final VoidCallback? onRecord;
@@ -1439,6 +1521,7 @@ class _TileMenu extends StatelessWidget {
       'record' => onRecord?.call(),
       'alarm' => onAlarm?.call(),
       'clear' => onClear(),
+      'settings' => onSettings?.call(),
       _ => null,
     },
     itemBuilder: (_) => [
@@ -1463,6 +1546,8 @@ class _TileMenu extends StatelessWidget {
         value: 'tour',
         child: Text(touring ? 'Change camera tour' : 'Camera tour'),
       ),
+      if (onSettings != null)
+        const PopupMenuItem(value: 'settings', child: Text('Camera settings')),
       const PopupMenuItem(value: 'clear', child: Text('Take off this view')),
     ],
   );

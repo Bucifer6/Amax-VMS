@@ -81,6 +81,7 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name          *string `json:"name"`
 		Group         *string `json:"group"`
+		Location      *string `json:"location"`
 		RecordingOff  *bool   `json:"recording_off"`
 		RetentionDays *int    `json:"retention_days"`
 		KeepAllDays   *int    `json:"keep_all_days"`
@@ -105,7 +106,7 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	up := store.CameraUpdate{
-		Name: req.Name, Group: req.Group, RecordingOff: req.RecordingOff, RetentionDays: req.RetentionDays,
+		Name: req.Name, Group: req.Group, Location: req.Location, RecordingOff: req.RecordingOff, RetentionDays: req.RetentionDays,
 		KeepAllDays: req.KeepAllDays, RecordTemplate: req.RecordTemplate,
 	}
 	if req.RecordSchedule != nil {
@@ -133,7 +134,7 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
 		return
-	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics), errors.Is(err, store.ErrBadTemplate):
+	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadLocation), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics), errors.Is(err, store.ErrBadTemplate):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	case err != nil:
@@ -155,10 +156,10 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	if a := cam.Analytics; a != nil {
 		analytics = fmt.Sprintf("motion %t sensitivity %d zones %d objects %t", a.Motion, a.Sensitivity, len(a.Zones), a.Objects)
 	}
-	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, recording off %t, schedule %s, retention %d days, keep all %d days, analytics %s",
-		cam.ID, cam.Name, cam.Group, cam.RecordingOff, schedule, cam.RetentionDays, cam.KeepAllDays, analytics))
+	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, location %q, recording off %t, schedule %s, retention %d days, keep all %d days, analytics %s",
+		cam.ID, cam.Name, cam.Group, cam.Location, cam.RecordingOff, schedule, cam.RetentionDays, cam.KeepAllDays, analytics))
 	s.publish(events.CameraChanged, cam.ID, map[string]any{
-		"name": cam.Name, "group": cam.Group, "recording_off": cam.RecordingOff, "retention_days": cam.RetentionDays,
+		"name": cam.Name, "group": cam.Group, "location": cam.Location, "recording_off": cam.RecordingOff, "retention_days": cam.RetentionDays,
 		"keep_all_days": cam.KeepAllDays, "record_schedule": cam.RecordSchedule, "record_template": cam.RecordTemplate, "analytics": cam.Analytics,
 	})
 	writeJSON(w, http.StatusOK, cam)

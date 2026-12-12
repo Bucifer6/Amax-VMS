@@ -117,10 +117,14 @@ class DevicesTab extends StatefulWidget {
     required this.setup,
     this.cameras = const [],
     this.online,
+    this.onSettings,
   });
 
   final SetupSource setup;
   final List<Camera> cameras;
+
+  /// Opens a camera's settings page; null hides the button.
+  final void Function(Camera camera)? onSettings;
 
   /// Whether a camera's video is coming in; null when unknown.
   final bool? Function(int cameraId)? online;
@@ -183,7 +187,7 @@ class _DevicesTabState extends State<DevicesTab> {
   Future<void> _replace(Camera c) async {
     final updated = await showDialog<Camera>(
       context: context,
-      builder: (_) => _ReplaceDialog(setup: widget.setup, camera: c),
+      builder: (_) => ReplaceCameraDialog(setup: widget.setup, camera: c),
     );
     if (updated == null || !mounted) return;
     setState(() {
@@ -220,7 +224,7 @@ class _DevicesTabState extends State<DevicesTab> {
   Future<void> _password(Camera c) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => _PasswordDialog(setup: widget.setup, camera: c),
+      builder: (_) => CameraPasswordDialog(setup: widget.setup, camera: c),
     );
     if (ok == true && mounted) {
       _snack(context, 'Changed the password on ${c.name}.');
@@ -374,6 +378,9 @@ class _DevicesTabState extends State<DevicesTab> {
                 onReplace: () => _replace(sel),
                 onPassword: () => _password(sel),
                 onReboot: () => _reboot(sel),
+                onSettings: widget.onSettings == null
+                    ? null
+                    : () => widget.onSettings!(sel),
                 onEncryption: widget.setup is CameraEncryptionSource
                     ? () => _encryption(
                         sel,
@@ -483,7 +490,11 @@ class _DevicePanel extends StatelessWidget {
     required this.onPassword,
     required this.onReboot,
     this.onEncryption,
+    this.onSettings,
   });
+
+  /// Opens the camera's settings page; null hides the button.
+  final VoidCallback? onSettings;
 
   final Camera camera;
   final String host;
@@ -580,6 +591,13 @@ class _DevicePanel extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
+              if (onSettings != null)
+                FilledButton.icon(
+                  key: const ValueKey('device-settings'),
+                  onPressed: onSettings,
+                  icon: const Icon(Icons.settings_outlined),
+                  label: const Text('Camera settings'),
+                ),
               OutlinedButton.icon(
                 key: const ValueKey('device-replace'),
                 onPressed: onReplace,
@@ -630,16 +648,20 @@ class _DevicePanel extends StatelessWidget {
   }
 }
 
-class _ReplaceDialog extends StatefulWidget {
-  const _ReplaceDialog({required this.setup, required this.camera});
+class ReplaceCameraDialog extends StatefulWidget {
+  const ReplaceCameraDialog({
+    super.key,
+    required this.setup,
+    required this.camera,
+  });
   final SetupSource setup;
   final Camera camera;
 
   @override
-  State<_ReplaceDialog> createState() => _ReplaceDialogState();
+  State<ReplaceCameraDialog> createState() => _ReplaceCameraDialogState();
 }
 
-class _ReplaceDialogState extends State<_ReplaceDialog> {
+class _ReplaceCameraDialogState extends State<ReplaceCameraDialog> {
   late final _address = TextEditingController(
     text: Uri.tryParse(widget.camera.deviceUrl)?.host ?? '',
   );
@@ -732,16 +754,20 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
   );
 }
 
-class _PasswordDialog extends StatefulWidget {
-  const _PasswordDialog({required this.setup, required this.camera});
+class CameraPasswordDialog extends StatefulWidget {
+  const CameraPasswordDialog({
+    super.key,
+    required this.setup,
+    required this.camera,
+  });
   final SetupSource setup;
   final Camera camera;
 
   @override
-  State<_PasswordDialog> createState() => _PasswordDialogState();
+  State<CameraPasswordDialog> createState() => _CameraPasswordDialogState();
 }
 
-class _PasswordDialogState extends State<_PasswordDialog> {
+class _CameraPasswordDialogState extends State<CameraPasswordDialog> {
   final _pass = TextEditingController();
   final _again = TextEditingController();
   String? _error;

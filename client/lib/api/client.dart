@@ -264,7 +264,7 @@ abstract interface class CameraDeviceSource {
   Future<CameraDeviceSettings> cameraSettings(int cameraId);
   Future<void> setPicture(int cameraId, PictureSettings change);
 
-  /// Changes a stream; zero values are left as they are.
+  /// Changes a stream; zero (or null) values are left as they are.
   Future<void> setStream(
     int cameraId,
     String token, {
@@ -273,7 +273,20 @@ abstract interface class CameraDeviceSource {
     int frameRate = 0,
     int bitrate = 0,
     int gop = 0,
+    double? quality,
   });
+}
+
+/// A camera's own IP settings (admins).
+abstract interface class CameraNetworkSource {
+  Future<CameraNetworkReply> cameraNetwork(int cameraId);
+
+  /// Sends new settings to the camera. The reply says whether the server
+  /// is now looking for the camera at its new address.
+  Future<NetworkChange> setCameraNetwork(
+    int cameraId,
+    CameraNetworkSettings settings,
+  );
 }
 
 /// Pan, tilt and zoom (operators and admins).
@@ -540,7 +553,8 @@ class ApiClient
         StreamingSource,
         CameraEncryptionSource,
         ServerLogSource,
-        ClockSource {
+        ClockSource,
+        CameraNetworkSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1709,6 +1723,25 @@ class ApiClient
       );
 
   @override
+  Future<CameraNetworkReply> cameraNetwork(int cameraId) async =>
+      CameraNetworkReply.fromJson(
+        await _request('GET', '/api/v1/cameras/$cameraId/network')
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<NetworkChange> setCameraNetwork(
+    int cameraId,
+    CameraNetworkSettings settings,
+  ) async => NetworkChange.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/cameras/$cameraId/network',
+      body: settings.toJson(),
+    ) as Map<String, dynamic>,
+  );
+
+  @override
   Future<void> rebootCamera(int cameraId) =>
       _request('POST', '/api/v1/cameras/$cameraId/reboot');
 
@@ -1784,6 +1817,13 @@ class ApiClient
           '/api/v1/cameras/$cameraId/clock',
           body: {'sync': sync},
         ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<CameraClock> syncCameraClock(int cameraId) async =>
+      CameraClock.fromJson(
+        await _request('POST', '/api/v1/cameras/$cameraId/clock/sync')
+            as Map<String, dynamic>,
       );
 
   @override
@@ -1894,6 +1934,7 @@ class ApiClient
     int id, {
     String? name,
     String? group,
+    String? location,
     bool? recordingOff,
     int? retentionDays,
     int? keepAllDays,
@@ -1915,6 +1956,7 @@ class ApiClient
       body: {
         'name': ?name,
         'group': ?group,
+        'location': ?location,
         'recording_off': ?recordingOff,
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
@@ -1995,10 +2037,12 @@ class ApiClient
     int frameRate = 0,
     int bitrate = 0,
     int gop = 0,
+    double? quality,
   }) => _request(
     'PUT',
     '/api/v1/cameras/$cameraId/settings/streams/${Uri.encodeComponent(token)}',
     body: {
+      'quality': ?quality,
       if (width > 0) 'width': width,
       if (height > 0) 'height': height,
       if (frameRate > 0) 'frame_rate': frameRate,

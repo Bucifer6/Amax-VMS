@@ -127,6 +127,7 @@ void main() {
     expect(result, (
       name: 'North gate',
       group: 'Head office/Gate house',
+      location: null,
       recordingOff: false,
       retentionDays: 0,
       keepAllDays: 0,

@@ -75,6 +75,7 @@ class Camera {
     required this.model,
     required this.streams,
     this.group = '',
+    this.location = '',
     this.recordingOff = false,
     this.retentionDays = 0,
     this.keepAllDays = 0,
@@ -127,6 +128,9 @@ class Camera {
   /// none.
   final String group;
 
+  /// Where the camera is, in the installer's words; empty for not given.
+  final String location;
+
   /// True when the camera does not record; live video still works.
   final bool recordingOff;
 
@@ -160,6 +164,7 @@ class Camera {
         ? Privacy.fromJson((j['privacy'] as Map).cast<String, dynamic>())
         : null,
     group: j['group'] as String? ?? '',
+    location: j['location'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     keepAllDays: (j['keep_all_days'] as num?)?.toInt() ?? 0,
@@ -2409,16 +2414,27 @@ class StreamSettings {
     required this.frameRate,
     required this.bitrate,
     this.gop = 0,
+    this.quality,
     this.sizes = const [],
     this.frameRates,
     this.gops,
     this.bitrates,
+    this.qualities,
   });
 
   final String token, name, encoding;
   final int width, height, frameRate, bitrate, gop;
+
+  /// The camera's own image quality level, within [qualities]; null when
+  /// it does not say.
+  final double? quality;
   final List<(int, int)> sizes;
-  final SettingRange? frameRates, gops, bitrates;
+  final SettingRange? frameRates, gops, bitrates, qualities;
+
+  /// The largest picture the camera offers for this stream.
+  (int, int) get fullSize => [...sizes, (width, height)].reduce(
+    (a, b) => a.$1 * a.$2 >= b.$1 * b.$2 ? a : b,
+  );
 
   factory StreamSettings.fromJson(Map<String, dynamic> j) {
     final o = (j['options'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -2431,6 +2447,7 @@ class StreamSettings {
       frameRate: (j['frame_rate'] as num?)?.toInt() ?? 0,
       bitrate: (j['bitrate_kbps'] as num?)?.toInt() ?? 0,
       gop: (j['gop'] as num?)?.toInt() ?? 0,
+      quality: (j['quality'] as num?)?.toDouble(),
       sizes: [
         for (final s in (o['sizes'] as List? ?? const []))
           (((s as Map)['width'] as num).toInt(), (s['height'] as num).toInt()),
@@ -2438,6 +2455,7 @@ class StreamSettings {
       frameRates: SettingRange.fromJson(o['frame_rate']),
       gops: SettingRange.fromJson(o['gop']),
       bitrates: SettingRange.fromJson(o['bitrate_kbps']),
+      qualities: SettingRange.fromJson(o['quality']),
     );
   }
 }
@@ -2922,4 +2940,190 @@ class StreamingInfo {
       videoEncrypted: (enc['video_encrypted'] as num?)?.toInt() ?? 0,
     );
   }
+}
+
+/// A camera's IP settings, read from and written to the camera.
+class CameraNetworkSettings {
+  const CameraNetworkSettings({
+    this.interface = '',
+    this.name = '',
+    this.mac = '',
+    this.dhcp = false,
+    this.address = '',
+    this.prefix = 24,
+    this.gateway = '',
+    this.dnsFromDhcp = false,
+    this.dns = const [],
+    this.httpPort = 0,
+    this.httpsPort = 0,
+    this.rtspPort = 0,
+  });
+
+  final String interface, name, mac;
+
+  /// True when the camera asks the network (DHCP) for its address.
+  final bool dhcp;
+  final String address;
+
+  /// The subnet as a prefix length: 24 is 255.255.255.0.
+  final int prefix;
+  final String gateway;
+  final bool dnsFromDhcp;
+  final List<String> dns;
+
+  /// 0 when the camera did not say, or the protocol is off.
+  final int httpPort, httpsPort, rtspPort;
+
+  CameraNetworkSettings copyWith({
+    bool? dhcp,
+    String? address,
+    int? prefix,
+    String? gateway,
+    bool? dnsFromDhcp,
+    List<String>? dns,
+    int? httpPort,
+    int? httpsPort,
+    int? rtspPort,
+  }) => CameraNetworkSettings(
+    interface: interface,
+    name: name,
+    mac: mac,
+    dhcp: dhcp ?? this.dhcp,
+    address: address ?? this.address,
+    prefix: prefix ?? this.prefix,
+    gateway: gateway ?? this.gateway,
+    dnsFromDhcp: dnsFromDhcp ?? this.dnsFromDhcp,
+    dns: dns ?? this.dns,
+    httpPort: httpPort ?? this.httpPort,
+    httpsPort: httpsPort ?? this.httpsPort,
+    rtspPort: rtspPort ?? this.rtspPort,
+  );
+
+  factory CameraNetworkSettings.fromJson(Map<String, dynamic> j) =>
+      CameraNetworkSettings(
+        interface: j['interface'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        mac: j['mac'] as String? ?? '',
+        dhcp: j['dhcp'] as bool? ?? false,
+        address: j['address'] as String? ?? '',
+        prefix: (j['prefix'] as num?)?.toInt() ?? 0,
+        gateway: j['gateway'] as String? ?? '',
+        dnsFromDhcp: j['dns_from_dhcp'] as bool? ?? false,
+        dns: [for (final d in j['dns'] as List? ?? const []) '$d'],
+        httpPort: (j['http_port'] as num?)?.toInt() ?? 0,
+        httpsPort: (j['https_port'] as num?)?.toInt() ?? 0,
+        rtspPort: (j['rtsp_port'] as num?)?.toInt() ?? 0,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'interface': interface,
+    'dhcp': dhcp,
+    'address': address,
+    'prefix': prefix,
+    'gateway': gateway,
+    'dns_from_dhcp': dnsFromDhcp,
+    'dns': dns,
+    'http_port': httpPort,
+    'https_port': httpsPort,
+    'rtsp_port': rtspPort,
+  };
+}
+
+/// How the server is getting on finding a camera after its network
+/// settings changed.
+class NetworkMove {
+  const NetworkMove({
+    required this.state,
+    this.address = '',
+    this.message = '',
+  });
+
+  /// waiting, done or lost.
+  final String state;
+  final String address;
+  final String message;
+
+  factory NetworkMove.fromJson(Map<String, dynamic> j) => NetworkMove(
+    state: j['state'] as String? ?? '',
+    address: j['address'] as String? ?? '',
+    message: j['message'] as String? ?? '',
+  );
+}
+
+/// A camera's network settings as the server read them.
+class CameraNetworkReply {
+  const CameraNetworkReply({this.settings, this.error = '', this.move});
+
+  /// Null when the camera could not be read; [error] says why.
+  final CameraNetworkSettings? settings;
+  final String error;
+  final NetworkMove? move;
+
+  factory CameraNetworkReply.fromJson(Map<String, dynamic> j) =>
+      CameraNetworkReply(
+        settings: j['settings'] is Map
+            ? CameraNetworkSettings.fromJson(
+                (j['settings'] as Map).cast<String, dynamic>(),
+              )
+            : null,
+        error: j['error'] as String? ?? '',
+        move: j['move'] is Map
+            ? NetworkMove.fromJson((j['move'] as Map).cast<String, dynamic>())
+            : null,
+      );
+}
+
+/// What happened when new network settings were sent.
+class NetworkChange {
+  const NetworkChange({
+    required this.moving,
+    this.address = '',
+    this.reboot = false,
+  });
+
+  /// True when the server is now looking for the camera at its new
+  /// address or ports.
+  final bool moving;
+  final String address;
+
+  /// True when the camera restarts to use the settings.
+  final bool reboot;
+
+  factory NetworkChange.fromJson(Map<String, dynamic> j) => NetworkChange(
+    moving: j['status'] == 'moving',
+    address: j['address'] as String? ?? '',
+    reboot: j['reboot'] as bool? ?? false,
+  );
+}
+
+/// The subnet masks offered for a prefix length, 255.255.255.0 for 24.
+String prefixToMask(int prefix) {
+  final p = prefix.clamp(0, 32);
+  final bits = p == 0 ? 0 : (0xFFFFFFFF << (32 - p)) & 0xFFFFFFFF;
+  return [
+    (bits >> 24) & 255,
+    (bits >> 16) & 255,
+    (bits >> 8) & 255,
+    bits & 255,
+  ].join('.');
+}
+
+/// The prefix length of a subnet mask such as 255.255.255.0, or null when
+/// it is not a mask.
+int? maskToPrefix(String mask) {
+  final parts = mask.trim().split('.');
+  if (parts.length != 4) return null;
+  var bits = 0;
+  for (final p in parts) {
+    final n = int.tryParse(p);
+    if (n == null || n < 0 || n > 255) return null;
+    bits = (bits << 8) | n;
+  }
+  var prefix = 0;
+  while (prefix < 32 && bits & (1 << (31 - prefix)) != 0) {
+    prefix++;
+  }
+  // The rest must be zero: 255.0.255.0 is no mask.
+  final rest = prefix == 32 ? 0 : bits & ((1 << (32 - prefix)) - 1);
+  return rest == 0 ? prefix : null;
 }

@@ -28,7 +28,11 @@ class SettingsPage extends StatelessWidget {
     this.ptz,
     this.setup,
     this.online,
+    this.onCameraSettings,
   });
+
+  /// Opens a camera's settings page; null hides the button.
+  final void Function(BuildContext context, Camera camera)? onCameraSettings;
 
   final AdminSource source;
 
@@ -72,7 +76,14 @@ class SettingsPage extends StatelessWidget {
         : add(
             Icons.videocam_outlined,
             'Devices',
-            DevicesTab(setup: s, cameras: cameras, online: online),
+            DevicesTab(
+              setup: s,
+              cameras: cameras,
+              online: online,
+              onSettings: onCameraSettings == null
+                  ? null
+                  : (c) => onCameraSettings!(context, c),
+            ),
           );
     final schedules = s == null
         ? null
