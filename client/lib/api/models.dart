@@ -2354,6 +2354,13 @@ class PictureSettings {
     this.wdr = '',
     this.wdrLevel,
     this.backlight = '',
+    this.exposure = '',
+    this.focus = '',
+    this.whiteBalance = '',
+    this.stabilization = '',
+    this.defog = '',
+    this.tone = '',
+    this.noiseReduction,
   });
 
   final double? brightness, contrast, saturation, sharpness, wdrLevel;
@@ -2364,6 +2371,15 @@ class PictureSettings {
   /// Wide dynamic range and backlight compensation: ON or OFF.
   final String wdr, backlight;
 
+  /// Exposure, auto focus and white balance modes: AUTO or MANUAL.
+  final String exposure, focus, whiteBalance;
+
+  /// Image stabilisation, defog and tone compensation: OFF, ON or AUTO.
+  final String stabilization, defog, tone;
+
+  /// Noise reduction, from 0 to 1.
+  final double? noiseReduction;
+
   factory PictureSettings.fromJson(Map<String, dynamic> j) => PictureSettings(
     brightness: (j['brightness'] as num?)?.toDouble(),
     contrast: (j['contrast'] as num?)?.toDouble(),
@@ -2373,6 +2389,13 @@ class PictureSettings {
     wdr: j['wdr'] as String? ?? '',
     wdrLevel: (j['wdr_level'] as num?)?.toDouble(),
     backlight: j['backlight'] as String? ?? '',
+    exposure: j['exposure'] as String? ?? '',
+    focus: j['focus'] as String? ?? '',
+    whiteBalance: j['white_balance'] as String? ?? '',
+    stabilization: j['stabilization'] as String? ?? '',
+    defog: j['defog'] as String? ?? '',
+    tone: j['tone'] as String? ?? '',
+    noiseReduction: (j['noise_reduction'] as num?)?.toDouble(),
   );
 
   Map<String, dynamic> toJson() => {
@@ -2384,6 +2407,13 @@ class PictureSettings {
     if (wdr.isNotEmpty) 'wdr': wdr,
     'wdr_level': ?wdrLevel,
     if (backlight.isNotEmpty) 'backlight': backlight,
+    if (exposure.isNotEmpty) 'exposure': exposure,
+    if (focus.isNotEmpty) 'focus': focus,
+    if (whiteBalance.isNotEmpty) 'white_balance': whiteBalance,
+    if (stabilization.isNotEmpty) 'stabilization': stabilization,
+    if (defog.isNotEmpty) 'defog': defog,
+    if (tone.isNotEmpty) 'tone': tone,
+    'noise_reduction': ?noiseReduction,
   };
 }
 
@@ -2398,10 +2428,19 @@ class PictureOptions {
     this.irCut = const [],
     this.wdr = const [],
     this.backlight = const [],
+    this.exposure = const [],
+    this.focus = const [],
+    this.whiteBalance = const [],
+    this.stabilization = const [],
+    this.defog = const [],
+    this.tone = const [],
+    this.noiseReduction,
   });
 
   final SettingRange? brightness, contrast, saturation, sharpness, wdrLevel;
+  final SettingRange? noiseReduction;
   final List<String> irCut, wdr, backlight;
+  final List<String> exposure, focus, whiteBalance, stabilization, defog, tone;
 
   static List<String> _list(Object? j) => [
     for (final s in (j as List? ?? const [])) s as String,
@@ -2416,6 +2455,62 @@ class PictureOptions {
     irCut: _list(j['ir_cut']),
     wdr: _list(j['wdr']),
     backlight: _list(j['backlight']),
+    exposure: _list(j['exposure']),
+    focus: _list(j['focus']),
+    whiteBalance: _list(j['white_balance']),
+    stabilization: _list(j['stabilization']),
+    defog: _list(j['defog']),
+    tone: _list(j['tone']),
+    noiseReduction: SettingRange.fromJson(j['noise_reduction']),
+  );
+}
+
+/// What a camera offers for its lens, picture rotation and IR lamp.
+class CameraLens {
+  const CameraLens({
+    this.focusMove = '',
+    this.focusAuto = false,
+    this.rotate = '',
+    this.degree = 0,
+    this.rotateModes = const [],
+    this.degrees = const [],
+    this.irLamp = const [],
+  });
+
+  /// How the focus moves by hand: "continuous", "relative" or "" (not at
+  /// all).
+  final String focusMove;
+
+  /// True when the camera can focus by itself.
+  final bool focusAuto;
+
+  /// The rotation mode (OFF, ON or AUTO) and how far it is turned.
+  final String rotate;
+  final int degree;
+  final List<String> rotateModes;
+  final List<int> degrees;
+
+  /// IR lamp states it can be set to: On, Off, Auto.
+  final List<String> irLamp;
+
+  bool get canFocus => focusMove.isNotEmpty || focusAuto;
+  bool get canRotate => rotateModes.contains('ON') && degrees.isNotEmpty;
+
+  /// How far the picture is turned now, 0 when not.
+  int get turned => rotate == 'ON' ? degree : 0;
+
+  factory CameraLens.fromJson(Map<String, dynamic> j) => CameraLens(
+    focusMove: j['focus_move'] as String? ?? '',
+    focusAuto: j['focus_auto'] as bool? ?? false,
+    rotate: j['rotate'] as String? ?? '',
+    degree: (j['degree'] as num?)?.toInt() ?? 0,
+    rotateModes: [
+      for (final s in (j['rotate_modes'] as List? ?? const [])) s as String,
+    ],
+    degrees: [
+      for (final d in (j['degrees'] as List? ?? const [])) (d as num).toInt(),
+    ],
+    irLamp: [for (final s in (j['ir_lamp'] as List? ?? const [])) s as String],
   );
 }
 
@@ -2487,9 +2582,13 @@ class CameraDeviceSettings {
     this.pictureError = '',
     this.streams = const [],
     this.streamsError = '',
+    this.lens = const CameraLens(),
   });
 
   final String webPage;
+
+  /// Lens focus, rotation and IR lamp; empty when the camera has none.
+  final CameraLens lens;
   final PictureSettings? picture;
   final PictureOptions pictureOptions;
   final String pictureError;
@@ -2515,6 +2614,9 @@ class CameraDeviceSettings {
             StreamSettings.fromJson((s as Map).cast<String, dynamic>()),
         ],
         streamsError: j['streams_error'] as String? ?? '',
+        lens: j['lens'] is Map
+            ? CameraLens.fromJson((j['lens'] as Map).cast<String, dynamic>())
+            : const CameraLens(),
       );
 }
 
