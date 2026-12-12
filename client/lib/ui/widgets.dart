@@ -85,6 +85,9 @@ class VmsActions {
 typedef CameraEdit = ({
   String name,
   String group,
+
+  /// Where the camera is; null leaves it as it is.
+  String? location,
   bool recordingOff,
 
   /// Records only the main stream, not the low one.

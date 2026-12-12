@@ -156,6 +156,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           recordTemplate: e.recordTemplate,
           name: e.name,
           group: e.group,
+          location: e.location,
           recordingOff: e.recordingOff,
           mainStreamOnly: e.mainStreamOnly,
           retentionDays: e.retentionDays,

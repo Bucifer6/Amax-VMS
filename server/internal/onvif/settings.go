@@ -277,6 +277,9 @@ type EncoderChange struct {
 	FrameRate int `json:"frame_rate"`
 	Bitrate   int `json:"bitrate_kbps"`
 	GOP       int `json:"gop"`
+	// Quality is the camera's own image quality level, in its own range;
+	// nil leaves it as it is.
+	Quality *float64 `json:"quality,omitempty"`
 }
 
 // encoderConfig is a whole Media 1 VideoEncoderConfiguration, which must be
@@ -454,6 +457,9 @@ func (c *Client) SetEncoder(ctx context.Context, token string, ch EncoderChange)
 	v := e.raw
 	if ch.Width > 0 && ch.Height > 0 {
 		v.Resolution = Size{Width: ch.Width, Height: ch.Height}
+	}
+	if ch.Quality != nil {
+		v.Quality = *ch.Quality
 	}
 	if v.RateControl != nil {
 		if ch.FrameRate > 0 {

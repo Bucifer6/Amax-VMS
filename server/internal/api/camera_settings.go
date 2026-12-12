@@ -232,6 +232,10 @@ func (s *Server) setCameraStream(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.SetStreamFormat(r.Context(), id, enc.Profile, ch.Width, ch.Height, ch.FrameRate, ch.Bitrate); err != nil {
 		s.Log.Warn("cannot record stream format", "camera", id, "err", err)
 	}
+	if ch.Width > 0 {
+		// A new size can change which stream is recorded and shown large.
+		s.syncMedia(r.Context())
+	}
 	s.audit(r, "", "camera.stream", fmt.Sprintf("camera %d stream %q", id, enc.Name))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -262,6 +266,9 @@ func checkEncoderChange(ch onvif.EncoderChange, o onvif.EncoderOptions) string {
 	}
 	if !in(ch.GOP, o.GOP) || ch.GOP > 1000 {
 		return "the camera does not offer that key frame interval"
+	}
+	if q := ch.Quality; q != nil && (*q < 0 || *q > 100 || o.Quality != nil && !inRange(q, o.Quality)) {
+		return "the camera does not offer that image quality"
 	}
 	if !in(ch.Bitrate, o.Bitrate) || ch.Bitrate > 100000 || ch.Bitrate > 0 && ch.Bitrate < 32 {
 		return "the camera does not offer that bitrate"

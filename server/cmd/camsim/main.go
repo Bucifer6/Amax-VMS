@@ -153,6 +153,7 @@ type camera struct {
 	ptz        bool
 
 	mu       sync.Mutex
+	net      simNetwork
 	relay    map[string]bool
 	picture  map[string]string
 	pullFrom time.Time
@@ -218,6 +219,10 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			host = h
 		}
 		reply(w, fmt.Sprintf(`<tds:GetNetworkInterfacesResponse><tds:NetworkInterfaces token="eth0"><tt:Enabled>true</tt:Enabled><tt:Info><tt:Name>eth0</tt:Name><tt:HwAddress>02:00:5e:00:00:%02x</tt:HwAddress></tt:Info><tt:IPv4><tt:Enabled>true</tt:Enabled><tt:Config><tt:Manual><tt:Address>%s</tt:Address><tt:PrefixLength>24</tt:PrefixLength></tt:Manual><tt:DHCP>false</tt:DHCP></tt:Config></tt:IPv4></tds:NetworkInterfaces></tds:GetNetworkInterfacesResponse>`, c.n, host))
+	case strings.Contains(body, "GetNetworkDefaultGateway"), strings.Contains(body, "GetDNS"), strings.Contains(body, "GetNetworkProtocols"),
+		strings.Contains(body, "SetNetworkDefaultGateway"), strings.Contains(body, "SetDNS"), strings.Contains(body, "SetNetworkProtocols"),
+		strings.Contains(body, "SetNetworkInterfaces"):
+		c.net.handle(w, body)
 	case strings.Contains(body, "SystemReboot"):
 		reply(w, `<tds:SystemRebootResponse><tds:Message>Rebooting (simulated)</tds:Message></tds:SystemRebootResponse>`)
 	case strings.Contains(body, "GetUsers"):

@@ -104,3 +104,14 @@ func TestCameraSettings(t *testing.T) {
 		t.Errorf("operator read settings: %d", res.StatusCode)
 	}
 }
+
+func TestCheckEncoderQuality(t *testing.T) {
+	o := onvif.EncoderOptions{Quality: &onvif.Range{Min: 1, Max: 10}}
+	q := func(v float64) *float64 { return &v }
+	if msg := checkEncoderChange(onvif.EncoderChange{Quality: q(6)}, o); msg != "" {
+		t.Fatal(msg)
+	}
+	if msg := checkEncoderChange(onvif.EncoderChange{Quality: q(11)}, o); msg == "" {
+		t.Fatal("quality above the camera's range accepted")
+	}
+}

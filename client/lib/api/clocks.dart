@@ -169,4 +169,7 @@ abstract interface class ClockSource {
 
   /// Turns keeping one camera's clock on or off.
   Future<CameraClock> setCameraClockSync(int cameraId, bool sync);
+
+  /// Checks and corrects one camera now.
+  Future<CameraClock> syncCameraClock(int cameraId);
 }

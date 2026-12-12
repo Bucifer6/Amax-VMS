@@ -62,6 +62,17 @@ class FakeClocks implements ClockSource {
       offsetMs: c.offsetMs,
     );
   }
+
+  @override
+  Future<CameraClock> syncCameraClock(int id) async {
+    final i = cams.indexWhere((c) => c.cameraId == id);
+    return cams[i] = CameraClock(
+      cameraId: id,
+      name: cams[i].name,
+      offsetMs: 100,
+      method: 'ntp',
+    );
+  }
 }
 
 void main() {

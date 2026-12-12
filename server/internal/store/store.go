@@ -93,6 +93,9 @@ type Camera struct {
 	// Group places the camera in the camera list, as a path such as
 	// "Head office/Car park". Empty means ungrouped.
 	Group string `json:"group"`
+	// Location says where the camera is, in the installer's words, such
+	// as "Above the loading bay door".
+	Location string `json:"location"`
 	// RecordingOff stops the camera recording; live video still works.
 	RecordingOff bool `json:"recording_off"`
 	// RecordStreams picks the streams recorded: "" both, "hi" the main
@@ -198,6 +201,7 @@ func Open(dataDir string) (*Store, error) {
 		{"cameras", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
 		{"streams", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "plain_video", "INTEGER NOT NULL DEFAULT 0"},
+		{"cameras", "location", "TEXT NOT NULL DEFAULT ''"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
@@ -249,6 +253,12 @@ const MaxGroup = 200
 // ErrBadName means a camera name was empty or longer than 100 characters.
 var ErrBadName = errors.New("a camera name must be 1 to 100 characters")
 
+// MaxLocation is the longest location a camera can have.
+const MaxLocation = 200
+
+// ErrBadLocation means a camera's location is too long.
+var ErrBadLocation = errors.New("a location is at most 200 characters")
+
 var ErrBadGroup = errors.New(`a group is names separated by "/", such as "Head office/Car park", at most 200 characters`)
 
 // CleanGroup trims a group path ("  Site A / Car park " becomes
@@ -276,6 +286,7 @@ func CleanGroup(g string) (string, error) {
 type CameraUpdate struct {
 	Name          *string
 	Group         *string
+	Location      *string
 	RecordingOff  *bool
 	RecordStreams *string
 	RetentionDays *int
@@ -316,6 +327,13 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 			return Camera{}, err
 		}
 		u.Group = &g
+	}
+	if u.Location != nil {
+		l := strings.Join(strings.Fields(*u.Location), " ")
+		if len(l) > MaxLocation || strings.ContainsAny(l, "\x00") {
+			return Camera{}, ErrBadLocation
+		}
+		u.Location = &l
 	}
 	if u.RecordStreams != nil && *u.RecordStreams != "" && *u.RecordStreams != "hi" {
 		return Camera{}, ErrBadRecordStreams
@@ -368,8 +386,9 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET name = COALESCE(?, name), grp = COALESCE(?, grp),
 		recording_off = COALESCE(?, recording_off), record_streams = COALESCE(?, record_streams), retention_days = COALESCE(?, retention_days),
 		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule),
-		record_template = COALESCE(?, record_template), analytics = COALESCE(?, analytics) WHERE id = ?`,
-		u.Name, u.Group, u.RecordingOff, u.RecordStreams, u.RetentionDays, u.KeepAllDays, schedule, u.RecordTemplate, analytics, id)
+		record_template = COALESCE(?, record_template), analytics = COALESCE(?, analytics),
+		location = COALESCE(?, location) WHERE id = ?`,
+		u.Name, u.Group, u.RecordingOff, u.RecordStreams, u.RetentionDays, u.KeepAllDays, schedule, u.RecordTemplate, analytics, u.Location, id)
 	if err != nil {
 		return Camera{}, err
 	}
@@ -486,7 +505,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, record_streams, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, record_streams, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video, location
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -496,7 +515,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 		var c Camera
 		var enc, schedule, analytics, privacy string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RecordStreams, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RecordStreams, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo, &c.Location); err != nil {
 			rows.Close()
 			return nil, err
 		}
