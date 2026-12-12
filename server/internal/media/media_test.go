@@ -311,3 +311,32 @@ func TestRenderConfigPinsRTSPSAndCapsReaders(t *testing.T) {
 		t.Error("maxReaders written without a limit")
 	}
 }
+
+func TestRenderConfigRecordStreams(t *testing.T) {
+	two := []store.Stream{
+		{Width: 1920, Height: 1080, RTSPURL: "rtsp://10.0.0.7/main"},
+		{Width: 640, Height: 360, RTSPURL: "rtsp://10.0.0.7/sub"},
+	}
+	for _, tc := range []struct {
+		mode   string
+		hi, lo bool
+	}{{"", true, true}, {"hi", true, false}} {
+		cfg, err := RenderConfig(Settings{}, []store.Camera{{ID: 4, Streams: two, RecordStreams: tc.mode}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(cfg)
+		hi := strings.Contains(s, "cam4_hi:\n    source: \"rtsp://10.0.0.7/main\"\n    sourceOnDemand: false\n    record: true")
+		lo := strings.Contains(s, "cam4_lo:\n    source: \"rtsp://10.0.0.7/sub\"\n    sourceOnDemand: false\n    record: true")
+		if hi != tc.hi || lo != tc.lo {
+			t.Errorf("record_streams %q: hi %t lo %t, want %t %t", tc.mode, hi, lo, tc.hi, tc.lo)
+		}
+		if !strings.Contains(s, "cam4_lo:\n    source:") {
+			t.Errorf("record_streams %q: low stream no longer pulled for live video", tc.mode)
+		}
+	}
+	paths := Paths([]store.Camera{{ID: 4, Streams: two, RecordStreams: "hi"}})
+	if len(paths) != 2 || !paths[0].Recorded || paths[1].Recorded {
+		t.Errorf("paths %+v", paths)
+	}
+}

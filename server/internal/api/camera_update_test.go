@@ -101,3 +101,21 @@ func TestUpdateCameraRecording(t *testing.T) {
 		t.Errorf("recording not on after clearing the schedule:\n%s", cfg)
 	}
 }
+
+func TestUpdateCameraRecordStreams(t *testing.T) {
+	api := newCameraAPI(t)
+	ts := httptest.NewTLSServer(api.Handler())
+	t.Cleanup(ts.Close)
+	do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.5", "username": "admin", "password": "right"})
+	res, body := do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"record_streams": "hi"})
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"record_streams":"hi"`) {
+		t.Fatalf("main only: %d %s", res.StatusCode, body)
+	}
+	if res, _ := do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"record_streams": "lo"}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("low only must be refused, the main stream is always recorded: %d", res.StatusCode)
+	}
+	res, body = do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"record_streams": ""})
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"record_streams":""`) {
+		t.Errorf("both: %d %s", res.StatusCode, body)
+	}
+}

@@ -95,6 +95,9 @@ type Camera struct {
 	Group string `json:"group"`
 	// RecordingOff stops the camera recording; live video still works.
 	RecordingOff bool `json:"recording_off"`
+	// RecordStreams picks the streams recorded: "" both, "hi" the main
+	// stream only (to save disk). The main stream is always recorded.
+	RecordStreams string `json:"record_streams"`
 	// RetentionDays keeps this camera's recordings for a different time
 	// than the server's default; 0 uses the default.
 	RetentionDays int `json:"retention_days"`
@@ -184,6 +187,7 @@ func Open(dataDir string) (*Store, error) {
 	for _, col := range [][3]string{
 		{"cameras", "grp", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "recording_off", "INTEGER NOT NULL DEFAULT 0"},
+		{"cameras", "record_streams", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "retention_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "keep_all_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"cameras", "record_schedule", "TEXT NOT NULL DEFAULT ''"},
@@ -273,6 +277,7 @@ type CameraUpdate struct {
 	Name          *string
 	Group         *string
 	RecordingOff  *bool
+	RecordStreams *string
 	RetentionDays *int
 	KeepAllDays   *int
 	// SetSchedule changes RecordSchedule to Schedule (nil: always).
@@ -292,6 +297,10 @@ const MaxRetentionDays = 3650
 // ErrBadRetention means a retention outside 0 to MaxRetentionDays days.
 var ErrBadRetention = errors.New("keep recordings for 0 (the server default) to 3650 days")
 
+// ErrBadRecordStreams is returned for a record_streams other than "" or
+// "hi".
+var ErrBadRecordStreams = errors.New(`record_streams is "" (both streams) or "hi" (main stream only)`)
+
 // UpdateCamera renames or regroups a camera and returns it as saved.
 func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Camera, error) {
 	if u.Name != nil {
@@ -307,6 +316,9 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 			return Camera{}, err
 		}
 		u.Group = &g
+	}
+	if u.RecordStreams != nil && *u.RecordStreams != "" && *u.RecordStreams != "hi" {
+		return Camera{}, ErrBadRecordStreams
 	}
 	if u.RetentionDays != nil && (*u.RetentionDays < 0 || *u.RetentionDays > MaxRetentionDays) {
 		return Camera{}, ErrBadRetention
@@ -354,10 +366,10 @@ func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Cam
 		analytics = &enc
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET name = COALESCE(?, name), grp = COALESCE(?, grp),
-		recording_off = COALESCE(?, recording_off), retention_days = COALESCE(?, retention_days),
+		recording_off = COALESCE(?, recording_off), record_streams = COALESCE(?, record_streams), retention_days = COALESCE(?, retention_days),
 		keep_all_days = COALESCE(?, keep_all_days), record_schedule = COALESCE(?, record_schedule),
 		record_template = COALESCE(?, record_template), analytics = COALESCE(?, analytics) WHERE id = ?`,
-		u.Name, u.Group, u.RecordingOff, u.RetentionDays, u.KeepAllDays, schedule, u.RecordTemplate, analytics, id)
+		u.Name, u.Group, u.RecordingOff, u.RecordStreams, u.RetentionDays, u.KeepAllDays, schedule, u.RecordTemplate, analytics, id)
 	if err != nil {
 		return Camera{}, err
 	}
@@ -474,7 +486,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, record_streams, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -484,7 +496,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 		var c Camera
 		var enc, schedule, analytics, privacy string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RecordStreams, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo); err != nil {
 			rows.Close()
 			return nil, err
 		}

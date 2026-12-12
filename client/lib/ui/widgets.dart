@@ -86,6 +86,9 @@ typedef CameraEdit = ({
   String name,
   String group,
   bool recordingOff,
+
+  /// Records only the main stream, not the low one.
+  bool mainStreamOnly,
   int retentionDays,
   int keepAllDays,
 
