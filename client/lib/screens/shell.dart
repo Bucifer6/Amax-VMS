@@ -8,6 +8,7 @@ import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
+import '../ui/alarm_tile.dart';
 import '../ui/brand.dart';
 import '../state/data_saver.dart';
 import '../state/overlays.dart';
@@ -120,6 +121,7 @@ class _HomeShellState extends State<HomeShell> {
       snapshot: source.snapshot,
       buttons: source.buttons,
       recordTemplates: source.recordTemplates,
+      webPage: source.webPage,
       removeCamera: source.removeCamera,
       addCamera: source.addCamera,
       recordings: (context, camera, stream, {at}) {
@@ -153,7 +155,57 @@ class _HomeShellState extends State<HomeShell> {
     _popupSeen = widget.board.popupVersion;
     _noticeSeen = widget.board.noticeVersion;
     _alertSeen = widget.board.alertVersion;
+    _alarmPopupSeen = widget.board.alarmPopupVersion;
     widget.board.addListener(_onBoard);
+  }
+
+  int _alarmPopupSeen = 0;
+  Route<void>? _alarmPopupRoute;
+
+  /// Brings up the window a rule's alarm asked for, in place of the one
+  /// brought up before.
+  void _onAlarmPopup() {
+    final board = widget.board;
+    if (board.alarmPopupVersion == _alarmPopupSeen || !mounted) return;
+    _alarmPopupSeen = board.alarmPopupVersion;
+    final p = board.alarmPopup;
+    if (p == null) return;
+    final cam = p.alarm.cameraId;
+    final shown = cam != 0 && board.tile(cam) != null;
+    final video = widget.actions.video;
+    final route = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlarmPopupDialog(
+        board: board,
+        popup: p,
+        canAcknowledge: widget.user.canAcknowledge,
+        video: !shown || video == null
+            ? null
+            : LayoutBuilder(
+                builder: (context, box) {
+                  final stream = board.media.liveFor(
+                    cam,
+                    box.maxWidth * MediaQuery.devicePixelRatioOf(context),
+                  );
+                  if (stream == null) return const SizedBox.shrink();
+                  return KeyedSubtree(
+                    key: ValueKey(stream.path),
+                    child: video(context, stream, false),
+                  );
+                },
+              ),
+        onView: shown ? () => _showCamera(cam, '') : null,
+      ),
+    );
+    final nav = Navigator.of(context);
+    final old = _alarmPopupRoute;
+    _alarmPopupRoute = route;
+    if (old != null && old.isActive) {
+      nav.replace(oldRoute: old, newRoute: route);
+    } else {
+      nav.push(route);
+    }
   }
 
   int _alertSeen = 0;
@@ -246,6 +298,7 @@ class _HomeShellState extends State<HomeShell> {
       _popupSeen = widget.board.popupVersion;
       _noticeSeen = widget.board.noticeVersion;
       _alertSeen = widget.board.alertVersion;
+      _alarmPopupSeen = widget.board.alarmPopupVersion;
     }
   }
 
@@ -260,6 +313,7 @@ class _HomeShellState extends State<HomeShell> {
   void _onBoard() {
     _onNotice();
     _onAlert();
+    _onAlarmPopup();
     final board = widget.board;
     if (board.popupVersion == _popupSeen || !mounted) return;
     _popupSeen = board.popupVersion;
@@ -464,6 +518,7 @@ class _HomeShellState extends State<HomeShell> {
         user: widget.user,
         actions: actions,
         wide: wide,
+        maps: widget.maps,
       ),
       _Page.focus => FocusPage(
         board: board,

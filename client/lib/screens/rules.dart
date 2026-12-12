@@ -114,7 +114,8 @@ String ruleSentence(
     'http' => 'call ${a.url.isEmpty ? 'a URL' : a.url}',
     'relay' =>
       'switch on ${a.relay.isEmpty ? 'an output' : a.relay} of ${cam(a.cameraId, 'its camera')} for ${a.seconds} s',
-    'alarm' => 'raise an alarm${a.note.isEmpty ? '' : ' “${a.note}”'}',
+    'alarm' =>
+      'raise an alarm${a.note.isEmpty ? '' : ' “${a.note}”'}${a.popup ? ' with a pop-up' : ''}',
     'popup' => 'show ${cam(a.cameraId, 'its camera')} to operators',
     'chat' => 'post to ${chatServices[a.chat] ?? a.chat}',
     'sound' => 'play an alert sound in the app',
@@ -530,13 +531,16 @@ class _ActionDraft {
       pointId = a.pointId,
       state = a.state,
       groups = {...a.groups},
+      popup = a.popup,
+      message = TextEditingController(text: a.message),
       view = TextEditingController(text: a.view);
 
   final String type;
   int cameraId, integrationId, pointId;
   String method, chat, state;
+  bool popup;
   final TextEditingController preset, note, to, url, relay, seconds;
-  final TextEditingController body, headers, topic, view;
+  final TextEditingController body, headers, topic, view, message;
   final Set<String> groups;
 
   RuleAction get action => RuleAction(
@@ -565,9 +569,12 @@ class _ActionDraft {
     topic: topic.text.trim(),
     pointId: pointId,
     state: state,
+    popup: type == 'alarm' && popup,
+    message: message.text.trim(),
   );
 
   void dispose() {
+    message.dispose();
     view.dispose();
     body.dispose();
     headers.dispose();
@@ -1599,6 +1606,35 @@ class _ActionCardState extends State<_ActionCard> {
                   : 'Shown with the camera, such as “Fire alarm: check the kitchen”',
             ),
           ),
+          if (d.type == 'alarm') ...[
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: d.popup,
+              title: const Text('Also pop up a window'),
+              subtitle: const Text(
+                'Operators who see this alarm get a window with the message '
+                'and the camera, until they acknowledge or close it',
+              ),
+              onChanged: (v) => setState(() {
+                d.popup = v;
+                widget.onChanged();
+              }),
+            ),
+            if (d.popup)
+              TextField(
+                controller: d.message,
+                maxLength: 500,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: 'Pop-up message',
+                  helperText:
+                      'Such as “Smoke in the kitchen: call the fire brigade '
+                      'on 999 and check the camera”. Empty shows the alarm.',
+                ),
+              ),
+          ],
         ]);
       case 'chat':
         fields.addAll([

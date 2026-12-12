@@ -798,7 +798,18 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 		}
 	}
 	if isNew && e.Bus != nil {
-		started := events.New("alarm.started", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID})
+		data := map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID}
+		if a.Popup {
+			// Open apps bring up a window with this message.
+			msg := a.Message
+			if msg == "" {
+				msg = source
+			}
+			data["popup"] = true
+			data["message"] = msg
+			data["rule"] = r.Name
+		}
+		started := events.New("alarm.started", camID, data)
 		started.At = at
 		e.Bus.Publish(started)
 	}

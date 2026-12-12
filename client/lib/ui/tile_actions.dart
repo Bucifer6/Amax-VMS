@@ -76,77 +76,7 @@ Future<int?> _pickMinutes(BuildContext context, CameraTile tile) =>
       ),
     );
 
-/// Asks for an optional note and raises an alarm on the camera.
-Future<void> raiseAlarmOn(
-  BuildContext context,
-  Board board,
-  CameraTile tile,
-) async {
-  final note = await showDialog<String>(
-    context: context,
-    builder: (_) => _RaiseAlarmDialog(name: tile.name),
-  );
-  if (note == null || !context.mounted) return;
-  await _run(
-    context,
-    () => board.raiseAlarm(tile.camera.id, note: note),
-    'Alarm raised on ${tile.name}',
-  );
-}
-
-class _RaiseAlarmDialog extends StatefulWidget {
-  const _RaiseAlarmDialog({required this.name});
-
-  final String name;
-
-  @override
-  State<_RaiseAlarmDialog> createState() => _RaiseAlarmDialogState();
-}
-
-class _RaiseAlarmDialogState extends State<_RaiseAlarmDialog> {
-  final _note = TextEditingController();
-
-  @override
-  void dispose() {
-    _note.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    icon: const Icon(Icons.campaign),
-    title: Text('Raise an alarm on ${widget.name}'),
-    content: SizedBox(
-      width: 380,
-      child: TextField(
-        controller: _note,
-        autofocus: true,
-        maxLength: 160,
-        decoration: const InputDecoration(
-          labelText: 'What is happening? (optional)',
-        ),
-        onSubmitted: (_) => Navigator.pop(context, _note.text),
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton.icon(
-        style: FilledButton.styleFrom(
-          backgroundColor: StateColors.read(context).alarm,
-          foregroundColor: Colors.white,
-        ),
-        onPressed: () => Navigator.pop(context, _note.text),
-        icon: const Icon(Icons.campaign),
-        label: const Text('Raise alarm'),
-      ),
-    ],
-  );
-}
-
-/// The buttons on a live tile: record now and raise an alarm. A double
+/// The buttons on a live tile: record now and trigger an action. A double
 /// click opens the camera full size.
 class TileQuickActions extends StatelessWidget {
   const TileQuickActions({
@@ -154,11 +84,15 @@ class TileQuickActions extends StatelessWidget {
     required this.board,
     required this.tile,
     required this.onOpen,
+    this.onTrigger,
   });
 
   final Board board;
   final CameraTile tile;
   final VoidCallback onOpen;
+
+  /// Lists the action buttons for this camera to run one; null hides it.
+  final VoidCallback? onTrigger;
 
   @override
   Widget build(BuildContext context) {
@@ -204,12 +138,8 @@ class TileQuickActions extends StatelessWidget {
           () => toggleRecordNow(context, board, tile),
           color: until == null ? Colors.white : alarm,
         ),
-        button(
-          'Raise an alarm',
-          Icons.campaign_outlined,
-          () => raiseAlarmOn(context, board, tile),
-          color: AmaxBrand.gold,
-        ),
+        if (onTrigger != null)
+          button('Trigger action', Icons.touch_app_outlined, onTrigger!),
       ],
     );
   }

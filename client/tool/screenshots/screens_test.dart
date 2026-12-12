@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart'
-    show kSecondaryMouseButton, PointerDeviceKind;
+    show kDoubleTapTimeout, kSecondaryMouseButton, PointerDeviceKind;
 
 // Renders the app's main screens to PNG files with made-up data, for
 // documentation. Not part of the test suite; run it with:
@@ -847,6 +847,78 @@ final _scenes = {
   for (final e in _sceneOf.entries) e.key: _file('scene${e.value}.jpg'),
 };
 
+class _ShotButtons implements ActionSource {
+  @override
+  Future<List<ActionButton>> buttons() async => const [
+    ActionButton(id: 1, name: 'Lockdown'),
+    ActionButton(id: 2, name: 'Open main gate', cameras: [1]),
+    ActionButton(id: 3, name: 'Yard lights on'),
+    ActionButton(id: 4, name: 'Sound the siren'),
+    ActionButton(id: 5, name: 'Unlock reception'),
+    ActionButton(id: 6, name: 'Call the keyholder'),
+  ];
+
+  @override
+  Future<void> pressButton(int id, {int cameraId = 0}) async {}
+
+  @override
+  Future<List<DataRecord>> data({
+    String query = '',
+    int? sourceId,
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    int? beforeId,
+    int limit = 200,
+  }) async => const [];
+
+  @override
+  Future<List<DataSource>> dataSources() async => const [];
+}
+
+/// Stands in for a web page in a tile, as the screenshots have no web view.
+Widget _shotPage(BuildContext context, String url) => ColoredBox(
+  color: const Color(0xFFF4F6F8),
+  child: Padding(
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Plant room',
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF1B2733),
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final (k, v) in [
+          ('Boiler 1', 'Running · 68 °C'),
+          ('Boiler 2', 'Standby'),
+          ('Chiller', 'Running · 7 °C'),
+          ('Generator', 'Ready'),
+          ('UPS', 'Mains · 100 %'),
+        ])
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    k,
+                    style: const TextStyle(color: Color(0xFF1B2733)),
+                  ),
+                ),
+                Text(v, style: const TextStyle(color: Color(0xFF2E7D32))),
+              ],
+            ),
+          ),
+      ],
+    ),
+  ),
+);
+
 VmsActions _actions() => VmsActions(
   recordedSpans: (stream, from, to) async => [
     for (final hour in [0, 4, 8, 13, 18])
@@ -1055,11 +1127,12 @@ void main() {
     );
   }
 
-  Future<void> shell(
+  Future<Board> shell(
     WidgetTester tester, {
     required Size size,
     required Brightness brightness,
     required Views views,
+    VmsActions? actions,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -1079,7 +1152,7 @@ void main() {
             brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
           ),
           onLogout: () {},
-          actions: _actions(),
+          actions: actions ?? _actions(),
           maps: _Maps(),
           bookmarks: _Bookmarks(),
           objects: _Objects(),
@@ -1090,6 +1163,7 @@ void main() {
       ),
     );
     await _precache(tester);
+    return board;
   }
 
   Views nine() => Views([
@@ -1104,6 +1178,130 @@ void main() {
   ]);
 
   for (final b in Brightness.values) {
+    testWidgets('panels ${b.name}', (tester) async {
+      final base = _actions();
+      final actions = VmsActions(
+        video: base.video,
+        recordedSpans: base.recordedSpans,
+        recordings: base.recordings,
+        buttons: _ShotButtons(),
+        webPage: _shotPage,
+      );
+      final views = Views([
+        CameraView(
+          name: 'Gatehouse',
+          columns: 2,
+          cells: [1, null, null, null],
+          panels: {
+            1: const TilePanel(kind: PanelKind.map),
+            2: const TilePanel(kind: PanelKind.buttons, title: 'Site controls'),
+            3: const TilePanel(
+              kind: PanelKind.web,
+              url: 'https://bms.example/plant',
+              title: 'Building management',
+            ),
+          },
+          items: {
+            0: const [
+              TileItem(kind: TileItem.button, id: 2, x: 0.18, y: 0.85),
+              TileItem(kind: TileItem.point, id: 1, x: 0.85, y: 0.5),
+              TileItem(kind: TileItem.point, id: 2, x: 0.85, y: 0.78),
+            ],
+          },
+        ),
+      ]);
+      final board = await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        views: views,
+        actions: actions,
+      );
+      board.apply(
+        VmsEvent(
+          id: 'pt',
+          type: 'point.changed',
+          at: _now,
+          cameraId: 0,
+          data: {
+            'point_id': 1,
+            'name': 'Kitchen smoke',
+            'kind': 'smoke',
+            'state': 'active',
+          },
+        ),
+      );
+      for (var i = 0; i < 3; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await _shot(tester, 'desktop-panels-${b.name}');
+      views.placeItems(0);
+      await tester.pump(const Duration(milliseconds: 300));
+      await _shot(tester, 'desktop-place-items-${b.name}');
+      views.placeItems(null);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(
+        find.byTooltip('Tile options for Building management').first,
+      );
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pump(const Duration(milliseconds: 500));
+      await _shot(tester, 'desktop-panel-menu-${b.name}');
+    });
+
+    testWidgets('alarm tiles ${b.name}', (tester) async {
+      final views = Views([
+        CameraView(
+          name: 'Control room',
+          columns: 3,
+          cells: [1, 2, 3, 4, null, 5, 7, 8, null],
+          armed: {4, 8},
+          alarms: {
+            4: TileAlarm(
+              alarmId: 41,
+              cameraId: 6,
+              at: _now.subtract(const Duration(minutes: 3)),
+            ),
+          },
+        ),
+      ]);
+      final board = await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        views: views,
+      );
+      await _shot(tester, 'desktop-alarm-tiles-${b.name}');
+      await tester.tap(find.byTooltip('Tile options for Loading bay').first);
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-arm-tile-menu-${b.name}');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      board.apply(
+        VmsEvent(
+          id: 'p',
+          type: 'alarm.started',
+          at: _now,
+          cameraId: 3,
+          data: {
+            'alarm_id': 60,
+            'kind': 'rule',
+            'source': 'Smoke detector: Kitchen',
+            'popup': true,
+            'message':
+                'Smoke in the kitchen. Check the camera, then call the fire '
+                'brigade on 999 and the keyholder on 07700 900123.',
+            'rule': 'Kitchen smoke',
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-alarm-popup-${b.name}');
+    });
+
     testWidgets('desktop ${b.name}', (tester) async {
       await shell(
         tester,

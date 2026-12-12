@@ -228,15 +228,8 @@ void main() {
     expect(src.calls.last, 'stop 1');
     expect(find.textContaining('REC till'), findsNothing);
 
-    // Raise an alarm with a note; it shows on the board at once.
-    await tester.tap(find.byTooltip('Raise an alarm'));
-    await tester.pump(kDoubleTapTimeout);
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).last, 'Man at the fence');
-    await tester.tap(find.widgetWithText(FilledButton, 'Raise alarm'));
-    await tester.pumpAndSettle();
-    expect(src.calls.last, 'alarm 1 Man at the fence');
-    expect(board.unacknowledged.map((a) => a.id), contains(99));
+    // The tile no longer raises alarms; Trigger action replaces it.
+    expect(find.byTooltip('Raise an alarm'), findsNothing);
 
     // The editor opens from the bar and can save the view as a new one.
     await tester.tap(find.byTooltip(RegExp('^Edit view')));
