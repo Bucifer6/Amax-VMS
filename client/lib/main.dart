@@ -1,41 +1,64 @@
+import 'dart:async';
+
+import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
-import 'api/client.dart';
 import 'api/finder.dart';
-import 'api/models.dart';
-import 'screens/add_camera.dart';
 import 'screens/connect.dart';
-import 'screens/playback.dart';
+import 'screens/servers.dart';
 import 'screens/shell.dart';
-import 'state/alarm_tiles.dart';
-import 'state/board.dart';
 import 'state/data_saver.dart';
 import 'state/overlays.dart';
 import 'state/saved.dart';
-import 'state/views.dart';
+import 'state/servers.dart';
+import 'state/sessions.dart';
 import 'ui/theme.dart';
-import 'ui/widgets.dart';
 import 'video/live_engine.dart';
-import 'video/live_video.dart';
-import 'ui/privacy.dart';
-import 'web/web_page.dart';
+import 'windows/monitor_app.dart';
+import 'windows/monitors.dart';
+import 'workspace.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  final saved = await SavedServer.load();
+  final book = await ServerBook.load();
   final theme = await ThemeChoice.load();
   await dataSaver.load();
   await OverlayPrefs.instance.load();
   await LiveEngineChoice.load();
-  runApp(AmaxVmsApp(saved: saved, theme: theme));
+  // An extra window for another monitor runs this same app in its own
+  // engine, told what to show.
+  final monitor = await _monitorArgs();
+  if (monitor != null) {
+    final (controller, args) = monitor;
+    final place =
+        await MonitorPlace.load(args.id) ??
+        MonitorPlace(id: args.id, view: args.view);
+    final window = MonitorWindow(controller, place);
+    await window.start('Amax VMS · ${place.view}');
+    runApp(MonitorApp(args: args, theme: theme, window: window));
+    return;
+  }
+  runApp(AmaxVmsApp(sessions: Sessions(book), theme: theme));
+}
+
+Future<(WindowController, MonitorArgs)?> _monitorArgs() async {
+  if (!monitorsSupported) return null;
+  try {
+    final c = await WindowController.fromCurrentEngine();
+    final args = MonitorArgs.decode(c.arguments);
+    return args == null ? null : (c, args);
+  } catch (_) {
+    // Built without multi-window support: one window.
+    return null;
+  }
 }
 
 class AmaxVmsApp extends StatefulWidget {
-  const AmaxVmsApp({super.key, required this.saved, required this.theme});
+  const AmaxVmsApp({super.key, required this.sessions, required this.theme});
 
-  final SavedServer saved;
+  final Sessions sessions;
   final ThemeChoice theme;
 
   @override
@@ -43,236 +66,199 @@ class AmaxVmsApp extends StatefulWidget {
 }
 
 class _AmaxVmsAppState extends State<AmaxVmsApp> {
-  late SavedServer _saved = widget.saved;
-  ApiClient? _client;
-  User? _user;
-  Board? _board;
-  Views? _views;
+  Sessions get _sessions => widget.sessions;
+  Workspace? _ws;
 
-  Future<void> _connected(ApiClient client, User user) async {
-    final store = ViewStore(client.base.authority);
-    final saved = await store.load();
-    final board = Board(client);
-    await board.start();
-    final ids = {for (final t in board.tiles) t.camera.id};
-    final views =
-        (saved == null ? null : Views.decode(saved, onSave: store.save)) ??
-        Views.starter(ids.toList(), onSave: store.save);
-    views.prune(ids);
-    // Cameras removed later leave the views too.
-    board.addListener(() {
-      if (!board.loading && board.error == null) {
-        views.prune({for (final t in board.tiles) t.camera.id});
-      }
-    });
-    // New alarms come up on live tiles until acknowledged.
-    AlarmTiles(board, views);
-    if (!mounted) {
-      board.dispose();
+  /// Bumped with each workspace opened, so an older one still loading
+  /// is dropped.
+  int _opening = 0;
+
+  /// Details from the sign-in form, for the server list.
+  ({String address, String? fingerprint, String username})? _saved;
+
+  @override
+  void initState() {
+    super.initState();
+    _sessions.addListener(_sessionsChanged);
+  }
+
+  @override
+  void dispose() {
+    _sessions.removeListener(_sessionsChanged);
+    _ws?.dispose();
+    super.dispose();
+  }
+
+  String get _signature =>
+      [for (final s in _sessions.signedIn) '${s.entry.slot}:${s.entry.label}']
+          .join(',');
+
+  /// Signing in to or out of a server while the app is open shows the
+  /// new set of servers.
+  void _sessionsChanged() {
+    final ws = _ws;
+    if (ws == null || ws.signature == _signature) return;
+    if (_sessions.signedIn.isEmpty) {
+      _close();
+    } else {
+      _open();
+    }
+  }
+
+  Future<void> _open() async {
+    final list = _sessions.signedIn;
+    if (list.isEmpty) return;
+    final n = ++_opening;
+    final ws = await Workspace.open(list);
+    if (!mounted || n != _opening) {
+      ws.dispose();
       return;
     }
-    setState(() {
-      _client = client;
-      _user = user;
-      _board = board;
-      _views = views;
-    });
+    final old = _ws;
+    setState(() => _ws = ws);
+    old?.dispose();
+    if (!_restored) {
+      _restored = true;
+      unawaited(Monitors.restore(ws.sessions));
+    }
+  }
+
+  /// Extra windows open again once per sign-in.
+  bool _restored = false;
+
+  void _close() {
+    _opening++;
+    final old = _ws;
+    setState(() => _ws = null);
+    old?.dispose();
   }
 
   Future<void> _logout() async {
-    final client = _client;
-    _board?.dispose();
-    _views?.dispose();
-    setState(() {
-      _client = null;
-      _user = null;
-      _board = null;
-      _views = null;
-    });
-    try {
-      await client?.logout();
-    } catch (_) {
-      // The session ends on the server when it expires anyway.
-    }
-    client?.close();
-    _saved = await SavedServer.load();
+    _restored = false;
+    await Monitors.closeAll();
+    _close();
+    await _sessions.signOutAll();
     if (mounted) setState(() {});
   }
 
-  VmsActions _actions() {
-    final client = _client!;
-    final board = _board!;
-    PlaybackPage player(
-      Camera camera,
-      StreamPath stream,
-      DateTime? at, {
-      required bool embedded,
-      ValueChanged<DateTime>? onPosition,
-    }) => PlaybackPage(
-      embedded: embedded,
-      onPosition: onPosition,
-      client: client,
-      media: board.media,
-      stream: stream,
-      privacy: appPrivacyZones(camera),
-      title: camera.name.isEmpty ? 'Camera ${camera.id}' : camera.name,
-      startAt: at,
-      canExport: _user!.canAcknowledge,
-      bookmarks: client,
-      userName: _user!.username,
-      isAdmin: _user!.isAdmin,
-      loadAlarms: (from, to) => client.alarms(
-        cameraId: camera.id,
-        after: from,
-        before: to,
-        limit: 1000,
-      ),
-    );
-    return VmsActions(
-      webPage: platformWebPage,
-      recordedSpans: (stream, from, to) =>
-          client.recordings(board.media.playbackPort, stream.path, from, to),
-      reviewPlayer: (camera, stream, at, onPosition) =>
-          player(camera, stream, at, embedded: true, onPosition: onPosition),
-      addCamera: (context) async {
-        final added = await Navigator.of(context).push(
-          MaterialPageRoute<Camera>(
-            builder: (_) => AddCameraPage(admin: cameraAdmin(client)),
-          ),
-        );
-        if (added != null) {
-          await board.refresh();
-          final views = _views!;
-          final empty = [for (var i = 0; i < views.current.cells.length; i++) i]
-              .where(views.current.isFree)
-              .firstOrNull;
-          if (empty != null) views.place(empty, added.id);
-        }
-      },
-      removeCamera: (camera) async {
-        await client.deleteCamera(camera.id);
-        await board.refresh();
-      },
-      ptz: client,
-      buttons: client,
-      snapshot: (camera) => client.snapshot(camera.id),
-      recordTemplates: () async => [
-        for (final t in await client.recordingTemplates()) t.name,
-      ],
-      editCamera: (camera, e) async {
-        await client.updateCamera(
-          camera.id,
-          recordTemplate: e.recordTemplate,
-          name: e.name,
-          group: e.group,
-          location: e.location,
-          recordingOff: e.recordingOff,
-          mainStreamOnly: e.mainStreamOnly,
-          recordMode: e.recordMode,
-          preEventSeconds: e.preEventSeconds,
-          postEventSeconds: e.postEventSeconds,
-          retentionDays: e.retentionDays,
-          keepAllDays: e.keepAllDays,
-          setSchedule: true,
-          schedule: e.recordSchedule,
-          setAnalytics: true,
-          analytics: e.analytics,
-        );
-        if (e.privacy case final zones?) {
-          await client.setPrivacy(camera.id, zones);
-        }
-        // The same recording and analytics settings for the cameras
-        // chosen; each keeps its own name, group and zones.
-        final failed = <String>[];
-        for (final id in e.copyTo) {
-          final other = board.cameras.where((c) => c.id == id).firstOrNull;
-          if (other == null) continue;
-          final a = e.analytics;
-          try {
-            await client.updateCamera(
-              id,
-              recordTemplate: e.recordTemplate,
-              recordingOff: e.recordingOff,
-              mainStreamOnly: e.mainStreamOnly,
-              recordMode: e.recordMode,
-              preEventSeconds: e.preEventSeconds,
-              postEventSeconds: e.postEventSeconds,
-              retentionDays: e.retentionDays,
-              keepAllDays: e.keepAllDays,
-              setSchedule: true,
-              schedule: e.recordSchedule,
-              setAnalytics: true,
-              analytics: a == null
-                  ? null
-                  : Analytics(
-                      motion: a.motion,
-                      sensitivity: a.sensitivity,
-                      objects: a.objects,
-                      targets: a.targets,
-                      // Zones and rules are drawn on each camera's own
-                      // picture, so each keeps its own.
-                      zones: other.analytics?.zones ?? const [],
-                      rules: other.analytics?.rules ?? const [],
-                    ),
-            );
-          } catch (_) {
-            failed.add(other.name.isEmpty ? 'Camera $id' : other.name);
-          }
-        }
-        await board.refresh();
-        if (failed.isNotEmpty) {
-          throw Exception('not copied to ${failed.join(', ')}');
-        }
-      },
-      recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => player(camera, stream, at, embedded: false),
+  void _openServers(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ServersScreen(
+          sessions: _sessions,
+          onOpenOne: (s) {
+            Navigator.of(context).pop();
+            _openOne(context, s);
+          },
+          finder: findServers,
         ),
       ),
-      video: (context, stream, full) {
-        // The small stream: played when "Save data" is on, and when the
-        // server is too busy for this one.
-        final small = board.media.tileStream(stream.cameraId);
-        final smallPath = small == null || small.path == stream.path
-            ? null
-            : small.path;
-        final view = ValueListenableBuilder(
-          valueListenable: dataSaver,
-          builder: (context, saving, _) {
-            final path = saving && smallPath != null ? smallPath : stream.path;
-            return LiveVideo(
-              key: ValueKey(path),
-              client: client,
-              webrtcPort: board.media.webrtcPort,
-              rtspsPort: board.media.rtspsPort,
-              iceServers: board.media.iceServers,
-              path: path,
-              cameraId: stream.cameraId,
-              fallbackPath: path == smallPath ? null : smallPath,
-              contain: full,
-            );
-          },
-        );
-        final hide = appPrivacyZones(board.tile(stream.cameraId)?.camera);
-        if (hide.isEmpty) return view;
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            view,
-            PrivacyOverlay(
-              zones: hide,
-              videoWidth: stream.width,
-              videoHeight: stream.height,
-              cover: !full,
-            ),
-          ],
-        );
+    );
+  }
+
+  /// Opens one server on its own, for its settings, maps and doors.
+  Future<void> _openOne(BuildContext context, Session s) async {
+    final ws = await Workspace.open([s]);
+    if (!context.mounted) {
+      ws.dispose();
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => _shell(
+          ws,
+          onLogout: () => Navigator.of(context).pop(),
+          logoutLabel: 'Close ${s.entry.label}',
+        ),
+      ),
+    );
+    ws.dispose();
+  }
+
+  Widget _shell(
+    Workspace ws, {
+    required VoidCallback onLogout,
+    String logoutLabel = 'Log out',
+    void Function(BuildContext context)? onServers,
+  }) {
+    final client = ws.home.client;
+    return Builder(
+      builder: (context) => HomeShell(
+        key: ObjectKey(ws),
+        board: ws.board,
+        views: ws.views,
+        user: ws.home.user,
+        theme: widget.theme,
+        onLogout: onLogout,
+        logoutLabel: logoutLabel,
+        onServers: onServers == null ? null : () => onServers(context),
+        onNewWindow: monitorsSupported
+            ? () => Monitors.open(ws.sessions, view: ws.views.current.name)
+            : null,
+        serverName: ws.fleet == null ? null : ws.home.entry.label,
+        actions: workspaceActions(ws),
+        maps: client,
+        bookmarks: client,
+        objects: client,
+        admin: client,
+        onChangePassword: client.changePassword,
+        twoFactor: client,
+        doors: client,
+        exports: client,
+      ),
+    );
+  }
+
+  Widget _start() {
+    final servers = _sessions.book.servers;
+    if (servers.length > 1) {
+      return ServersScreen(
+        sessions: _sessions,
+        onOpen: _open,
+        finder: findServers,
+      );
+    }
+    final entry = servers.firstOrNull;
+    final saved = entry?.saved ?? const SavedServer();
+    return ConnectScreen(
+      key: ValueKey(saved.address),
+      saved: saved,
+      clientFactory: _sessions.clientFactory,
+      relayClientFactory: _sessions.relayClientFactory,
+      onSave: (s) async => _saved = (
+        address: s.address,
+        fingerprint: s.fingerprint,
+        username: s.username,
+      ),
+      onConnected: (client, user) async {
+        await _sessions.signedInTo(entry, _saved!, client, user);
+        await _open();
       },
+      finder: findServers,
+      footer: Builder(
+        builder: (context) => TextButton(
+          key: const Key('several-servers'),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (context) => ServersScreen(
+                sessions: _sessions,
+                onOpen: () {
+                  Navigator.of(context).pop();
+                  _open();
+                },
+                finder: findServers,
+              ),
+            ),
+          ),
+          child: const Text('Sign in to several servers'),
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final ws = _ws;
     return ValueListenableBuilder(
       valueListenable: widget.theme,
       builder: (context, mode, _) => MaterialApp(
@@ -280,30 +266,9 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         theme: buildTheme(Brightness.light),
         darkTheme: buildTheme(Brightness.dark),
         themeMode: mode,
-        home: _board == null
-            ? ConnectScreen(
-                key: ValueKey(_saved.address),
-                saved: _saved,
-                onConnected: _connected,
-                onSave: (s) => s.save(),
-                finder: findServers,
-              )
-            : HomeShell(
-                board: _board!,
-                views: _views!,
-                user: _user!,
-                theme: widget.theme,
-                onLogout: _logout,
-                actions: _actions(),
-                maps: _client,
-                bookmarks: _client,
-                objects: _client,
-                admin: _client,
-                onChangePassword: _client!.changePassword,
-                twoFactor: _client,
-                doors: _client,
-                exports: _client,
-              ),
+        home: ws == null
+            ? _start()
+            : _shell(ws, onLogout: _logout, onServers: _openServers),
       ),
     );
   }
