@@ -359,6 +359,45 @@ func TestPopup(t *testing.T) {
 	}
 }
 
+func TestAlarmPopup(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Kitchen"}},
+		rules: []store.Rule{{ID: 1, Name: "Smoke", Enabled: true,
+			When: store.RuleTrigger{Event: store.RulePointActive},
+			Actions: []store.RuleAction{
+				{Type: store.ActionAlarm, Popup: true, Message: "Call the fire brigade"},
+				{Type: store.ActionAlarm, CameraID: 2, Popup: true},
+				{Type: store.ActionAlarm, CameraID: 3},
+			}}},
+	}
+	bus := &events.Bus{}
+	seen, stop := bus.Subscribe(16)
+	defer stop()
+	e := &Engine{Store: st, Bus: bus, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	e.Handle(context.Background(), events.New("point.changed", 0, map[string]any{"point_id": int64(7), "kind": "smoke", "state": "active", "cameras": []int64{1}}))
+	e.Wait()
+	got := map[int64]map[string]any{}
+	for len(got) < 3 {
+		select {
+		case ev := <-seen:
+			if ev.Type == "alarm.started" {
+				got[ev.CameraID] = ev.Data
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("alarms started = %v", got)
+		}
+	}
+	if d := got[1]; d["popup"] != true || d["message"] != "Call the fire brigade" || d["rule"] != "Smoke" {
+		t.Errorf("camera 1 = %v", d)
+	}
+	if d := got[2]; d["popup"] != true || d["message"] != d["source"] || d["message"] == "" {
+		t.Errorf("camera 2 = %v", d)
+	}
+	if d := got[3]; d["popup"] != nil || d["message"] != nil {
+		t.Errorf("camera 3 = %v", d)
+	}
+}
+
 func TestMessage(t *testing.T) {
 	m := string(Message("VMS <vms@example.com>", []string{"a@example.com", "b@example.com"}, "Person on Gate\r\nBcc: x@evil", "Line 1\n.dot\n", time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)))
 	for _, want := range []string{

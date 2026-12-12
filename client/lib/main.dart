@@ -8,6 +8,7 @@ import 'screens/add_camera.dart';
 import 'screens/connect.dart';
 import 'screens/playback.dart';
 import 'screens/shell.dart';
+import 'state/alarm_tiles.dart';
 import 'state/board.dart';
 import 'state/data_saver.dart';
 import 'state/saved.dart';
@@ -61,6 +62,8 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         views.prune({for (final t in board.tiles) t.camera.id});
       }
     });
+    // New alarms come up on live tiles until acknowledged.
+    AlarmTiles(board, views);
     if (!mounted) {
       board.dispose();
       return;

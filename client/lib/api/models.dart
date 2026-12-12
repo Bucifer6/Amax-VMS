@@ -1681,9 +1681,16 @@ class RuleAction {
     this.topic = '',
     this.pointId = 0,
     this.state = 'active',
+    this.popup = false,
+    this.message = '',
   });
 
   final String type;
+
+  /// For alarm: also bring up a window on every open app showing
+  /// [message] (or, when empty, what happened).
+  final bool popup;
+  final String message;
 
   /// For email: email groups, by name, as well as [to].
   final List<String> groups;
@@ -1740,6 +1747,8 @@ class RuleAction {
     topic: j['topic'] as String? ?? '',
     pointId: (j['point_id'] as num?)?.toInt() ?? 0,
     state: j['state'] as String? ?? 'active',
+    popup: j['popup'] == true,
+    message: j['message'] as String? ?? '',
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -1775,7 +1784,14 @@ class RuleAction {
       'relay': relay,
       'seconds': seconds,
     },
-    'alarm' || 'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
+    'alarm' => {
+      'type': type,
+      'camera_id': cameraId,
+      'note': note,
+      if (popup) 'popup': true,
+      if (popup && message.isNotEmpty) 'message': message,
+    },
+    'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
     'chat' => {'type': type, 'chat': chat, 'url': url, 'note': note},
     _ => {'type': type},
   };

@@ -956,7 +956,7 @@ void main() {
     });
   }
 
-  Future<void> shell(
+  Future<Board> shell(
     WidgetTester tester, {
     required Size size,
     required Brightness brightness,
@@ -991,6 +991,7 @@ void main() {
       ),
     );
     await _precache(tester);
+    return board;
   }
 
   Views nine() => Views([
@@ -1005,6 +1006,57 @@ void main() {
   ]);
 
   for (final b in Brightness.values) {
+    testWidgets('alarm tiles ${b.name}', (tester) async {
+      final views = Views([
+        CameraView(
+          name: 'Control room',
+          columns: 3,
+          cells: [1, 2, 3, 4, null, 5, 7, 8, null],
+          armed: {4, 8},
+          alarms: {
+            4: TileAlarm(
+              alarmId: 41,
+              cameraId: 6,
+              at: _now.subtract(const Duration(minutes: 3)),
+            ),
+          },
+        ),
+      ]);
+      final board = await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        views: views,
+      );
+      await _shot(tester, 'desktop-alarm-tiles-${b.name}');
+      await tester.tap(find.byTooltip('Tile options for Loading bay').first);
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-arm-tile-menu-${b.name}');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      board.apply(
+        VmsEvent(
+          id: 'p',
+          type: 'alarm.started',
+          at: _now,
+          cameraId: 3,
+          data: {
+            'alarm_id': 60,
+            'kind': 'rule',
+            'source': 'Smoke detector: Kitchen',
+            'popup': true,
+            'message':
+                'Smoke in the kitchen. Check the camera, then call the fire '
+                'brigade on 999 and the keyholder on 07700 900123.',
+            'rule': 'Kitchen smoke',
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-alarm-popup-${b.name}');
+    });
+
     testWidgets('desktop ${b.name}', (tester) async {
       await shell(
         tester,

@@ -8,6 +8,7 @@ import '../state/groups.dart';
 import '../state/views.dart';
 import '../ui/theme.dart';
 import '../ui/action_buttons.dart';
+import '../ui/alarm_tile.dart';
 import '../ui/tile_actions.dart';
 import '../ui/widgets.dart';
 import 'camera_settings.dart';
@@ -1016,6 +1017,9 @@ class _Cell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // An alarm on the tile shows its camera until acknowledged.
+    final alarm = views.current.alarms[index];
+    if (alarm != null) return _build(context, alarm.cameraId);
     final tour = views.current.tours[index];
     if (tour == null) return _build(context, views.current.cells[index]);
     return _TourStepper(
@@ -1057,9 +1061,15 @@ class _Cell extends StatelessWidget {
       builder: (context, candidates, _) {
         final hovering = candidates.isNotEmpty;
         final quick = user.canAcknowledge && board.tileActions != null;
+        final armed = views.current.armed.contains(index);
+        final alarm = views.current.alarms[index];
         final Widget body;
         if (tile == null) {
-          body = _EmptyCell(selected: selected || hovering);
+          body = _EmptyCell(
+            selected: selected || hovering,
+            armed: armed,
+            onArm: () => views.arm(index, !armed),
+          );
         } else {
           final stream = board.media.fullStream(tile.camera.id);
           body = VideoTile(
@@ -1114,6 +1124,8 @@ class _Cell extends StatelessWidget {
                       ? () => raiseAlarmOn(context, board, tile)
                       : null,
                   onClear: () => views.clear(index),
+                  armed: armed,
+                  onArm: () => views.arm(index, !armed),
                   onSettings: user.isAdmin && actions.editCamera != null
                       ? () => openCameraSettings(
                           context,
@@ -1147,13 +1159,26 @@ class _Cell extends StatelessWidget {
                       openCamera(context, board, user, actions, tile.camera.id),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
-              child: badge == null
+              child: badge == null && alarm == null && (!armed || tile == null)
                   ? body
                   : Stack(
                       fit: StackFit.expand,
                       children: [
                         body,
-                        Positioned(left: 8, bottom: 8, child: badge),
+                        if (badge != null)
+                          Positioned(left: 8, bottom: 8, child: badge),
+                        if (armed && tile != null && alarm == null)
+                          Positioned(
+                            left: 8,
+                            bottom: 8 + (badge == null ? 0 : 32),
+                            child: const ArmedBadge(),
+                          ),
+                        if (alarm != null)
+                          TileAlarmOverlay(
+                            board: board,
+                            alarm: alarm,
+                            canAcknowledge: user.canAcknowledge,
+                          ),
                       ],
                     ),
             ),
@@ -1438,9 +1463,13 @@ class _TourDialogState extends State<TourDialog> {
 }
 
 class _EmptyCell extends StatelessWidget {
-  const _EmptyCell({required this.selected});
+  const _EmptyCell({required this.selected, this.armed = false, this.onArm});
 
   final bool selected;
+
+  /// True when alarms come up on this tile; [onArm] switches it.
+  final bool armed;
+  final VoidCallback? onArm;
 
   @override
   Widget build(BuildContext context) {
@@ -1454,17 +1483,52 @@ class _EmptyCell extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Text(
-            selected
-                ? 'Pick a camera from the list, or drag one here'
-                : 'Empty tile',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: scheme.onSurfaceVariant),
+      child: Stack(
+        children: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (armed)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 6),
+                      child: ArmedBadge(),
+                    ),
+                  Text(
+                    armed
+                        ? 'Alarms come up here'
+                        : selected
+                        ? 'Pick a camera from the list, or drag one here'
+                        : 'Empty tile',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
+          if (onArm != null)
+            Positioned(
+              top: 2,
+              right: 2,
+              child: IconButton(
+                tooltip: armed
+                    ? 'Disarm: alarms no longer come here'
+                    : 'Arm for alarms',
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                color: armed ? AmaxBrand.gold : scheme.onSurfaceVariant,
+                onPressed: onArm,
+                icon: Icon(
+                  armed
+                      ? Icons.notifications_active
+                      : Icons.notification_add_outlined,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1484,7 +1548,14 @@ class _TileMenu extends StatelessWidget {
     this.recordingNow = false,
     this.onAlarm,
     this.onSettings,
+    this.armed = false,
+    this.onArm,
   });
+
+  /// True when the tile is armed for alarms; [onArm] switches it, and
+  /// null hides the item.
+  final bool armed;
+  final VoidCallback? onArm;
 
   /// Opens the camera's settings page (admins); null hides it.
   final VoidCallback? onSettings;
@@ -1522,6 +1593,7 @@ class _TileMenu extends StatelessWidget {
       'alarm' => onAlarm?.call(),
       'clear' => onClear(),
       'settings' => onSettings?.call(),
+      'arm' => onArm?.call(),
       _ => null,
     },
     itemBuilder: (_) => [
@@ -1533,6 +1605,11 @@ class _TileMenu extends StatelessWidget {
         ),
       if (onAlarm != null)
         const PopupMenuItem(value: 'alarm', child: Text('Raise an alarm…')),
+      if (onArm != null)
+        PopupMenuItem(
+          value: 'arm',
+          child: Text(armed ? 'Disarm for alarms' : 'Arm for alarms'),
+        ),
       if (onReplay != null)
         const PopupMenuItem(
           value: 'replay',

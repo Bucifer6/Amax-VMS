@@ -305,6 +305,58 @@ class TileLayout {
   int get hashCode => Object.hash(rows, cols, Object.hashAll(tiles));
 }
 
+/// An alarm brought up on a tile. The tile shows the alarm's camera
+/// until someone acknowledges the alarm, then goes back to what it showed.
+class TileAlarm {
+  const TileAlarm({
+    required this.alarmId,
+    required this.cameraId,
+    required this.at,
+  });
+
+  final int alarmId, cameraId;
+
+  /// When it came to the tile.
+  final DateTime at;
+
+  Map<String, Object?> toJson() => {
+    'alarm': alarmId,
+    'camera': cameraId,
+    'at': at.toUtc().toIso8601String(),
+  };
+
+  static TileAlarm? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final id = (j['alarm'] as num?)?.toInt() ?? 0;
+    final cam = (j['camera'] as num?)?.toInt() ?? 0;
+    if (id <= 0 || cam <= 0) return null;
+    return TileAlarm(
+      alarmId: id,
+      cameraId: cam,
+      at:
+          DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ??
+          DateTime.now(),
+    );
+  }
+}
+
+/// Where [Views.routeAlarm] put an alarm.
+class AlarmPlace {
+  const AlarmPlace(this.view, this.cell, {this.armed = false});
+
+  final int view, cell;
+
+  /// True when it went to a tile the operator armed.
+  final bool armed;
+}
+
+/// The name of views the app makes for alarms that found no free tile.
+const alarmViewName = 'Alarms';
+
+/// At most this many alarm views are made; after that, new alarms take
+/// the tile of the oldest alarm in the last one.
+const maxAlarmViews = 5;
+
 /// A named arrangement of cameras on a [TileLayout] that the user builds
 /// and the app remembers.
 class CameraView {
@@ -315,13 +367,36 @@ class CameraView {
     TileLayout? layout,
     List<int?>? cells,
     Map<int, CameraTour>? tours,
+    Set<int>? armed,
+    Map<int, TileAlarm>? alarms,
+    this.forAlarms = false,
   }) : layout =
            layout ??
            (spotlight ? TileLayout.spotlight : TileLayout.grid(columns)),
        cells = List.of(cells ?? const []),
-       tours = {...?tours} {
+       tours = {...?tours},
+       armed = {...?armed},
+       alarms = {...?alarms} {
     _fit();
   }
+
+  /// Tiles armed for alarms, by tile index: alarms go to them first.
+  Set<int> armed;
+
+  /// Alarms shown on tiles until acknowledged, by tile index.
+  Map<int, TileAlarm> alarms;
+
+  /// True for a view the app made to hold alarms; it closes by itself
+  /// once they are all acknowledged.
+  bool forAlarms;
+
+  /// True when the tile shows nothing: no camera, tour or alarm.
+  bool isFree(int cell) =>
+      cell >= 0 &&
+      cell < cells.length &&
+      cells[cell] == null &&
+      !tours.containsKey(cell) &&
+      !alarms.containsKey(cell);
 
   String name;
   TileLayout layout;
@@ -339,8 +414,15 @@ class CameraView {
   /// Tiles that step through cameras, by tile index.
   Map<int, CameraTour> tours;
 
-  CameraView copy(String name) =>
-      CameraView(name: name, layout: layout, cells: cells, tours: tours);
+  CameraView copy(String name) => CameraView(
+    name: name,
+    layout: layout,
+    cells: cells,
+    tours: tours,
+    armed: armed,
+    alarms: alarms,
+    forAlarms: forAlarms,
+  );
 
   Map<String, Object?> toJson() => {
     'name': name,
@@ -351,6 +433,10 @@ class CameraView {
     'cells': cells,
     if (tours.isNotEmpty)
       'tours': {for (final e in tours.entries) '${e.key}': e.value.toJson()},
+    if (armed.isNotEmpty) 'armed': (armed.toList()..sort()),
+    if (alarms.isNotEmpty)
+      'alarms': {for (final e in alarms.entries) '${e.key}': e.value.toJson()},
+    if (forAlarms) 'for_alarms': true,
   };
 
   factory CameraView.fromJson(Map<String, dynamic> j) {
@@ -370,6 +456,17 @@ class CameraView {
               CameraTour.fromJson(e.value) != null)
             int.parse('${e.key}'): CameraTour.fromJson(e.value)!,
       },
+      armed: {
+        for (final a in (j['armed'] as List? ?? const []))
+          if (a is num) a.toInt(),
+      },
+      alarms: {
+        for (final e in ((j['alarms'] as Map?) ?? const {}).entries)
+          if (int.tryParse('${e.key}') != null &&
+              TileAlarm.fromJson(e.value) != null)
+            int.parse('${e.key}'): TileAlarm.fromJson(e.value)!,
+      },
+      forAlarms: j['for_alarms'] == true,
     );
   }
 
@@ -378,10 +475,22 @@ class CameraView {
   void relayout(TileLayout next, List<List<int>> from) {
     final oldCells = cells;
     final oldTours = tours;
+    final oldArmed = armed;
+    final oldAlarms = alarms;
     final used = <int>{};
     cells = [];
     tours = {};
+    armed = {};
+    alarms = {};
     for (final (i, sources) in from.indexed) {
+      if (sources.any(oldArmed.contains)) armed.add(i);
+      for (final s in sources) {
+        final a = oldAlarms[s];
+        if (a != null) {
+          alarms[i] = a;
+          break;
+        }
+      }
       int? cam;
       for (final s in sources) {
         final tour = oldTours[s];
@@ -409,6 +518,68 @@ class CameraView {
       cells.add(null);
     }
     tours.removeWhere((cell, _) => cell >= n);
+    armed.removeWhere((cell) => cell < 0 || cell >= n);
+    alarms.removeWhere((cell, _) => cell < 0 || cell >= n);
+  }
+
+  /// The tile in this view showing [alarmId], or -1.
+  int cellOfAlarm(int alarmId) {
+    for (final e in alarms.entries) {
+      if (e.value.alarmId == alarmId) return e.key;
+    }
+    return -1;
+  }
+
+  /// Where an alarm on [cameraId] goes in this view, or -1: a tile
+  /// already showing an alarm of that camera, else an armed tile (a free
+  /// one first, then the one with the oldest alarm), else, unless
+  /// [armedOnly], the free tile nearest [near].
+  (int, bool) _slotFor(int cameraId, int near, {bool armedOnly = false}) {
+    for (final e in alarms.entries) {
+      if (e.value.cameraId == cameraId) return (e.key, armed.contains(e.key));
+    }
+    if (armed.isNotEmpty) {
+      final order = armed.toList()..sort();
+      final free = order.where((c) => !alarms.containsKey(c));
+      if (free.isNotEmpty) return (free.first, true);
+      order.sort((a, b) => alarms[a]!.at.compareTo(alarms[b]!.at));
+      return (order.first, true);
+    }
+    if (armedOnly) return (-1, false);
+    return (_nearestFree(near), false);
+  }
+
+  int _nearestFree(int near) {
+    final tiles = layout.tiles;
+    if (tiles.isEmpty) return -1;
+    final from = tiles[near.clamp(0, tiles.length - 1)];
+    double centre(int a, int span) => a + span / 2;
+    var best = -1;
+    var bestDist = double.infinity;
+    for (final (i, t) in tiles.indexed) {
+      if (!isFree(i)) continue;
+      final dr = centre(t.row, t.rows) - centre(from.row, from.rows);
+      final dc = centre(t.col, t.cols) - centre(from.col, from.cols);
+      final d = dr * dr + dc * dc;
+      if (d < bestDist) {
+        best = i;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  /// The tile with the oldest alarm, or -1.
+  int _oldestAlarm() {
+    var best = -1;
+    DateTime? at;
+    for (final e in alarms.entries) {
+      if (at == null || e.value.at.isBefore(at)) {
+        best = e.key;
+        at = e.value.at;
+      }
+    }
+    return best;
   }
 }
 
@@ -565,6 +736,114 @@ class Views extends ChangeNotifier {
     } else {
       current.tours[cell] = tour;
       current.cells[cell] = tour.cameras.first;
+    }
+    _changed();
+  }
+
+  /// Arms a tile of the open view for alarms, or disarms it.
+  void arm(int cell, bool on) {
+    if (cell < 0 || cell >= current.cells.length) return;
+    if (on ? !current.armed.add(cell) : !current.armed.remove(cell)) return;
+    _changed();
+  }
+
+  /// The view the user had open before the app opened an alarm view.
+  int? _beforeAlarms;
+
+  /// Brings an alarm up on a tile, as an alarm-monitoring operator
+  /// expects: a tile already showing an alarm of the same camera, else
+  /// a tile armed for alarms in the open view (replacing the alarm it
+  /// shows when all are busy), else the free tile nearest the selected
+  /// one, else a free tile in a view made for alarms, which opens. Null
+  /// if the alarm is already on a tile.
+  AlarmPlace? routeAlarm({
+    required int alarmId,
+    required int cameraId,
+    DateTime? at,
+  }) {
+    for (final v in views) {
+      if (v.cellOfAlarm(alarmId) >= 0) return null;
+    }
+    final alarm = TileAlarm(
+      alarmId: alarmId,
+      cameraId: cameraId,
+      at: at ?? DateTime.now(),
+    );
+    final open = selected;
+    var (cell, armed) = current._slotFor(cameraId, selectedCell);
+    if (cell >= 0) {
+      current.alarms[cell] = alarm;
+      _changed();
+      return AlarmPlace(open, cell, armed: armed);
+    }
+    // No room here: use, or make, a view for alarms.
+    var target = -1;
+    for (final (i, v) in views.indexed) {
+      if (!v.forAlarms) continue;
+      final (c, _) = v._slotFor(cameraId, 0);
+      if (c >= 0) {
+        target = i;
+        cell = c;
+        break;
+      }
+    }
+    if (target < 0) {
+      final made = views.where((v) => v.forAlarms).length;
+      if (made >= maxAlarmViews) {
+        target = views.lastIndexWhere((v) => v.forAlarms);
+        cell = views[target]._oldestAlarm();
+      } else {
+        var name = alarmViewName;
+        var n = 2;
+        while (views.any((v) => v.name == name)) {
+          name = '$alarmViewName ${n++}';
+        }
+        views.add(CameraView(name: name, columns: 2, forAlarms: true));
+        target = views.length - 1;
+        cell = 0;
+      }
+    }
+    views[target].alarms[cell] = alarm;
+    if (target != open) {
+      if (!current.forAlarms) _beforeAlarms = open;
+      _selected = target;
+      selectedCell = cell;
+    }
+    _changed();
+    return AlarmPlace(target, cell);
+  }
+
+  /// Takes alarms off tiles once [waiting] says they no longer wait for
+  /// acknowledgement, and closes alarm views left with none, going back
+  /// to the view the user had open.
+  void keepAlarms(bool Function(TileAlarm a) waiting) {
+    var changed = false;
+    for (final v in views) {
+      final before = v.alarms.length;
+      v.alarms.removeWhere((_, a) => !waiting(a));
+      changed |= v.alarms.length != before;
+    }
+    if (!changed) return;
+    final openName = current.name;
+    final closing = [
+      for (final (i, v) in views.indexed)
+        if (v.forAlarms && v.alarms.isEmpty) i,
+    ];
+    if (closing.length == views.length) closing.removeLast();
+    final wasOnClosing = closing.contains(selected);
+    for (final i in closing.reversed) {
+      views.removeAt(i);
+    }
+    if (closing.isNotEmpty) {
+      if (wasOnClosing) {
+        final back = _beforeAlarms;
+        _selected = back != null && back < views.length ? back : 0;
+        selectedCell = 0;
+        _beforeAlarms = null;
+      } else {
+        _selected = views.indexWhere((v) => v.name == openName);
+        if (_selected < 0) _selected = 0;
+      }
     }
     _changed();
   }
