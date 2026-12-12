@@ -47,7 +47,7 @@ func TestRenderConfig(t *testing.T) {
 		`source: "rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/high"`, // credentials escaped
 		`cam1_lo:`, `cam2_hi:`,
 		`rtspEncryption: "strict"`, `webrtcEncryption: true`, `hlsEncryption: true`, `playbackEncryption: true`,
-		`recordDeleteAfter: 0s`, `"/var/amax/recordings/%path/%Y-%m-%d_%H-%M-%S-%f"`,
+		`recordDeleteAfter: 0s`, `"/var/amax/recordings/%path/%Y-%m-%d_%H-%M-%S-%f%z"`,
 		`apiAddress: "127.0.0.1:9997"`, `rtmp: false`, `srt: false`, `moq: false`,
 		`authMethod: http`, `authHTTPAddress: "http://127.0.0.1:7444/media-auth"`,
 	} {

@@ -23,10 +23,15 @@ class LiveView extends StatefulWidget {
     this.fit = RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
     this.iceServers = const [],
     this.fallbackPath,
+    this.onNoPicture,
   });
 
   /// The camera's small stream, played when the server refuses [path].
   final String? fallbackPath;
+
+  /// Called once if no picture has shown 8 seconds after connecting, for
+  /// switching to another way of playing.
+  final VoidCallback? onNoPicture;
 
   /// STUN servers for reaching the media server from outside its site.
   final List<String> iceServers;
@@ -63,6 +68,7 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
   bool _playing = false;
   String? _error;
   bool _disposed = false;
+  Timer? _noPicture;
 
   @override
   void initState() {
@@ -73,6 +79,7 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
     _renderer.initialize().then((_) {
       _renderer.onFirstFrameRendered = () {
         _failures = 0;
+        _noPicture?.cancel();
         if (mounted) setState(() => _playing = true);
       };
       _ready = true;
@@ -123,6 +130,16 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
 
   Future<void> _connect() async {
     if (_disposed || !_wanted) return;
+    if (widget.onNoPicture != null && !_playing) {
+      _noPicture ??= Timer(const Duration(seconds: 8), () {
+        if (_playing || _disposed) return;
+        if (_wanted) {
+          widget.onNoPicture!();
+        } else {
+          _noPicture = null; // hidden: start counting again when shown
+        }
+      });
+    }
     try {
       final pc = await createPeerConnection({
         'iceServers': <Map<String, dynamic>>[
@@ -241,6 +258,7 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
     _pause?.cancel();
     _backToBest?.cancel();
     _retry?.cancel();
+    _noPicture?.cancel();
     _teardown();
     _renderer.dispose();
     super.dispose();

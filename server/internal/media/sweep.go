@@ -19,8 +19,9 @@ import (
 // until they are removed.
 
 var (
-	pathDir     = regexp.MustCompile(`^cam\d+_(hi|lo)$`)
-	segmentFile = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d+\.mp4$`)
+	pathDir = regexp.MustCompile(`^cam\d+_(hi|lo)$`)
+	// Segments written before v0.16 have no time zone in their name.
+	segmentFile = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d+([+-]\d{4})?\.mp4$`)
 )
 
 // Retention says how long recordings are kept.

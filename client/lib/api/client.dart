@@ -406,6 +406,13 @@ abstract interface class ActionSource {
 }
 
 /// Server settings for admins: users, webhooks and the audit log.
+/// The server's recent log, for administrators.
+abstract interface class ServerLogSource {
+  /// Up to [lines] of the newest log lines, oldest first, keeping only
+  /// lines that contain [filter] (case ignored) when it isn't empty.
+  Future<List<String>> serverLog({int lines = 500, String filter = ''});
+}
+
 abstract interface class AdminSource {
   /// Whether free-text footage search is ready.
   Future<SearchModelStatus> searchModel();
@@ -514,18 +521,24 @@ class ApiClient
         ActionSource,
         StreamingSource,
         CameraEncryptionSource,
+        ServerLogSource,
         ClockSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
-    _http.badCertificateCallback = (cert, host, port) {
-      final fp = certificateFingerprint(cert);
-      if (fp == pinnedFingerprint) return true;
-      // Through a relay, the address itself names the server's certificate.
-      if (tunnel?.address.matches(fp) ?? false) return true;
-      _lastRejected = fp;
-      return false;
-    };
+    _http.badCertificateCallback = (cert, host, port) => trusts(cert);
+  }
+
+  /// Whether [cert] is the server's pinned certificate (or, through a
+  /// relay, the one its address names). Other connections to the server,
+  /// such as live video over RTSPS, check it the same way.
+  bool trusts(X509Certificate cert) {
+    final fp = certificateFingerprint(cert);
+    if (fp == pinnedFingerprint) return true;
+    // Through a relay, the address itself names the server's certificate.
+    if (tunnel?.address.matches(fp) ?? false) return true;
+    _lastRejected = fp;
+    return false;
   }
 
   final Uri base;
@@ -1081,6 +1094,18 @@ class ApiClient
     } on ApiException catch (e) {
       return e.message;
     }
+  }
+
+  @override
+  Future<List<String>> serverLog({int lines = 500, String filter = ''}) async {
+    final q = Uri(
+      queryParameters: {
+        'lines': '$lines',
+        if (filter.trim().isNotEmpty) 'filter': filter.trim(),
+      },
+    ).query;
+    final j = await _request('GET', '/api/v1/system/log?$q') as Map;
+    return [for (final l in (j['lines'] as List? ?? const [])) l as String];
   }
 
   @override

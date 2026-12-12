@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,4 +135,38 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 		out["cameras"] = perCam
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// serverLog returns the newest lines of the server's log, including the
+// media server's, so administrators can see why a camera or live video
+// fails without opening the log file on the server. ?lines= picks how many
+// (default 500, at most 3000); ?filter= keeps lines containing that text,
+// case ignored.
+func (s *Server) serverLog(w http.ResponseWriter, r *http.Request) {
+	if s.RecentLog == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"lines": []string{}, "kept": false})
+		return
+	}
+	n, _ := strconv.Atoi(r.URL.Query().Get("lines"))
+	if n <= 0 {
+		n = 500
+	}
+	n = min(n, 3000)
+	filter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("filter")))
+	var lines []string
+	if filter == "" {
+		lines = s.RecentLog(n)
+	} else {
+		all := s.RecentLog(0)
+		for i := len(all) - 1; i >= 0 && len(lines) < n; i-- {
+			if strings.Contains(strings.ToLower(all[i]), filter) {
+				lines = append(lines, all[i])
+			}
+		}
+		slices.Reverse(lines)
+	}
+	if lines == nil {
+		lines = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "kept": true})
 }

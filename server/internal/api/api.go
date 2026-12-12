@@ -70,6 +70,9 @@ type Server struct {
 	// Monitor reports stream state; nil without MediaMTX.
 	Monitor *media.Monitor
 	Log     *slog.Logger
+	// RecentLog returns the newest n lines of the server's log, oldest
+	// first; nil when the log is not kept.
+	RecentLog func(n int) []string
 	// PlaybackURL and PlaybackClient reach the recordings; left empty they
 	// come from Media. Tests set them.
 	PlaybackURL    string
@@ -223,6 +226,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
 	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
 	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))
+	mux.Handle("GET /api/v1/system/log", s.require(admin, s.serverLog))
 	mux.Handle("GET /api/v1/rules", s.require(admin, s.listRules))
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))
