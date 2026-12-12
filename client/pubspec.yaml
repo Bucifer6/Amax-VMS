@@ -8,6 +8,7 @@ environment:
 
 dependencies:
   crypto: ^3.0.8
+  desktop_multi_window: ^0.3.1
   file_selector: ^1.1.0
   flutter:
     sdk: flutter
@@ -22,6 +23,13 @@ dependencies:
   qr_flutter: ^4.1.0
   shared_preferences: ^2.5.6
   url_launcher: ^6.3.2
+  # The fork desktop_multi_window recommends: window_manager works in
+  # every window's own engine. MIT, as upstream.
+  window_manager:
+    git:
+      url: https://github.com/boyan01/window_manager.git
+      path: packages/window_manager
+      ref: 6fae92d21b4c80ce1b8f71c1190d7970cf722bd4
 dev_dependencies:
   flutter_test:
     sdk: flutter

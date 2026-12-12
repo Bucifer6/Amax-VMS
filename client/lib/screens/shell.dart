@@ -45,12 +45,17 @@ class HomeShell extends StatefulWidget {
     this.doors,
     this.exports,
     this.onServers,
+    this.onNewWindow,
     this.serverName,
     this.logoutLabel = 'Log out',
   });
 
   /// Opens the list of servers to sign in to more of them; null hides it.
   final VoidCallback? onServers;
+
+  /// Opens the current view in a new window, for another monitor; null
+  /// hides it (phones and tablets).
+  final VoidCallback? onNewWindow;
 
   /// The server that Server settings change, named when the app shows
   /// several servers.
@@ -648,6 +653,7 @@ class _HomeShellState extends State<HomeShell> {
           onSelected: (v) => switch (v) {
             'logout' => widget.onLogout(),
             'servers' => widget.onServers?.call(),
+            'new-window' => widget.onNewWindow?.call(),
             'password' => _changePassword(context),
             'two-factor' => _twoFactor(context),
             'verify' => showDialog<void>(
@@ -722,6 +728,16 @@ class _HomeShellState extends State<HomeShell> {
                 value: 'two-factor',
                 child: Text(
                   'Two-factor sign-in: ${_twoFactorOn ? 'on' : 'off'}',
+                ),
+              ),
+            if (widget.onNewWindow != null)
+              const PopupMenuItem(
+                value: 'new-window',
+                child: Tooltip(
+                  message:
+                      'Shows this view in its own window: drag it to another '
+                      'monitor. Open windows come back where you left them.',
+                  child: Text('Open view in new window'),
                 ),
               ),
             if (widget.onServers != null)
