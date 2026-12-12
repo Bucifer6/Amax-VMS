@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
@@ -100,6 +101,9 @@ type Server struct {
 	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
+	// Live keeps the analytics' latest outlines for drawing over live
+	// video; nil draws none.
+	Live *analytics.Live
 	// AI says what runs the AI models, for the system page.
 	AI AIStatus
 	// SearchModel is the free-text footage search model; nil turns
@@ -171,6 +175,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras/{id}/settings", s.require(admin, s.getCameraSettings))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/picture", s.require(admin, s.setCameraPicture))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
+	mux.Handle("POST /api/v1/cameras/{id}/settings/focus", s.require(admin, s.cameraFocus))
+	mux.Handle("PUT /api/v1/cameras/{id}/settings/orientation", s.require(admin, s.setCameraOrientation))
+	mux.Handle("PUT /api/v1/cameras/{id}/settings/ir-lamp", s.require(admin, s.setCameraIRLamp))
 	mux.Handle("GET /api/v1/cameras/{id}/device", s.require(admin, s.getDevice))
 	mux.Handle("POST /api/v1/cameras/{id}/reboot", s.require(admin, s.rebootDevice))
 	mux.Handle("GET /api/v1/cameras/{id}/network", s.require(admin, s.getCameraNetwork))
@@ -190,6 +197,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/point", s.require(operator, s.ptzPoint))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
+	mux.Handle("GET /api/v1/analytics/live", s.require(viewer, s.liveBoxes))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))
 

@@ -156,6 +156,9 @@ type camera struct {
 	net      simNetwork
 	relay    map[string]bool
 	picture  map[string]string
+	rotate   string // rotation mode; "" is OFF
+	degree   int
+	focusPos float64
 	pullFrom time.Time
 }
 
@@ -170,6 +173,7 @@ var (
 	reToken   = regexp.MustCompile(`<tr[t2]:ProfileToken>([^<]*)</tr[t2]:ProfileToken>`)
 	reRelay   = regexp.MustCompile(`<tds:RelayOutputToken>([^<]*)</tds:RelayOutputToken>\s*<tds:LogicalState>([^<]*)</tds:LogicalState>`)
 	reNewPass = regexp.MustCompile(`<tt:Password>([^<]*)</tt:Password>`)
+	reMode    = regexp.MustCompile(`<tt:(WhiteBalance|Defogging)><tt:Mode>([^<]*)</tt:Mode>`)
 	reNumber  = regexp.MustCompile(`<tt:(Brightness|ColorSaturation|Contrast|Sharpness)>([^<]*)</tt:`)
 )
 
@@ -234,6 +238,24 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, `<tds:SetUserResponse/>`)
 	case strings.Contains(body, "GetServices"):
 		reply(w, `<tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/device/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/device_service</tds:XAddr></tds:Service><tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/media2_service</tds:XAddr></tds:Service></tds:GetServicesResponse>`)
+	case strings.Contains(body, "<trt:GetVideoSourceConfigurations"):
+		rot := c.rotate
+		if rot == "" {
+			rot = "OFF"
+		}
+		reply(w, `<trt:GetVideoSourceConfigurationsResponse><trt:Configurations token="vs"><tt:Name>vs</tt:Name><tt:UseCount>2</tt:UseCount><tt:SourceToken>VideoSource_1</tt:SourceToken><tt:Bounds x="0" y="0" width="`+strconv.Itoa(c.w)+`" height="`+strconv.Itoa(c.h)+`"/><tt:Extension><tt:Rotate><tt:Mode>`+rot+`</tt:Mode><tt:Degree>`+strconv.Itoa(c.degree)+`</tt:Degree></tt:Rotate></tt:Extension></trt:Configurations></trt:GetVideoSourceConfigurationsResponse>`)
+	case strings.Contains(body, "GetVideoSourceConfigurationOptions"):
+		reply(w, `<trt:GetVideoSourceConfigurationOptionsResponse><trt:Options><tt:BoundsRange/><tt:VideoSourceTokensAvailable>VideoSource_1</tt:VideoSourceTokensAvailable><tt:Extension><tt:Rotate><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:DegreeList><tt:Items>90 180 270</tt:Items></tt:DegreeList></tt:Rotate></tt:Extension></trt:Options></trt:GetVideoSourceConfigurationOptionsResponse>`)
+	case strings.Contains(body, "SetVideoSourceConfiguration"):
+		c.rotate = between(body, "<tt:Mode>", "<")
+		c.degree, _ = strconv.Atoi(between(body, "<tt:Degree>", "<"))
+		log.Printf("camera %d: rotation %s %d", c.n, c.rotate, c.degree)
+		reply(w, `<trt:SetVideoSourceConfigurationResponse/>`)
+	case strings.Contains(body, "GetServiceCapabilities") && strings.Contains(body, "<tds:"):
+		reply(w, `<tds:GetServiceCapabilitiesResponse><tds:Capabilities><tds:Network/><tds:Security/><tds:System/><tds:Misc AuxiliaryCommands="tt:IRLamp|On tt:IRLamp|Off tt:IRLamp|Auto tt:Wiper|On"/></tds:Capabilities></tds:GetServiceCapabilitiesResponse>`)
+	case strings.Contains(body, "SendAuxiliaryCommand"):
+		log.Printf("camera %d: auxiliary command %s", c.n, between(body, "<tds:AuxiliaryCommand>", "<"))
+		reply(w, `<tds:SendAuxiliaryCommandResponse><tds:AuxiliaryCommandResponse>OK</tds:AuxiliaryCommandResponse></tds:SendAuxiliaryCommandResponse>`)
 	case strings.Contains(body, "GetVideoSourceConfigurations"):
 		reply(w, `<tr2:GetVideoSourceConfigurationsResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Configurations token="vsc0"/></tr2:GetVideoSourceConfigurationsResponse>`)
 	case strings.Contains(body, "GetMaskOptions"):
@@ -360,17 +382,32 @@ func between(s, start, end string) string {
 
 func (c *camera) imaging(w http.ResponseWriter, body string) {
 	if c.picture == nil {
-		c.picture = map[string]string{"Brightness": "50", "ColorSaturation": "50", "Contrast": "50", "Sharpness": "50"}
+		c.picture = map[string]string{"Brightness": "50", "ColorSaturation": "50", "Contrast": "50", "Sharpness": "50",
+			"Focus": "AUTO", "WhiteBalance": "AUTO", "Defogging": "OFF"}
 	}
 	switch {
+	case strings.Contains(body, "GetMoveOptions"):
+		reply(w, `<timg:GetMoveOptionsResponse><timg:MoveOptions><tt:Continuous><tt:Speed><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:Speed></tt:Continuous></timg:MoveOptions></timg:GetMoveOptionsResponse>`)
+	case strings.Contains(body, "<timg:Move>"):
+		log.Printf("camera %d: focus moving at %s", c.n, between(body, "<tt:Speed>", "<"))
+		reply(w, `<timg:MoveResponse/>`)
+	case strings.Contains(body, "<timg:Stop>"):
+		log.Printf("camera %d: focus stopped", c.n)
+		reply(w, `<timg:StopResponse/>`)
 	case strings.Contains(body, "GetImagingSettings"):
 		p := c.picture
-		reply(w, `<timg:GetImagingSettingsResponse><timg:ImagingSettings><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode></tt:BacklightCompensation><tt:Brightness>`+p["Brightness"]+`</tt:Brightness><tt:ColorSaturation>`+p["ColorSaturation"]+`</tt:ColorSaturation><tt:Contrast>`+p["Contrast"]+`</tt:Contrast><tt:IrCutFilter>AUTO</tt:IrCutFilter><tt:Sharpness>`+p["Sharpness"]+`</tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Level>50</tt:Level></tt:WideDynamicRange></timg:ImagingSettings></timg:GetImagingSettingsResponse>`)
+		reply(w, `<timg:GetImagingSettingsResponse><timg:ImagingSettings><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode></tt:BacklightCompensation><tt:Brightness>`+p["Brightness"]+`</tt:Brightness><tt:ColorSaturation>`+p["ColorSaturation"]+`</tt:ColorSaturation><tt:Contrast>`+p["Contrast"]+`</tt:Contrast><tt:Focus><tt:AutoFocusMode>`+p["Focus"]+`</tt:AutoFocusMode></tt:Focus><tt:IrCutFilter>AUTO</tt:IrCutFilter><tt:Sharpness>`+p["Sharpness"]+`</tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Level>50</tt:Level></tt:WideDynamicRange><tt:WhiteBalance><tt:Mode>`+p["WhiteBalance"]+`</tt:Mode></tt:WhiteBalance><tt:Extension><tt:Extension><tt:Extension><tt:Defogging><tt:Mode>`+p["Defogging"]+`</tt:Mode></tt:Defogging></tt:Extension></tt:Extension></tt:Extension></timg:ImagingSettings></timg:GetImagingSettingsResponse>`)
 	case strings.Contains(body, "GetOptions"):
-		reply(w, `<timg:GetOptionsResponse><timg:ImagingOptions><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode></tt:BacklightCompensation><tt:Brightness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Brightness><tt:ColorSaturation><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:ColorSaturation><tt:Contrast><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Contrast><tt:IrCutFilterModes>ON</tt:IrCutFilterModes><tt:IrCutFilterModes>OFF</tt:IrCutFilterModes><tt:IrCutFilterModes>AUTO</tt:IrCutFilterModes><tt:Sharpness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:Level><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Level></tt:WideDynamicRange></timg:ImagingOptions></timg:GetOptionsResponse>`)
+		reply(w, `<timg:GetOptionsResponse><timg:ImagingOptions><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode></tt:BacklightCompensation><tt:Brightness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Brightness><tt:ColorSaturation><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:ColorSaturation><tt:Contrast><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Contrast><tt:Focus><tt:AutoFocusModes>AUTO</tt:AutoFocusModes><tt:AutoFocusModes>MANUAL</tt:AutoFocusModes></tt:Focus><tt:IrCutFilterModes>ON</tt:IrCutFilterModes><tt:IrCutFilterModes>OFF</tt:IrCutFilterModes><tt:IrCutFilterModes>AUTO</tt:IrCutFilterModes><tt:Sharpness><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:Level><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Level></tt:WideDynamicRange><tt:WhiteBalance><tt:Mode>AUTO</tt:Mode><tt:Mode>MANUAL</tt:Mode></tt:WhiteBalance><tt:Extension><tt:Extension><tt:Extension><tt:DefoggingOptions><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:Mode>AUTO</tt:Mode></tt:DefoggingOptions></tt:Extension></tt:Extension></tt:Extension></timg:ImagingOptions></timg:GetOptionsResponse>`)
 	case strings.Contains(body, "SetImagingSettings"):
 		for _, m := range reNumber.FindAllStringSubmatch(body, -1) {
 			c.picture[m[1]] = m[2]
+		}
+		for _, m := range reMode.FindAllStringSubmatch(body, -1) {
+			c.picture[m[1]] = m[2]
+		}
+		if m := between(body, "<tt:AutoFocusMode>", "<"); m != "" && strings.Contains(body, "AutoFocusMode") {
+			c.picture["Focus"] = m
 		}
 		log.Printf("camera %d: picture settings changed: %v", c.n, c.picture)
 		reply(w, `<timg:SetImagingSettingsResponse/>`)

@@ -7,18 +7,23 @@ import 'package:material_ui/material_ui.dart';
 
 import 'ptz_test.dart' show FakePtz;
 
-Widget video(FakePtz ptz, int cameraId, {double aspect = 16 / 9}) =>
-    MaterialApp(
-      theme: buildTheme(Brightness.dark),
-      home: Scaffold(
-        body: PtzVideo(
-          cameraId: cameraId,
-          source: ptz,
-          aspect: aspect,
-          child: const ColoredBox(color: Colors.black),
-        ),
-      ),
-    );
+Widget video(
+  FakePtz ptz,
+  int cameraId, {
+  double aspect = 16 / 9,
+  bool pointing = true,
+}) => MaterialApp(
+  theme: buildTheme(Brightness.dark),
+  home: Scaffold(
+    body: PtzVideo(
+      cameraId: cameraId,
+      source: ptz,
+      aspect: aspect,
+      pointing: pointing,
+      child: const ColoredBox(color: Colors.black),
+    ),
+  ),
+);
 
 void main() {
   setUp(() {});
@@ -54,7 +59,7 @@ void main() {
     await g.moveTo(const Offset(300, 120));
     await g.moveTo(const Offset(400, 180));
     await tester.pump();
-    expect(find.byIcon(Icons.zoom_in), findsOneWidget);
+    expect(find.byIcon(Icons.zoom_in), findsNWidgets(2)); // box + button
     await g.up();
     await tester.pump(const Duration(milliseconds: 1300));
 
@@ -83,7 +88,7 @@ void main() {
     expect(ptz.calls, ['point 1 0.25 0.50 0.00 0.00 false']);
   });
 
-  testWidgets('scrolling zooms and stops after the last step', (tester) async {
+  testWidgets('the wheel zooms the picture, never the camera', (tester) async {
     await sized(tester);
     final ptz = FakePtz();
     await tester.pumpWidget(video(ptz, 1));
@@ -91,33 +96,28 @@ void main() {
     final mouse = TestPointer(1, PointerDeviceKind.mouse);
     await tester.sendEventToBinding(mouse.hover(const Offset(400, 225)));
     await tester.sendEventToBinding(mouse.scroll(const Offset(0, -40)));
-    await tester.sendEventToBinding(mouse.scroll(const Offset(0, -40)));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(ptz.calls, ['move 1 0.0 0.0 0.6']);
-    await tester.pump(PtzVideo.scrollHold);
-    expect(ptz.calls, ['move 1 0.0 0.0 0.6', 'stop 1']);
+    await tester.pumpAndSettle();
+    expect(ptz.calls, isEmpty);
+    expect(find.textContaining('×'), findsOneWidget, reason: 'zoomed in');
+    // Pointing still lands on the right spot of the whole picture.
+    expect(find.byKey(const ValueKey('ptz-point-area')), findsOneWidget);
   });
 
-  testWidgets('switches to digital zoom, and fixed cameras only get that', (
-    tester,
-  ) async {
+  testWidgets('pointing only while the PTZ controls are on', (tester) async {
     await sized(tester);
     final ptz = FakePtz();
-    await tester.pumpWidget(video(ptz, 1));
+    await tester.pumpWidget(video(ptz, 1, pointing: false));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Digital zoom'));
-    await tester.pump();
     expect(find.byKey(const ValueKey('ptz-point-area')), findsNothing);
     expect(find.byType(ZoomableVideo), findsOneWidget);
-    await tester.tap(find.text('Point camera'));
-    await tester.pump();
-    expect(find.byKey(const ValueKey('ptz-point-area')), findsOneWidget);
+    await tester.tapAt(const Offset(600, 112.5));
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(ptz.calls, isEmpty);
 
+    // A camera that can't move never points.
     await tester.pumpWidget(video(ptz, 2));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('ptz-point-area')), findsNothing);
-    expect(find.text('Point camera'), findsNothing);
-    expect(find.byType(ZoomableVideo), findsOneWidget);
     expect(ptz.calls, isEmpty);
   });
 }

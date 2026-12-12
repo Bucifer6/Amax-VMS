@@ -212,7 +212,8 @@ func serve(ctx context.Context, args []string) error {
 	}
 	watcher := &alarms.Watcher{Store: db, Bus: bus, Log: log}
 	go watcher.Run(ctx)
-	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Interval: max(*analyticsEvery, 200*time.Millisecond)}
+	liveBoxes := &analytics.Live{}
+	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Live: liveBoxes, Interval: max(*analyticsEvery, 200*time.Millisecond)}
 	ai := loadAI(*ortPath, *aiDevice, log)
 	var site *detect.Site
 	if *detectObjects {
@@ -246,6 +247,7 @@ func serve(ctx context.Context, args []string) error {
 	if site != nil {
 		apiServer.Site = site
 	}
+	apiServer.Live = liveBoxes
 	apiServer.SetupCode = setupCode
 	apiServer.RecentLog = recent.Tail
 	apiServer.Volumes = media.Volumes

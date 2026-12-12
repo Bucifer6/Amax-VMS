@@ -95,6 +95,7 @@ class FleetSource
     implements
         VmsSource,
         TileActionSource,
+        LiveBoxSource,
         AlarmResponseSource,
         EventPrefsSource,
         PtzSource,
@@ -184,6 +185,7 @@ class FleetSource
               online: x.online,
               recording: x.recording,
               viewers: x.viewers,
+              audio: x.audio,
             ),
       ],
     );
@@ -353,6 +355,17 @@ class FleetSource
     return s.alarm(
       await _as<TileActionSource>(s).raiseAlarm(s.local(cameraId), note: note),
     );
+  }
+
+  // ---- LiveBoxSource ----
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async {
+    final all = await _all((s) => _as<LiveBoxSource>(s).liveBoxes());
+    return {
+      for (final (s, m) in all)
+        for (final e in m.entries) s.global(e.key): e.value,
+    };
   }
 
   // ---- AlarmResponseSource ----

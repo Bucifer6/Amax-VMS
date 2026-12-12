@@ -251,6 +251,7 @@ VmsActions workspaceActions(Workspace ws) {
             rtspsPort: r.media.rtspsPort,
             iceServers: r.media.iceServers,
             path: path,
+            cameraId: stream.cameraId,
             fallbackPath: path == smallPath ? null : smallPath,
             contain: full,
           );

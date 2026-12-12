@@ -11,7 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'board_test.dart' show FakeSource;
-import 'shell_test.dart' show app, setSize, pickLayout, admin, viewer;
+import 'shell_test.dart'
+    show app, setSize, pickLayout, admin, viewer, hoverOver;
 
 class TileFake extends FakeSource implements TileActionSource {
   final calls = <String>[];
@@ -213,6 +214,7 @@ void main() {
     expect(views.current.cells.first, 1);
 
     // Record now, for 15 minutes; the tile then offers to stop.
+    await hoverOver(tester, find.byType(VideoTile).first);
     await tester.tap(find.byTooltip('Record now'));
     await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();

@@ -9,6 +9,7 @@ import 'screens/connect.dart';
 import 'screens/servers.dart';
 import 'screens/shell.dart';
 import 'state/data_saver.dart';
+import 'state/overlays.dart';
 import 'state/saved.dart';
 import 'state/servers.dart';
 import 'state/sessions.dart';
@@ -24,6 +25,7 @@ Future<void> main() async {
   final book = await ServerBook.load();
   final theme = await ThemeChoice.load();
   await dataSaver.load();
+  await OverlayPrefs.instance.load();
   await LiveEngineChoice.load();
   // An extra window for another monitor runs this same app in its own
   // engine, told what to show.

@@ -129,6 +129,12 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// The analytics' outlines over live video. Servers before 0.19 have none.
+abstract interface class LiveBoxSource {
+  /// The latest outlines of each camera the user may see, by camera.
+  Future<Map<int, List<LiveBox>>> liveBoxes();
+}
+
 /// Quick actions on a live tile: recording on demand and raising an
 /// alarm by hand. Servers before 0.16 have neither.
 abstract interface class TileActionSource {
@@ -276,6 +282,19 @@ abstract interface class CameraDeviceSource {
     int gop = 0,
     double? quality,
   });
+}
+
+/// A camera's motorised lens focus, picture rotation and IR lamp
+/// (admins).
+abstract interface class CameraLensSource {
+  /// "near" or "far" moves the focus until "stop"; "auto" focuses once.
+  Future<void> cameraFocus(int cameraId, String action);
+
+  /// Turns the picture: [rotate] OFF, ON (by [degree]) or AUTO.
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree);
+
+  /// Sets the IR lamp On, Off or Auto.
+  Future<void> setCameraIrLamp(int cameraId, String state);
 }
 
 /// A camera's own IP settings (admins).
@@ -548,6 +567,7 @@ class ApiClient
         TwoFactorSource,
         AlarmResponseSource,
         CameraDeviceSource,
+        CameraLensSource,
         SetupSource,
         ActionSource,
         TileActionSource,
@@ -556,7 +576,8 @@ class ApiClient
         ServerLogSource,
         ClockSource,
         CameraNetworkSource,
-        EventPrefsSource {
+        EventPrefsSource,
+        LiveBoxSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1212,6 +1233,10 @@ class ApiClient
   @override
   Future<ServerStatus> status() async =>
       ServerStatus.fromJson(await _request('GET', '/api/v1/status'));
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async =>
+      liveBoxesFromJson(await _request('GET', '/api/v1/analytics/live'));
 
   /// Live events until the connection drops; the caller reconnects.
   @override
@@ -2094,6 +2119,28 @@ class ApiClient
       if (bitrate > 0) 'bitrate_kbps': bitrate,
       if (gop > 0) 'gop': gop,
     },
+  );
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/settings/focus',
+    body: {'action': action},
+  );
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree) =>
+      _request(
+        'PUT',
+        '/api/v1/cameras/$cameraId/settings/orientation',
+        body: {'rotate': rotate, 'degree': degree},
+      );
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) => _request(
+    'PUT',
+    '/api/v1/cameras/$cameraId/settings/ir-lamp',
+    body: {'state': state},
   );
 
   @override

@@ -247,6 +247,9 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
         snapshot: widget.actions.snapshot == null
             ? null
             : () => widget.actions.snapshot!(cam),
+        live: board.media.fullStream(cam.id),
+        video: widget.actions.video,
+        ptz: widget.actions.ptz,
       ),
       CameraSettingsTab.recording => form([
         CameraRecordingFields(draft: draft),
@@ -1100,6 +1103,9 @@ class _DeviceTab extends StatefulWidget {
     required this.streams,
     this.others = const [],
     this.snapshot,
+    this.live,
+    this.video,
+    this.ptz,
   });
   final CameraDeviceSource source;
   final Camera camera;
@@ -1109,6 +1115,14 @@ class _DeviceTab extends StatefulWidget {
   final List<Camera> others;
   final Future<Uint8List> Function()? snapshot;
 
+  /// The camera's main stream and the app's player, for a large live
+  /// picture; without them a still picture is shown.
+  final StreamPath? live;
+  final VideoBuilder? video;
+
+  /// Zooms motorised lenses (they zoom through the camera's PTZ service).
+  final PtzSource? ptz;
+
   @override
   State<_DeviceTab> createState() => _DeviceTabState();
 }
@@ -1117,12 +1131,22 @@ class _DeviceTabState extends State<_DeviceTab> {
   CameraDeviceSettings? _settings;
   String? _error;
   Future<Uint8List>? _still;
+  bool _zoom = false;
+
+  CameraLensSource? get _lens => widget.source is CameraLensSource
+      ? widget.source as CameraLensSource
+      : null;
 
   @override
   void initState() {
     super.initState();
     _load();
-    _still = widget.snapshot?.call();
+    if (widget.live == null || widget.video == null) {
+      _still = widget.snapshot?.call();
+    }
+    widget.ptz?.ptzInfo(widget.camera.id).then((i) {
+      if (mounted) setState(() => _zoom = i.supported);
+    }, onError: (_) {});
   }
 
   Future<void> _load() async {
@@ -1197,56 +1221,213 @@ class _DeviceTabState extends State<_DeviceTab> {
     );
   }
 
-  Widget _stillView() => Padding(
-    padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360, maxHeight: 200),
-          child: AspectRatio(
-            aspectRatio: 16 / 9,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: ColoredBox(
-                color: Colors.black,
-                child: FutureBuilder<Uint8List>(
-                  future: _still,
-                  builder: (context, snap) => snap.hasData
-                      ? Image.memory(snap.data!, fit: BoxFit.contain)
-                      : Center(
-                          child: snap.hasError
-                              ? const Text(
-                                  'No picture',
-                                  style: TextStyle(color: Colors.white70),
-                                )
-                              : const CircularProgressIndicator(),
+  /// Runs a change to the camera, says how it went, and reads the
+  /// settings again when [reload].
+  Future<void> _change(
+    Future<void> Function() call,
+    String done, {
+    bool reload = false,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await call();
+      messenger.showSnackBar(SnackBar(content: Text(done)));
+      if (reload) await _load();
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorText(e))));
+    }
+  }
+
+  /// The large picture: live video when the app can play it, else a still
+  /// with a button for a new one; zoom and focus buttons sit on it.
+  Widget _picture(CameraLens lens) {
+    final live = widget.live, video = widget.video;
+    final aspect = live != null && live.width > 0 && live.height > 0
+        ? live.width / live.height
+        : 16 / 9;
+    final Widget view = live != null && video != null
+        ? video(context, live, true)
+        : FutureBuilder<Uint8List>(
+            future: _still,
+            builder: (context, snap) => snap.hasData
+                ? Image.memory(snap.data!, fit: BoxFit.contain)
+                : Center(
+                    child: snap.hasError || widget.snapshot == null
+                        ? const Text(
+                            'No picture',
+                            style: TextStyle(color: Colors.white70),
+                          )
+                        : const CircularProgressIndicator(),
+                  ),
+          );
+    final lensSource = _lens;
+    final focus = lensSource != null && lens.canFocus;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 8, 16),
+      child: Center(
+        child: AspectRatio(
+          aspectRatio: aspect,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: ColoredBox(
+              color: Colors.black,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  view,
+                  if (_still != null && widget.snapshot != null)
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: _OnPicture(
+                        child: IconButton(
+                          tooltip: 'New picture',
+                          color: Colors.white,
+                          onPressed: () =>
+                              setState(() => _still = widget.snapshot!()),
+                          icon: const Icon(Icons.refresh),
                         ),
-                ),
+                      ),
+                    ),
+                  if (_zoom || focus)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 12,
+                      child: Center(
+                        child: _LensBar(
+                          cameraId: widget.camera.id,
+                          ptz: _zoom ? widget.ptz : null,
+                          lens: focus ? lensSource : null,
+                          info: lens,
+                          onError: (e) => ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(content: Text(errorText(e)))),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
         ),
-        const SizedBox(width: 12),
-        TextButton.icon(
-          onPressed: () => setState(() => _still = widget.snapshot!()),
-          icon: const Icon(Icons.refresh),
-          label: const Text('New picture'),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    if (_error != null) {
-      return CameraMessage(
-        text: 'Could not read the camera: $_error',
-        onRetry: _load,
-      );
-    }
-    final s = _settings;
-    if (s == null) return const Center(child: CircularProgressIndicator());
+  /// Rotation, image rate and IR lamp, above the picture settings.
+  List<Widget> _imageExtras(CameraDeviceSettings s) {
+    final lens = s.lens;
+    final lensSource = _lens;
+    final theme = Theme.of(context);
+    final recorded = recordedStreamToken(s.streams);
+    final rec = s.streams.where((x) => x.token == recorded).firstOrNull;
+    Widget row(String label, Widget child) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(width: 120, child: Text(label)),
+          Expanded(child: child),
+        ],
+      ),
+    );
+    return [
+      if (lensSource != null && lens.canRotate)
+        row(
+          'Rotation',
+          SegmentedButton<int>(
+            key: const ValueKey('rotation'),
+            showSelectedIcon: false,
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            segments: [
+              const ButtonSegment(value: 0, label: Text('0°')),
+              for (final d in lens.degrees)
+                if (d > 0 && d < 360)
+                  ButtonSegment(value: d, label: Text('$d°')),
+            ],
+            selected: {lens.turned},
+            onSelectionChanged: (v) => _change(
+              () => lensSource.setCameraRotation(
+                widget.camera.id,
+                v.first == 0 ? 'OFF' : 'ON',
+                v.first,
+              ),
+              v.first == 0
+                  ? 'The picture is no longer turned.'
+                  : 'The picture is turned ${v.first}°.',
+              reload: true,
+            ),
+          ),
+        ),
+      if (rec != null && rec.frameRates != null && rec.frameRate > 0)
+        _ImageRateRow(
+          key: ValueKey('image-rate-${rec.token}-${rec.frameRate}'),
+          stream: rec,
+          onSave: (fps) => _change(
+            () => widget.source.setStream(
+              widget.camera.id,
+              rec.token,
+              frameRate: fps,
+            ),
+            'Image rate set to $fps fps.',
+            reload: true,
+          ),
+        ),
+      if (lensSource != null && lens.irLamp.length > 1)
+        row(
+          'IR lamp',
+          SegmentedButton<String>(
+            key: const ValueKey('ir-lamp'),
+            showSelectedIcon: false,
+            emptySelectionAllowed: true,
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            segments: [
+              for (final m in lens.irLamp)
+                ButtonSegment(value: m, label: Text(m)),
+            ],
+            // Cameras don't say which state the lamp is in.
+            selected: const {},
+            onSelectionChanged: (v) {
+              if (v.isEmpty) return;
+              _change(
+                () => lensSource.setCameraIrLamp(widget.camera.id, v.first),
+                'IR lamp set to ${v.first}.',
+              );
+            },
+          ),
+        ),
+      if (lensSource != null && lens.irLamp.length > 1)
+        Padding(
+          padding: const EdgeInsets.only(left: 120, bottom: 8),
+          child: Text(
+            'Auto lets the camera dim and brighten its IR to suit the scene.',
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
+      if (_zoom || (lensSource != null && lens.canFocus))
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            'Zoom and focus with the buttons on the picture: hold a button '
+            'to keep moving.',
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
+      if (s.webPage.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            'Settings the camera does not share over ONVIF are on its own '
+            'web page: ${s.webPage}',
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
+      const Divider(height: 16),
+    ];
+  }
+
+  Widget _panel(CameraDeviceSettings s) {
+    const pad = EdgeInsets.fromLTRB(8, 16, 16, 16);
     if (widget.streams) {
       return s.streams.isEmpty
           ? CameraMessage(
@@ -1258,24 +1439,294 @@ class _DeviceTabState extends State<_DeviceTab> {
               source: widget.source,
               cameraId: widget.camera.id,
               streams: s.streams,
+              padding: pad,
               onApplyToOthers: widget.others.isEmpty ? null : _applyToOthers,
             );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (widget.snapshot != null) _stillView(),
-        Expanded(
-          child: s.picture == null
-              ? CameraMessage(text: s.pictureError)
-              : CameraPictureForm(
-                  source: widget.source,
-                  cameraId: widget.camera.id,
-                  picture: s.picture!,
-                  options: s.pictureOptions,
-                ),
+    final extras = _imageExtras(s);
+    if (s.picture == null) {
+      return ListView(
+        padding: pad,
+        children: [
+          ...extras,
+          CameraMessage(text: s.pictureError),
+        ],
+      );
+    }
+    return CameraPictureForm(
+      key: ValueKey('picture-${widget.camera.id}'),
+      source: widget.source,
+      cameraId: widget.camera.id,
+      picture: s.picture!,
+      options: s.pictureOptions,
+      padding: pad,
+      leading: extras,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_error != null) {
+      return CameraMessage(
+        text: 'Could not read the camera: $_error',
+        onRetry: _load,
+      );
+    }
+    final s = _settings;
+    if (s == null) return const Center(child: CircularProgressIndicator());
+    return LayoutBuilder(
+      builder: (context, c) {
+        final picture = _picture(s.lens);
+        final panel = _panel(s);
+        if (c.maxWidth >= 900) {
+          // Picture as large as it fits, settings in a column beside it.
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: picture),
+              SizedBox(width: c.maxWidth >= 1300 ? 480 : 420, child: panel),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(height: c.maxHeight * 0.45, child: picture),
+            Expanded(child: panel),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// A dark backing for controls on the picture.
+class _OnPicture extends StatelessWidget {
+  const _OnPicture({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Colors.black.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(24),
+    ),
+    child: child,
+  );
+}
+
+/// Zoom and focus buttons for a motorised lens, on the picture. Hold a
+/// button to keep moving; release to stop.
+class _LensBar extends StatefulWidget {
+  const _LensBar({
+    required this.cameraId,
+    required this.info,
+    required this.onError,
+    this.ptz,
+    this.lens,
+  });
+
+  final int cameraId;
+  final CameraLens info;
+  final PtzSource? ptz;
+  final CameraLensSource? lens;
+  final ValueChanged<Object> onError;
+
+  @override
+  State<_LensBar> createState() => _LensBarState();
+}
+
+class _LensBarState extends State<_LensBar> {
+  Timer? _repeat;
+  String _moving = '';
+  bool _focusing = false;
+
+  @override
+  void dispose() {
+    _stop();
+    super.dispose();
+  }
+
+  Future<void> _guard(Future<void> Function() call) async {
+    try {
+      await call();
+    } catch (e) {
+      _repeat?.cancel();
+      if (mounted) {
+        setState(() => _moving = '');
+        widget.onError(e);
+      }
+    }
+  }
+
+  void _zoom(double dir) {
+    final ptz = widget.ptz!;
+    setState(() => _moving = dir > 0 ? 'zoom-in' : 'zoom-out');
+    void send() => _guard(() => ptz.ptzMove(widget.cameraId, zoom: dir * 0.5));
+    send();
+    // The camera stops by itself about a second after the last move.
+    _repeat = Timer.periodic(const Duration(milliseconds: 500), (_) => send());
+  }
+
+  void _focus(String action) {
+    final lens = widget.lens!;
+    setState(() => _moving = action);
+    _guard(() => lens.cameraFocus(widget.cameraId, action));
+    if (widget.info.focusMove == 'relative') {
+      // Cameras that move in steps get another step while held.
+      _repeat = Timer.periodic(
+        const Duration(milliseconds: 400),
+        (_) => _guard(() => lens.cameraFocus(widget.cameraId, action)),
+      );
+    }
+  }
+
+  void _stop() {
+    _repeat?.cancel();
+    _repeat = null;
+    final was = _moving;
+    if (was.isEmpty) return;
+    if (mounted) setState(() => _moving = '');
+    if (was.startsWith('zoom')) {
+      _guard(() => widget.ptz!.ptzStop(widget.cameraId));
+    } else if (widget.info.focusMove == 'continuous') {
+      _guard(() => widget.lens!.cameraFocus(widget.cameraId, 'stop'));
+    }
+  }
+
+  Future<void> _autoFocus() async {
+    setState(() => _focusing = true);
+    await _guard(() => widget.lens!.cameraFocus(widget.cameraId, 'auto'));
+    if (mounted) setState(() => _focusing = false);
+  }
+
+  Widget _hold(String id, IconData icon, String tip, VoidCallback start) =>
+      Tooltip(
+        message: tip,
+        child: Listener(
+          onPointerDown: (_) => start(),
+          onPointerUp: (_) => _stop(),
+          onPointerCancel: (_) => _stop(),
+          child: Padding(
+            key: ValueKey('lens-$id'),
+            padding: const EdgeInsets.all(10),
+            child: Icon(
+              icon,
+              color: _moving == id ? Colors.lightBlueAccent : Colors.white,
+            ),
+          ),
         ),
-      ],
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Theme.of(context).textTheme.labelSmall
+        ?.copyWith(color: Colors.white70);
+    final lens = widget.lens;
+    return _OnPicture(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.ptz != null) ...[
+              Text('Zoom', style: label),
+              _hold('zoom-out', Icons.zoom_out, 'Zoom out', () => _zoom(-1)),
+              _hold('zoom-in', Icons.zoom_in, 'Zoom in', () => _zoom(1)),
+            ],
+            if (widget.ptz != null && lens != null)
+              const SizedBox(
+                height: 28,
+                child: VerticalDivider(color: Colors.white38, width: 16),
+              ),
+            if (lens != null && widget.info.focusMove.isNotEmpty) ...[
+              Text('Focus', style: label),
+              _hold(
+                'near',
+                Icons.filter_center_focus,
+                'Focus nearer',
+                () => _focus('near'),
+              ),
+              _hold(
+                'far',
+                Icons.landscape_outlined,
+                'Focus further',
+                () => _focus('far'),
+              ),
+            ],
+            if (lens != null && widget.info.focusAuto)
+              TextButton.icon(
+                key: const ValueKey('lens-auto'),
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                onPressed: _focusing ? null : _autoFocus,
+                icon: _focusing
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.center_focus_strong, size: 20),
+                label: const Text('Auto focus'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The recorded stream's image rate, on the Image tab.
+class _ImageRateRow extends StatefulWidget {
+  const _ImageRateRow({super.key, required this.stream, required this.onSave});
+  final StreamSettings stream;
+  final Future<void> Function(int fps) onSave;
+
+  @override
+  State<_ImageRateRow> createState() => _ImageRateRowState();
+}
+
+class _ImageRateRowState extends State<_ImageRateRow> {
+  late double _fps = widget.stream.frameRate.toDouble();
+  bool _busy = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.stream.frameRates!;
+    final changed = _fps.round() != widget.stream.frameRate;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          const SizedBox(width: 120, child: Text('Image rate')),
+          Expanded(
+            child: Slider(
+              key: const ValueKey('image-rate'),
+              value: _fps.clamp(r.min, r.max).toDouble(),
+              min: r.min,
+              max: r.max,
+              divisions: (r.max - r.min).round().clamp(1, 120),
+              label: '${_fps.round()} fps',
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _fps = v.roundToDouble()),
+            ),
+          ),
+          SizedBox(
+            width: 52,
+            child: Text('${_fps.round()} fps', textAlign: TextAlign.end),
+          ),
+          const SizedBox(width: 4),
+          TextButton(
+            onPressed: !changed || _busy
+                ? null
+                : () async {
+                    setState(() => _busy = true);
+                    await widget.onSave(_fps.round());
+                    if (mounted) setState(() => _busy = false);
+                  },
+            child: const Text('Set'),
+          ),
+        ],
+      ),
     );
   }
 }

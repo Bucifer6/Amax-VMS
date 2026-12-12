@@ -21,6 +21,18 @@ type CameraSettings interface {
 	SetEncoder(ctx context.Context, cam store.Camera, token string, ch onvif.EncoderChange) error
 }
 
+// CameraLens moves a camera's motorised lens focus, turns its picture and
+// switches its IR lamp. A CameraSettings that is also a CameraLens offers
+// these on the camera settings page.
+type CameraLens interface {
+	Lens(ctx context.Context, cam store.Camera) (onvif.Lens, error)
+	// Focus is "near" or "far" (move until "stop"), "stop", or "auto"
+	// (focus once by itself).
+	Focus(ctx context.Context, cam store.Camera, action string) error
+	SetOrientation(ctx context.Context, cam store.Camera, mode string, degree int) error
+	SetIRLamp(ctx context.Context, cam store.Camera, state string) error
+}
+
 // ONVIFSettings is the production CameraSettings. Settings are changed
 // rarely, so it connects for each request.
 type ONVIFSettings struct{}
@@ -74,6 +86,57 @@ func (o ONVIFSettings) SetEncoder(ctx context.Context, cam store.Camera, token s
 	return c.SetEncoder(ctx, token, ch)
 }
 
+// Lens reads what the camera offers for its lens, rotation and IR lamp.
+func (o ONVIFSettings) Lens(ctx context.Context, cam store.Camera) (onvif.Lens, error) {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return onvif.Lens{}, err
+	}
+	src, _ := c.VideoSource(ctx)
+	return c.Lens(ctx, src), nil
+}
+
+// Focus moves, stops or auto focuses the lens.
+func (o ONVIFSettings) Focus(ctx context.Context, cam store.Camera, action string) error {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return err
+	}
+	src, err := c.VideoSource(ctx)
+	if err != nil {
+		return err
+	}
+	switch action {
+	case "near":
+		return c.FocusMove(ctx, src, -1)
+	case "far":
+		return c.FocusMove(ctx, src, 1)
+	case "stop":
+		return c.FocusStop(ctx, src)
+	case "auto":
+		return c.FocusOnce(ctx, src, 4*time.Second)
+	}
+	return fmt.Errorf("unknown focus action %q", action)
+}
+
+// SetOrientation turns the camera's picture.
+func (o ONVIFSettings) SetOrientation(ctx context.Context, cam store.Camera, mode string, degree int) error {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return err
+	}
+	return c.SetOrientation(ctx, mode, degree)
+}
+
+// SetIRLamp switches the camera's IR lamp.
+func (o ONVIFSettings) SetIRLamp(ctx context.Context, cam store.Camera, state string) error {
+	c, err := o.client(ctx, cam)
+	if err != nil {
+		return err
+	}
+	return c.SetIRLamp(ctx, state)
+}
+
 // cameraWebPage is the camera's own web page, from its device address.
 func cameraWebPage(deviceURL string) string {
 	u, err := url.Parse(deviceURL)
@@ -125,7 +188,122 @@ func (s *Server) getCameraSettings(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out["streams"] = list
 	}
+	if l, ok := s.Settings.(CameraLens); ok {
+		if lens, err := l.Lens(ctx, cam); err == nil {
+			out["lens"] = lens
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// lensFor finds the camera and the lens control for a request, or writes
+// the error.
+func (s *Server) lensFor(w http.ResponseWriter, r *http.Request) (store.Camera, CameraLens, bool) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return store.Camera{}, nil, false
+	}
+	cam, ok := s.cameraOr404(w, r, id)
+	if !ok {
+		return store.Camera{}, nil, false
+	}
+	l, ok := s.Settings.(CameraLens)
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "camera lens control is not available"})
+		return store.Camera{}, nil, false
+	}
+	return cam, l, true
+}
+
+// cameraFocus moves a motorised lens' focus: near/far until stop, or auto
+// to focus once.
+func (s *Server) cameraFocus(w http.ResponseWriter, r *http.Request) {
+	cam, l, ok := s.lensFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil ||
+		!oneOf(body.Action, []string{"near", "far", "stop", "auto"}) || body.Action == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be near, far, stop or auto"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := l.Focus(ctx, cam, body.Action); err != nil {
+		s.Log.Info("cannot move focus", "camera", cam.ID, "action", body.Action, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": cameraError(err, "move its focus")})
+		return
+	}
+	if body.Action == "auto" {
+		s.audit(r, "", "camera.focus", fmt.Sprintf("camera %d auto focus", cam.ID))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// setCameraOrientation turns a camera's picture.
+func (s *Server) setCameraOrientation(w http.ResponseWriter, r *http.Request) {
+	cam, l, ok := s.lensFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Mode   string `json:"rotate"`
+		Degree int    `json:"degree"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	lens, err := l.Lens(ctx, cam)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": cameraError(err, "give its rotation")})
+		return
+	}
+	degreeOK := body.Mode != "ON"
+	for _, d := range lens.Degrees {
+		degreeOK = degreeOK || d == body.Degree
+	}
+	if body.Mode == "" || !oneOf(body.Mode, lens.RotateModes) || !degreeOK {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the camera does not offer that rotation"})
+		return
+	}
+	if err := l.SetOrientation(ctx, cam, body.Mode, body.Degree); err != nil {
+		s.Log.Info("cannot turn picture", "camera", cam.ID, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": cameraError(err, "take the rotation")})
+		return
+	}
+	s.audit(r, "", "camera.rotation", fmt.Sprintf("camera %d %s %d", cam.ID, body.Mode, body.Degree))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// setCameraIRLamp switches a camera's IR lamp On, Off or Auto.
+func (s *Server) setCameraIRLamp(w http.ResponseWriter, r *http.Request) {
+	cam, l, ok := s.lensFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil ||
+		!oneOf(body.State, []string{"On", "Off", "Auto"}) || body.State == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "state must be On, Off or Auto"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := l.SetIRLamp(ctx, cam, body.State); err != nil {
+		s.Log.Info("cannot switch IR lamp", "camera", cam.ID, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": cameraError(err, "switch its IR lamp")})
+		return
+	}
+	s.audit(r, "", "camera.ir_lamp", fmt.Sprintf("camera %d %s", cam.ID, body.State))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func inRange(v *float64, r *onvif.Range) bool {
@@ -171,7 +349,10 @@ func (s *Server) setCameraPicture(w http.ResponseWriter, r *http.Request) {
 	}
 	if !inRange(p.Brightness, o.Brightness) || !inRange(p.Contrast, o.Contrast) || !inRange(p.Saturation, o.Saturation) ||
 		!inRange(p.Sharpness, o.Sharpness) || !inRange(p.WDRLevel, o.WDRLevel) ||
-		!oneOf(p.IRCut, o.IRCut) || !oneOf(p.WDR, o.WDR) || !oneOf(p.Backlight, o.Backlight) {
+		!oneOf(p.IRCut, o.IRCut) || !oneOf(p.WDR, o.WDR) || !oneOf(p.Backlight, o.Backlight) ||
+		!oneOf(p.Exposure, o.Exposure) || !oneOf(p.Focus, o.Focus) || !oneOf(p.WhiteBalance, o.WhiteBalance) ||
+		!oneOf(p.Stabilization, o.Stabilization) || !oneOf(p.Defog, o.Defog) || !oneOf(p.Tone, o.Tone) ||
+		!inRange(p.NoiseReduction, o.NoiseReduction) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a setting is outside what the camera allows"})
 		return
 	}
