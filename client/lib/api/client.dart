@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'clocks.dart';
+import 'event_prefs.dart';
 import 'models.dart';
 import 'relay.dart';
 
@@ -554,7 +555,8 @@ class ApiClient
         CameraEncryptionSource,
         ServerLogSource,
         ClockSource,
-        CameraNetworkSource {
+        CameraNetworkSource,
+        EventPrefsSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1294,6 +1296,44 @@ class ApiClient
   }
 
   @override
+  Future<MyEventPrefs> myEventPrefs() async => MyEventPrefs.fromJson(
+    await _request('GET', '/api/v1/me/event-prefs') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<MyEventPrefs> saveMyEventPrefs(EventPrefs prefs) async {
+    await _request('PUT', '/api/v1/me/event-prefs', body: prefs.toJson());
+    return myEventPrefs();
+  }
+
+  @override
+  Future<MyEventPrefs> resetMyEventPrefs() async => MyEventPrefs.fromJson(
+    await _request('DELETE', '/api/v1/me/event-prefs') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Map<String, RoleEventDefault>> eventDefaults() async =>
+      parseEventDefaults(
+        await _request('GET', '/api/v1/event-prefs/defaults')
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Map<String, RoleEventDefault>> saveEventDefaults(
+    Map<String, EventPrefs> roles, {
+    bool resetUsers = false,
+  }) async => parseEventDefaults(
+    await _request(
+      'PUT',
+      '/api/v1/event-prefs/defaults',
+      body: {
+        'roles': {for (final e in roles.entries) e.key: e.value.toJson()},
+        'reset_users': resetUsers,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
   Future<Alarm> raiseAlarm(int cameraId, {String note = ''}) async =>
       Alarm.fromJson(
         await _request(
@@ -1936,6 +1976,9 @@ class ApiClient
     String? group,
     String? location,
     bool? recordingOff,
+
+    /// True records only the main stream, false both.
+    bool? mainStreamOnly,
     int? retentionDays,
     int? keepAllDays,
 
@@ -1958,6 +2001,8 @@ class ApiClient
         'group': ?group,
         'location': ?location,
         'recording_off': ?recordingOff,
+        if (mainStreamOnly != null)
+          'record_streams': mainStreamOnly ? 'hi' : '',
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
         if (setSchedule) 'record_schedule': schedule?.toJson(),

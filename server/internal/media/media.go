@@ -86,6 +86,9 @@ type StreamPath struct {
 	Width    int    `json:"width"`
 	Height   int    `json:"height"`
 	Encoding string `json:"encoding"`
+	// Recorded says whether the camera records this stream (by its
+	// record_streams choice; its schedule is not taken into account).
+	Recorded bool `json:"recorded"`
 }
 
 // PathName returns the media path name for a camera stream role.
@@ -149,6 +152,19 @@ func SelectStreams(c store.Camera) map[string]store.Stream {
 	return out
 }
 
+// Recorded reports whether the camera records the stream with this role:
+// the main stream always, the low stream unless record_streams is "hi".
+// "web" is never recorded.
+func Recorded(c store.Camera, role string) bool {
+	switch role {
+	case "hi":
+		return true
+	case "lo":
+		return c.RecordStreams != "hi"
+	}
+	return false
+}
+
 // Paths lists every stream path the cameras produce, in a stable order.
 func Paths(cams []store.Camera) []StreamPath {
 	var out []StreamPath
@@ -159,7 +175,7 @@ func Paths(cams []store.Camera) []StreamPath {
 			if !ok {
 				continue
 			}
-			out = append(out, StreamPath{CameraID: c.ID, Role: role, Path: PathName(c.ID, role), Width: st.Width, Height: st.Height, Encoding: st.Encoding})
+			out = append(out, StreamPath{CameraID: c.ID, Role: role, Path: PathName(c.ID, role), Width: st.Width, Height: st.Height, Encoding: st.Encoding, Recorded: Recorded(c, role)})
 		}
 	}
 	return out
@@ -280,7 +296,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 				w("    record: false")
 			} else {
 				w("    sourceOnDemand: false")
-				w("    record: %t", c.RecordingAt(clock()))
+				w("    record: %t", Recorded(c, role) && c.RecordingAt(clock()))
 			}
 			n++
 		}

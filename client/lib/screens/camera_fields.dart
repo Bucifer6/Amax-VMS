@@ -19,6 +19,7 @@ class CameraDraft extends ChangeNotifier {
     String? location,
     this.groups = const [],
     bool recordingOff = false,
+    this.mainStreamOnly = false,
     int retentionDays = 0,
     int keepAllDays = 0,
     RuleSchedule? recordSchedule,
@@ -71,6 +72,7 @@ class CameraDraft extends ChangeNotifier {
     location: c.location,
     groups: groups,
     recordingOff: c.recordingOff,
+    mainStreamOnly: c.mainStreamOnly,
     retentionDays: c.retentionDays,
     keepAllDays: c.keepAllDays,
     recordSchedule: c.recordSchedule,
@@ -112,6 +114,9 @@ class CameraDraft extends ChangeNotifier {
   final Privacy? privacyBefore;
 
   bool recording, scheduled, motion, objects;
+
+  /// Records only the main (full resolution) stream, to save disk.
+  bool mainStreamOnly;
   int days, keepAll, sensitivity;
   String template;
   RuleSchedule schedule;
@@ -165,6 +170,7 @@ class CameraDraft extends ChangeNotifier {
           ? location.text.trim().split(RegExp(r'\s+')).join(' ')
           : null,
       recordingOff: !recording,
+      mainStreamOnly: mainStreamOnly,
       retentionDays: days,
       keepAllDays: keepAll,
       recordSchedule: recording && scheduled ? schedule : null,
@@ -332,6 +338,19 @@ class CameraRecordingFields extends StatelessWidget {
               ],
               onChanged: (v) => d.update(() => d.template = v ?? ''),
             ),
+          ),
+        if (d.recording)
+          CheckboxListTile(
+            key: const ValueKey('main-stream-only'),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text('Record the main stream only'),
+            subtitle: const Text(
+              'Recordings stay at full resolution; the low stream for '
+              'small live tiles is not kept too. Saves some disk',
+            ),
+            value: d.mainStreamOnly,
+            onChanged: (v) => d.update(() => d.mainStreamOnly = v ?? false),
           ),
         if (d.recording && d.template.isEmpty) ...[
           CheckboxListTile(

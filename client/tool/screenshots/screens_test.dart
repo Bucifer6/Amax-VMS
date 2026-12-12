@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/event_prefs.dart';
 import 'package:amax_vms/api/finder.dart';
 import 'package:amax_vms/screens/first_run.dart';
 import 'package:amax_vms/api/models.dart';
@@ -44,7 +45,45 @@ const _assets = 'tool/screenshots/assets';
 
 Uint8List _file(String name) => File('$_assets/$name').readAsBytesSync();
 
-class _Source implements VmsSource, AlarmResponseSource, TileActionSource {
+class _Source
+    implements
+        VmsSource,
+        AlarmResponseSource,
+        TileActionSource,
+        EventPrefsSource {
+  EventPrefs? _mine;
+
+  @override
+  Future<MyEventPrefs> myEventPrefs() async => MyEventPrefs(
+    prefs: _mine ?? builtInEventPrefs,
+    origin: _mine == null ? PrefsOrigin.role : PrefsOrigin.mine,
+    roleDefault: builtInEventPrefs,
+  );
+
+  @override
+  Future<MyEventPrefs> saveMyEventPrefs(EventPrefs prefs) async {
+    _mine = prefs;
+    return myEventPrefs();
+  }
+
+  @override
+  Future<MyEventPrefs> resetMyEventPrefs() async {
+    _mine = null;
+    return myEventPrefs();
+  }
+
+  @override
+  Future<Map<String, RoleEventDefault>> eventDefaults() async => {
+    for (final r in ['viewer', 'operator', 'admin'])
+      r: const RoleEventDefault(builtInEventPrefs),
+  };
+
+  @override
+  Future<Map<String, RoleEventDefault>> saveEventDefaults(
+    Map<String, EventPrefs> roles, {
+    bool resetUsers = false,
+  }) async => eventDefaults();
+
   @override
   Future<DateTime?> recordNow(int cameraId, int minutes) async =>
       DateTime.now().add(Duration(minutes: minutes));
@@ -996,7 +1035,15 @@ void main() {
           await _shot(tester, 'desktop-alarm-response-${b.name}');
           await tester.tap(find.text('History'));
         }
-        if (page == 'Focus') await tester.tap(find.text('Perimeter east').last);
+        if (page == 'Focus') {
+          await _shot(tester, 'desktop-focus-attention-${b.name}');
+          await tester.tap(find.text('Events I see'));
+          await tester.pumpAndSettle();
+          await _shot(tester, 'desktop-events-i-see-${b.name}');
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Perimeter east').last);
+        }
         await tester.pumpAndSettle();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 300)),

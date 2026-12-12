@@ -151,6 +151,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/me/two-factor/setup", s.require(viewer, s.setupTwoFactor))
 	mux.Handle("POST /api/v1/me/two-factor/enable", s.require(viewer, s.enableTwoFactor))
 	mux.Handle("POST /api/v1/me/two-factor/disable", s.require(viewer, s.disableTwoFactor))
+	mux.Handle("GET /api/v1/me/event-prefs", s.require(viewer, s.myEventPrefs))
+	mux.Handle("PUT /api/v1/me/event-prefs", s.require(viewer, s.setMyEventPrefs))
+	mux.Handle("DELETE /api/v1/me/event-prefs", s.require(viewer, s.clearMyEventPrefs))
+	mux.Handle("GET /api/v1/event-prefs/defaults", s.require(admin, s.eventDefaults))
+	mux.Handle("PUT /api/v1/event-prefs/defaults", s.require(admin, s.setEventDefaults))
 
 	mux.Handle("GET /api/v1/cameras", s.require(viewer, s.listCameras))
 	mux.Handle("GET /api/v1/cameras/{id}", s.require(viewer, s.getCamera))

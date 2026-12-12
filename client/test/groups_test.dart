@@ -90,6 +90,35 @@ void main() {
     board.dispose();
   });
 
+  testWidgets('edit dialog can record the main stream only', (tester) async {
+    CameraEdit? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => result = await showDialog<CameraEdit>(
+              context: context,
+              builder: (_) =>
+                  const EditCameraDialog(name: 'Gate', group: '', groups: []),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    final box = find.byKey(const ValueKey('main-stream-only'));
+    await tester.ensureVisible(box);
+    await tester.tap(box);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save camera'));
+    await tester.tap(find.text('Save camera'));
+    await tester.pumpAndSettle();
+    expect(result?.mainStreamOnly, isTrue);
+    expect(result?.recordingOff, isFalse);
+  });
+
   testWidgets('edit dialog returns the cleaned name and group', (tester) async {
     CameraEdit? result;
     await tester.pumpWidget(
@@ -129,6 +158,7 @@ void main() {
       group: 'Head office/Gate house',
       location: null,
       recordingOff: false,
+      mainStreamOnly: false,
       retentionDays: 0,
       keepAllDays: 0,
       recordSchedule: null,

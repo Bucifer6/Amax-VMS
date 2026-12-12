@@ -77,6 +77,7 @@ class Camera {
     this.group = '',
     this.location = '',
     this.recordingOff = false,
+    this.mainStreamOnly = false,
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
@@ -134,6 +135,10 @@ class Camera {
   /// True when the camera does not record; live video still works.
   final bool recordingOff;
 
+  /// True when only the main (full resolution) stream is recorded, to
+  /// save disk; the low stream is still used for small live tiles.
+  final bool mainStreamOnly;
+
   /// How many days its recordings are kept; 0 uses the server's default.
   final int retentionDays;
 
@@ -166,6 +171,7 @@ class Camera {
     group: j['group'] as String? ?? '',
     location: j['location'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
+    mainStreamOnly: j['record_streams'] == 'hi',
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     keepAllDays: (j['keep_all_days'] as num?)?.toInt() ?? 0,
     recordSchedule: j['record_schedule'] is Map

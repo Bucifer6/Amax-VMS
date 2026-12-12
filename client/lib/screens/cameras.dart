@@ -374,6 +374,7 @@ class EditCameraDialog extends StatefulWidget {
     required this.group,
     required this.groups,
     this.recordingOff = false,
+    this.mainStreamOnly = false,
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
@@ -414,6 +415,9 @@ class EditCameraDialog extends StatefulWidget {
   final String name, group;
   final bool recordingOff;
 
+  /// Records only the main stream, not the low one too.
+  final bool mainStreamOnly;
+
   /// The camera's own retention; 0 uses [defaultRetentionDays], the
   /// server's.
   final int retentionDays, defaultRetentionDays;
@@ -434,6 +438,7 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
     group: widget.group,
     groups: widget.groups,
     recordingOff: widget.recordingOff,
+    mainStreamOnly: widget.mainStreamOnly,
     retentionDays: widget.retentionDays,
     keepAllDays: widget.keepAllDays,
     recordSchedule: widget.recordSchedule,

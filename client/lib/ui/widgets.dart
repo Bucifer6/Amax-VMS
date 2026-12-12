@@ -89,6 +89,9 @@ typedef CameraEdit = ({
   /// Where the camera is; null leaves it as it is.
   String? location,
   bool recordingOff,
+
+  /// Records only the main stream, not the low one.
+  bool mainStreamOnly,
   int retentionDays,
   int keepAllDays,
 

@@ -5,9 +5,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/clocks.dart';
+import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../ui/widgets.dart';
 import 'camera_clocks.dart';
+import 'event_prefs.dart';
 import 'integrations.dart';
 import 'rules.dart';
 import 'server_log.dart';
@@ -105,6 +107,17 @@ class SettingsPage extends StatelessWidget {
       'Users',
       UsersTab(source: source, me: me, cameras: cameras),
     );
+    final eventSource = source;
+    final eventDefaults = eventSource is EventPrefsSource
+        ? add(
+            Icons.tune,
+            'Event defaults',
+            EventDefaultsTab(
+              source: eventSource as EventPrefsSource,
+              cameras: cameras,
+            ),
+          )
+        : null;
     final rules = add(
       Icons.rule,
       'Rules',
@@ -189,6 +202,13 @@ class SettingsPage extends StatelessWidget {
         'Users',
         'Who can sign in, their role and which cameras they see',
       ),
+      if (eventDefaults != null)
+        SetupTile(
+          eventDefaults,
+          Icons.tune,
+          'Event defaults',
+          'Which events each role sees, hears and has popped up',
+        ),
       if (email != null)
         SetupTile(
           email,
