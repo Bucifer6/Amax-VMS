@@ -273,6 +273,22 @@ abstract interface class PtzSource {
   Future<void> ptzStop(int cameraId);
   Future<void> ptzPreset(int cameraId, String token);
 
+  /// Turns the camera to a click ([w] and [h] 0) or to a box on its
+  /// picture, zooming so the box fills the view ([out]: the view shrinks
+  /// into the box instead). [x] and [y] are the click or the box's middle;
+  /// all are fractions of the picture from its top-left corner. [aspect] is
+  /// the picture's width over its height. Says whether the camera could
+  /// aim exactly or the server had to estimate.
+  Future<PtzPointResult> ptzPoint(
+    int cameraId, {
+    required double x,
+    required double y,
+    double w = 0,
+    double h = 0,
+    bool out = false,
+    double aspect = 0,
+  });
+
   /// The camera's digital outputs; empty when it has none or did not say.
   Future<List<Relay>> relays(int cameraId);
 
@@ -1800,6 +1816,23 @@ class ApiClient
   Future<PtzInfo> ptzInfo(int cameraId) async => PtzInfo.fromJson(
     await _request('GET', '/api/v1/cameras/$cameraId/ptz')
         as Map<String, dynamic>,
+  );
+
+  @override
+  Future<PtzPointResult> ptzPoint(
+    int cameraId, {
+    required double x,
+    required double y,
+    double w = 0,
+    double h = 0,
+    bool out = false,
+    double aspect = 0,
+  }) async => PtzPointResult.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/cameras/$cameraId/ptz/point',
+      body: {'x': x, 'y': y, 'w': w, 'h': h, 'out': out, 'aspect': aspect},
+    ) as Map<String, dynamic>,
   );
 
   @override

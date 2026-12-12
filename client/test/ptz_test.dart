@@ -32,6 +32,21 @@ class FakePtz implements PtzSource {
   Future<void> ptzStop(int cameraId) async => calls.add('stop $cameraId');
 
   @override
+  Future<PtzPointResult> ptzPoint(
+    int cameraId, {
+    required double x,
+    required double y,
+    double w = 0,
+    double h = 0,
+    bool out = false,
+    double aspect = 0,
+  }) async {
+    String f(double v) => v.toStringAsFixed(2);
+    calls.add('point $cameraId ${f(x)} ${f(y)} ${f(w)} ${f(h)} $out');
+    return const PtzPointResult(exact: false, method: 'estimate');
+  }
+
+  @override
   Future<void> ptzPreset(int cameraId, String token) async =>
       calls.add('preset $cameraId $token');
 
