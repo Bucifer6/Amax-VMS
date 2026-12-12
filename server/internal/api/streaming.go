@@ -32,7 +32,7 @@ import (
 type reservation struct {
 	user  string
 	mbps  float64
-	at    time.Time
+	seq   uint64 // the poll it was let in after
 	until time.Time
 }
 
@@ -119,7 +119,7 @@ func (s *Server) admitLive(ctx context.Context, user, path string) (bool, string
 		// Its traffic shows in the measured rate only a poll or two
 		// later; the session itself is listed from the next poll.
 		out += r.mbps
-		if strings.EqualFold(r.user, user) && r.at.After(load.At) {
+		if strings.EqualFold(r.user, user) && r.seq == load.Seq {
 			mine++
 		}
 	}
@@ -135,7 +135,7 @@ func (s *Server) admitLive(ctx context.Context, user, path string) (bool, string
 			return false, fmt.Sprintf("live video out is %.0f Mbps, near the %.0f Mbps limit: small streams only", out, c)
 		}
 	}
-	s.admit.reserved = append(s.admit.reserved, reservation{user: user, mbps: cost, at: now, until: now.Add(reservationTime)})
+	s.admit.reserved = append(s.admit.reserved, reservation{user: user, mbps: cost, seq: load.Seq, until: now.Add(reservationTime)})
 	return true, ""
 }
 

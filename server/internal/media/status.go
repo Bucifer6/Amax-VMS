@@ -59,6 +59,9 @@ type Load struct {
 	// PerUser counts the live streams each user watches (WebRTC and
 	// RTSPS sessions; HLS has no sessions to count).
 	PerUser map[string]int `json:"per_user"`
+	// Seq counts polls, so callers can tell whether a poll has happened
+	// since they last looked (clocks can be too coarse for that).
+	Seq uint64 `json:"-"`
 }
 
 // Load returns the latest traffic figures.
@@ -189,6 +192,7 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	if prevAt.IsZero() {
 		load.InboundMbps, load.OutboundMbps = 0, 0 // no rate yet
 	}
+	load.Seq = m.load.Seq + 1
 	m.load = load
 	m.mu.Unlock()
 	if !seeded || m.Bus == nil {
