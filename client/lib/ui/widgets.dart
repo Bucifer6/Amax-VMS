@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -174,9 +178,46 @@ class RecordingMark extends StatelessWidget {
   );
 }
 
+/// Whether a tile's buttons show: while the pointer is over the tile, or
+/// for a few seconds after a finger touches it. Video below a tile reads
+/// it to show its own buttons at the same times; without one, they show.
+class ChromeVisible extends InheritedWidget {
+  const ChromeVisible({super.key, required this.visible, required super.child});
+
+  final bool visible;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ChromeVisible>()?.visible ??
+      true;
+
+  @override
+  bool updateShouldNotify(ChromeVisible old) => old.visible != visible;
+}
+
+/// Shows its child only while [ChromeVisible] says so, fading.
+class HoverOnly extends StatelessWidget {
+  const HoverOnly({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = ChromeVisible.of(context);
+    return IgnorePointer(
+      ignoring: !on,
+      child: AnimatedOpacity(
+        opacity: on ? 1 : 0,
+        duration: const Duration(milliseconds: 150),
+        child: child,
+      ),
+    );
+  }
+}
+
 /// Live video of one camera with its name and state over the picture.
-/// Used by the view grid and the preview panel.
-class VideoTile extends StatelessWidget {
+/// Used by the view grid and the preview panel. Its buttons show only
+/// while the pointer is over it (or just after a touch).
+class VideoTile extends StatefulWidget {
   const VideoTile({
     super.key,
     required this.tile,
@@ -194,11 +235,61 @@ class VideoTile extends StatelessWidget {
   /// already shows them.
   final bool labels;
 
-  /// Actions for this tile, always visible (not only on hover).
+  /// Actions for this tile, shown while the pointer is over it.
   final Widget? menu;
 
   @override
+  State<VideoTile> createState() => _VideoTileState();
+}
+
+class _VideoTileState extends State<VideoTile> {
+  bool _hover = false;
+  bool _touched = false;
+  Timer? _touchTimer;
+
+  @override
+  void dispose() {
+    _touchTimer?.cancel();
+    super.dispose();
+  }
+
+  void _touch(PointerDownEvent e) {
+    if (e.kind != PointerDeviceKind.touch) return;
+    setState(() => _touched = true);
+    _touchTimer?.cancel();
+    _touchTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _touched = false);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final tile = widget.tile;
+    final video = widget.video;
+    final selected = widget.selected;
+    final labels = widget.labels;
+    final menu = widget.menu;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: Listener(
+        onPointerDown: _touch,
+        child: ChromeVisible(
+          visible: _hover || _touched,
+          child: _build(context, tile, video, selected, labels, menu),
+        ),
+      ),
+    );
+  }
+
+  Widget _build(
+    BuildContext context,
+    CameraTile tile,
+    Widget? video,
+    bool selected,
+    bool labels,
+    Widget? menu,
+  ) {
     final colors = StateColors.read(context);
     final a = tile.attention;
     final edge = switch (a) {
@@ -225,7 +316,7 @@ class VideoTile extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               if (tile.online != false && video != null)
-                video!
+                video
               else
                 Center(
                   child: Icon(
@@ -265,7 +356,7 @@ class VideoTile extends StatelessWidget {
                             const SizedBox(width: 8),
                           ],
                           if (a != Attention.normal) _OverlayState(tile),
-                          ?menu,
+                          if (menu != null) HoverOnly(child: menu),
                         ],
                       ),
                     ),

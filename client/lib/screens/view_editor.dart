@@ -101,15 +101,8 @@ class _ViewEditorState extends State<ViewEditor> {
 
   void _setCamera(int tile, int? camera) {
     setState(() {
-      final cells = _draft.cells;
-      if (camera != null) {
-        final from = cells.indexOf(camera);
-        if (from >= 0 && from != tile) {
-          cells[from] = cells[tile];
-          _draft.tours.remove(from);
-        }
-      }
-      cells[tile] = camera;
+      // A camera may be in several tiles.
+      _draft.cells[tile] = camera;
       _draft.tours.remove(tile);
     });
   }

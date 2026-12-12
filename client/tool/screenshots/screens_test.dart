@@ -1,4 +1,5 @@
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+import 'package:flutter/gestures.dart'
+    show kDoubleTapTimeout, kSecondaryMouseButton, PointerDeviceKind;
 
 // Renders the app's main screens to PNG files with made-up data, for
 // documentation. Not part of the test suite; run it with:
@@ -34,6 +35,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
+import '../../test/ptz_test.dart' show FakePtz;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
 
 import 'package:amax_vms/screens/camera_clocks.dart';
@@ -50,8 +52,26 @@ class _Source
         VmsSource,
         AlarmResponseSource,
         TileActionSource,
-        EventPrefsSource {
+        EventPrefsSource,
+        LiveBoxSource {
   EventPrefs? _mine;
+
+  @override
+  Future<Map<int, List<LiveBox>>> liveBoxes() async => {
+    1: const [
+      LiveBox(
+        kind: 'person',
+        score: 0.91,
+        box: Rect.fromLTRB(0.42, 0.38, 0.5, 0.78),
+      ),
+      LiveBox(
+        kind: 'vehicle',
+        score: 0.84,
+        box: Rect.fromLTRB(0.08, 0.5, 0.36, 0.86),
+      ),
+    ],
+    5: const [LiveBox(kind: 'motion', box: Rect.fromLTRB(0.55, 0.3, 0.8, 0.7))],
+  };
 
   @override
   Future<MyEventPrefs> myEventPrefs() async => MyEventPrefs(
@@ -135,6 +155,7 @@ class _Source
           online: id != 8,
           recording: id != 8,
           viewers: 1,
+          audio: id == 1 || id == 6 ? 'G711' : '',
         ),
     ],
   );
@@ -908,6 +929,7 @@ VmsActions _actions() => VmsActions(
     gaplessPlayback: true,
   ),
   recordings: (context, camera, stream, {at}) {},
+  ptz: FakePtz(),
   addCamera: (_) {},
   removeCamera: (_) async {},
   editCamera: (_, _) async {},
@@ -941,7 +963,7 @@ Future<void> _shot(WidgetTester tester, String name) async {
 
 /// A server whose cameras' network, image and stream settings can be read.
 class _SettingsSource extends _Source
-    implements CameraNetworkSource, CameraDeviceSource {
+    implements CameraNetworkSource, CameraDeviceSource, CameraLensSource {
   final _device = FakeDevice(quality: 6);
 
   @override
@@ -973,8 +995,75 @@ class _SettingsSource extends _Source
   ) async => const NetworkChange(moving: false);
 
   @override
-  Future<CameraDeviceSettings> cameraSettings(int cameraId) =>
-      _device.cameraSettings(cameraId);
+  Future<CameraDeviceSettings> cameraSettings(int cameraId) async {
+    final d = await _device.cameraSettings(cameraId);
+    StreamSettings extra(String token, String name, int w, int h, int kbps) =>
+        StreamSettings(
+          token: token,
+          name: name,
+          encoding: 'H264',
+          width: w,
+          height: h,
+          frameRate: 15,
+          bitrate: kbps,
+          gop: 30,
+          sizes: [(w, h)],
+          frameRates: const SettingRange(1, 30),
+          gops: const SettingRange(1, 250),
+        );
+    final p = d.picture!;
+    return CameraDeviceSettings(
+      webPage: d.webPage,
+      picture: PictureSettings(
+        brightness: p.brightness,
+        contrast: p.contrast,
+        saturation: p.saturation,
+        sharpness: p.sharpness,
+        irCut: p.irCut,
+        wdr: p.wdr,
+        wdrLevel: p.wdrLevel,
+        backlight: p.backlight,
+        whiteBalance: 'AUTO',
+        defog: 'OFF',
+        noiseReduction: 0.5,
+      ),
+      pictureOptions: PictureOptions(
+        brightness: d.pictureOptions.brightness,
+        contrast: d.pictureOptions.contrast,
+        saturation: d.pictureOptions.saturation,
+        sharpness: d.pictureOptions.sharpness,
+        wdrLevel: d.pictureOptions.wdrLevel,
+        irCut: d.pictureOptions.irCut,
+        wdr: d.pictureOptions.wdr,
+        backlight: d.pictureOptions.backlight,
+        whiteBalance: const ['AUTO', 'MANUAL'],
+        defog: const ['OFF', 'ON', 'AUTO'],
+        noiseReduction: const SettingRange(0, 1),
+      ),
+      streams: [
+        ...d.streams,
+        extra('v2', 'Secondary', 640, 360, 512),
+        extra('v3', 'Mobile', 320, 180, 256),
+      ],
+      lens: const CameraLens(
+        focusMove: 'continuous',
+        focusAuto: true,
+        rotate: 'OFF',
+        rotateModes: ['OFF', 'ON'],
+        degrees: [90, 180, 270],
+        irLamp: ['On', 'Off', 'Auto'],
+      ),
+    );
+  }
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) async {}
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int d) async {}
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) async {}
 
   @override
   Future<void> setPicture(int cameraId, PictureSettings change) async {}
@@ -998,34 +1087,43 @@ void main() {
   for (final (tab, dark) in [
     (CameraSettingsTab.general, false),
     (CameraSettingsTab.network, true),
+    (CameraSettingsTab.image, true),
+    (CameraSettingsTab.image, false),
     (CameraSettingsTab.streams, true),
     (CameraSettingsTab.recording, false),
   ]) {
-    testWidgets('camera settings page: ${tab.name}', (tester) async {
-      tester.view.physicalSize = const Size(1400, 1000);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final board = Board(_SettingsSource());
-      await tester.runAsync(board.refresh);
-      await tester.pumpWidget(
-        MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: buildTheme(dark ? Brightness.dark : Brightness.light),
-          home: CameraSettingsPage(
-            board: board,
-            cameraId: 1,
-            initialTab: tab,
-            templates: const ['Office hours'],
-            actions: VmsActions(editCamera: (c, e) async {}),
+    testWidgets(
+      'camera settings page: ${tab.name} ${dark ? 'dark' : 'light'}',
+      (tester) async {
+        tester.view.physicalSize = const Size(1600, 950);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final board = Board(_SettingsSource());
+        await tester.runAsync(board.refresh);
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: buildTheme(dark ? Brightness.dark : Brightness.light),
+            home: CameraSettingsPage(
+              board: board,
+              cameraId: 1,
+              initialTab: tab,
+              templates: const ['Office hours'],
+              actions: VmsActions(
+                editCamera: (c, e) async {},
+                video: _actions().video,
+                ptz: FakePtz(),
+              ),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await _shot(
-        tester,
-        'camera-settings-${tab.name}-${dark ? 'dark' : 'light'}',
-      );
-    });
+        );
+        await _precache(tester);
+        await _shot(
+          tester,
+          'camera-settings-${tab.name}-${dark ? 'dark' : 'light'}',
+        );
+      },
+    );
   }
 
   Future<Board> shell(
@@ -1413,14 +1511,62 @@ void main() {
       brightness: Brightness.dark,
       views: nine(),
     );
-    await tester.tap(find.byTooltip('Tile options for Perimeter east'));
-    // A tile opens full size on a double tap, so a single tap waits.
-    await tester.pump(kDoubleTapTimeout);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Open full size'));
+    // A double click on a tile opens the camera full size.
+    final atPerimeter =
+        tester.getCenter(find.byTooltip('Tile options for Perimeter east')) +
+        const Offset(-150, 120);
+    await tester.tapAt(atPerimeter);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(atPerimeter);
     await tester.pumpAndSettle();
     await _precache(tester);
     await _shot(tester, 'desktop-camera-dark');
+  });
+
+  testWidgets('desktop camera page with PTZ', (tester) async {
+    await shell(
+      tester,
+      size: const Size(1600, 1000),
+      brightness: Brightness.dark,
+      views: nine(),
+    );
+    // A double click on a tile opens the camera full size.
+    final atMain =
+        tester.getCenter(find.byTooltip('Tile options for Main gate')) +
+        const Offset(-150, 120);
+    await tester.tapAt(atMain);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(atMain);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PTZ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Listen to the camera'));
+    await tester.pumpAndSettle();
+    await _precache(tester);
+    await _shot(tester, 'desktop-camera-ptz-dark');
+    await tester.tap(find.byTooltip('Outputs'));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-camera-outputs-dark');
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(
+      tester.getCenter(find.byTooltip('Tile options for Main gate')) +
+          const Offset(-150, 120),
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-live-hover-dark');
+    await mouse.removePointer();
+    await tester.tapAt(
+      tester.getCenter(find.byTooltip('Tile options for Car park north')) +
+          const Offset(-150, 120),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-tile-right-click-dark');
   });
 
   testWidgets('phone', (tester) async {

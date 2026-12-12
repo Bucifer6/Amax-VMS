@@ -10,8 +10,8 @@ import '../ui/widgets.dart';
 import 'cameras.dart';
 import 'event_prefs.dart';
 
-/// Focus: the whole site at a glance. Every camera is a cell of a
-/// honeycomb, grouped by area and coloured by what needs attention, under
+/// Focus: the whole site at a glance. Every camera is a status card,
+/// grouped by area and coloured by what needs attention, under
 /// a row of counts. Only the events the operator chose to see colour it.
 /// Beside it, what needs attention now; pointing at a cell previews its
 /// live video and selecting one keeps it there with its alarms.
@@ -58,7 +58,7 @@ class _FocusPageState extends State<FocusPage> {
         final all = widget.board.tiles;
         if (all.isEmpty) {
           return const EmptyState(
-            icon: Icons.hexagon_outlined,
+            icon: Icons.radar,
             title: 'No cameras yet',
             message: 'Cameras appear here once an admin adds them.',
           );
@@ -134,7 +134,7 @@ class _FocusPageState extends State<FocusPage> {
                       children: [
                         for (final e in sections.entries) ...[
                           if (e.key.isNotEmpty) _AreaHeading(e.key, e.value),
-                          Honeycomb(
+                          StatusGrid(
                             tiles: e.value,
                             selected: _selected,
                             onHover: widget.wide
@@ -431,9 +431,9 @@ class _AreaHeading extends StatelessWidget {
   }
 }
 
-/// Lays cameras out as touching hexagons, in rows that fill the width.
-class Honeycomb extends StatelessWidget {
-  const Honeycomb({
+/// Lays cameras out as status cards in a grid that fills the width.
+class StatusGrid extends StatelessWidget {
+  const StatusGrid({
     super.key,
     required this.tiles,
     required this.onTap,
@@ -446,45 +446,37 @@ class Honeycomb extends StatelessWidget {
   final ValueChanged<int?>? onHover;
   final int? selected;
 
-  /// Distance from a hexagon's centre to a corner.
-  static const radius = 62.0;
-  static const gap = 5.0;
+  static const cardWidth = 210.0;
+  static const cardHeight = 76.0;
+  static const gap = 10.0;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, box) {
-        // Pointy-top hexagons: odd rows shift right by half a cell.
-        final w = math.sqrt(3) * radius;
-        final h = 2 * radius;
-        final stepX = w + gap;
-        final stepY = 1.5 * radius + gap;
-        final usable = box.maxWidth - 32 - w / 2;
-        final perRow = math.max(1, (usable / stepX).floor());
-        final rows = (tiles.length / perRow).ceil();
-        final height = (rows - 1) * stepY + h + 24;
-        return SizedBox(
-          width: box.maxWidth,
-          height: height,
-          child: Stack(
+        final usable = box.maxWidth - 32;
+        final perRow = math.max(
+          1,
+          ((usable + gap) / (cardWidth + gap)).floor(),
+        );
+        final w = (usable - gap * (perRow - 1)) / perRow;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
             children: [
-              for (var i = 0; i < tiles.length; i++)
-                Positioned(
-                  left:
-                      16 +
-                      (i % perRow) * stepX +
-                      ((i ~/ perRow).isOdd ? stepX / 2 : 0),
-                  top: 12 + (i ~/ perRow) * stepY,
+              for (final t in tiles)
+                SizedBox(
                   width: w,
-                  height: h,
-                  child: HexCell(
-                    tile: tiles[i],
-                    selected: tiles[i].camera.id == selected,
-                    onTap: () => onTap(tiles[i].camera.id),
+                  height: cardHeight,
+                  child: StatusCard(
+                    tile: t,
+                    selected: t.camera.id == selected,
+                    onTap: () => onTap(t.camera.id),
                     onHover: onHover == null
                         ? null
-                        : (inside) =>
-                              onHover!(inside ? tiles[i].camera.id : null),
+                        : (inside) => onHover!(inside ? t.camera.id : null),
                   ),
                 ),
             ],
@@ -495,8 +487,11 @@ class Honeycomb extends StatelessWidget {
   }
 }
 
-class HexCell extends StatelessWidget {
-  const HexCell({
+/// One camera at a glance: a coloured state strip, its state icon, name
+/// and state. Alarms and activity fill the card with their colour so they
+/// stand out across a room.
+class StatusCard extends StatelessWidget {
+  const StatusCard({
     super.key,
     required this.tile,
     required this.onTap,
@@ -511,150 +506,122 @@ class HexCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final colors = StateColors.read(context);
     final a = tile.attention;
     final state = colors.of(a);
     final strong = a == Attention.alarm || a == Attention.motion;
+    final quiet = a == Attention.offline || a == Attention.unknown;
     final fill = strong
-        ? state
-        : a == Attention.offline || a == Attention.unknown
-        ? scheme.surfaceContainerHighest
+        ? state.withValues(alpha: 0.16)
         : scheme.surfaceContainerHigh;
-    // Dark text on light fills, light text on dark ones.
-    final ink = strong ? readableOn(fill) : scheme.onSurface;
-    final iconColor = strong ? ink : state;
     return Semantics(
       button: true,
       selected: selected,
       label:
           '${tile.name}, ${attentionLabel(a)}'
           '${tile.recording ? ', recording' : ''}',
-      // Clipping to the hexagon also limits taps and pointing to its shape.
-      child: ClipPath(
-        clipper: const _HexClip(),
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onEnter: onHover == null ? null : (_) => onHover!(true),
-          onExit: onHover == null ? null : (_) => onHover!(false),
-          child: GestureDetector(
+      excludeSemantics: true,
+      child: MouseRegion(
+        onEnter: onHover == null ? null : (_) => onHover!(true),
+        onExit: onHover == null ? null : (_) => onHover!(false),
+        child: Material(
+          color: fill,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: selected
+                  ? scheme.primary
+                  : strong
+                  ? state
+                  : scheme.outlineVariant,
+              width: selected || strong ? 2 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
             onTap: onTap,
-            child: CustomPaint(
-              painter: _HexPainter(
-                fill: fill,
-                // A state-coloured rim on quiet cells; Amax gold when
-                // selected.
-                edge: selected
-                    ? AmaxBrand.gold
-                    : strong
-                    ? ink.withValues(alpha: 0.35)
-                    : state.withValues(alpha: 0.7),
-                // Half the stroke is clipped away at the edge.
-                edgeWidth: selected ? 8 : 3,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 24,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(width: 5, color: state),
+                const SizedBox(width: 12),
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: state.withValues(alpha: strong ? 0.28 : 0.14),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(attentionIcon(a), size: 20, color: state),
+                  ),
                 ),
-                child: ExcludeSemantics(
+                const SizedBox(width: 12),
+                Expanded(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Text(
+                        tile.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: quiet ? scheme.onSurfaceVariant : null,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
                       Row(
-                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(attentionIcon(a), color: iconColor, size: 22),
+                          Flexible(
+                            child: Text(
+                              a == Attention.alarm && tile.alarms > 1
+                                  ? '${tile.alarms} alarms'
+                                  : attentionLabel(a),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: a == Attention.normal
+                                    ? scheme.onSurfaceVariant
+                                    : state,
+                                fontWeight: strong ? FontWeight.w700 : null,
+                              ),
+                            ),
+                          ),
                           if (tile.recording) ...[
-                            const SizedBox(width: 4),
+                            const SizedBox(width: 8),
                             Container(
                               width: 7,
                               height: 7,
                               decoration: BoxDecoration(
-                                color: strong ? ink : colors.recording,
+                                color: colors.recording,
                                 shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Rec',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
                               ),
                             ),
                           ],
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        tile.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(color: ink, fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        a == Attention.alarm && tile.alarms > 1
-                            ? '${tile.alarms} alarms'
-                            : attentionLabel(a),
-                        maxLines: 1,
-                        style: Theme.of(context).textTheme.labelSmall
-                            ?.copyWith(color: strong ? ink : state),
-                      ),
                     ],
                   ),
                 ),
-              ),
+                const SizedBox(width: 8),
+              ],
             ),
           ),
         ),
       ),
     );
   }
-}
-
-Path _hexPath(Size s) {
-  final w = s.width, h = s.height;
-  return Path()
-    ..moveTo(w / 2, 0)
-    ..lineTo(w, h / 4)
-    ..lineTo(w, h * 3 / 4)
-    ..lineTo(w / 2, h)
-    ..lineTo(0, h * 3 / 4)
-    ..lineTo(0, h / 4)
-    ..close();
-}
-
-class _HexClip extends CustomClipper<Path> {
-  const _HexClip();
-
-  @override
-  Path getClip(Size size) => _hexPath(size);
-
-  @override
-  bool shouldReclip(_HexClip old) => false;
-}
-
-class _HexPainter extends CustomPainter {
-  _HexPainter({
-    required this.fill,
-    required this.edge,
-    required this.edgeWidth,
-  });
-
-  final Color fill, edge;
-  final double edgeWidth;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = _hexPath(size);
-    canvas.drawPath(path, Paint()..color = fill);
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = edge
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = edgeWidth,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_HexPainter old) =>
-      old.fill != fill || old.edge != edge || old.edgeWidth != edgeWidth;
 }
 
 /// What needs attention now, newest first, as the operator chose to see

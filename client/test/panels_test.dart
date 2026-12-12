@@ -12,7 +12,7 @@ import 'package:amax_vms/ui/theme.dart';
 import 'axis_features_test.dart' show FakeButtons;
 import 'maps_test.dart' show FakeMaps;
 import 'board_test.dart' show FakeSource;
-import 'shell_test.dart' show admin, app, setSize, viewer;
+import 'shell_test.dart' show admin, app, hoverOver, setSize, viewer;
 import 'view_editor_test.dart' show TileFake;
 
 Finder fieldIn(int i) => find
@@ -157,6 +157,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byTooltip('Raise an alarm'), findsNothing);
+      await hoverOver(tester, find.byType(VideoTile).first);
+      await tester.pump(kDoubleTapTimeout);
       await tester.tap(find.byTooltip('Trigger action'));
       await tester.pump(kDoubleTapTimeout);
       await tester.pumpAndSettle();

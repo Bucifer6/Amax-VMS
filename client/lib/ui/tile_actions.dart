@@ -76,8 +76,8 @@ Future<int?> _pickMinutes(BuildContext context, CameraTile tile) =>
       ),
     );
 
-/// The always-visible buttons on a live tile: record now, trigger an
-/// action and open full size.
+/// The buttons on a live tile: record now and trigger an action. A double
+/// click opens the camera full size.
 class TileQuickActions extends StatelessWidget {
   const TileQuickActions({
     super.key,
@@ -140,7 +140,6 @@ class TileQuickActions extends StatelessWidget {
         ),
         if (onTrigger != null)
           button('Trigger action', Icons.touch_app_outlined, onTrigger!),
-        button('Open full size', Icons.open_in_full, onOpen),
       ],
     );
   }

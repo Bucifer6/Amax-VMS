@@ -195,12 +195,18 @@ class CameraPictureForm extends StatefulWidget {
     required this.cameraId,
     required this.picture,
     required this.options,
+    this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 16),
+    this.leading = const [],
   });
 
   final CameraDeviceSource source;
   final int cameraId;
   final PictureSettings picture;
   final PictureOptions options;
+  final EdgeInsets padding;
+
+  /// Shown above the picture settings, in the same scrolling list.
+  final List<Widget> leading;
 
   @override
   State<CameraPictureForm> createState() => _CameraPictureFormState();
@@ -216,6 +222,11 @@ class _CameraPictureFormState extends State<CameraPictureForm>
   late String _wdr = widget.picture.wdr;
   late double? _wdrLevel = widget.picture.wdrLevel;
   late String _backlight = widget.picture.backlight;
+  late String _whiteBalance = widget.picture.whiteBalance;
+  late String _stabilization = widget.picture.stabilization;
+  late String _defog = widget.picture.defog;
+  late String _tone = widget.picture.tone;
+  late double? _noise = widget.picture.noiseReduction;
 
   @override
   bool get wantKeepAlive => true;
@@ -234,8 +245,63 @@ class _CameraPictureFormState extends State<CameraPictureForm>
       wdr: _wdr != p.wdr || _wdrLevel != p.wdrLevel ? _wdr : '',
       wdrLevel: _wdr != p.wdr || _wdrLevel != p.wdrLevel ? _wdrLevel : null,
       backlight: changed(_backlight, p.backlight),
+      whiteBalance: changed(_whiteBalance, p.whiteBalance),
+      stabilization: changed(_stabilization, p.stabilization),
+      defog: changed(_defog, p.defog),
+      tone: changed(_tone, p.tone),
+      noiseReduction: diff(_noise, p.noiseReduction),
     );
   }
+
+  /// A row of buttons for a mode the camera offers more than one of;
+  /// [names] gives the modes shown and their words.
+  Widget _modes(
+    String label,
+    String value,
+    List<String> offered,
+    Map<String, String> names,
+    ValueChanged<String> onChanged, {
+    Key? key,
+  }) {
+    String? match(String m) =>
+        names.keys.where((k) => k.toUpperCase() == m.toUpperCase()).firstOrNull;
+    final shown = [
+      for (final m in offered)
+        if (match(m) != null) m,
+    ];
+    if (shown.length < 2 || value.isEmpty) return const SizedBox.shrink();
+    final selected = shown
+        .where((m) => m.toUpperCase() == value.toUpperCase())
+        .toSet();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        children: [
+          SizedBox(width: _labelWidth, child: Text(label)),
+          Expanded(
+            child: SegmentedButton<String>(
+              key: key,
+              showSelectedIcon: false,
+              emptySelectionAllowed: true,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              segments: [
+                for (final m in shown)
+                  ButtonSegment(value: m, label: Text(names[match(m)]!)),
+              ],
+              selected: selected,
+              onSelectionChanged: busy
+                  ? null
+                  : (v) {
+                      if (v.isNotEmpty) onChanged(v.first);
+                    },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static const _labelWidth = 120.0;
 
   Widget _slider(
     String label,
@@ -247,7 +313,7 @@ class _CameraPictureFormState extends State<CameraPictureForm>
     final v = value.clamp(range.min, range.max).toDouble();
     return Row(
       children: [
-        SizedBox(width: 130, child: Text(label)),
+        SizedBox(width: _labelWidth, child: Text(label)),
         Expanded(
           child: Slider(
             value: v,
@@ -278,8 +344,9 @@ class _CameraPictureFormState extends State<CameraPictureForm>
         if (dayNight.containsKey(m)) m,
     ];
     return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+      padding: widget.padding,
       children: [
+        ...widget.leading,
         _slider(
           'Brightness',
           _brightness,
@@ -308,9 +375,12 @@ class _CameraPictureFormState extends State<CameraPictureForm>
           const SizedBox(height: 12),
           Row(
             children: [
-              const SizedBox(width: 130, child: Text('Day and night')),
+              const SizedBox(width: _labelWidth, child: Text('Day and night')),
               Expanded(
                 child: SegmentedButton<String>(
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                  ),
                   segments: [
                     for (final m in irModes)
                       ButtonSegment(value: m, label: Text(dayNight[m]!)),
@@ -326,6 +396,7 @@ class _CameraPictureFormState extends State<CameraPictureForm>
         ],
         if (o.wdr.contains('ON') && o.wdr.contains('OFF') && _wdr.isNotEmpty)
           SwitchListTile(
+            dense: true,
             contentPadding: EdgeInsets.zero,
             title: const Text('Wide dynamic range'),
             subtitle: const Text('Evens out bright windows and dark corners.'),
@@ -345,6 +416,7 @@ class _CameraPictureFormState extends State<CameraPictureForm>
             o.backlight.contains('OFF') &&
             _backlight.isNotEmpty)
           SwitchListTile(
+            dense: true,
             contentPadding: EdgeInsets.zero,
             title: const Text('Backlight compensation'),
             subtitle: const Text('Brightens people against a bright light.'),
@@ -352,6 +424,35 @@ class _CameraPictureFormState extends State<CameraPictureForm>
             onChanged: busy
                 ? null
                 : (on) => setState(() => _backlight = on ? 'ON' : 'OFF'),
+          ),
+        _modes('White balance', _whiteBalance, o.whiteBalance, const {
+          'AUTO': 'Auto',
+          'MANUAL': 'Hold',
+        }, (v) => setState(() => _whiteBalance = v)),
+        _modes('Stabilisation', _stabilization, o.stabilization, const {
+          'OFF': 'Off',
+          'ON': 'On',
+          'AUTO': 'Auto',
+        }, (v) => setState(() => _stabilization = v)),
+        _modes(
+          'Defog',
+          _defog,
+          o.defog,
+          const {'OFF': 'Off', 'ON': 'On', 'AUTO': 'Auto'},
+          (v) => setState(() => _defog = v),
+          key: const ValueKey('picture-defog'),
+        ),
+        _modes('Tone balance', _tone, o.tone, const {
+          'OFF': 'Off',
+          'ON': 'On',
+          'AUTO': 'Auto',
+        }, (v) => setState(() => _tone = v)),
+        if (o.noiseReduction != null && _noise != null)
+          _slider(
+            'Noise reduction',
+            _noise! * 100,
+            const SettingRange(0, 100),
+            (v) => setState(() => _noise = v.roundToDouble() / 100),
           ),
         const SizedBox(height: 16),
         Align(
@@ -382,6 +483,24 @@ String recordedStreamToken(List<StreamSettings> streams) {
       .token;
 }
 
+/// The stream small live tiles, phones and remote viewing use: the
+/// camera's smallest, as the server picks it; "" when it has only one.
+String liveStreamToken(List<StreamSettings> streams) {
+  final pool = streams
+      .where((s) => !s.encoding.toUpperCase().contains('JPEG'))
+      .toList();
+  if (pool.length < 2) return '';
+  final rec = recordedStreamToken(streams);
+  final small = pool.reduce(
+    (a, b) => a.width * a.height < b.width * b.height ? a : b,
+  );
+  final big = pool.firstWhere((s) => s.token == rec, orElse: () => small);
+  return small.token == rec ||
+          small.width * small.height >= big.width * big.height
+      ? ''
+      : small.token;
+}
+
 /// A bandwidth in words: 2.60 Mbit/s, or 800 kbit/s.
 String bandwidthText(int kbps) => kbps >= 1000
     ? '${(kbps / 1000).toStringAsFixed(2)} Mbit/s'
@@ -396,11 +515,13 @@ class CameraStreamsForm extends StatelessWidget {
     required this.cameraId,
     required this.streams,
     this.onApplyToOthers,
+    this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 16),
   });
 
   final CameraDeviceSource source;
   final int cameraId;
   final List<StreamSettings> streams;
+  final EdgeInsets padding;
 
   /// Copies the recorded stream's settings to other cameras; null hides
   /// the button.
@@ -412,8 +533,14 @@ class CameraStreamsForm extends StatelessWidget {
     final recorded = recordedStreamToken(streams);
     final total = streams.fold<int>(0, (n, s) => n + s.bitrate);
     final rec = streams.where((s) => s.token == recorded).firstOrNull;
+    final liveToken = liveStreamToken(streams);
+    final live = streams.where((s) => s.token == liveToken).firstOrNull;
+    final more = [
+      for (final s in streams)
+        if (s.token != recorded && s.token != liveToken) s,
+    ];
     return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+      padding: padding,
       children: [
         Center(
           child: ConstrainedBox(
@@ -443,16 +570,47 @@ class CameraStreamsForm extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'The recorded stream is the camera\'s largest. Changing a stream '
-                  'restarts its live video and recording for a few seconds.',
+                  'Amax VMS records the main stream and uses the live '
+                  'stream for small tiles, phones and remote viewing. '
+                  'Changing a stream restarts its video for a few seconds.',
                   style: theme.textTheme.bodySmall,
                 ),
-                for (final s in streams)
+                if (rec != null)
                   _StreamCard(
                     source: source,
                     cameraId: cameraId,
-                    stream: s,
-                    recorded: s.token == recorded,
+                    stream: rec,
+                    recorded: true,
+                    role: 'Main stream',
+                  ),
+                if (live != null)
+                  _StreamCard(
+                    source: source,
+                    cameraId: cameraId,
+                    stream: live,
+                    role: 'Live stream',
+                  ),
+                if (more.isNotEmpty)
+                  Card(
+                    margin: const EdgeInsets.only(top: 12),
+                    clipBehavior: Clip.antiAlias,
+                    child: ExpansionTile(
+                      key: const ValueKey('more-streams'),
+                      title: Text('More streams (${more.length})'),
+                      subtitle: const Text(
+                        'Other streams the camera offers. Amax VMS does not '
+                        'use them.',
+                      ),
+                      childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                      children: [
+                        for (final s in more)
+                          _StreamCard(
+                            source: source,
+                            cameraId: cameraId,
+                            stream: s,
+                          ),
+                      ],
+                    ),
                   ),
               ],
             ),
@@ -469,11 +627,16 @@ class _StreamCard extends StatefulWidget {
     required this.cameraId,
     required this.stream,
     this.recorded = false,
+    this.role = '',
   });
 
   final CameraDeviceSource source;
   final int cameraId;
   final StreamSettings stream;
+
+  /// What Amax VMS uses the stream for: "Main stream", "Live stream" or
+  /// "" for one it doesn't use.
+  final String role;
 
   /// True for the stream the server records.
   final bool recorded;
@@ -537,10 +700,10 @@ class _StreamCardState extends State<_StreamCard> with _Applying {
   }
 
   Widget _row(String label, Widget field, {String? trailing}) => Padding(
-    padding: const EdgeInsets.only(top: 12),
+    padding: const EdgeInsets.only(top: 10),
     child: Row(
       children: [
-        SizedBox(width: 130, child: Text(label)),
+        SizedBox(width: 120, child: Text(label)),
         Expanded(child: field),
         if (trailing != null)
           SizedBox(width: 64, child: Text(trailing, textAlign: TextAlign.end)),
@@ -563,7 +726,7 @@ class _StreamCardState extends State<_StreamCard> with _Applying {
       key: ValueKey('stream-${s.token}'),
       margin: const EdgeInsets.only(top: 12),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -573,9 +736,16 @@ class _StreamCardState extends State<_StreamCard> with _Applying {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  s.name.isEmpty ? s.token : s.name,
+                  widget.role.isNotEmpty
+                      ? widget.role
+                      : (s.name.isEmpty ? s.token : s.name),
                   style: theme.textTheme.titleMedium,
                 ),
+                if (widget.role.isNotEmpty)
+                  Text(
+                    '(${s.name.isEmpty ? s.token : s.name})',
+                    style: theme.textTheme.bodySmall,
+                  ),
                 if (widget.recorded)
                   const Chip(
                     avatar: Icon(Icons.fiber_manual_record, size: 14),

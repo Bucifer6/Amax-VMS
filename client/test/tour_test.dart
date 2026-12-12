@@ -3,7 +3,8 @@ import 'package:amax_vms/state/views.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'shell_test.dart' show admin, app, setSize, setUpBoard, videoActions;
+import 'shell_test.dart'
+    show admin, app, hoverOver, setSize, setUpBoard, videoActions;
 
 void main() {
   testWidgets('a tile tours cameras and replays the last 30 seconds', (
@@ -25,6 +26,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await hoverOver(tester, find.byTooltip('Tile options for Front'));
     await tester.tap(find.byTooltip('Tile options for Front'));
     // A tile opens full size on a double tap, so a single tap waits.
     await tester.pump(kDoubleTapTimeout);
@@ -48,6 +50,7 @@ void main() {
     await tester.pump(const Duration(seconds: 30));
     expect(find.text('Tour 2/2'), findsOneWidget, reason: 'held');
 
+    await hoverOver(tester, find.byTooltip('Tile options for Yard'));
     await tester.tap(find.byTooltip('Tile options for Yard'));
     // A tile opens full size on a double tap, so a single tap waits.
     await tester.pump(kDoubleTapTimeout);
@@ -56,6 +59,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(replayed, startsWith('cam2_hi@'));
 
+    await hoverOver(tester, find.byTooltip('Tile options for Yard'));
     await tester.tap(find.byTooltip('Tile options for Yard'));
     // A tile opens full size on a double tap, so a single tap waits.
     await tester.pump(kDoubleTapTimeout);
