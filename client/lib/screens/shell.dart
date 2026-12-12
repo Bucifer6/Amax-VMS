@@ -6,6 +6,7 @@ import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
 import '../ui/brand.dart';
+import '../state/data_saver.dart';
 import '../ui/theme.dart';
 import '../ui/two_factor.dart';
 import '../ui/verify_export.dart';
@@ -526,6 +527,7 @@ class _HomeShellState extends State<HomeShell> {
             'system' => widget.theme.set(ThemeMode.system),
             'light' => widget.theme.set(ThemeMode.light),
             'dark' => widget.theme.set(ThemeMode.dark),
+            'data-saver' => dataSaver.set(!dataSaver.value),
             _ => null,
           },
           itemBuilder: (_) => [
@@ -544,6 +546,17 @@ class _HomeShellState extends State<HomeShell> {
                 checked: mode.name == value,
                 child: Text(label),
               ),
+            const PopupMenuDivider(),
+            CheckedPopupMenuItem(
+              value: 'data-saver',
+              checked: dataSaver.value,
+              child: const Tooltip(
+                message:
+                    'Live video uses each camera\'s small stream, even full '
+                    'screen: for mobile data or a slow connection.',
+                child: Text('Save data'),
+              ),
+            ),
             const PopupMenuDivider(),
             if (widget.user.isAdmin && widget.admin != null)
               const PopupMenuItem(

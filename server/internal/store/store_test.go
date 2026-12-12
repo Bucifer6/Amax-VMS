@@ -184,3 +184,50 @@ func TestCameraRecordingSettings(t *testing.T) {
 		t.Errorf("open alarm should run past now: %v", r1)
 	}
 }
+
+func TestCameraSecurityAndLimits(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	cam := &Camera{Name: "Gate", DeviceURL: "http://10.0.0.8/onvif/device_service", Streams: []Stream{
+		{ProfileToken: "p1", Name: "High", RTSPURL: "rtsp://10.0.0.8/high"},
+		{ProfileToken: "p2", Name: "Low", RTSPURL: "rtsp://10.0.0.8/low"},
+	}}
+	if err := s.AddCamera(ctx, cam); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Camera(ctx, cam.ID)
+	if got.Secure != (Encryption{Control: "http", Video: "rtsp"}) {
+		t.Errorf("new plain camera: %+v", got.Secure)
+	}
+	if err := s.SetCameraSecurity(ctx, cam.ID, "https://10.0.0.8/onvif/device_service", "aa", false, []Stream{
+		{ProfileToken: "p1", RTSPURL: "rtsps://10.0.0.8:322/high", TLSFingerprint: "bb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Camera(ctx, cam.ID)
+	if got.TLSFingerprint != "aa" || got.Streams[0].TLSFingerprint != "bb" || got.Streams[1].RTSPURL != "rtsp://10.0.0.8/low" {
+		t.Errorf("after securing: %+v", got)
+	}
+	if got.Secure != (Encryption{Control: "https", Video: "mixed"}) {
+		t.Errorf("secured camera: %+v", got.Secure)
+	}
+
+	l, err := s.StreamLimits(ctx)
+	if err != nil || l != DefaultStreamLimits {
+		t.Errorf("default limits: %+v %v", l, err)
+	}
+	if err := s.SetStreamLimits(ctx, StreamLimits{MaxOutboundMbps: -1}); err == nil {
+		t.Error("negative limit saved")
+	}
+	want := StreamLimits{MaxOutboundMbps: 300, MaxStreamsPerUser: 16, MaxViewersPerStream: 10}
+	if err := s.SetStreamLimits(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.StreamLimits(ctx); l != want {
+		t.Errorf("limits %+v, want %+v", l, want)
+	}
+}

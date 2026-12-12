@@ -11,6 +11,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -268,6 +270,14 @@ func serve(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		// MediaMTX's API lists camera addresses with their passwords, so
+		// only the server, with credentials made fresh at each start, may
+		// use it, not any program on this machine.
+		apiPass := make([]byte, 24)
+		if _, err := rand.Read(apiPass); err != nil {
+			return err
+		}
+		apiServer.MediaAPIUser, apiServer.MediaAPIPass = "amaxvms-server", hex.EncodeToString(apiPass)
 		authSrv := &http.Server{Handler: apiServer.MediaAuthHandler(), ReadHeaderTimeout: 5 * time.Second}
 		go authSrv.Serve(authLn)
 		defer authSrv.Close()
@@ -280,9 +290,14 @@ func serve(ctx context.Context, args []string) error {
 			CertFile:      filepath.Join(dataAbs, "server.crt"),
 			KeyFile:       filepath.Join(dataAbs, "server.key"),
 			RetentionDays: *retention,
+			APIUser:       apiServer.MediaAPIUser,
+			APIPass:       apiServer.MediaAPIPass,
 		}, log)
 		if err != nil {
 			return err
+		}
+		if lim, err := db.StreamLimits(ctx); err == nil {
+			mgr.SetMaxReaders(lim.MaxViewersPerStream)
 		}
 		cams, err := db.Cameras(ctx)
 		if err != nil {
@@ -305,9 +320,14 @@ func serve(ctx context.Context, args []string) error {
 		})
 
 		// Watch MediaMTX for cameras going on or offline and recording stopping.
-		mon := &media.Monitor{APIURL: fmt.Sprintf("http://127.0.0.1:%d", mgr.Settings().APIPort), Bus: bus}
+		// It also measures live video traffic, for the viewer limits.
+		mon := &media.Monitor{APIURL: fmt.Sprintf("http://127.0.0.1:%d", mgr.Settings().APIPort), Bus: bus,
+			APIUser: apiServer.MediaAPIUser, APIPass: apiServer.MediaAPIPass}
 		apiServer.Monitor = mon
-		go mon.Run(ctx, 10*time.Second)
+		go mon.Run(ctx, 3*time.Second)
+		// Cameras added before encrypted links existed move to HTTPS and
+		// RTSPS where they can.
+		go apiServer.SecureCameras(ctx)
 	}
 
 	srv := &http.Server{
