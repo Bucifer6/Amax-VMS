@@ -199,6 +199,8 @@ func newAdminTool(svc adminService, host string) *adminTool {
 	t.mux.HandleFunc("POST /api/backup", t.backup)
 	t.mux.HandleFunc("POST /api/restore", t.restore)
 	t.mux.HandleFunc("GET /api/update", t.update)
+	t.mux.HandleFunc("GET /api/accounts", t.accounts)
+	t.mux.HandleFunc("POST /api/reset-password", t.resetPassword)
 	t.mux.HandleFunc("POST /api/bye", func(w http.ResponseWriter, _ *http.Request) {
 		t.bye.Store(time.Now().UnixMilli())
 		w.WriteHeader(http.StatusNoContent)
@@ -828,4 +830,50 @@ func tailFile(path string, lines int) (string, error) {
 		all = all[len(all)-lines:]
 	}
 	return strings.Join(all, "\n"), nil
+}
+
+// accounts lists the server's user accounts, for the password reset.
+func (t *adminTool) accounts(w http.ResponseWriter, r *http.Request) {
+	c, err := t.config()
+	if err != nil {
+		adminError(w, http.StatusConflict, err)
+		return
+	}
+	list, err := listAccounts(r.Context(), c.DataDir)
+	if errors.Is(err, errNoDatabase) {
+		adminJSON(w, http.StatusOK, map[string]any{"accounts": []accountInfo{}})
+		return
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, err)
+		return
+	}
+	adminJSON(w, http.StatusOK, map[string]any{"accounts": list})
+}
+
+// resetPassword gives an account a new password and shows it once.
+func (t *adminTool) resetPassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username      string `json:"username"`
+		KeepTwoFactor bool   `json:"keep_two_factor"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
+		adminError(w, http.StatusBadRequest, err)
+		return
+	}
+	c, err := t.config()
+	if err != nil {
+		adminError(w, http.StatusConflict, err)
+		return
+	}
+	password, u, err := resetAccount(r.Context(), c.DataDir, req.Username, req.KeepTwoFactor, t.svc.Own)
+	if errors.Is(err, store.ErrNotFound) {
+		adminError(w, http.StatusNotFound, fmt.Errorf("there is no account called %q", req.Username))
+		return
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, err)
+		return
+	}
+	adminJSON(w, http.StatusOK, map[string]any{"username": u.Username, "password": password, "two_factor": u.TwoFactor})
 }
