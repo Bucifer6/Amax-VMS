@@ -176,6 +176,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras/{id}/ptz", s.require(operator, s.ptzInfo))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))
+	mux.Handle("POST /api/v1/cameras/{id}/ptz/point", s.require(operator, s.ptzPoint))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))

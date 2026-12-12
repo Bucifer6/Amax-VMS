@@ -567,6 +567,21 @@ class Relay {
 }
 
 /// Whether a camera can pan, tilt or zoom, and its presets.
+/// What the server did with a click-to-point request.
+class PtzPointResult {
+  const PtzPointResult({this.exact = true, this.method = ''});
+
+  /// False when the camera can't be aimed exactly and the server guessed
+  /// its field of view: the move lands near the spot.
+  final bool exact;
+  final String method;
+
+  factory PtzPointResult.fromJson(Map<String, dynamic> j) => PtzPointResult(
+    exact: j['exact'] as bool? ?? true,
+    method: j['method'] as String? ?? '',
+  );
+}
+
 class PtzInfo {
   const PtzInfo({required this.supported, this.presets = const []});
 

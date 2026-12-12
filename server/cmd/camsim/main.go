@@ -232,6 +232,24 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if strings.Contains(body, "GetNodes") {
+			// Offers moves in field-of-view units, for click to point.
+			reply(w, `<tptz:GetNodesResponse><tptz:PTZNode token="node0"><tt:SupportedPTZSpaces>`+
+				`<tt:RelativePanTiltTranslationSpace><tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange><tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange></tt:RelativePanTiltTranslationSpace>`+
+				`<tt:RelativePanTiltTranslationSpace><tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange><tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange></tt:RelativePanTiltTranslationSpace>`+
+				`<tt:RelativeZoomTranslationSpace><tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange></tt:RelativeZoomTranslationSpace>`+
+				`</tt:SupportedPTZSpaces></tptz:PTZNode></tptz:GetNodesResponse>`)
+			return
+		}
+		if strings.Contains(body, "RelativeMove") {
+			move := body
+			if i, j := strings.Index(body, "<tptz:Translation>"), strings.Index(body, "</tptz:Translation>"); i >= 0 && j > i {
+				move = body[i+len("<tptz:Translation>") : j]
+			}
+			log.Printf("camera %d: PTZ RelativeMove %s", c.n, move)
+			reply(w, `<tptz:RelativeMoveResponse/>`)
+			return
+		}
 		if strings.Contains(body, "GetPresets") {
 			reply(w, `<tptz:GetPresetsResponse><tptz:Preset token="1"><tt:Name>Gate</tt:Name></tptz:Preset><tptz:Preset token="2"><tt:Name>Car park</tt:Name></tptz:Preset></tptz:GetPresetsResponse>`)
 			return

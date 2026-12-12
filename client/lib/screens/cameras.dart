@@ -9,11 +9,11 @@ import '../state/board.dart';
 import '../state/groups.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
+import '../ui/ptz_point.dart';
 import '../ui/relays.dart';
 import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
 import '../ui/zones.dart';
-import '../ui/zoom.dart';
 
 /// Every camera as a card, for phones and narrow windows.
 class CameraWall extends StatelessWidget {
@@ -375,7 +375,12 @@ class CameraPage extends StatelessWidget {
                               'media service running, or this camera has no '
                               'streams.',
                             )
-                          : ZoomableVideo(
+                          : PtzVideo(
+                              cameraId: cameraId,
+                              source: user.canAcknowledge ? actions.ptz : null,
+                              aspect: live.width > 0 && live.height > 0
+                                  ? live.width / live.height
+                                  : 16 / 9,
                               child: actions.video!(context, live, true),
                             ),
                     ),
