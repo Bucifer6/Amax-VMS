@@ -32,6 +32,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
+import '../../test/camera_clocks_test.dart' show FakeClocks;
+import 'package:amax_vms/screens/camera_clocks.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -1258,6 +1260,26 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'camera-analytics-dark');
   });
+
+  for (final b in Brightness.values) {
+    testWidgets('camera clocks ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1100, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: Scaffold(
+            appBar: AppBar(title: const Text('Camera clocks')),
+            body: CameraClocksTab(source: FakeClocks()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'camera-clocks-${b.name}');
+    });
+  }
 
   testWidgets('camera recording schedule', (tester) async {
     tester.view.physicalSize = const Size(1000, 1100);

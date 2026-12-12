@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'clocks.dart';
 import 'models.dart';
 import 'relay.dart';
 
@@ -512,7 +513,8 @@ class ApiClient
         SetupSource,
         ActionSource,
         StreamingSource,
-        CameraEncryptionSource {
+        CameraEncryptionSource,
+        ClockSource {
   ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
     : _http = http ?? HttpClient() {
     _http.connectionTimeout = const Duration(seconds: 10);
@@ -1672,6 +1674,33 @@ class ApiClient
         RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
     ];
   }
+
+  @override
+  Future<ClockOverview> clocks() async => ClockOverview.fromJson(
+    await _request('GET', '/api/v1/clocks') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<ClockOverview> setTimeSync(TimeSyncSettings settings) async =>
+      ClockOverview.fromJson(
+        await _request('PUT', '/api/v1/clocks', body: settings.toJson())
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<ClockOverview> syncClocks() async => ClockOverview.fromJson(
+    await _request('POST', '/api/v1/clocks/sync') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<CameraClock> setCameraClockSync(int cameraId, bool sync) async =>
+      CameraClock.fromJson(
+        await _request(
+          'PUT',
+          '/api/v1/cameras/$cameraId/clock',
+          body: {'sync': sync},
+        ) as Map<String, dynamic>,
+      );
 
   @override
   Future<List<EmailGroup>> emailGroups() async {

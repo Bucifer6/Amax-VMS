@@ -88,6 +88,9 @@ type Server struct {
 	Relays RelayController
 	// Devices restarts cameras and changes their passwords; nil uses ONVIF.
 	Devices DeviceAdmin
+	// Clocks keeps cameras' clocks on the server's time; nil turns the
+	// camera clocks page off.
+	Clocks ClockKeeper
 	// Integrations runs panel, MQTT and other links; nil runs none.
 	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
@@ -230,6 +233,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/data/sources", s.require(viewer, s.dataSources))
 	// Other systems send external data here with an HTTP integration's token.
 	mux.HandleFunc("POST /api/v1/data", s.inboundData)
+	mux.Handle("GET /api/v1/clocks", s.require(admin, s.getClocks))
+	mux.Handle("PUT /api/v1/clocks", s.require(admin, s.putClocks))
+	mux.Handle("POST /api/v1/clocks/sync", s.require(admin, s.syncClocks))
+	mux.Handle("PUT /api/v1/cameras/{id}/clock", s.require(admin, s.putCameraClock))
+	mux.Handle("POST /api/v1/cameras/{id}/clock/sync", s.require(admin, s.syncCameraClock))
 	mux.Handle("GET /api/v1/remote", s.require(admin, s.getRemote))
 	mux.Handle("PUT /api/v1/remote", s.require(admin, s.putRemote))
 	mux.Handle("GET /api/v1/mail", s.require(admin, s.getMail))

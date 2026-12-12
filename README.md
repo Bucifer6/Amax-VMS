@@ -182,7 +182,27 @@ Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the k
 
 - **Avigilon H3A:** ONVIF must be enabled with an ONVIF user created in the camera's web page. It supports ONVIF Profile S with H.264 and MJPEG.
 - **Axis:** add an ONVIF user under System > Accounts > ONVIF accounts. Profile T cameras such as the P3268-LVE also offer H.265.
-- If a camera's clock is wrong, the server corrects for the difference when it logs in, but keeping cameras on NTP avoids problems.
+- Camera clocks are kept on the server's time automatically: see [Camera clocks](#camera-clocks).
+
+### Camera clocks
+
+The server keeps every camera's clock on its own, so recordings, events and the time printed on the picture agree. It checks each camera a few seconds after it is added and then every hour (Settings > Setup > **Camera clocks**):
+
+- **Automatic** (default): the server answers NTP on UDP port 123 and points each camera at itself (ONVIF `SetNTP`, then `SetSystemDateAndTime` with type NTP). A camera that is out by more than the allowed drift is set at once first. A camera that refuses NTP, or still drifts 15 minutes after being given it (its NTP blocked by a firewall, say), has its clock set directly instead and NTP is tried again a day later. If another time service already has port 123 (Windows Time acting as a server, chrony, ntpd), the server uses that service's answers instead of its own.
+- **Set directly**: the server sets the camera's clock by ONVIF `SetSystemDateAndTime` (Manual) whenever it is out by more than the allowed drift (default 2 s), timed so it lands on the whole second.
+- **Measure only**: nothing is changed; the page shows how far each camera is out.
+- **Give cameras the server's time zone** (default on) also sends the server's zone as a POSIX TZ string (for example `GMT0BST,M3.5.0/1,M10.5.0`), so the time on the picture is local time with summer time.
+- Each camera has a switch to leave its clock alone; it is still measured. The ONVIF user must be an administrator on the camera to change its clock.
+- Corrections are logged and sent as `camera.clock_set` events (webhooks get them).
+- `-ntp-listen` changes the NTP address (default `:123`; empty turns the server's own NTP off). Linux services already have the right to use port 123; on Windows the installer's firewall rule for `amaxvms.exe` covers it. Keep the server computer's own clock set from the internet.
+
+| Endpoint | Role | Does |
+|---|---|---|
+| `GET /api/v1/clocks` | admin | Settings, the server's time, zone and NTP status, and every camera's last offset |
+| `PUT /api/v1/clocks` | admin | Change the settings (`mode` auto/direct/off, `interval_minutes`, `max_drift_seconds`, `set_time_zone`) |
+| `POST /api/v1/clocks/sync` | admin | Check and correct every camera now |
+| `PUT /api/v1/cameras/{id}/clock` | admin | `{"sync": false}` leaves one camera's clock alone |
+| `POST /api/v1/cameras/{id}/clock/sync` | admin | Check and correct one camera now |
 
 ## Live view and recording
 
