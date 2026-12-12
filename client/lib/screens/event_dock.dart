@@ -1,10 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/event_prefs.dart';
+import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'event_prefs.dart';
 
-/// The operator's event queue stays visible beside live and recorded video.
+/// The operator's event queue stays visible beside live and recorded
+/// video. It lists only the events the operator chose to see; the rest
+/// are counted, and one tap shows them too.
 class EventDock extends StatefulWidget {
   const EventDock({
     super.key,
@@ -25,11 +30,22 @@ class EventDock extends StatefulWidget {
 class _EventDockState extends State<EventDock> {
   bool waitingOnly = false;
 
+  /// Shows events hidden by the operator's choices, for now.
+  bool showHidden = false;
+
   @override
   Widget build(BuildContext context) {
     final board = widget.board;
     final theme = Theme.of(context);
-    final events = waitingOnly ? board.unacknowledged : board.alarms;
+    final all = waitingOnly ? board.unacknowledged : board.alarms;
+    final shown = showHidden ? all : all.where(board.shows).toList();
+    final hidden = all.length - all.where(board.shows).length;
+    final items = <(DateTime, Widget)>[
+      for (final a in shown) (a.started, _AlarmRow(alarm: a, dock: widget)),
+      if (!waitingOnly)
+        for (final h in board.health)
+          (h.at, _HealthRow(event: h, board: board)),
+    ]..sort((a, b) => b.$1.compareTo(a.$1));
     return Material(
       color: theme.colorScheme.surfaceContainerLow,
       child: Column(
@@ -48,6 +64,11 @@ class _EventDockState extends State<EventDock> {
                   ),
                 ),
                 IconButton(
+                  tooltip: 'Choose the events I see',
+                  icon: const Icon(Icons.tune, size: 18),
+                  onPressed: () => openEventPrefs(context, board),
+                ),
+                IconButton(
                   tooltip: 'Close event monitor',
                   icon: const Icon(Icons.close, size: 16),
                   onPressed: widget.close,
@@ -56,7 +77,7 @@ class _EventDockState extends State<EventDock> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
             child: SegmentedButton<bool>(
               showSelectedIcon: false,
               segments: const [
@@ -67,50 +88,32 @@ class _EventDockState extends State<EventDock> {
               onSelectionChanged: (v) => setState(() => waitingOnly = v.first),
             ),
           ),
+          if (hidden > 0)
+            _HiddenBar(
+              hidden: hidden,
+              showing: showHidden,
+              toggle: () => setState(() => showHidden = !showHidden),
+            ),
           const Divider(height: 1),
           Expanded(
-            child: events.isEmpty
+            child: items.isEmpty
                 ? Center(
-                    child: Text(
-                      waitingOnly ? 'No waiting alarms' : 'No recent events',
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        waitingOnly
+                            ? 'No waiting alarms'
+                            : hidden > 0
+                            ? 'Nothing you chose to see yet'
+                            : 'No recent events',
+                        textAlign: TextAlign.center,
+                      ),
                     ),
                   )
                 : ListView.separated(
-                    itemCount: events.length,
+                    itemCount: items.length,
                     separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final event = events[index];
-                      final tile = board.tile(event.cameraId);
-                      final stream = board.media.fullStream(event.cameraId);
-                      final review = widget.actions.recordings;
-                      final label = alarmKindLabel(event.kind);
-                      return ListTile(
-                        dense: true,
-                        leading: Icon(
-                          alarmKindIcon(event.kind),
-                          size: 18,
-                          color: event.needsAck
-                              ? StateColors.read(context).alarm
-                              : theme.colorScheme.onSurfaceVariant,
-                        ),
-                        title: Text(label, style: theme.textTheme.labelLarge),
-                        subtitle: Text(
-                          '${tile?.name ?? 'Camera ${event.cameraId}'}\n${formatWhen(context, event.started)}',
-                        ),
-                        isThreeLine: true,
-                        trailing: const Icon(Icons.play_arrow, size: 16),
-                        enabled:
-                            tile != null && stream != null && review != null,
-                        onTap: tile == null || stream == null || review == null
-                            ? null
-                            : () => review(
-                                context,
-                                tile.camera,
-                                stream,
-                                at: event.started,
-                              ),
-                      );
-                    },
+                    itemBuilder: (context, i) => items[i].$2,
                   ),
           ),
           const Divider(height: 1),
@@ -121,6 +124,209 @@ class _EventDockState extends State<EventDock> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _HiddenBar extends StatelessWidget {
+  const _HiddenBar({
+    required this.hidden,
+    required this.showing,
+    required this.toggle,
+  });
+
+  final int hidden;
+  final bool showing;
+  final VoidCallback toggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: toggle,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+        child: Row(
+          children: [
+            Icon(
+              showing ? Icons.filter_alt_off_outlined : Icons.filter_alt,
+              size: 14,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                showing
+                    ? 'Showing all, $hidden normally hidden'
+                    : '$hidden hidden by your choices',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            Text(
+              showing ? 'Hide' : 'Show',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One event: a stripe in its priority colour, what it was, where and
+/// when.
+class _EventRow extends StatelessWidget {
+  const _EventRow({
+    required this.kind,
+    required this.title,
+    required this.subtitle,
+    this.icon,
+    this.dim = false,
+    this.waiting = false,
+    this.onTap,
+  });
+
+  final String kind, title, subtitle;
+  final IconData? icon;
+  final bool dim, waiting;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = priorityColor(context, eventPriority(kind));
+    return Opacity(
+      opacity: dim ? 0.55 : 1,
+      child: InkWell(
+        onTap: onTap,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(width: 3, color: color),
+              const SizedBox(width: 9),
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Icon(
+                  icon ?? eventKindIcon(kind),
+                  size: 18,
+                  color: color,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelLarge,
+                            ),
+                          ),
+                          if (waiting) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: StateColors.read(context).alarm,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      Text(
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (onTap != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 10, 8, 0),
+                  child: Icon(
+                    Icons.play_arrow,
+                    size: 16,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AlarmRow extends StatelessWidget {
+  const _AlarmRow({required this.alarm, required this.dock});
+  final Alarm alarm;
+  final EventDock dock;
+
+  @override
+  Widget build(BuildContext context) {
+    final board = dock.board;
+    final a = alarm;
+    final tile = board.tile(a.cameraId);
+    final stream = board.media.fullStream(a.cameraId);
+    final review = dock.actions.recordings;
+    final source = alarmSourceLabel(a.source);
+    final where = a.cameraId == 0
+        ? source
+        : [
+            tile?.name ?? 'Camera ${a.cameraId}',
+            source,
+          ].where((s) => s.isNotEmpty).join(' · ');
+    return _EventRow(
+      kind: a.kind,
+      title: alarmKindLabel(a.kind),
+      subtitle: [
+        if (where.isNotEmpty) where,
+        formatWhen(context, a.started),
+      ].join('\n'),
+      dim: !board.shows(a),
+      waiting: a.needsAck,
+      onTap: tile == null || stream == null || review == null
+          ? null
+          : () => review(context, tile.camera, stream, at: a.started),
+    );
+  }
+}
+
+class _HealthRow extends StatelessWidget {
+  const _HealthRow({required this.event, required this.board});
+  final HealthEvent event;
+  final Board board;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = board.tile(event.cameraId)?.name ?? 'Camera ${event.cameraId}';
+    return _EventRow(
+      kind: event.online ? 'online' : 'offline',
+      icon: event.online
+          ? Icons.videocam_outlined
+          : Icons.videocam_off_outlined,
+      title: event.online ? 'Back online' : 'Camera offline',
+      subtitle: '$name\n${formatWhen(context, event.at)}',
     );
   }
 }

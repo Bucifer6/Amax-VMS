@@ -170,88 +170,108 @@ IconData alarmKindIcon(String kind) => switch (kind) {
   _ => pointKinds[kind]?.$2 ?? Icons.notification_important,
 };
 
-/// Amax Projects brand colours, as the Amax Portal uses them: charcoal and
-/// gold on a warm off-white, or on near-black in the dark theme.
+/// Amax brand colours: the navy and white of the Amax logo and app icon
+/// (navy sampled from the logo as #003E79), on cool white in the light
+/// theme or deep navy in the dark one.
 class AmaxBrand {
-  static const charcoal = Color(0xFF1A1A1A);
-  static const gold = Color(0xFFC9A84C);
-  static const goldDeep = Color(0xFF8A6A14);
-  static const goldLight = Color(0xFFD9BD6C);
-  static const offWhite = Color(0xFFF7F5EF);
+  /// Amax navy, from the logo.
+  static const navy = Color(0xFF003E79);
+  static const navyDark = Color(0xFF002A54);
 
-  /// The side menu stays charcoal in both themes, like the portal's bar.
-  static const rail = Color(0xFF161616);
-  static const railText = Color(0xFFB9B2A2);
+  /// A brighter Amax blue for highlights (selected tiles, ticks, borders):
+  /// it reads at 4:1 or better on white, on black video and on the dark
+  /// theme's navy.
+  static const accent = Color(0xFF2F7FD8);
+
+  /// Light blue for text and lines on dark backgrounds.
+  static const accentLight = Color(0xFF9CC3EE);
+
+  /// Near-black with a touch of navy, for text on light backgrounds.
+  static const ink = Color(0xFF0F1E33);
+  static const offWhite = Color(0xFFF4F6FA);
+
+  /// The side menu and sign-in panel: Amax navy, white text.
+  static const rail = navy;
+  static const railText = Color(0xFFC3D3E8);
 
   /// The Amax Portal's font.
   static const font = 'Inter';
 
-  /// The Amax Projects logo: the gold-on-black oval.
-  static const logo = 'assets/brand/amax-projects-logo.png';
+  /// The Amax logo: white oval, navy "amax", with a thin navy ring so it
+  /// also shows on white.
+  static const logo = 'assets/brand/amax-logo.png';
+
+  // Names from the earlier black-and-gold theme, kept so screens (and
+  // branches still in flight) build unchanged. They now give the navy
+  // theme's colours.
+  static const gold = accent;
+  static const goldDeep = navy;
+  static const goldLight = accentLight;
+  static const charcoal = ink;
 }
 
 ThemeData buildTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final base = ColorScheme.fromSeed(
-    seedColor: AmaxBrand.gold,
+    seedColor: AmaxBrand.navy,
     brightness: brightness,
   );
   final scheme = dark
       ? base.copyWith(
-          primary: AmaxBrand.gold,
-          onPrimary: AmaxBrand.charcoal,
-          primaryContainer: const Color(0xFF4A3D17),
-          onPrimaryContainer: const Color(0xFFF3E2B0),
-          secondary: AmaxBrand.goldLight,
-          onSecondary: AmaxBrand.charcoal,
-          secondaryContainer: const Color(0xFF3D3522),
-          onSecondaryContainer: const Color(0xFFF1E2B8),
-          tertiary: const Color(0xFF9CC7B4),
+          primary: AmaxBrand.accentLight,
+          onPrimary: const Color(0xFF00264D),
+          primaryContainer: const Color(0xFF123A66),
+          onPrimaryContainer: const Color(0xFFD6E6F8),
+          secondary: const Color(0xFF8FB4DC),
+          onSecondary: const Color(0xFF00264D),
+          secondaryContainer: const Color(0xFF1A3556),
+          onSecondaryContainer: const Color(0xFFD6E6F8),
+          tertiary: const Color(0xFF8FD3B4),
           error: const Color(0xFFF4776C),
-          onError: AmaxBrand.charcoal,
+          onError: const Color(0xFF3B0A06),
           errorContainer: const Color(0xFF5C1A14),
           onErrorContainer: const Color(0xFFFFDAD4),
-          surface: const Color(0xFF121212),
-          onSurface: const Color(0xFFECE7DA),
-          onSurfaceVariant: const Color(0xFFA8A08E),
-          surfaceContainerLowest: const Color(0xFF0C0C0C),
-          surfaceContainerLow: const Color(0xFF1C1C1C),
-          surfaceContainer: const Color(0xFF211F1C),
-          surfaceContainerHigh: const Color(0xFF2A2824),
-          surfaceContainerHighest: const Color(0xFF34302A),
-          outline: const Color(0xFF6A6252),
-          outlineVariant: const Color(0xFF34302A),
-          inverseSurface: const Color(0xFFECE7DA),
-          onInverseSurface: AmaxBrand.charcoal,
-          inversePrimary: AmaxBrand.goldDeep,
+          surface: const Color(0xFF0B1628),
+          onSurface: const Color(0xFFE6ECF5),
+          onSurfaceVariant: const Color(0xFF9AA9BF),
+          surfaceContainerLowest: const Color(0xFF07101E),
+          surfaceContainerLow: const Color(0xFF111F34),
+          surfaceContainer: const Color(0xFF15253C),
+          surfaceContainerHigh: const Color(0xFF1B2D47),
+          surfaceContainerHighest: const Color(0xFF233752),
+          outline: const Color(0xFF516582),
+          outlineVariant: const Color(0xFF233752),
+          inverseSurface: const Color(0xFFE6ECF5),
+          onInverseSurface: AmaxBrand.ink,
+          inversePrimary: AmaxBrand.navy,
         )
       : base.copyWith(
-          primary: AmaxBrand.charcoal,
+          primary: AmaxBrand.navy,
           onPrimary: Colors.white,
-          primaryContainer: const Color(0xFFF3E9CC),
-          onPrimaryContainer: const Color(0xFF3D2F00),
-          secondary: AmaxBrand.goldDeep,
+          primaryContainer: const Color(0xFFD9E6F6),
+          onPrimaryContainer: const Color(0xFF00264D),
+          secondary: const Color(0xFF285C93),
           onSecondary: Colors.white,
-          secondaryContainer: const Color(0xFFF1E4BF),
-          onSecondaryContainer: const Color(0xFF3D2F00),
+          secondaryContainer: const Color(0xFFDDE8F5),
+          onSecondaryContainer: const Color(0xFF00264D),
           tertiary: const Color(0xFF197847),
           error: const Color(0xFFB42318),
           onError: Colors.white,
           errorContainer: const Color(0xFFFDE7E4),
           onErrorContainer: const Color(0xFF7A1A12),
           surface: AmaxBrand.offWhite,
-          onSurface: AmaxBrand.charcoal,
-          onSurfaceVariant: const Color(0xFF6B6455),
+          onSurface: AmaxBrand.ink,
+          onSurfaceVariant: const Color(0xFF5A6678),
           surfaceContainerLowest: Colors.white,
           surfaceContainerLow: Colors.white,
-          surfaceContainer: const Color(0xFFF1EEE4),
-          surfaceContainerHigh: const Color(0xFFEBE6D8),
-          surfaceContainerHighest: const Color(0xFFE4DECD),
-          outline: const Color(0xFFB9AF95),
-          outlineVariant: const Color(0xFFE7E0CC),
-          inverseSurface: AmaxBrand.charcoal,
-          onInverseSurface: const Color(0xFFF7F5EF),
-          inversePrimary: AmaxBrand.gold,
+          surfaceContainer: const Color(0xFFEDF1F7),
+          surfaceContainerHigh: const Color(0xFFE6EBF3),
+          surfaceContainerHighest: const Color(0xFFDDE4EE),
+          outline: const Color(0xFFA3B1C5),
+          outlineVariant: const Color(0xFFDCE3ED),
+          inverseSurface: AmaxBrand.ink,
+          onInverseSurface: AmaxBrand.offWhite,
+          inversePrimary: AmaxBrand.accentLight,
         );
   final radius = BorderRadius.circular(10);
   var theme = ThemeData(
@@ -292,18 +312,18 @@ ThemeData buildTheme(Brightness brightness) {
       ),
     ),
     navigationRailTheme: NavigationRailThemeData(
-      backgroundColor: AmaxBrand.rail,
+      backgroundColor: dark ? const Color(0xFF0E2747) : AmaxBrand.rail,
       labelType: NavigationRailLabelType.all,
-      indicatorColor: AmaxBrand.gold.withValues(alpha: 0.18),
+      indicatorColor: Colors.white.withValues(alpha: 0.16),
       indicatorShape: RoundedRectangleBorder(borderRadius: radius),
-      selectedIconTheme: const IconThemeData(color: AmaxBrand.gold, size: 24),
+      selectedIconTheme: const IconThemeData(color: Colors.white, size: 24),
       unselectedIconTheme: const IconThemeData(
         color: AmaxBrand.railText,
         size: 24,
       ),
       selectedLabelTextStyle: const TextStyle(
         fontFamily: AmaxBrand.font,
-        color: AmaxBrand.gold,
+        color: Colors.white,
         fontSize: 12,
         fontWeight: FontWeight.w600,
       ),
@@ -315,10 +335,8 @@ ThemeData buildTheme(Brightness brightness) {
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: dark ? AmaxBrand.rail : Colors.white,
-      indicatorColor: dark
-          ? AmaxBrand.gold.withValues(alpha: 0.2)
-          : scheme.secondaryContainer,
+      backgroundColor: dark ? scheme.surfaceContainerLow : Colors.white,
+      indicatorColor: scheme.secondaryContainer,
       surfaceTintColor: Colors.transparent,
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -329,10 +347,7 @@ ThemeData buildTheme(Brightness brightness) {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: radius,
-        borderSide: BorderSide(
-          color: dark ? AmaxBrand.gold : AmaxBrand.goldDeep,
-          width: 2,
-        ),
+        borderSide: BorderSide(color: scheme.primary, width: 2),
       ),
       isDense: true,
       filled: true,
@@ -362,7 +377,7 @@ ThemeData buildTheme(Brightness brightness) {
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
-        foregroundColor: dark ? AmaxBrand.goldLight : AmaxBrand.goldDeep,
+        foregroundColor: scheme.primary,
         textStyle: const TextStyle(
           fontFamily: AmaxBrand.font,
           fontWeight: FontWeight.w600,
@@ -383,7 +398,7 @@ ThemeData buildTheme(Brightness brightness) {
       side: BorderSide(color: scheme.outlineVariant),
     ),
     tabBarTheme: TabBarThemeData(
-      indicatorColor: dark ? AmaxBrand.gold : AmaxBrand.goldDeep,
+      indicatorColor: scheme.primary,
       labelColor: scheme.onSurface,
       unselectedLabelColor: scheme.onSurfaceVariant,
       dividerColor: scheme.outlineVariant,
@@ -402,8 +417,8 @@ ThemeData buildTheme(Brightness brightness) {
       shape: RoundedRectangleBorder(borderRadius: radius),
       selectedColor: scheme.onSurface,
       selectedTileColor: dark
-          ? AmaxBrand.gold.withValues(alpha: 0.14)
-          : scheme.secondaryContainer.withValues(alpha: 0.7),
+          ? AmaxBrand.accent.withValues(alpha: 0.18)
+          : scheme.secondaryContainer.withValues(alpha: 0.8),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: scheme.surfaceContainerLow,
@@ -423,15 +438,15 @@ ThemeData buildTheme(Brightness brightness) {
       shape: RoundedRectangleBorder(borderRadius: radius),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(
-      color: dark ? AmaxBrand.gold : AmaxBrand.goldDeep,
+      color: dark ? AmaxBrand.accentLight : AmaxBrand.navy,
     ),
-    floatingActionButtonTheme: const FloatingActionButtonThemeData(
-      backgroundColor: AmaxBrand.gold,
-      foregroundColor: AmaxBrand.charcoal,
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: scheme.primary,
+      foregroundColor: scheme.onPrimary,
     ),
     tooltipTheme: TooltipThemeData(
       decoration: BoxDecoration(
-        color: AmaxBrand.charcoal.withValues(alpha: 0.94),
+        color: AmaxBrand.ink.withValues(alpha: 0.94),
         borderRadius: BorderRadius.circular(6),
       ),
       textStyle: const TextStyle(

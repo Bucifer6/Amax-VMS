@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
 
-/// The Amax Projects logo, the gold-on-black oval from the Amax Portal.
+/// The Amax logo: navy "amax" in a white oval.
 class AmaxLogo extends StatelessWidget {
   const AmaxLogo({super.key, this.width = 72});
 
@@ -10,14 +10,14 @@ class AmaxLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
-    label: 'Amax Projects',
+    label: 'Amax',
     image: true,
     child: Image.asset(
       AmaxBrand.logo,
       width: width,
       filterQuality: FilterQuality.medium,
       // Tests and odd builds without the asset still lay out.
-      errorBuilder: (_, _, _) => SizedBox(width: width, height: width / 2.1),
+      errorBuilder: (_, _, _) => SizedBox(width: width, height: width / 1.97),
     ),
   );
 }
@@ -38,11 +38,11 @@ class AmaxProductName extends StatelessWidget {
           style: theme.textTheme.labelLarge?.copyWith(
             letterSpacing: 3,
             fontWeight: FontWeight.w600,
-            color: dark ? AmaxBrand.goldLight : AmaxBrand.goldDeep,
+            color: dark ? AmaxBrand.accentLight : AmaxBrand.navy,
           ),
         ),
         const SizedBox(height: 8),
-        Container(width: 40, height: 2, color: AmaxBrand.gold),
+        Container(width: 40, height: 2, color: AmaxBrand.accent),
       ],
     );
   }

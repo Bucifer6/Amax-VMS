@@ -258,6 +258,7 @@ class CameraPage extends StatelessWidget {
         group: tile.camera.group,
         groups: groupPaths(board.tiles),
         recordingOff: tile.camera.recordingOff,
+        mainStreamOnly: tile.camera.mainStreamOnly,
         retentionDays: tile.camera.retentionDays,
         keepAllDays: tile.camera.keepAllDays,
         recordSchedule: tile.camera.recordSchedule,
@@ -415,6 +416,7 @@ class EditCameraDialog extends StatefulWidget {
     required this.group,
     required this.groups,
     this.recordingOff = false,
+    this.mainStreamOnly = false,
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
@@ -455,6 +457,9 @@ class EditCameraDialog extends StatefulWidget {
   final String name, group;
   final bool recordingOff;
 
+  /// Records only the main stream, not the low one too.
+  final bool mainStreamOnly;
+
   /// The camera's own retention; 0 uses [defaultRetentionDays], the
   /// server's.
   final int retentionDays, defaultRetentionDays;
@@ -473,6 +478,7 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
   late final _name = TextEditingController(text: widget.name);
   late String _group = widget.group;
   late bool _recording = !widget.recordingOff;
+  late bool _mainOnly = widget.mainStreamOnly;
   late int _days = widget.retentionDays;
   late int _keepAll = widget.keepAllDays;
   late bool _scheduled = widget.recordSchedule != null;
@@ -547,6 +553,7 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
       name: name,
       group: group,
       recordingOff: !_recording,
+      mainStreamOnly: _mainOnly,
       retentionDays: _days,
       keepAllDays: _keepAll,
       recordSchedule: _recording && _scheduled ? _schedule : null,
@@ -654,6 +661,19 @@ class _EditCameraDialogState extends State<EditCameraDialog> {
                 ],
                 onChanged: (v) => setState(() => _template = v ?? ''),
               ),
+            ),
+          if (_recording)
+            CheckboxListTile(
+              key: const ValueKey('main-stream-only'),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('Record the main stream only'),
+              subtitle: const Text(
+                'Recordings stay at full resolution; the low stream for '
+                'small live tiles is not kept too. Saves some disk',
+              ),
+              value: _mainOnly,
+              onChanged: (v) => setState(() => _mainOnly = v ?? false),
             ),
           if (_recording && _template.isEmpty) ...[
             CheckboxListTile(

@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:file_selector/file_selector.dart';
+
+import 'file_dialogs.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
