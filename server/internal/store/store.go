@@ -34,19 +34,62 @@ type Stream struct {
 	FrameRate    int    `json:"frame_rate"`
 	BitrateKbps  int    `json:"bitrate_kbps"`
 	RTSPURL      string `json:"rtsp_url"`
+	// TLSFingerprint pins the camera's certificate (SHA-256, hex) when
+	// RTSPURL is rtsps; cameras use their own certificates, which no
+	// authority signs, so the one seen when the camera was added is kept.
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+}
+
+// Encryption says how the server reaches a camera: "https" or "http"
+// for control (ONVIF), and "rtsps", "rtsp" or "mixed" for video.
+type Encryption struct {
+	Control string `json:"control"`
+	Video   string `json:"video"`
+}
+
+// Encryption reports how the server talks to the camera.
+func (c Camera) Encryption() Encryption {
+	e := Encryption{Control: "http", Video: ""}
+	if strings.HasPrefix(c.DeviceURL, "https://") {
+		e.Control = "https"
+	}
+	for _, st := range c.Streams {
+		v := "rtsp"
+		if strings.HasPrefix(st.RTSPURL, "rtsps://") {
+			v = "rtsps"
+		}
+		switch {
+		case e.Video == "":
+			e.Video = v
+		case e.Video != v:
+			e.Video = "mixed"
+		}
+	}
+	if e.Video == "" {
+		e.Video = "rtsp"
+	}
+	return e
 }
 
 // Camera is a camera added to the system. Password is never sent to API clients.
 type Camera struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	DeviceURL    string `json:"device_url"`
-	Username     string `json:"username"`
-	Password     string `json:"-"`
-	Manufacturer string `json:"manufacturer"`
-	Model        string `json:"model"`
-	Firmware     string `json:"firmware"`
-	Serial       string `json:"serial"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	DeviceURL string `json:"device_url"`
+	Username  string `json:"username"`
+	Password  string `json:"-"`
+	// TLSFingerprint pins the camera's HTTPS certificate when DeviceURL
+	// is https (SHA-256, hex).
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// PlainVideo keeps the camera's video on plain RTSP even if it offers
+	// RTSPS, as an admin chose for a camera whose RTSPS misbehaves.
+	PlainVideo bool `json:"plain_video"`
+	// Secure is Encryption(), filled in when the camera is read.
+	Secure       Encryption `json:"encryption"`
+	Manufacturer string     `json:"manufacturer"`
+	Model        string     `json:"model"`
+	Firmware     string     `json:"firmware"`
+	Serial       string     `json:"serial"`
 	// Group places the camera in the camera list, as a path such as
 	// "Head office/Car park". Empty means ungrouped.
 	Group string `json:"group"`
@@ -147,6 +190,10 @@ func Open(dataDir string) (*Store, error) {
 		{"cameras", "analytics", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "record_template", "TEXT NOT NULL DEFAULT ''"},
 		{"cameras", "privacy", "TEXT NOT NULL DEFAULT ''"},
+		// Pinned certificates for cameras reached over HTTPS and RTSPS.
+		{"cameras", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
+		{"streams", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
+		{"cameras", "plain_video", "INTEGER NOT NULL DEFAULT 0"},
 		// Two-factor sign-in: the secret (encrypted), one being set up, and
 		// the last time step used, so a code works once.
 		{"users", "totp_secret", "TEXT NOT NULL DEFAULT ''"},
@@ -336,20 +383,53 @@ func (s *Store) AddCamera(ctx context.Context, c *Camera) error {
 	defer tx.Rollback()
 	c.CreatedAt = time.Now().UTC().Truncate(time.Second)
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO cameras (name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.Name, c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.Group, c.CreatedAt.Unix())
+		`INSERT INTO cameras (name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, created_at, tls_fingerprint)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.Name, c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.Group, c.CreatedAt.Unix(), c.TLSFingerprint)
 	if err != nil {
 		return err
 	}
 	if c.ID, err = res.LastInsertId(); err != nil {
 		return err
 	}
+	if err := insertStreams(ctx, tx, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertStreams(ctx context.Context, tx *sql.Tx, c *Camera) error {
 	for i, st := range c.Streams {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO streams (camera_id, position, profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			c.ID, i, st.ProfileToken, st.Name, st.Encoding, st.Width, st.Height, st.FrameRate, st.BitrateKbps, st.RTSPURL); err != nil {
+			`INSERT INTO streams (camera_id, position, profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url, tls_fingerprint)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.ID, i, st.ProfileToken, st.Name, st.Encoding, st.Width, st.Height, st.FrameRate, st.BitrateKbps, st.RTSPURL, st.TLSFingerprint); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetCameraSecurity saves a camera's ONVIF address and pinned certificate,
+// and each stream's URL and certificate by profile token, after the
+// server found the camera can be reached encrypted.
+// plainVideo records an admin's choice to keep video on plain RTSP.
+func (s *Store) SetCameraSecurity(ctx context.Context, id int64, deviceURL, fingerprint string, plainVideo bool, streams []Stream) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE cameras SET device_url = ?, tls_fingerprint = ?, plain_video = ? WHERE id = ?`, deviceURL, fingerprint, plainVideo, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	for _, st := range streams {
+		if _, err := tx.ExecContext(ctx, `UPDATE streams SET rtsp_url = ?, tls_fingerprint = ? WHERE camera_id = ? AND profile_token = ?`,
+			st.RTSPURL, st.TLSFingerprint, id, st.ProfileToken); err != nil {
 			return err
 		}
 	}
@@ -394,7 +474,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at
+		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -404,7 +484,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 		var c Camera
 		var enc, schedule, analytics, privacy string
 		var created int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -442,6 +522,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 		if cams[i].Streams, err = s.streams(ctx, cams[i].ID); err != nil {
 			return nil, err
 		}
+		cams[i].Secure = cams[i].Encryption()
 		if cams[i].RecordTemplate == "" {
 			continue
 		}
@@ -459,7 +540,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 
 func (s *Store) streams(ctx context.Context, cameraID int64) ([]Stream, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url
+		`SELECT profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url, tls_fingerprint
 		 FROM streams WHERE camera_id = ? ORDER BY position`, cameraID)
 	if err != nil {
 		return nil, err
@@ -468,7 +549,7 @@ func (s *Store) streams(ctx context.Context, cameraID int64) ([]Stream, error) {
 	out := []Stream{}
 	for rows.Next() {
 		var st Stream
-		if err := rows.Scan(&st.ProfileToken, &st.Name, &st.Encoding, &st.Width, &st.Height, &st.FrameRate, &st.BitrateKbps, &st.RTSPURL); err != nil {
+		if err := rows.Scan(&st.ProfileToken, &st.Name, &st.Encoding, &st.Width, &st.Height, &st.FrameRate, &st.BitrateKbps, &st.RTSPURL, &st.TLSFingerprint); err != nil {
 			return nil, err
 		}
 		out = append(out, st)
@@ -566,8 +647,8 @@ func (s *Store) ReplaceCameraDevice(ctx context.Context, c *Camera) error {
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE cameras SET device_url = ?, username = ?, password_enc = ?, manufacturer = ?, model = ?, firmware = ?, serial = ? WHERE id = ?`,
-		c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.ID)
+		`UPDATE cameras SET device_url = ?, username = ?, password_enc = ?, manufacturer = ?, model = ?, firmware = ?, serial = ?, tls_fingerprint = ?, plain_video = 0 WHERE id = ?`,
+		c.DeviceURL, c.Username, enc, c.Manufacturer, c.Model, c.Firmware, c.Serial, c.TLSFingerprint, c.ID)
 	if err != nil {
 		return err
 	}
@@ -577,13 +658,8 @@ func (s *Store) ReplaceCameraDevice(ctx context.Context, c *Camera) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM streams WHERE camera_id = ?`, c.ID); err != nil {
 		return err
 	}
-	for i, st := range c.Streams {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO streams (camera_id, position, profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			c.ID, i, st.ProfileToken, st.Name, st.Encoding, st.Width, st.Height, st.FrameRate, st.BitrateKbps, st.RTSPURL); err != nil {
-			return err
-		}
+	if err := insertStreams(ctx, tx, c); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

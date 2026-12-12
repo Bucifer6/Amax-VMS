@@ -302,7 +302,7 @@ func ms(d time.Duration) *int64 {
 }
 
 func (s *Syncer) check(ctx context.Context, cam store.Camera, set store.TimeSync, k *store.CameraClock) {
-	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	c.HTTP.Timeout = 8 * time.Second
 	now := s.now()
 	k.CheckedAt = now.UTC()

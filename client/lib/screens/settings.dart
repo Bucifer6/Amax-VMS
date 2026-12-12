@@ -12,6 +12,7 @@ import 'integrations.dart';
 import 'rules.dart';
 import 'recording_templates.dart';
 import 'setup.dart';
+import 'streaming.dart';
 import 'training.dart';
 
 /// Server settings for admins: a Setup page of tiles, then devices,
@@ -1414,6 +1415,8 @@ class _SystemTabState extends State<SystemTab> {
                   ),
                 ),
             ],
+            if (widget.source case final StreamingSource st)
+              StreamingSection(source: st),
             const SizedBox(height: 24),
             RemoteAccessSection(source: widget.source),
           ],

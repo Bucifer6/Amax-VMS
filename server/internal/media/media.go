@@ -51,6 +51,12 @@ type Settings struct {
 	// ICEServers are STUN servers, such as stun:relay.example.com:3478,
 	// that let WebRTC video reach apps outside the site peer to peer.
 	ICEServers []string
+	// APIUser and APIPass are the credentials the server uses for
+	// MediaMTX's local API, which lists camera addresses with their
+	// passwords; the media-auth check refuses anyone else.
+	APIUser, APIPass string
+	// MaxReaders caps viewers of one stream path; 0 means no limit.
+	MaxReaders int
 }
 
 func (s *Settings) defaults() {
@@ -246,6 +252,9 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	w("  # Amax VMS deletes old recordings itself, applying each camera's")
 	w("  # retention and keeping bookmarked recordings.")
 	w("  recordDeleteAfter: 0s")
+	if set.MaxReaders > 0 {
+		w("  maxReaders: %d", set.MaxReaders)
+	}
 	w("")
 	w("paths:")
 	n := 0
@@ -262,6 +271,10 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 			}
 			w("  %s:", PathName(c.ID, role))
 			w("    source: %s", q(src))
+			if st.TLSFingerprint != "" && strings.HasPrefix(src, "rtsps://") {
+				// The camera's own certificate, pinned when it was added.
+				w("    sourceFingerprint: %s", q(st.TLSFingerprint))
+			}
 			if role == "web" {
 				w("    sourceOnDemand: true")
 				w("    record: false")
@@ -289,6 +302,8 @@ type Manager struct {
 	// MediaMTX will notice, after a change it would have ignored.
 	wroteAt time.Time
 	again   *time.Timer
+	// writes counts file replacements, for tests.
+	writes int
 	// extra is when each camera made to record by a rule may stop; cams
 	// is the last list Sync had, to apply such a change at once.
 	extra map[int64]time.Time
@@ -370,6 +385,14 @@ func (m *Manager) Settings() Settings {
 	return m.set
 }
 
+// SetMaxReaders changes the viewers allowed per stream; call Sync after
+// to apply it.
+func (m *Manager) SetMaxReaders(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set.MaxReaders = n
+}
+
 // SetICEServers changes the STUN servers; call Sync after to apply it.
 func (m *Manager) SetICEServers(urls []string) {
 	m.mu.Lock()
@@ -410,6 +433,7 @@ func (m *Manager) write(cfg []byte) error {
 	if err := os.Rename(tmp, m.ConfigPath()); err != nil {
 		return err
 	}
+	m.writes++
 	now := time.Now()
 	soon := !m.wroteAt.IsZero() && now.Sub(m.wroteAt) < reloadGap
 	m.wroteAt = now
@@ -493,7 +517,9 @@ func FindBinary(explicit string) (string, error) {
 		if _, err := os.Stat(explicit); err != nil {
 			return "", err
 		}
-		return explicit, nil
+		// MediaMTX runs in the media folder, so a relative path would
+		// point somewhere else there.
+		return filepath.Abs(explicit)
 	}
 	name := "mediamtx"
 	if exe, err := os.Executable(); err == nil {

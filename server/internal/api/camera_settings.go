@@ -26,7 +26,7 @@ type CameraSettings interface {
 type ONVIFSettings struct{}
 
 func (ONVIFSettings) client(ctx context.Context, cam store.Camera) (*onvif.Client, error) {
-	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	return c, c.Connect(ctx)
 }
 

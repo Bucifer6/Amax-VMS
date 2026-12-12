@@ -192,7 +192,7 @@ func (w *Watcher) handle(ctx context.Context, cameraID int64, a onvif.Alarm) {
 // ONVIF is the production Source: a PullPoint subscription, renewed every
 // minute, pulled continuously.
 func ONVIF(ctx context.Context, cam store.Camera, emit func(onvif.Alarm)) error {
-	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	if err := c.Connect(ctx); err != nil {
 		return err
 	}

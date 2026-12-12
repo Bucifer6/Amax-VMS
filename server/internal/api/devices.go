@@ -32,7 +32,7 @@ type DeviceAdmin interface {
 type ONVIFDevices struct{}
 
 func (ONVIFDevices) client(ctx context.Context, cam store.Camera) (*onvif.Client, error) {
-	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password)
+	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	c.HTTP.Timeout = 8 * time.Second
 	return c, c.Connect(ctx)
 }
@@ -253,16 +253,10 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := cam
-	cam.DeviceURL, cam.Username, cam.Password = deviceURL, req.Username, req.Password
+	cam.DeviceURL, cam.TLSFingerprint = reachedAt(deviceURL, info)
+	cam.Username, cam.Password = req.Username, req.Password
 	cam.Manufacturer, cam.Model, cam.Firmware, cam.Serial = info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber
-	cam.Streams = nil
-	for _, p := range profiles {
-		cam.Streams = append(cam.Streams, store.Stream{
-			ProfileToken: p.Token, Name: p.Name, Encoding: p.Encoding,
-			Width: p.Width, Height: p.Height, FrameRate: p.FrameRate, BitrateKbps: p.Bitrate,
-			RTSPURL: p.StreamURI,
-		})
-	}
+	cam.Streams = streamsFrom(profiles)
 	if err := s.Store.ReplaceCameraDevice(r.Context(), &cam); err != nil {
 		s.internalError(w, "replace camera", err)
 		return

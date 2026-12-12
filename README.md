@@ -165,6 +165,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
 | `POST /api/v1/cameras/{id}/ptz/stop`, `POST /api/v1/cameras/{id}/ptz/preset` `{"token"}` | operator | Stop, or go to a preset (audited) |
+| `POST /api/v1/cameras/{id}/ptz/point` `{"x","y","w","h","out","aspect"}` | operator | Click to point: turn the camera to a spot on its picture (`x`, `y` from the top left, 0 to 1), or with a box (`w`, `h`) zoom so the box fills the view; `out` zooms out instead. Uses the camera's ONVIF moves in field-of-view units when it has them, Hikvision 3D positioning on Hikvision cameras that offer it, else an estimate from its zoom position. Answers `{"method","exact"}`; audited like moves |
 | `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan), drawings (lines, arrows, rectangles, circles, zones, labels) and icons (`devices`: a symbol such as `smoke` or `fire_exit`, a label and size, an optional `point_id` or `door_id` whose state it shows, and the `cameras` it opens) |
 | `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
@@ -234,6 +235,41 @@ Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the
 The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes the oldest recordings, across all cameras, until there is enough again. It never deletes the file a camera is recording into. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
 
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
+
+### Encryption on every link
+
+| Link | How it is protected |
+| --- | --- |
+| App ↔ server API | HTTPS (TLS 1.2+), the app pins the server's certificate on first connection |
+| App ↔ live video | WebRTC: DTLS-SRTP, always encrypted; the offer goes over the pinned HTTPS link |
+| App ↔ recordings | HTTPS to the playback service, same pinned certificate |
+| App ↔ server from outside | through the relay, still end-to-end TLS; the relay can't read it |
+| Server ↔ camera control (ONVIF) | **HTTPS when the camera has it**, else HTTP; the password is never sent in plain text either way (WS-Security digest) |
+| Server ↔ camera video | **RTSPS when the camera offers it** (ONVIF Media2), else RTSP; MediaMTX answers digest challenges, so the password stays hidden whenever the camera supports digest |
+| Server ↔ MediaMTX | loopback only; MediaMTX's API needs credentials made fresh at each start |
+| Stored camera passwords | AES-GCM with `secret.key`, kept beside the database |
+
+Cameras sign their own certificates, so no certificate authority vouches for them. When a camera is added, the server tries HTTPS (on the standard port, for an address typed without one) and asks Media2 for an RTSPS address, checks the camera really answers RTSP over TLS there, and **pins the certificate it saw** (trust on first use). From then on only that certificate is accepted: a camera that was reset shows "the camera's certificate has changed"; **Replace device** trusts the new one. Cameras that can't do TLS keep working over plain links: keep those on their own network (VLAN). Cameras added before this existed are moved to HTTPS and RTSPS at the next server start where they can.
+
+In **Server settings › Devices** each camera shows how its video comes in, with **Encrypt video** (check again) and **Use plain video** (for a camera whose RTSPS misbehaves; remembered). API: `POST /api/v1/cameras/{id}/encryption` with `{"video": true|false}`. Turning on HTTPS and RTSPS is done in the camera's own web page (Axis: System › Security / Plain config RTSPS; Hanwha and Hikvision: Network › HTTPS / RTSP).
+
+### Many viewers at once
+
+MediaMTX pulls each camera stream **once**, whatever the number of viewers, and copies it to each of them (no re-encoding). So cameras and the camera network carry the same load with 1 or 200 viewers; what grows is what the server sends out, and its memory (about 3 MB per WebRTC viewer).
+
+The app keeps that down by itself: tiles play the camera's small stream (`lo`) and switch to the full one only when a tile is big enough to need it; live video stops when the app goes to the background or another page covers it; and **Save data** (in the account menu) uses small streams everywhere, for mobile data.
+
+Admins set limits in **Server settings › System › Live video**, or `PUT /api/v1/streaming` (`GET` shows the live load):
+
+- **Live video sent out, at most (Mbps)**: near it, new full-quality streams are refused and apps show the small stream instead (marked "Lower quality", retried after a minute); a fifth over it, new streams of any kind wait. Streams already playing are never cut.
+- **Streams one user may watch at once** (default 64, over all their devices).
+- **Viewers of one camera stream** (MediaMTX `maxReaders`).
+
+Measured with `cmd/camsim` (8 simulated cameras at 720p, RTSPS) and `tools/loadtest` (WebRTC viewers) on one 4-core cloud machine that also ran the cameras and the viewers: 200 small-stream viewers took 35% of one core for MediaMTX and 750 MB; 64 full-quality viewers (210 Mbps out) took 33% of one core; 400 viewers 67% and 1.2 GB. The API server itself stayed under 1%. Not yet measured on real cameras or real phones.
+
+```
+cd server/tools/loadtest && go run . -server https://<server> -user <name> -token <session token> -paths cam1_lo,cam2_lo -viewers 100 -for 30s
+```
 
 ## Events and webhooks
 

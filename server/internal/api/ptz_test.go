@@ -46,6 +46,10 @@ func (f *fakePTZ) GotoPreset(_ context.Context, cam store.Camera, tok string) er
 	return f.log(cam, "goto "+tok)
 }
 
+func (f *fakePTZ) Point(_ context.Context, cam store.Camera, a onvif.Aim) (string, error) {
+	return onvif.PointFOV, f.log(cam, fmt.Sprintf("point %g %g %g %g %v", a.X, a.Y, a.W, a.H, a.Out))
+}
+
 func TestPTZAPI(t *testing.T) {
 	api := newCameraAPI(t)
 	ptz := &fakePTZ{}
@@ -91,7 +95,21 @@ func TestPTZAPI(t *testing.T) {
 	if res, _ := doAs(t, ts, op, "POST", "/api/v1/cameras/1/ptz/preset", map[string]string{"token": "1"}); res.StatusCode != http.StatusNoContent {
 		t.Fatalf("preset: %d", res.StatusCode)
 	}
-	want := "presets,move -0.5 0 1,move -0.5 0 1,stop,goto 1"
+	if res, body := doAs(t, ts, op, "POST", "/api/v1/cameras/1/ptz/point", map[string]any{"x": 0.25, "y": 0.75, "w": 0.1, "h": 0.2, "out": true}); res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"exact":true`) {
+		t.Fatalf("point: %d %s", res.StatusCode, body)
+	}
+	for _, bad := range []map[string]float64{{"x": 1.5}, {"y": -0.1}, {"w": 2}} {
+		if res, _ := doAs(t, ts, op, "POST", "/api/v1/cameras/1/ptz/point", bad); res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("bad point %v: %d", bad, res.StatusCode)
+		}
+	}
+	if res, _ := doAs(t, ts, guard, "POST", "/api/v1/cameras/1/ptz/point", map[string]float64{"x": 0.5}); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer point: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, op, "POST", "/api/v1/cameras/2/ptz/point", map[string]float64{"x": 0.5}); res.StatusCode != http.StatusConflict {
+		t.Fatalf("fixed point: %d", res.StatusCode)
+	}
+	want := "presets,move -0.5 0 1,move -0.5 0 1,stop,goto 1,point 0.25 0.75 0.1 0.2 true"
 	if got := strings.Join(ptz.calls, ","); got != want {
 		t.Errorf("calls = %s, want %s", got, want)
 	}
