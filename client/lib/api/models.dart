@@ -79,6 +79,9 @@ class Camera {
     this.location = '',
     this.recordingOff = false,
     this.mainStreamOnly = false,
+    this.recordMode = '',
+    this.preEventSeconds = 0,
+    this.postEventSeconds = 0,
     this.retentionDays = 0,
     this.keepAllDays = 0,
     this.recordSchedule,
@@ -92,7 +95,40 @@ class Camera {
     this.controlEncryption = '',
     this.videoEncryption = '',
     this.plainVideo = false,
+    this.site = '',
   });
+
+  /// The server the camera is on, by the name the user gave it, when the
+  /// app is signed in to several; empty with one server.
+  final String site;
+
+  /// The same camera under another [id] and [site], as the app shows
+  /// cameras from several servers side by side.
+  Camera onSite(int id, String site) => Camera(
+    id: id,
+    site: site,
+    name: name,
+    manufacturer: manufacturer,
+    model: model,
+    streams: streams,
+    group: group,
+    location: location,
+    recordingOff: recordingOff,
+    mainStreamOnly: mainStreamOnly,
+    retentionDays: retentionDays,
+    keepAllDays: keepAllDays,
+    recordSchedule: recordSchedule,
+    analytics: analytics,
+    deviceUrl: deviceUrl,
+    username: username,
+    firmware: firmware,
+    serial: serial,
+    recordTemplate: recordTemplate,
+    privacy: privacy,
+    controlEncryption: controlEncryption,
+    videoEncryption: videoEncryption,
+    plainVideo: plainVideo,
+  );
 
   /// How the server controls the camera: "https", "http", or "" when the
   /// server is too old to say.
@@ -140,6 +176,16 @@ class Camera {
   /// save disk; the low stream is still used for small live tiles.
   final bool mainStreamOnly;
 
+  /// What video it keeps: "" all of it, "motion" the minutes around
+  /// motion and detections, "detections" only around detections and
+  /// alarms. See [RecordMode].
+  final String recordMode;
+
+  /// Video kept before and after each event when recording on motion;
+  /// 0 uses the server's default (10 and 30 seconds).
+  final int preEventSeconds;
+  final int postEventSeconds;
+
   /// How many days its recordings are kept; 0 uses the server's default.
   final int retentionDays;
 
@@ -173,6 +219,9 @@ class Camera {
     location: j['location'] as String? ?? '',
     recordingOff: j['recording_off'] as bool? ?? false,
     mainStreamOnly: j['record_streams'] == 'hi',
+    recordMode: j['record_mode'] as String? ?? '',
+    preEventSeconds: (j['pre_event_seconds'] as num?)?.toInt() ?? 0,
+    postEventSeconds: (j['post_event_seconds'] as num?)?.toInt() ?? 0,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     keepAllDays: (j['keep_all_days'] as num?)?.toInt() ?? 0,
     recordSchedule: j['record_schedule'] is Map
@@ -241,13 +290,41 @@ class Zone {
 }
 
 /// The server's own analytics for a camera.
+/// What video a camera keeps while it records.
+abstract final class RecordMode {
+  static const continuous = '';
+  static const motion = 'motion';
+  static const detections = 'detections';
+
+  /// The default buffers, as the server applies them.
+  static const defaultPre = 10;
+  static const defaultPost = 30;
+
+  static String label(String mode) => switch (mode) {
+    motion => 'On motion',
+    detections => 'On detections',
+    _ => 'All the time',
+  };
+}
+
 class Analytics {
   const Analytics({
     this.motion = false,
     this.sensitivity = 5,
     this.zones = const [],
     this.objects = false,
+    this.targets = const [],
+    this.rules = const [],
   });
+
+  /// What object detection looks for: "person", "vehicle", a kind of
+  /// vehicle ("car", "truck", "bus", "motorcycle", "bicycle"), "site"
+  /// (what the site's own model finds) or a site class name. Empty means
+  /// people, vehicles and site classes.
+  final List<String> targets;
+
+  /// Enhanced analytics rules: line crossing, intrusion and so on.
+  final List<AnalyticsRule> rules;
 
   final bool motion;
 
@@ -270,6 +347,11 @@ class Analytics {
       for (final z in (j['zones'] as List? ?? const []))
         Zone.fromJson(z as Map<String, dynamic>),
     ],
+    targets: [for (final t in (j['targets'] as List? ?? const [])) '$t'],
+    rules: [
+      for (final r in (j['rules'] as List? ?? const []))
+        AnalyticsRule.fromJson((r as Map).cast<String, dynamic>()),
+    ],
   );
 
   Map<String, dynamic> toJson() => {
@@ -277,6 +359,187 @@ class Analytics {
     'sensitivity': sensitivity,
     'objects': objects,
     'zones': [for (final z in zones) z.toJson()],
+    'targets': targets,
+    'rules': [for (final r in rules) r.toJson()],
+  };
+}
+
+/// Detection targets the server knows, with how the app names them.
+const analyticsTargets = <String, String>{
+  'person': 'People',
+  'vehicle': 'Any vehicle',
+  'car': 'Cars',
+  'truck': 'Lorries and vans',
+  'bus': 'Buses',
+  'motorcycle': 'Motorbikes',
+  'bicycle': 'Bicycles',
+  'site': 'Site-trained objects',
+};
+
+/// Describes detection targets in words: "People and cars".
+String targetsText(List<String> targets) {
+  if (targets.isEmpty) return 'People and vehicles';
+  final names = [for (final t in targets) analyticsTargets[t] ?? t];
+  if (names.length == 1) return names.single;
+  return '${names.sublist(0, names.length - 1).join(', ')} and '
+      '${names.last.toLowerCase()}';
+}
+
+/// One enhanced analytics rule on a camera.
+class AnalyticsRule {
+  const AnalyticsRule({
+    required this.type,
+    this.name = '',
+    this.targets = const [],
+    this.line = const [Offset(0.2, 0.6), Offset(0.8, 0.6)],
+    this.direction = 'both',
+    this.area = const [],
+    this.seconds = 0,
+    this.count = 0,
+    this.colour = '',
+  });
+
+  /// One of [types]' keys; also the kind of the alarms it raises.
+  final String type;
+  final String name;
+
+  /// What it applies to; empty uses the camera's targets.
+  final List<String> targets;
+
+  /// For line crossing: the line, from A to B.
+  final List<Offset> line;
+
+  /// For line crossing: "both", "forward" (the way the arrow points) or
+  /// "back".
+  final String direction;
+
+  /// The area watched; empty means the whole picture.
+  final List<Offset> area;
+
+  /// Loitering: seconds before it counts (0: 30). Left object: seconds a
+  /// bag stays alone (0: 60).
+  final int seconds;
+
+  /// Crowd: how many at once (0: 5).
+  final int count;
+
+  /// Only objects of this colour; empty for any.
+  final String colour;
+
+  static const types = <String, String>{
+    'line_crossing': 'Line crossing',
+    'intrusion': 'Area intrusion',
+    'loitering': 'Loitering',
+    'crowd': 'Crowd',
+    'left_object': 'Object left behind',
+  };
+
+  static const colours = [
+    'black',
+    'white',
+    'grey',
+    'red',
+    'orange',
+    'yellow',
+    'green',
+    'blue',
+    'purple',
+    'pink',
+    'brown',
+  ];
+
+  int get wait => seconds > 0
+      ? seconds
+      : type == 'loitering'
+      ? 30
+      : 60;
+
+  int get crowd => count > 0 ? count : 5;
+
+  String get typeLabel => types[type] ?? type;
+
+  /// One line saying what the rule does.
+  String describe(List<String> cameraTargets) {
+    final who = targetsText(targets.isEmpty ? cameraTargets : targets);
+    final col = colour.isEmpty ? '' : ' ($colour)';
+    final where = area.length >= 3 ? 'the area' : 'view';
+    return switch (type) {
+      'line_crossing' =>
+        '$who$col crossing the line'
+            '${direction == 'both'
+                ? ''
+                : direction == 'forward'
+                ? ' the way of the arrow'
+                : ' against the arrow'}',
+      'intrusion' => '$who$col entering $where',
+      'loitering' => '$who$col staying in $where over ${wait}s',
+      'crowd' => '$crowd or more $who$col in $where at once',
+      'left_object' => 'A bag or case left alone in $where over ${wait}s',
+      _ => type,
+    };
+  }
+
+  AnalyticsRule copyWith({
+    String? name,
+    List<String>? targets,
+    List<Offset>? line,
+    String? direction,
+    List<Offset>? area,
+    int? seconds,
+    int? count,
+    String? colour,
+  }) => AnalyticsRule(
+    type: type,
+    name: name ?? this.name,
+    targets: targets ?? this.targets,
+    line: line ?? this.line,
+    direction: direction ?? this.direction,
+    area: area ?? this.area,
+    seconds: seconds ?? this.seconds,
+    count: count ?? this.count,
+    colour: colour ?? this.colour,
+  );
+
+  static List<Offset> _points(Object? v) => [
+    for (final p in (v as List? ?? const []))
+      Offset(((p as List)[0] as num).toDouble(), (p[1] as num).toDouble()),
+  ];
+
+  factory AnalyticsRule.fromJson(Map<String, dynamic> j) {
+    final line = _points(j['line']);
+    return AnalyticsRule(
+      type: j['type'] as String? ?? '',
+      name: j['name'] as String? ?? '',
+      targets: [for (final t in (j['targets'] as List? ?? const [])) '$t'],
+      line: line.length == 2 && line[0] != line[1]
+          ? line
+          : const [Offset(0.2, 0.6), Offset(0.8, 0.6)],
+      direction: (j['direction'] as String?)?.isNotEmpty == true
+          ? j['direction'] as String
+          : 'both',
+      area: _points(j['area']),
+      seconds: (j['seconds'] as num?)?.toInt() ?? 0,
+      count: (j['count'] as num?)?.toInt() ?? 0,
+      colour: j['colour'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'type': type,
+    'name': name,
+    'targets': targets,
+    if (type == 'line_crossing') ...{
+      'line': [
+        for (final p in line) [p.dx, p.dy],
+      ],
+      'direction': direction,
+    } else
+      'area': [
+        for (final p in area) [p.dx, p.dy],
+      ],
+    'seconds': seconds,
+    'count': count,
+    'colour': colour,
   };
 }
 
@@ -700,6 +963,24 @@ class Alarm {
   /// Motion and analytics detections are shown but need no
   /// acknowledgement; tampering and inputs do.
   bool get needsAck => !isActivityKind(kind) && acked == null;
+
+  /// The same alarm under other ids, as the app shows alarms from
+  /// several servers together.
+  Alarm withIds(int id, int cameraId) => Alarm(
+    id: id,
+    cameraId: cameraId,
+    kind: kind,
+    source: source,
+    started: started,
+    ended: ended,
+    acked: acked,
+    ackedBy: ackedBy,
+    claimed: claimed,
+    claimedBy: claimedBy,
+    ruleId: ruleId,
+    notes: notes,
+    plan: plan,
+  );
 
   Alarm copyWith({
     DateTime? ended,
@@ -1222,7 +1503,15 @@ class AIStatus {
 /// Alarm kinds that report activity in view: motion, and the camera's
 /// analytics detections of a person, a vehicle or another object (line
 /// crossing, area intrusion, loitering). They need no acknowledgement.
-const activityKinds = {'motion', 'person', 'vehicle', 'object'};
+const activityKinds = {
+  'motion',
+  'person',
+  'vehicle',
+  'object',
+  'line_crossing',
+  'loitering',
+  'crowd',
+};
 
 bool isActivityKind(String kind) => activityKinds.contains(kind);
 
@@ -1231,6 +1520,11 @@ const alarmKinds = [
   'person',
   'vehicle',
   'object',
+  'line_crossing',
+  'intrusion',
+  'loitering',
+  'crowd',
+  'left_object',
   'motion',
   'tamper',
   'input',

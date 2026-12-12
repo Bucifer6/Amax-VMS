@@ -297,6 +297,11 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 			} else {
 				w("    sourceOnDemand: false")
 				w("    record: %t", Recorded(c, role) && c.RecordingAt(clock()))
+				if c.OnEvents() {
+					// Short segments, so that the video kept around events
+					// is not much more than the events need.
+					w("    recordSegmentDuration: %s", EventSegment)
+				}
 			}
 			n++
 		}
@@ -306,6 +311,10 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	}
 	return b.Bytes(), nil
 }
+
+// EventSegment is the length of recording segments for cameras that
+// record on motion: the sweep keeps or deletes whole segments.
+const EventSegment = "1m"
 
 // Manager owns the MediaMTX process and its configuration.
 type Manager struct {

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
 // The server, not MediaMTX, deletes old recordings, so that one place
@@ -38,6 +40,50 @@ type Retention struct {
 	KeepAllDays map[int64]int
 	// Events holds the stretches alarms cover, by camera ID.
 	Events map[int64][][2]time.Time
+	// OnEvents holds, by camera ID, cameras that record on motion: they
+	// keep only the video around their Spans.
+	OnEvents map[int64]EventKeep
+	// Spans holds, by camera ID, the alarms recent enough to matter to
+	// cameras that record on motion.
+	Spans map[int64][]store.EventSpan
+	// SpansFrom is how far back Spans are complete: older segments are
+	// not judged by their events.
+	SpansFrom time.Time
+}
+
+// EventKeep is how a camera that records on motion keeps video.
+type EventKeep struct {
+	// Pre and Post are the video kept before and after each event.
+	Pre, Post time.Duration
+	// SkipMotion keeps only video around detections and alarms, not
+	// plain motion.
+	SkipMotion bool
+	// Since is when the camera began recording on motion: older video is
+	// left to the other rules.
+	Since time.Time
+}
+
+// settle is how long after a segment ends, beyond the post-event buffer,
+// the sweep waits before judging it, so that an event's end has been
+// recorded.
+const settle = 2 * time.Minute
+
+// eventless reports whether a segment of a camera that records on motion
+// holds no event (with its buffers), and so is not wanted.
+func (r Retention) eventless(cam int64, start, end, now time.Time) bool {
+	k, ok := r.OnEvents[cam]
+	if !ok || start.Before(k.Since) || start.Before(r.SpansFrom) || end.After(now.Add(-k.Post-settle)) {
+		return false
+	}
+	for _, sp := range r.Spans[cam] {
+		if k.SkipMotion && sp.Kind == "motion" {
+			continue
+		}
+		if start.Before(sp.End.Add(k.Post)) && end.After(sp.Start.Add(-k.Pre)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r Retention) days(cam int64) int {
@@ -74,7 +120,7 @@ func (r Retention) expired(cam int64, start, end, now time.Time) bool {
 	if keep := r.KeepAllDays[cam]; keep > 0 && end.Before(now.Add(-time.Duration(keep)*24*time.Hour)) {
 		return !overlaps(r.Events[cam], start, end)
 	}
-	return false
+	return r.eventless(cam, start, end, now)
 }
 
 // pathCamera returns the camera ID in a path name such as cam12_hi.
@@ -105,7 +151,7 @@ func ApplyRetention(dir string, r Retention, now time.Time) (int, error) {
 			continue
 		}
 		cam := pathCamera(e.Name())
-		if r.days(cam) <= 0 && r.KeepAllDays[cam] <= 0 {
+		if _, onEvents := r.OnEvents[cam]; !onEvents && r.days(cam) <= 0 && r.KeepAllDays[cam] <= 0 {
 			continue
 		}
 		sub := filepath.Join(dir, e.Name())

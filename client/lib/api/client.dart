@@ -455,6 +455,11 @@ abstract interface class SetupSource {
     List<RecordingTemplate> templates,
   );
 
+  /// Puts cameras (all when [cameras] is empty) on the recording
+  /// defaults: record on motion, main stream only, the server's motion
+  /// detection on. Returns the cameras changed.
+  Future<List<int>> applyRecordingDefaults([List<int> cameras = const []]);
+
   /// An encrypted settings backup file.
   Future<Uint8List> backup(String passphrase);
 
@@ -1937,6 +1942,18 @@ class ApiClient
   );
 
   @override
+  Future<List<int>> applyRecordingDefaults([
+    List<int> cameras = const [],
+  ]) async {
+    final j = await _request(
+      'POST',
+      '/api/v1/cameras/recording-defaults',
+      body: {'cameras': cameras},
+    );
+    return [for (final id in (j['cameras'] as List? ?? const [])) id as int];
+  }
+
+  @override
   Future<List<RecordingTemplate>> recordingTemplates() async {
     final j = await _request('GET', '/api/v1/recording-templates');
     return [
@@ -2109,6 +2126,11 @@ class ApiClient
 
     /// True records only the main stream, false both.
     bool? mainStreamOnly,
+
+    /// "" records all the time, "motion" or "detections" on events.
+    String? recordMode,
+    int? preEventSeconds,
+    int? postEventSeconds,
     int? retentionDays,
     int? keepAllDays,
 
@@ -2133,6 +2155,9 @@ class ApiClient
         'recording_off': ?recordingOff,
         if (mainStreamOnly != null)
           'record_streams': mainStreamOnly ? 'hi' : '',
+        'record_mode': ?recordMode,
+        'pre_event_seconds': ?preEventSeconds,
+        'post_event_seconds': ?postEventSeconds,
         'retention_days': ?retentionDays,
         'keep_all_days': ?keepAllDays,
         if (setSchedule) 'record_schedule': schedule?.toJson(),

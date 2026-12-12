@@ -159,6 +159,9 @@ void main() {
       location: null,
       recordingOff: false,
       mainStreamOnly: false,
+      recordMode: '',
+      preEventSeconds: 0,
+      postEventSeconds: 0,
       retentionDays: 0,
       keepAllDays: 0,
       recordSchedule: null,
@@ -233,12 +236,12 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    expect(find.text('Recording all the time'), findsOneWidget);
+    expect(find.text('Recording all the time, all week'), findsOneWidget);
     await tester.tap(find.text('Only at set times'));
     await tester.pumpAndSettle();
     // Weeknights by default; add Saturday.
     expect(
-      find.text('Recording Mon Tue Wed Thu Fri 18:00–07:00'),
+      find.text('Recording all the time, Mon Tue Wed Thu Fri 18:00–07:00'),
       findsOneWidget,
     );
     await tester.tap(find.widgetWithText(FilterChip, 'Sat'));

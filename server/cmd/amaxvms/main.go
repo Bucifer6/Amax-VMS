@@ -351,7 +351,7 @@ func serve(ctx context.Context, args []string) error {
 		// The server deletes recordings past each camera's retention, keeping
 		// bookmarked ones; when the disk is nearly full, the oldest go first.
 		policy := retentionPolicy(db, *retention)
-		go mgr.RunRetention(ctx, 15*time.Minute, policy)
+		go mgr.RunRetention(ctx, 5*time.Minute, policy)
 		go mgr.RunStorageGuard(ctx, time.Minute, apiServer.MinFree, policy, func(files int, bytes int64, d media.Disk) {
 			bus.Publish(events.New(api.StoragePruned, 0, map[string]any{"files": files, "bytes": bytes, "free": d.Free, "total": d.Total}))
 		})
@@ -504,8 +504,11 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 		if err != nil {
 			return media.Retention{}, err
 		}
-		r := media.Retention{DefaultDays: defaultDays, CameraDays: map[int64]int{}, Protected: marked, KeepAllDays: map[int64]int{}}
+		r := media.Retention{DefaultDays: defaultDays, CameraDays: map[int64]int{}, Protected: marked, KeepAllDays: map[int64]int{}, OnEvents: map[int64]media.EventKeep{}}
 		for _, c := range cams {
+			if c.OnEvents() && !c.RecordingOff {
+				r.OnEvents[c.ID] = media.EventKeep{Pre: c.PreEvent(), Post: c.PostEvent(), SkipMotion: c.RecordMode == store.RecordDetections, Since: c.RecordModeSince}
+			}
 			if c.RetentionDays > 0 {
 				r.CameraDays[c.ID] = c.RetentionDays
 			}
@@ -515,6 +518,15 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 		}
 		if len(r.KeepAllDays) > 0 {
 			if r.Events, err = db.AlarmRanges(ctx); err != nil {
+				return media.Retention{}, err
+			}
+		}
+		if len(r.OnEvents) > 0 {
+			// Only recent segments are judged (older ones were judged by
+			// earlier sweeps, or recorded while the server was down), so
+			// only recent events are needed.
+			r.SpansFrom = time.Now().Add(-6 * time.Hour)
+			if r.Spans, err = db.EventSpans(ctx, r.SpansFrom.Add(-time.Hour)); err != nil {
 				return media.Retention{}, err
 			}
 		}

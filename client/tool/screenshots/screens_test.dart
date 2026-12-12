@@ -14,6 +14,10 @@ import 'dart:io';
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/event_prefs.dart';
 import 'package:amax_vms/api/finder.dart';
+import 'package:amax_vms/api/fleet.dart';
+import 'package:amax_vms/screens/servers.dart';
+import 'package:amax_vms/state/servers.dart';
+import 'package:amax_vms/state/sessions.dart';
 import 'package:amax_vms/screens/first_run.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/camera_device.dart';
@@ -925,7 +929,7 @@ VmsActions _actions() => VmsActions(
       RecordingSpan(from.add(Duration(hours: hour)), const Duration(hours: 3)),
   ],
   video: (context, stream, full) => Image.memory(
-    _scenes[stream.cameraId]!,
+    _scenes[stream.cameraId % siteStride]!,
     fit: BoxFit.cover,
     gaplessPlayback: true,
   ),
@@ -960,6 +964,23 @@ Future<void> _shot(WidgetTester tester, String name) async {
     find.byType(MaterialApp).first,
     matchesGoldenFile('out/$name.png'),
   );
+}
+
+/// The sample cameras without the site name their groups start with, as
+/// one of several servers.
+class _OneSite extends _Source {
+  @override
+  Future<List<Camera>> cameras() async => [
+    for (final c in await super.cameras())
+      Camera(
+        id: c.id,
+        name: c.name,
+        group: c.group.split('/').skip(1).join('/'),
+        manufacturer: c.manufacturer,
+        model: c.model,
+        streams: c.streams,
+      ),
+  ];
 }
 
 /// A server whose cameras' network, image and stream settings can be read.
@@ -1132,12 +1153,14 @@ void main() {
     required Size size,
     required Brightness brightness,
     required Views views,
+    VmsSource? source,
+    String? serverName,
     VmsActions? actions,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final board = Board(_Source());
+    final board = Board(source ?? _Source());
     await tester.runAsync(board.refresh);
     board.live = true;
     await tester.pumpWidget(
@@ -1152,6 +1175,8 @@ void main() {
             brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
           ),
           onLogout: () {},
+          onServers: serverName == null ? null : () {},
+          serverName: serverName,
           actions: actions ?? _actions(),
           maps: _Maps(),
           bookmarks: _Bookmarks(),
@@ -1401,6 +1426,59 @@ void main() {
       );
       await _precache(tester);
       await _shot(tester, 'sign-in-${b.name}');
+    });
+  }
+
+  for (final b in Brightness.values) {
+    testWidgets('several servers ${b.name}', (tester) async {
+      const far = 1 * siteStride;
+      await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        source: FleetSource(
+          fleetSites([
+            (slot: 0, name: 'Head office', source: _OneSite()),
+            (slot: 1, name: 'Depot', source: _OneSite()),
+          ]),
+        ),
+        serverName: 'Head office',
+        views: Views([
+          CameraView(
+            name: 'Both sites',
+            columns: 3,
+            cells: [1, 2, 3, far + 4, far + 5, far + 6],
+          ),
+        ]),
+      );
+      await _shot(tester, 'servers-live-${b.name}');
+    });
+
+    testWidgets('server list ${b.name}', (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final sessions = Sessions(
+        ServerBook(const [
+          ServerEntry(slot: 0, name: 'Head office', address: 'vms.amax.local'),
+          ServerEntry(slot: 1, name: 'Depot', address: '10.20.0.5'),
+          ServerEntry(
+            slot: 2,
+            name: 'Retail park',
+            address: 'relay.amaxportal.uk/3f0a9c',
+          ),
+        ]),
+        persist: false,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(b),
+          home: ServersScreen(sessions: sessions, onOpen: () {}),
+        ),
+      );
+      await _precache(tester);
+      await _shot(tester, 'servers-list-${b.name}');
     });
   }
 

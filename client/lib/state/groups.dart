@@ -4,7 +4,8 @@ import 'board.dart';
 class CameraGroup {
   const CameraGroup(this.path, this.tiles);
 
-  /// "Head office/Car park", or empty for cameras in no group.
+  /// "Head office/Car park", or empty for cameras in no group. Signed in
+  /// to several servers, the server's name comes first.
   final String path;
   final List<CameraTile> tiles;
 
@@ -14,11 +15,12 @@ class CameraGroup {
 }
 
 /// Sorts cameras into their groups: groups by path, then cameras by name,
-/// with cameras in no group last.
+/// with cameras in no group last. Cameras from several servers are
+/// grouped under their server's name first.
 List<CameraGroup> groupTiles(Iterable<CameraTile> tiles) {
   final by = <String, List<CameraTile>>{};
   for (final t in tiles) {
-    by.putIfAbsent(t.camera.group, () => []).add(t);
+    by.putIfAbsent(treePath(t.camera.site, t.camera.group), () => []).add(t);
   }
   int cmp(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
   final keys = by.keys.toList()
@@ -44,4 +46,12 @@ List<String> groupPaths(Iterable<CameraTile> tiles) {
   }
   return set.toList()
     ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+}
+
+/// Where a camera sits in the camera tree: its group, under its server's
+/// name when it has one ("Head office/Car park").
+String treePath(String site, String group) {
+  final s = site.replaceAll('/', '-').trim();
+  if (s.isEmpty) return group;
+  return group.isEmpty ? s : '$s/$group';
 }

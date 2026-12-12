@@ -79,6 +79,14 @@ class FakeSetup implements SetupSource {
   Future<List<RecordingTemplate>> recordingTemplates() async => templates;
 
   @override
+  Future<List<int>> applyRecordingDefaults([
+    List<int> cameras = const [],
+  ]) async {
+    calls.add('defaults ${cameras.join(',')}');
+    return cameras.isEmpty ? [1, 2] : cameras;
+  }
+
+  @override
   Future<List<RecordingTemplate>> setRecordingTemplates(
     List<RecordingTemplate> t,
   ) async => templates = t;
