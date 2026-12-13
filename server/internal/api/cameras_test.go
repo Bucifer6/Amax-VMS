@@ -113,3 +113,49 @@ func TestCameraLifecycle(t *testing.T) {
 }
 
 func init() { storeFastHash() }
+
+// Viewers and operators watch through the server. The camera list must
+// not give them what would let them go round it: the camera's username,
+// its own address, its certificates, its direct stream addresses, or the
+// firmware and serial number. Admins still see everything.
+func TestCameraDetailsBelowAdmin(t *testing.T) {
+	s := newCameraAPI(t)
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	c := store.Camera{Name: "Gate", DeviceURL: "https://10.0.0.1/onvif/device_service", Username: "admin", Password: "camera-pass",
+		TLSFingerprint: "ab12", Manufacturer: "Axis", Model: "P3245", Firmware: "10.1", Serial: "SN-99",
+		Streams: []store.Stream{{ProfileToken: "p1", Name: "Main", RTSPURL: "rtsps://10.0.0.1/main", TLSFingerprint: "cd34", Width: 1920}}}
+	if err := s.Store.AddCamera(context.Background(), &c); err != nil {
+		t.Fatal(err)
+	}
+	secret := []string{`"username"`, `"device_url"`, `"tls_fingerprint"`, `"rtsp_url"`, `"firmware"`, `"serial"`, "10.0.0.1", "camera-pass", "SN-99"}
+	for _, role := range []string{"viewer", "operator"} {
+		t.Run(role, func(t *testing.T) {
+			doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": role, "password": role + " password 1", "role": role})
+			tok := loginAs(t, ts, role, role+" password 1")
+			for _, path := range []string{"/api/v1/cameras", fmt.Sprintf("/api/v1/cameras/%d", c.ID)} {
+				res, body := doAs(t, ts, tok, "GET", path, nil)
+				if res.StatusCode != http.StatusOK {
+					t.Fatalf("%s: %d %s", path, res.StatusCode, body)
+				}
+				for _, s := range secret {
+					if strings.Contains(string(body), s) {
+						t.Errorf("%s shows a %s %s: %s", path, role, s, body)
+					}
+				}
+				// What they need to watch and find the camera is still there.
+				for _, want := range []string{`"name":"Gate"`, `"model":"P3245"`, `"profile_token":"p1"`, `"width":1920`, `"encryption":`} {
+					if !strings.Contains(string(body), want) {
+						t.Errorf("%s is missing %s: %s", path, want, body)
+					}
+				}
+			}
+		})
+	}
+	_, body := doAs(t, ts, token, "GET", "/api/v1/cameras", nil)
+	for _, want := range []string{`"username":"admin"`, `"device_url":"https://10.0.0.1/onvif/device_service"`, `"rtsp_url":"rtsps://10.0.0.1/main"`, `"serial":"SN-99"`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("an admin's list is missing %s: %s", want, body)
+		}
+	}
+}

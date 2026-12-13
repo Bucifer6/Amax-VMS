@@ -32,7 +32,17 @@ func (s *Server) listCameras(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "list cameras", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cameras": visibleCameras(who(r), cams)})
+	p := who(r)
+	cams = visibleCameras(p, cams)
+	if p.Role.AtLeast(store.RoleAdmin) {
+		writeJSON(w, http.StatusOK, map[string]any{"cameras": cams})
+		return
+	}
+	out := make([]cameraView, len(cams))
+	for i, c := range cams {
+		out[i] = viewOf(c)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cameras": out})
 }
 
 func (s *Server) getCamera(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +54,43 @@ func (s *Server) getCamera(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !who(r).Role.AtLeast(store.RoleAdmin) {
+		writeJSON(w, http.StatusOK, viewOf(cam))
+		return
+	}
 	writeJSON(w, http.StatusOK, cam)
+}
+
+// cameraView is a camera as users below admin see it. It leaves out
+// what would let them reach the camera itself, around the server: the
+// username the server signs in with, the camera's own address, its
+// certificates and its direct stream addresses, and the firmware and
+// serial number that help attack it. They watch through the server,
+// which applies their limits, privacy areas and the audit log.
+type cameraView struct {
+	store.Camera
+	// These empty fields hide the camera's own with the same JSON names.
+	DeviceURL      string       `json:"device_url,omitempty"`
+	Username       string       `json:"username,omitempty"`
+	TLSFingerprint string       `json:"tls_fingerprint,omitempty"`
+	Firmware       string       `json:"firmware,omitempty"`
+	Serial         string       `json:"serial,omitempty"`
+	Streams        []streamView `json:"streams"`
+}
+
+// streamView is a stream without its address on the camera.
+type streamView struct {
+	store.Stream
+	RTSPURL        string `json:"rtsp_url,omitempty"`
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+}
+
+func viewOf(c store.Camera) cameraView {
+	v := cameraView{Camera: c, Streams: make([]streamView, len(c.Streams))}
+	for i, st := range c.Streams {
+		v.Streams[i] = streamView{Stream: st}
+	}
+	return v
 }
 
 func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {

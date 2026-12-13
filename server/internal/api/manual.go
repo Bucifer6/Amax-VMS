@@ -24,6 +24,10 @@ const MaxManualMinutes = 8 * 60
 // ManualAlarmKind is the kind of an alarm an operator raised by hand.
 const ManualAlarmKind = "manual"
 
+// ManualRecording is the event sent when a camera starts or stops
+// recording by hand, so every app watching the camera shows it.
+const ManualRecording = "recording.manual"
+
 func (s *Server) recorder() ManualRecorder {
 	if s.Recorder != nil {
 		return s.Recorder
@@ -81,7 +85,7 @@ func (s *Server) recordNow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r, "", "recording.manual", fmt.Sprintf("camera %d stopped", id))
-		s.publish("recording.manual", id, map[string]any{"by": who(r).Name, "until": nil})
+		s.publish(ManualRecording, id, map[string]any{"by": who(r).Name, "until": nil})
 		writeJSON(w, http.StatusOK, map[string]any{"until": nil})
 		return
 	}
@@ -91,7 +95,7 @@ func (s *Server) recordNow(w http.ResponseWriter, r *http.Request) {
 	}
 	until := rec.RecordingUntil()[id].UTC()
 	s.audit(r, "", "recording.manual", fmt.Sprintf("camera %d for %d min", id, req.Minutes))
-	s.publish("recording.manual", id, map[string]any{"by": who(r).Name, "until": until})
+	s.publish(ManualRecording, id, map[string]any{"by": who(r).Name, "until": until})
 	writeJSON(w, http.StatusOK, map[string]any{"until": until})
 }
 

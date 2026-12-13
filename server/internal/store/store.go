@@ -85,11 +85,14 @@ type Camera struct {
 	// RTSPS, as an admin chose for a camera whose RTSPS misbehaves.
 	PlainVideo bool `json:"plain_video"`
 	// Secure is Encryption(), filled in when the camera is read.
-	Secure       Encryption `json:"encryption"`
-	Manufacturer string     `json:"manufacturer"`
-	Model        string     `json:"model"`
-	Firmware     string     `json:"firmware"`
-	Serial       string     `json:"serial"`
+	Secure Encryption `json:"encryption"`
+	// PasswordUnreadable is true when the camera's password can't be
+	// decrypted (secret.key does not match the database): enter it again.
+	PasswordUnreadable bool   `json:"password_unreadable,omitempty"`
+	Manufacturer       string `json:"manufacturer"`
+	Model              string `json:"model"`
+	Firmware           string `json:"firmware"`
+	Serial             string `json:"serial"`
 	// Group places the camera in the camera list, as a path such as
 	// "Head office/Car park". Empty means ungrouped.
 	Group string `json:"group"`
@@ -177,7 +180,7 @@ func Open(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
-	key, err := loadOrCreateKey(filepath.Join(dataDir, "secret.key"))
+	key, err := loadOrCreateKey(filepath.Join(dataDir, "secret.key"), filepath.Join(dataDir, "amaxvms.db"))
 	if err != nil {
 		return nil, err
 	}
@@ -620,8 +623,9 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 			return nil, err
 		}
 		if c.Password, err = s.decrypt(enc); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("camera %d: %w", c.ID, err)
+			// One unreadable password must not stop every other camera
+			// recording: this one is listed, flagged, without it.
+			c.Password, c.PasswordUnreadable = "", true
 		}
 		c.CreatedAt = time.Unix(created, 0).UTC()
 		c.RecordModeSince = time.UnixMilli(modeSince).UTC()
@@ -649,10 +653,16 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Every camera's streams in one query, not one query per camera.
+	streams, err := s.streamsOf(ctx, where, args...)
+	if err != nil {
+		return nil, err
+	}
 	var templates []RecordingTemplate
 	for i := range cams {
-		if cams[i].Streams, err = s.streams(ctx, cams[i].ID); err != nil {
-			return nil, err
+		cams[i].Streams = streams[cams[i].ID]
+		if cams[i].Streams == nil {
+			cams[i].Streams = []Stream{}
 		}
 		cams[i].Secure = cams[i].Encryption()
 		if cams[i].RecordTemplate == "" {
@@ -670,21 +680,24 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 	return cams, nil
 }
 
-func (s *Store) streams(ctx context.Context, cameraID int64) ([]Stream, error) {
+// streamsOf returns the streams of the cameras a query's where clause
+// picks, by camera id, each camera's in order.
+func (s *Store) streamsOf(ctx context.Context, where string, args ...any) (map[int64][]Stream, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url, tls_fingerprint
-		 FROM streams WHERE camera_id = ? ORDER BY position`, cameraID)
+		`SELECT camera_id, profile_token, name, encoding, width, height, frame_rate, bitrate_kbps, rtsp_url, tls_fingerprint
+		 FROM streams WHERE camera_id IN (SELECT id FROM cameras `+where+`) ORDER BY camera_id, position`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []Stream{}
+	out := map[int64][]Stream{}
 	for rows.Next() {
+		var id int64
 		var st Stream
-		if err := rows.Scan(&st.ProfileToken, &st.Name, &st.Encoding, &st.Width, &st.Height, &st.FrameRate, &st.BitrateKbps, &st.RTSPURL, &st.TLSFingerprint); err != nil {
+		if err := rows.Scan(&id, &st.ProfileToken, &st.Name, &st.Encoding, &st.Width, &st.Height, &st.FrameRate, &st.BitrateKbps, &st.RTSPURL, &st.TLSFingerprint); err != nil {
 			return nil, err
 		}
-		out = append(out, st)
+		out[id] = append(out[id], st)
 	}
 	return out, rows.Err()
 }
@@ -714,7 +727,16 @@ func (s *Store) decrypt(enc string) (string, error) {
 	return string(plain), nil
 }
 
-func loadOrCreateKey(path string) ([]byte, error) {
+// ErrKeyMissing means secret.key is gone from beside a database that
+// was used with it, so the database's passwords can't be read.
+var ErrKeyMissing = errors.New("secret.key is missing beside a database in use: put it back from where it was copied, or from a settings backup; to start again with no settings, move amaxvms.db away")
+
+// loadOrCreateKey reads the key that encrypts the database's secrets, or
+// makes one for a new database. It never makes one beside a database that
+// has cameras or users already: they were saved with a key that has been
+// lost (a copy of the data folder without it, say), and a new key would
+// leave every camera without its password.
+func loadOrCreateKey(path, dbPath string) ([]byte, error) {
 	key, err := os.ReadFile(path)
 	if err == nil {
 		if len(key) != 32 {
@@ -725,11 +747,45 @@ func loadOrCreateKey(path string) ([]byte, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	if used, err := databaseInUse(dbPath); err != nil {
+		return nil, err
+	} else if used {
+		return nil, fmt.Errorf("%s: %w", path, ErrKeyMissing)
+	}
 	key = make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
 	return key, os.WriteFile(path, key, 0o600)
+}
+
+// databaseInUse reports whether the database at path holds cameras or
+// users. A missing or empty file holds neither.
+func databaseInUse(path string) (bool, error) {
+	if fi, err := os.Stat(path); errors.Is(err, os.ErrNotExist) || err == nil && fi.Size() == 0 {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	for _, table := range []string{"cameras", "users"} {
+		var n int
+		err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ` + table + `)`).Scan(&n)
+		if err != nil && strings.Contains(err.Error(), "no such table") {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("check %s: %w", path, err)
+		}
+		if n == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // RecordingAt reports whether the camera should be recording at t, by its

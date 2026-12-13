@@ -231,3 +231,83 @@ func TestCameraSecurityAndLimits(t *testing.T) {
 		t.Errorf("limits %+v, want %+v", l, want)
 	}
 }
+
+// A data folder copied without secret.key must not quietly get a new
+// key: every camera would lose its password and stop recording. A new
+// database gets one as before.
+func TestOpenRefusesANewKeyBesideAUsedDatabase(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.AddCamera(ctx, &Camera{Name: "Gate", DeviceURL: "http://10.0.0.5/onvif/device_service", Password: "s3cret!"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := os.Remove(filepath.Join(dir, "secret.key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); !errors.Is(err, ErrKeyMissing) {
+		t.Fatalf("open without the key: %v, want ErrKeyMissing", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secret.key")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a new key was made beside the database")
+	}
+
+	// A database with no cameras or users yet is fine.
+	fresh := t.TempDir()
+	s, err = Open(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	os.Remove(filepath.Join(fresh, "secret.key"))
+	if s, err = Open(fresh); err != nil {
+		t.Fatalf("open an unused database without its key: %v", err)
+	}
+	s.Close()
+}
+
+// A camera whose password can't be decrypted is listed and flagged, and
+// the others still load: before, one bad row failed the whole list, so
+// no camera recorded.
+func TestUnreadablePasswordSparesOtherCameras(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	good := &Camera{Name: "Gate", DeviceURL: "http://10.0.0.5/onvif/device_service", Password: "s3cret!",
+		Streams: []Stream{{ProfileToken: "p1", Name: "Main", RTSPURL: "rtsp://10.0.0.5/main"}}}
+	bad := &Camera{Name: "Yard", DeviceURL: "http://10.0.0.6/onvif/device_service", Password: "other",
+		Streams: []Stream{{ProfileToken: "p1", Name: "Main", RTSPURL: "rtsp://10.0.0.6/main"}, {ProfileToken: "p2", Name: "Sub", RTSPURL: "rtsp://10.0.0.6/sub"}}}
+	for _, c := range []*Camera{good, bad} {
+		if err := s.AddCamera(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE cameras SET password_enc = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' WHERE id = ?`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	cams, err := s.Cameras(ctx)
+	if err != nil {
+		t.Fatalf("one unreadable password failed the list: %v", err)
+	}
+	if len(cams) != 2 {
+		t.Fatalf("got %d cameras", len(cams))
+	}
+	if cams[0].Password != "s3cret!" || cams[0].PasswordUnreadable || len(cams[0].Streams) != 1 {
+		t.Errorf("good camera: %+v", cams[0])
+	}
+	if cams[1].Password != "" || !cams[1].PasswordUnreadable || len(cams[1].Streams) != 2 || cams[1].Streams[1].Name != "Sub" {
+		t.Errorf("unreadable camera: %+v", cams[1])
+	}
+	// One camera alone gets only its own streams.
+	one, err := s.Camera(ctx, good.ID)
+	if err != nil || len(one.Streams) != 1 || one.Streams[0].RTSPURL != "rtsp://10.0.0.5/main" {
+		t.Errorf("Camera = %+v, %v", one, err)
+	}
+}

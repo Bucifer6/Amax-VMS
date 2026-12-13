@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -83,6 +84,44 @@ func TestManualRecording(t *testing.T) {
 	}
 	if res, _ := doAs(t, ts, token, "POST", "/api/v1/cameras/999/record", map[string]any{"minutes": 1}); res.StatusCode != http.StatusNotFound {
 		t.Errorf("missing camera: %d", res.StatusCode)
+	}
+}
+
+// An operator starting or stopping a recording by hand is seen at once
+// by everyone watching that camera, not only by admins, and not by users
+// who can't see the camera.
+func TestManualRecordingReachesViewers(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{}
+	s.Recorder = &fakeRecorder{}
+	ts := httptest.NewTLSServer(s.Handler())
+	t.Cleanup(ts.Close)
+	ctx := context.Background()
+	gate := store.Camera{Name: "Gate", DeviceURL: "http://10.0.0.1/onvif/device_service", Group: "Site A"}
+	yard := store.Camera{Name: "Yard", DeviceURL: "http://10.0.0.2/onvif/device_service", Group: "Site B"}
+	s.Store.AddCamera(ctx, &gate)
+	s.Store.AddCamera(ctx, &yard)
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "a", "password": "operator password 1", "role": "operator"})
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "b", "password": "operator password 2", "role": "operator"})
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "guard", "password": "viewer password 1", "role": "viewer",
+		"camera_access": map[string]any{"groups": []string{"Site B"}}})
+	a := loginAs(t, ts, "a", "operator password 1")
+	b := openStream(t, ts, loginAs(t, ts, "b", "operator password 2"))
+	guard := openStream(t, ts, loginAs(t, ts, "guard", "viewer password 1"))
+
+	path := fmt.Sprintf("/api/v1/cameras/%d/record", gate.ID)
+	if res, body := doAs(t, ts, a, "POST", path, map[string]any{"minutes": 30}); res.StatusCode != http.StatusOK {
+		t.Fatalf("start: %d %s", res.StatusCode, body)
+	}
+	if res, body := doAs(t, ts, a, "POST", path, map[string]any{"stop": true}); res.StatusCode != http.StatusOK {
+		t.Fatalf("stop: %d %s", res.StatusCode, body)
+	}
+	s.publish(events.CameraOnline, yard.ID, nil)
+	if got := readEvents(t, b, 2); strings.Join(got, ",") != "recording.manual,recording.manual" {
+		t.Errorf("operator b's stream = %v, want the start and the stop", got)
+	}
+	if got := readEvents(t, guard, 1); strings.Join(got, ",") != "camera.online" {
+		t.Errorf("a guard who can't see the camera got %v", got)
 	}
 }
 

@@ -150,8 +150,8 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/me/event-prefs` | viewer | Which events this user sees: `prefs` (`kinds` map of kind to `log`/`show`/`sound`/`popup`, `other`, `cameras`, `groups`, `min_priority` 0-4), `source` (`mine`, `role` or `built-in`) and `role_default` |
 | `PUT /api/v1/me/event-prefs` | viewer | Save this user's own choices; `DELETE` goes back to the role default |
 | `GET/PUT /api/v1/event-prefs/defaults` `{"roles":{"operator":{...}},"reset_users":false}` | admin | Defaults per role; `reset_users` also clears the choices users of those roles made |
-| `GET /api/v1/cameras` | viewer | Lists cameras and their streams |
-| `GET /api/v1/cameras/{id}` | viewer | One camera |
+| `GET /api/v1/cameras` | viewer | Lists cameras and their streams. Below admin, each camera leaves out what would let someone reach it around the server: `username`, `device_url`, `tls_fingerprint`, `firmware`, `serial`, and each stream's `rtsp_url` and `tls_fingerprint`. Viewers and operators watch through the server's own streams. A camera whose stored password can't be read has `"password_unreadable": true` (enter its password again) |
+| `GET /api/v1/cameras/{id}` | viewer | One camera, with the same fields as in the list |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
 | `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door", "group": "Head office/Car park"}` (name and group optional). The server reads its model and streams over ONVIF |
@@ -194,7 +194,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `DELETE /api/v1/webhooks/{id}` | admin | Remove a webhook |
 | `POST /api/v1/webhooks/{id}/test` | admin | Send a `webhook.test` event now and report the result |
 
-Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together.
+Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together. A server that finds `amaxvms.db` with cameras or users in it but no `secret.key` beside it stops with a message, rather than make a new key that can't read the passwords: put the key back (or restore a settings backup), or move `amaxvms.db` away to start afresh. If one camera's password still can't be read, the other cameras carry on and that camera is marked to have its password entered again.
 
 ### Camera notes
 
@@ -267,7 +267,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | Server ↔ MediaMTX | loopback only; MediaMTX's API needs credentials made fresh at each start |
 | Stored camera passwords | AES-GCM with `secret.key`, kept beside the database |
 
-Cameras sign their own certificates, so no certificate authority vouches for them. When a camera is added, the server tries HTTPS (on the standard port, for an address typed without one) and asks Media2 for an RTSPS address, checks the camera really answers RTSP over TLS there, and **pins the certificate it saw** (trust on first use). From then on only that certificate is accepted: a camera that was reset shows "the camera's certificate has changed"; **Replace device** trusts the new one. Cameras that can't do TLS keep working over plain links: keep those on their own network (VLAN). Cameras added before this existed are moved to HTTPS and RTSPS at the next server start where they can.
+Cameras sign their own certificates, so no certificate authority vouches for them. When a camera is added, the server tries HTTPS (on the standard port, for an address typed without one) and asks Media2 for an RTSPS address, checks the camera really answers RTSP over TLS there, and **pins the certificate it saw** (trust on first use). From then on only that certificate is accepted: a camera that was reset shows "the camera's certificate has changed"; **Replace device** trusts the new one. Cameras that can't do TLS keep working over plain links: keep those on their own network (VLAN). Cameras added before this existed are moved to HTTPS and RTSPS at the next server start where they can. That check at each start never lowers a camera's security: an RTSPS stream whose port doesn't answer then, or that shows another certificate, stays as it was (the log warns), and only an admin's **Encrypt video** takes a camera's new certificate (it is in the audit log) or **Use plain video** moves its video to plain RTSP.
 
 In **Server settings › Devices** each camera shows how its video comes in, with **Encrypt video** (check again) and **Use plain video** (for a camera whose RTSPS misbehaves; remembered). API: `POST /api/v1/cameras/{id}/encryption` with `{"video": true|false}`. Turning on HTTPS and RTSPS is done in the camera's own web page (Axis: System › Security / Plain config RTSPS; Hanwha and Hikvision: Network › HTTPS / RTSP).
 
@@ -297,6 +297,7 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | `camera.changed` | An admin renamed a camera or moved it to another group |
 | `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
+| `recording.manual` | Someone started a camera recording by hand, or stopped it: `data.by` and `data.until` (empty when it stopped). Everyone who can see the camera gets it |
 | `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history. Every alarm event also has `data.priority`, 1 (low) to 4 (critical) |
 | `alarm.claimed` | Someone said they are dealing with an alarm, or let it go. `data.by` is who holds it now, empty when nobody does |
 | `alarm.note` | Someone wrote a note on an alarm: `data.by` and `data.text` |
