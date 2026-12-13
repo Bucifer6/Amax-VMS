@@ -42,31 +42,39 @@ func (s *Server) alarmFor(w http.ResponseWriter, r *http.Request) (store.Alarm, 
 	return a, true
 }
 
+// alarmView is one alarm as getAlarm answers: its notes and timeline
+// are always there, empty or not.
+type alarmView struct {
+	store.Alarm
+	Notes   []store.AlarmNote `json:"notes"`
+	History []store.AlarmNote `json:"history"`
+}
+
 // getAlarm returns one alarm with its timeline, notes and response plan.
 func (s *Server) getAlarm(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.alarmFor(w, r)
 	if !ok {
 		return
 	}
-	var err error
-	if a.History, err = s.Store.AlarmHistory(r.Context(), a.ID); err != nil {
+	history, err := s.Store.AlarmHistory(r.Context(), a.ID)
+	if err != nil {
 		s.internalError(w, "read alarm history", err)
 		return
 	}
 	// Notes are the entries with text, as apps before the timeline read.
-	a.Notes = []store.AlarmNote{}
-	for _, n := range a.History {
+	v := alarmView{Alarm: a, Notes: []store.AlarmNote{}, History: history}
+	for _, n := range history {
 		if n.Text != "" {
-			a.Notes = append(a.Notes, n)
+			v.Notes = append(v.Notes, n)
 		}
 	}
 	if a.RuleID != 0 {
 		// A rule removed since keeps no plan.
 		if rule, err := s.Store.Rule(r.Context(), a.RuleID); err == nil {
-			a.Plan = rule.Plan
+			v.Plan = rule.Plan
 		}
 	}
-	writeJSON(w, http.StatusOK, a)
+	writeJSON(w, http.StatusOK, v)
 }
 
 // claimAlarm marks the alarm as in hand by the user, or with

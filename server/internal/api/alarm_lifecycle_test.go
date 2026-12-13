@@ -170,8 +170,12 @@ func TestAlarmSettingsAPI(t *testing.T) {
 	// New alarms take the new priority.
 	id := at.start(t, "Gate", at.camA, "person")
 	_, body = doAs(t, ts, at.guard, "GET", fmt.Sprintf("/api/v1/alarms/%d", id), nil)
-	if a := decodeAlarm(t, body); a.Priority != 3 || a.State != store.AlarmWaiting {
+	if a := decodeAlarm(t, body); a.Priority != 3 || a.State != store.AlarmWaiting || a.Escalations != 0 {
 		t.Fatalf("new alarm: %s", body)
+	}
+	// A single alarm always has its lists, even empty.
+	if !strings.Contains(string(body), `"notes":[]`) || !strings.Contains(string(body), `"history":[]`) || !strings.Contains(string(body), `"escalations":0`) {
+		t.Fatalf("empty lists: %s", body)
 	}
 }
 
