@@ -229,6 +229,9 @@ func Open(dataDir string) (*Store, error) {
 		{"users", "totp_last", "INTEGER NOT NULL DEFAULT 0"},
 		// Cameras a user may see, as JSON; empty means all.
 		{"users", "camera_access", "TEXT NOT NULL DEFAULT ''"},
+		// When a session was last used, for ending idle ones; 0 means
+		// never since it started.
+		{"sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0"},
 		// Who is dealing with an alarm, and the rule whose plan applies.
 		{"alarms", "claimed_at", "INTEGER"},
 		{"alarms", "claimed_by", "TEXT NOT NULL DEFAULT ''"},

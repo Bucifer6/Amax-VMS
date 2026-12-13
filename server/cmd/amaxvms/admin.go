@@ -663,6 +663,10 @@ func (t *adminTool) backup(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, err)
 		return
 	}
+	if errors.Is(err, store.ErrBackupTooBig) {
+		adminError(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		adminError(w, http.StatusInternalServerError, err)
 		return
@@ -715,7 +719,8 @@ func (t *adminTool) restore(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, err)
 		return
 	}
-	m, err := store.StageRestore(r.Context(), c.DataDir, data, r.FormValue("passphrase"))
+	// The Admin Tool acts as the server computer, as reset-password does.
+	m, err := store.StageRestore(r.Context(), c.DataDir, data, r.FormValue("passphrase"), store.RestoredBy{Actor: "server computer", IP: "local"})
 	if err != nil {
 		adminError(w, http.StatusBadRequest, err)
 		return

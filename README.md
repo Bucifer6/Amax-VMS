@@ -119,7 +119,7 @@ curl -k -X POST -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/v1/
 curl -k https://localhost:7443/api/v1/auth/login -d '{"username":"amy","password":"at least 10 characters"}'
 ```
 
-Login returns a session `token` (valid 30 days) to send as `Authorization: Bearer <token>`.
+Login returns a session `token` to send as `Authorization: Bearer <token>`. A session lasts at most 30 days, and ends sooner when nothing has used it for 12 hours (a lost laptop, or a token copied from a log). An open app uses its session every few seconds, so it stays signed in. Ended sessions are deleted every hour. **Sign out everywhere else** (`DELETE /api/v1/me/sessions`) ends a user's sessions on other devices; an admin can sign a user out everywhere (`DELETE /api/v1/users/{id}/sessions`) without changing their password.
 
 | Role | Can |
 | --- | --- |
@@ -160,6 +160,10 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}`, and optionally `"camera_access"` (saved with the account; a bad list gets 400 and adds no one) |
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled`; `{"two_factor": false}` turns off a user's two-factor sign-in (for a lost phone) |
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
+| `DELETE /api/v1/users/{id}/sessions` | admin | Sign a user out everywhere: `{"ended": 2}` |
+| `DELETE /api/v1/me/sessions` | viewer | Sign out on every other device; this one stays signed in: `{"ended": 1}` |
+| `POST /api/v1/backup` | admin | An encrypted settings backup file: `{"passphrase"}` (at least 8 characters). Unless you signed in within the last 10 minutes, also `"password"` (and `"code"`, with two-factor sign-in); without them the answer is 403 with `"password_required": true`. 409 when the settings are too big for a backup that could be restored. See [Settings backups](#settings-backups) |
+| `POST /api/v1/restore?restart=1` | admin | Checks an uploaded backup (the body, at most 256 MB) with the passphrase in the `X-Backup-Passphrase` header (base64url) and uses it from the server's next start; `restart=1` restarts the server now. Answers `{"manifest", "restarting"}`; 422 for a wrong passphrase or a file that isn't a backup |
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
@@ -221,6 +225,14 @@ The server keeps every camera's clock on its own, so recordings, events and the 
 | `POST /api/v1/clocks/sync` | admin | Check and correct every camera now |
 | `PUT /api/v1/cameras/{id}/clock` | admin | `{"sync": false}` leaves one camera's clock alone |
 | `POST /api/v1/cameras/{id}/clock/sync` | admin | Check and correct one camera now |
+
+### Settings backups
+
+A settings backup holds the cameras, users, rules, site maps, doors, integrations and every other setting, the key that encrypts the camera passwords, and the server's TLS certificate, so apps keep trusting a replacement server. Recordings and detection history are not in it. It is encrypted with a passphrase you choose (AES-256-GCM, with the key made from the passphrase by PBKDF2-SHA256). Make one in the app (**Server settings › Backup**) or the Admin Tool.
+
+The file holds every camera password, so the server needs your password again (and your authenticator code, with two-factor sign-in) unless you signed in within the last 10 minutes: a stolen session token alone can't take a backup. If it says it needs your password, sign out and in again. A backup that would be bigger than the 256 MB a restore takes (many training pictures or large site map plans) is refused when you make it, with its size, rather than fail when it is needed.
+
+Restoring keeps the files it replaces in a `before-restore-<time>` folder in the data directory and finishes when the server next starts. The audit log is kept across it: everything the server recorded that isn't in the backup (since it was made, or on another server) stays, followed by a `settings.restored` entry naming who restored it (`server computer` from the Admin Tool) and how many entries were kept. So a restore can't wind the log back.
 
 ## Live view and recording
 

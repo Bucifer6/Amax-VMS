@@ -30,6 +30,9 @@ type principal struct {
 	Token string
 	// Access limits the cameras the user sees; nil means all.
 	Access *store.CameraAccess
+	// SignedIn is when the session started (when the password, and code,
+	// were last checked); zero for the bootstrap admin token.
+	SignedIn time.Time
 }
 
 type ctxKey struct{}
@@ -50,11 +53,11 @@ func (s *Server) authenticate(ctx context.Context, token string) (principal, boo
 	if s.Store == nil {
 		return principal{}, false
 	}
-	u, _, err := s.Store.UserForToken(ctx, token)
+	u, ses, err := s.Store.UserForSession(ctx, token)
 	if err != nil {
 		return principal{}, false
 	}
-	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token, Access: u.Access}, true
+	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token, Access: u.Access, SignedIn: ses.Created}, true
 }
 
 // require lets a request through only with a valid token whose role is at least min.
@@ -315,6 +318,87 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, "", "logout", "")
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// endMySessions signs the user out on every other device, for one who
+// left an app signed in somewhere. This device stays signed in.
+func (s *Server) endMySessions(w http.ResponseWriter, r *http.Request) {
+	p := who(r)
+	if p.UserID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no sessions to end"})
+		return
+	}
+	n, err := s.Store.EndSessions(r.Context(), p.UserID, p.Token)
+	if err != nil {
+		s.internalError(w, "end sessions", err)
+		return
+	}
+	s.audit(r, "", "sessions.end", fmt.Sprintf("%d other sessions", n))
+	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
+}
+
+// endUserSessions signs a user out everywhere, for an admin dealing with
+// a lost laptop or a token that got out. The account itself is unchanged.
+func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	u, err := s.Store.UserByID(r.Context(), id)
+	if !s.userError(w, err) {
+		return
+	}
+	n, err := s.Store.EndSessions(r.Context(), id, "")
+	if err != nil {
+		s.internalError(w, "end sessions", err)
+		return
+	}
+	s.audit(r, "", "sessions.end", fmt.Sprintf("%s: %d sessions", u.Username, n))
+	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
+}
+
+// stepUpWindow is how long after signing in a user may do something
+// that asks for their password again without typing it.
+var stepUpWindow = 10 * time.Minute
+
+// confirmIdentity checks a user's password, and code with two-factor
+// sign-in, again before something that hands out every secret, so a
+// stolen session token alone can't do it. A session started within
+// stepUpWindow has just had them checked. It answers the request and
+// returns false when they are needed and missing or wrong.
+func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, password, code, what string) bool {
+	p := who(r)
+	if p.UserID == 0 || time.Since(p.SignedIn) < stepUpWindow {
+		return true // the bootstrap token, or a sign-in moments ago
+	}
+	if password == "" || p.TwoFactor && strings.TrimSpace(code) == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "enter your password" + map[bool]string{true: " and the code from your authenticator app", false: ""}[p.TwoFactor] + " to " + what,
+			"password_required": true, "two_factor_required": p.TwoFactor})
+		return false
+	}
+	ip := clientIP(r)
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+		return false
+	}
+	defer s.limiter.done(ip)
+	_, err := s.Store.CheckPassword(r.Context(), p.Name, password)
+	if err == nil && p.TwoFactor {
+		err = s.Store.CheckCode(r.Context(), p.UserID, code)
+	}
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrBusy):
+		serverBusy(w)
+	case errors.Is(err, store.ErrBadLogin), errors.Is(err, store.ErrBadCode):
+		s.limiter.failed(ip, time.Now())
+		s.audit(r, "", "password.confirm_failed", what)
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "your password or code is wrong", "password_required": true, "two_factor_required": p.TwoFactor})
+	default:
+		s.internalError(w, "confirm identity", err)
+	}
+	return false
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {

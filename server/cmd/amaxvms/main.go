@@ -143,7 +143,9 @@ func serve(ctx context.Context, args []string) error {
 
 	// A settings backup restored from the app replaces the database, key
 	// and certificate before anything opens them.
-	if ok, err := store.ApplyRestore(cfg.DataDir); err != nil {
+	if ok, err := store.ApplyRestore(cfg.DataDir); errors.Is(err, store.ErrAuditNotKept) {
+		log.Warn("restored a settings backup", "err", err)
+	} else if err != nil {
 		return fmt.Errorf("restore settings backup: %w", err)
 	} else if ok {
 		log.Info("restored a settings backup; the previous files are in a before-restore folder in the data directory")
@@ -173,6 +175,24 @@ func serve(ctx context.Context, args []string) error {
 	defer db.Close()
 	ctx, stopServing := context.WithCancel(ctx)
 	defer stopServing()
+	// Sessions that have ended (idle, or past their lifetime) are deleted
+	// every hour, so the table doesn't grow with every sign-in.
+	go func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			if n, err := db.PruneSessions(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("cannot delete ended sessions", "err", err)
+			} else if n > 0 {
+				log.Info("deleted ended sessions", "count", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 	var restart atomic.Bool
 
 	// A server with no account waits for its first-run setup, done from

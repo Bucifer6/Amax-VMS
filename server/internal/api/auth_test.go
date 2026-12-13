@@ -286,3 +286,80 @@ func TestMediaAuth(t *testing.T) {
 }
 
 func itoa(i int64) string { b, _ := json.Marshal(i); return string(b) }
+
+// A backup holds the key to every camera password and the server's TLS
+// key, so a session token alone, stolen and days old, can't make one:
+// the admin's password is asked for again unless they signed in moments
+// ago.
+func TestBackupAsksForThePasswordAgain(t *testing.T) {
+	ts := newCameraServer(t)
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "john", "password": "admin password 1", "role": "admin"})
+	admin := loginAs(t, ts, "john", "admin password 1")
+
+	// Just signed in: the password was checked moments ago.
+	if res, body := doAs(t, ts, admin, "POST", "/api/v1/backup", map[string]string{"passphrase": "correct horse"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("fresh session: %d %s", res.StatusCode, body)
+	}
+
+	defer func(d time.Duration) { stepUpWindow = d }(stepUpWindow)
+	stepUpWindow = 0 // as if signed in long ago
+	cases := []struct {
+		name string
+		body map[string]string
+		want int
+	}{
+		{"no password", map[string]string{"passphrase": "correct horse"}, http.StatusForbidden},
+		{"wrong password", map[string]string{"passphrase": "correct horse", "password": "guess"}, http.StatusForbidden},
+		{"right password", map[string]string{"passphrase": "correct horse", "password": "admin password 1"}, http.StatusOK},
+		{"short passphrase is checked first", map[string]string{"passphrase": "short"}, http.StatusBadRequest},
+	}
+	for _, c := range cases {
+		res, body := doAs(t, ts, admin, "POST", "/api/v1/backup", c.body)
+		if res.StatusCode != c.want {
+			t.Errorf("%s: %d %s, want %d", c.name, res.StatusCode, body, c.want)
+		}
+		if c.want == http.StatusForbidden && !strings.Contains(string(body), `"password_required":true`) {
+			t.Errorf("%s: %s doesn't say a password is needed", c.name, body)
+		}
+	}
+	res, body := doAs(t, ts, admin, "GET", "/api/v1/audit", nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"action":"password.confirm_failed"`) {
+		t.Errorf("the wrong password isn't in the audit log: %s", body)
+	}
+}
+
+// A user can sign out every other device, and an admin can sign a user
+// out everywhere (a lost laptop), without changing the password.
+func TestEndingSessions(t *testing.T) {
+	ts := newCameraServer(t)
+	_, body := doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "amy", "password": "operator password", "role": "operator"})
+	var amy struct{ ID int64 }
+	json.Unmarshal(body, &amy)
+	here := loginAs(t, ts, "amy", "operator password")
+	laptop := loginAs(t, ts, "amy", "operator password")
+
+	res, body := doAs(t, ts, here, "DELETE", "/api/v1/me/sessions", nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ended":1`) {
+		t.Fatalf("end my other sessions: %d %s", res.StatusCode, body)
+	}
+	if res, _ := doAs(t, ts, laptop, "GET", "/api/v1/me", nil); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the laptop is still signed in: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, here, "GET", "/api/v1/me", nil); res.StatusCode != http.StatusOK {
+		t.Errorf("this device was signed out: %d", res.StatusCode)
+	}
+
+	if res, _ := doAs(t, ts, here, "DELETE", "/api/v1/users/"+itoa(amy.ID)+"/sessions", nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("an operator ended sessions for a user: %d", res.StatusCode)
+	}
+	if res, body := doAs(t, ts, token, "DELETE", "/api/v1/users/"+itoa(amy.ID)+"/sessions", nil); res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ended":1`) {
+		t.Fatalf("admin ends amy's sessions: %d %s", res.StatusCode, body)
+	}
+	if res, _ := doAs(t, ts, here, "GET", "/api/v1/me", nil); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("amy is still signed in: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, token, "DELETE", "/api/v1/users/999/sessions", nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown user: %d", res.StatusCode)
+	}
+	loginAs(t, ts, "amy", "operator password") // the account still works
+}

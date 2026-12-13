@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func init() { bcryptCost = 4 } // keep tests fast
@@ -171,5 +172,54 @@ func TestResetPassword(t *testing.T) {
 	if len(log) < 2 || log[0].Action != "user.password_reset" || log[0].Target != "boss" ||
 		log[1].Target != "boss (two-factor sign-in turned off)" || log[0].Actor != "server computer" {
 		t.Errorf("audit: %+v", log)
+	}
+}
+
+// A session nothing has used for SessionIdle has ended, however long its
+// lifetime had left; one in use moves its last use on. Ended sessions
+// are deleted by PruneSessions even if never shown again.
+func TestSessionsEndWhenIdle(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	u, err := s.AddUser(ctx, "amy", "amy's password", RoleOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle, _, _, _ := s.NewSession(ctx, u.ID)
+	busy, _, _, _ := s.NewSession(ctx, u.ID)
+	old, _, _, _ := s.NewSession(ctx, u.ID)
+	ago := func(d time.Duration) int64 { return time.Now().Add(-d).Unix() }
+	s.db.Exec(`UPDATE sessions SET created_at = ?, last_seen = ? WHERE token_hash = ?`, ago(48*time.Hour), ago(SessionIdle+time.Minute), hashToken(idle))
+	s.db.Exec(`UPDATE sessions SET created_at = ?, last_seen = ? WHERE token_hash = ?`, ago(48*time.Hour), ago(5*time.Minute), hashToken(busy))
+	s.db.Exec(`UPDATE sessions SET expires_at = ? WHERE token_hash = ?`, ago(time.Second), hashToken(old))
+
+	if _, _, err := s.UserForSession(ctx, busy); err != nil {
+		t.Fatalf("a session in use ended: %v", err)
+	}
+	var seen int64
+	s.db.QueryRow(`SELECT last_seen FROM sessions WHERE token_hash = ?`, hashToken(busy)).Scan(&seen)
+	if time.Since(time.Unix(seen, 0)) > time.Minute {
+		t.Errorf("using a session didn't move its last use on")
+	}
+	n, err := s.PruneSessions(ctx)
+	if err != nil || n != 2 {
+		t.Fatalf("pruned %d, %v; want the idle and the expired one", n, err)
+	}
+	if _, _, err := s.UserForSession(ctx, idle); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an idle session still works: %v", err)
+	}
+	if _, _, err := s.UserForSession(ctx, busy); err != nil {
+		t.Errorf("pruning ended a session in use: %v", err)
+	}
+	// Signing out everywhere else keeps only this one.
+	other, _, _, _ := s.NewSession(ctx, u.ID)
+	if n, err := s.EndSessions(ctx, u.ID, busy); err != nil || n != 1 {
+		t.Fatalf("end others: %d %v", n, err)
+	}
+	if _, _, err := s.UserForSession(ctx, other); !errors.Is(err, ErrNotFound) {
+		t.Error("another session survived")
+	}
+	if _, _, err := s.UserForSession(ctx, busy); err != nil {
+		t.Errorf("the kept session ended: %v", err)
 	}
 }

@@ -113,10 +113,27 @@ CREATE TABLE IF NOT EXISTS audit (
 	ip     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
 `
 
-// SessionLifetime is how long a login lasts.
+// SessionLifetime is the longest a login lasts.
 const SessionLifetime = 30 * 24 * time.Hour
+
+// SessionIdle ends a login that nothing has used for this long, such as
+// one on a laptop that was lost or a token copied from a log. An open app
+// uses its session every few seconds, so it never gets there.
+const SessionIdle = 12 * time.Hour
+
+// sessionTouch is how often a session in use has its last use saved.
+const sessionTouch = time.Minute
+
+// Session is one sign-in on one device.
+type Session struct {
+	Created  time.Time `json:"created_at"`
+	LastUsed time.Time `json:"last_used_at"`
+	Expires  time.Time `json:"expires_at"`
+}
 
 // bcryptCost is a variable so tests can make hashing fast.
 var bcryptCost = 12
@@ -450,8 +467,8 @@ func (s *Store) NewSession(ctx context.Context, userID int64) (string, User, tim
 	token := hex.EncodeToString(raw[:])
 	now := time.Now().UTC()
 	exp := now.Add(SessionLifetime).Truncate(time.Second)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
-		hashToken(token), userID, now.Unix(), exp.Unix()); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen) VALUES (?, ?, ?, ?, ?)`,
+		hashToken(token), userID, now.Unix(), exp.Unix(), now.Unix()); err != nil {
 		return "", User{}, time.Time{}, err
 	}
 	u, err := s.UserByID(ctx, userID)
@@ -460,36 +477,73 @@ func (s *Store) NewSession(ctx context.Context, userID int64) (string, User, tim
 
 // UserForToken returns the enabled user a session token belongs to, and when it expires.
 func (s *Store) UserForToken(ctx context.Context, token string) (User, time.Time, error) {
+	u, ses, err := s.UserForSession(ctx, token)
+	return u, ses.Expires, err
+}
+
+// UserForSession returns the enabled user a session token belongs to,
+// and the session. A session past its lifetime, or unused for
+// SessionIdle, has ended. Using it moves its last use on.
+func (s *Store) UserForSession(ctx context.Context, token string) (User, Session, error) {
 	if len(token) != 64 {
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
 	}
-	var id, exp int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id, expires_at FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &exp)
+	var id, created, exp, seen int64
+	err := s.db.QueryRowContext(ctx, `SELECT user_id, created_at, expires_at, last_seen FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &created, &exp, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
 	}
 	if err != nil {
-		return User{}, time.Time{}, err
+		return User{}, Session{}, err
 	}
-	expires := time.Unix(exp, 0).UTC()
-	if time.Now().After(expires) {
+	now := time.Now()
+	ses := Session{Created: time.Unix(created, 0).UTC(), Expires: time.Unix(exp, 0).UTC(), LastUsed: time.Unix(max(seen, created), 0).UTC()}
+	if now.After(ses.Expires) || now.Sub(ses.LastUsed) > SessionIdle {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
+	}
+	if now.Sub(ses.LastUsed) >= sessionTouch {
+		ses.LastUsed = now.UTC().Truncate(time.Second)
+		_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET last_seen = ? WHERE token_hash = ?`, ses.LastUsed.Unix(), hashToken(token))
 	}
 	u, err := s.UserByID(ctx, id)
 	if err != nil {
-		return User{}, time.Time{}, err
+		return User{}, Session{}, err
 	}
 	if u.Disabled {
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
 	}
-	return u, expires, nil
+	return u, ses, nil
 }
 
 // Logout ends a session.
 func (s *Store) Logout(ctx context.Context, token string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
 	return err
+}
+
+// EndSessions signs a user out everywhere but the session keep (empty:
+// everywhere), and returns how many sessions ended.
+func (s *Store) EndSessions(ctx context.Context, userID int64, keep string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`, userID, hashToken(keep))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// PruneSessions deletes the sessions that have ended, past their lifetime
+// or idle too long, which are otherwise only deleted when shown again.
+func (s *Store) PruneSessions(ctx context.Context) (int, error) {
+	now := time.Now()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR MAX(last_seen, created_at) < ?`,
+		now.Unix(), now.Add(-SessionIdle).Unix())
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // Audit records an action.
