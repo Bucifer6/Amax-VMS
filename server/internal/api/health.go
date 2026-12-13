@@ -848,6 +848,16 @@ type accessStatus struct {
 // keeps them right or only measures them: their recordings carry the
 // wrong time.
 func (s *Server) checkClocks(ctx context.Context, cams []store.Camera, add func(HealthProblem)) error {
+	if s.ClockSynced != nil {
+		// Recordings are named by the server's clock and the cameras are
+		// kept on it, so a clock that drifts puts every time out together.
+		if synced, known := s.ClockSynced(); known && !synced {
+			add(HealthProblem{Key: "time.server", Severity: SeverityWarning, Area: store.HealthTime,
+				Title: "The server's clock is not kept right",
+				Detail: "No time service keeps this computer's clock in step, so it drifts, and the cameras kept on it drift with it. " +
+					"Recordings and events then carry the wrong time. Turn on the computer's time service and give it a time server it can reach."})
+		}
+	}
 	if s.Clocks == nil {
 		return nil
 	}

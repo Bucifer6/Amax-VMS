@@ -239,6 +239,17 @@ func TestHealthOverview(t *testing.T) {
 		t.Errorf("after a message and a backup: %q %v", keys(ov.Problems), ov.LastBackupAt)
 	}
 
+	// A server clock no time service keeps in step: every time drifts.
+	api.ClockSynced = func() (bool, bool) { return false, true }
+	if ov = ht.overview(t, ht.op); !strings.Contains(keys(ov.Problems), "warning time.server") {
+		t.Errorf("unsynchronised clock: %q", keys(ov.Problems))
+	}
+	api.ClockSynced = func() (bool, bool) { return false, false } // can't tell
+	if ov = ht.overview(t, ht.op); strings.Contains(keys(ov.Problems), "time.server") {
+		t.Errorf("clock state unknown: %q", keys(ov.Problems))
+	}
+	api.ClockSynced = nil
+
 	// A disk the storage guard can't keep free enough.
 	api.MinFree = 1 << 62
 	ov = ht.overview(t, ht.op)

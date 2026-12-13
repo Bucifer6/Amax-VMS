@@ -112,3 +112,47 @@ func TestSubscribeAndPull(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The clock skew was measured once, at Connect, and a subscription lives
+// for days. Once the server set the camera's clock, every event from a
+// camera that accepted the stale password timestamp was an hour off,
+// pointing alarms at the wrong video. Now each Renew reads the clock
+// again, and an event time far from when it arrived is not believed.
+func TestEventTimesFollowTheCameraClock(t *testing.T) {
+	cam := newFakeCamera(t)
+	c := NewClient(cam.srv.URL+"/onvif/device_service", "admin", cam.pass)
+	ctx := context.Background()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := c.Subscribe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near := func(when string) {
+		t.Helper()
+		msgs, err := sub.Pull(ctx)
+		if err != nil || len(msgs) == 0 {
+			t.Fatalf("%s: %v %v", when, msgs, err)
+		}
+		if d := time.Since(msgs[0].Time); d < -5*time.Second || d > 5*time.Second {
+			t.Fatalf("%s: event time is %v off", when, d.Round(time.Second))
+		}
+	}
+	near("an hour-fast camera")
+
+	// The server sets the camera's clock right; the camera accepts the
+	// old timestamp.
+	cam.jump.Store(int64(-time.Hour))
+	cam.anyCreated.Store(true)
+	near("before the clock is read again")
+
+	cam.anyCreated.Store(false)
+	if err := sub.Renew(ctx); err != nil {
+		t.Fatalf("renew with the clock read again: %v", err)
+	}
+	if c.clockSkew > 5*time.Second || c.clockSkew < -5*time.Second {
+		t.Errorf("skew after renew = %v", c.clockSkew)
+	}
+	near("after renewing")
+}

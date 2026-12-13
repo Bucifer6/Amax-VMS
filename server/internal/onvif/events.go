@@ -294,14 +294,21 @@ func (s *Subscription) Pull(ctx context.Context) ([]Notification, error) {
 	if err != nil {
 		return nil, err
 	}
+	received := s.c.now().UTC()
 	out := make([]Notification, 0, len(resp.Body.Resp.Messages))
 	for _, m := range resp.Body.Resp.Messages {
 		t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(m.Message.Msg.UtcTime))
 		if err != nil {
-			t = time.Now().UTC()
+			t = received
 		} else {
 			// Camera clocks drift; report the time on our clock.
 			t = t.Add(-s.c.clockSkew).UTC()
+			// A camera hands events over within seconds, so a time far
+			// from now is a clock that changed since it was read: the
+			// time it arrived is nearer the truth.
+			if d := received.Sub(t); d > maxEventDelay || d < -eventClockSlack {
+				t = received
+			}
 		}
 		out = append(out, Notification{
 			Topic:     strings.TrimSpace(m.Topic),
@@ -314,8 +321,20 @@ func (s *Subscription) Pull(ctx context.Context) ([]Notification, error) {
 	return out, nil
 }
 
-// Renew extends the subscription by two minutes.
+// maxEventDelay is how old an event's time may be when it is pulled, and
+// eventClockSlack how far ahead, before the time it arrived is used
+// instead.
+const (
+	maxEventDelay   = 5 * time.Minute
+	eventClockSlack = 30 * time.Second
+)
+
+// Renew extends the subscription by two minutes. It reads the camera's
+// clock again first: the server's clock keeper, or someone at the
+// camera, may have set it since, and event times and the password's
+// timestamp go by how far it is from ours.
 func (s *Subscription) Renew(ctx context.Context) error {
+	_, _ = s.c.ReadClock(ctx)
 	var resp struct{}
 	return s.c.callWith(ctx, s.http, s.address, true,
 		s.header("http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/RenewRequest"),

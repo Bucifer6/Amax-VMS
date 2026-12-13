@@ -40,7 +40,7 @@ func (f *fakeDevices) Reboot(context.Context, store.Camera) error {
 
 func (f *fakeDevices) SetPrivacyMasks(_ context.Context, _ store.Camera, old []string, zones []store.Zone) ([]string, error) {
 	if f.noMasks {
-		return nil, onvif.ErrNoMasks
+		return old, onvif.ErrNoMasks
 	}
 	f.oldMasks = old
 	out := make([]string, len(zones))

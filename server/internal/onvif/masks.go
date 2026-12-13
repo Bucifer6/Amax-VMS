@@ -41,13 +41,20 @@ func (c *Client) media2URL(ctx context.Context) (string, error) {
 type MaskArea [][2]float64
 
 // SetPrivacyMasks replaces the masks the server made before (old, by
-// token) with one black mask per area, drawn by the camera itself so live
-// video, recordings and exports all hide them. It returns the new masks'
-// tokens. Masks made on the camera by other means are left alone.
-func (c *Client) SetPrivacyMasks(ctx context.Context, old []string, areas []MaskArea) ([]string, error) {
+// token, hiding oldAreas) with one black mask per area, drawn by the
+// camera itself so live video, recordings and exports all hide them. It
+// returns the new masks' tokens. Masks made on the camera by other means
+// are left alone.
+//
+// The new masks are made before the old ones are deleted, so a mask the
+// camera refuses leaves the old ones hiding what they hid. When the
+// camera has no room for both, the old ones go first, and are drawn
+// again if the new ones can't be made. On error it returns the tokens of
+// the server's masks left on the camera.
+func (c *Client) SetPrivacyMasks(ctx context.Context, old []string, oldAreas, areas []MaskArea) ([]string, error) {
 	m2, err := c.media2URL(ctx)
 	if err != nil {
-		return nil, err
+		return old, err
 	}
 	var cfg struct {
 		Body struct {
@@ -59,13 +66,14 @@ func (c *Client) SetPrivacyMasks(ctx context.Context, old []string, areas []Mask
 		} `xml:"Body"`
 	}
 	if err := c.call(ctx, m2, true, `<tr2:GetVideoSourceConfigurations/>`, &cfg); err != nil {
-		return nil, err
+		return old, err
 	}
 	if len(cfg.Body.Resp.Configs) == 0 || strings.TrimSpace(cfg.Body.Resp.Configs[0].Token) == "" {
-		return nil, fmt.Errorf("camera has no video source configuration")
+		return old, fmt.Errorf("camera has no video source configuration")
 	}
 	source := strings.TrimSpace(cfg.Body.Resp.Configs[0].Token)
 
+	maxMasks := 0
 	if len(areas) > 0 {
 		var opt struct {
 			Body struct {
@@ -79,24 +87,46 @@ func (c *Client) SetPrivacyMasks(ctx context.Context, old []string, areas []Mask
 			} `xml:"Body"`
 		}
 		if err := c.call(ctx, m2, true, `<tr2:GetMaskOptions><tr2:ConfigurationToken>`+xmlEscape(source)+`</tr2:ConfigurationToken></tr2:GetMaskOptions>`, &opt); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrNoMasks, err)
+			return old, fmt.Errorf("%w: %v", ErrNoMasks, err)
 		}
 		o := opt.Body.Resp.Options
 		if o.MaxMasks > 0 && len(areas) > o.MaxMasks {
-			return nil, fmt.Errorf("this camera can hide at most %d areas", o.MaxMasks)
+			return old, fmt.Errorf("this camera can hide at most %d areas", o.MaxMasks)
 		}
 		for _, a := range areas {
 			if o.MaxPoints > 0 && len(a) > o.MaxPoints {
-				return nil, fmt.Errorf("this camera takes areas of at most %d corners", o.MaxPoints)
+				return old, fmt.Errorf("this camera takes areas of at most %d corners", o.MaxPoints)
 			}
 		}
+		maxMasks = o.MaxMasks
 	}
 
-	for _, t := range old {
-		// A mask removed on the camera already is fine.
-		var ignore struct{}
-		_ = c.call(ctx, m2, true, `<tr2:DeleteMask><tr2:Token>`+xmlEscape(t)+`</tr2:Token></tr2:DeleteMask>`, &ignore)
+	if maxMasks == 0 || len(old)+len(areas) <= maxMasks {
+		made, err := c.createMasks(ctx, m2, source, areas)
+		if err == nil {
+			c.deleteMasks(ctx, m2, old)
+			return made, nil
+		}
+		c.deleteMasks(ctx, m2, made)
+		return old, err
 	}
+	c.deleteMasks(ctx, m2, old)
+	made, err := c.createMasks(ctx, m2, source, areas)
+	if err == nil {
+		return made, nil
+	}
+	c.deleteMasks(ctx, m2, made)
+	again, err2 := c.createMasks(ctx, m2, source, oldAreas)
+	if err2 != nil {
+		c.deleteMasks(ctx, m2, again)
+		return nil, fmt.Errorf("%w; the areas hidden before could not be hidden again either: %v", err, err2)
+	}
+	return again, err
+}
+
+// createMasks makes one black mask per area. It returns the tokens of
+// those it made, even when one fails.
+func (c *Client) createMasks(ctx context.Context, m2, source string, areas []MaskArea) ([]string, error) {
 	var made []string
 	for _, a := range areas {
 		var b strings.Builder
@@ -121,13 +151,18 @@ func (c *Client) SetPrivacyMasks(ctx context.Context, old []string, areas []Mask
 			} `xml:"Body"`
 		}
 		if err := c.call(ctx, m2, true, req, &r); err != nil {
-			for _, t := range made {
-				var ignore struct{}
-				_ = c.call(ctx, m2, true, `<tr2:DeleteMask><tr2:Token>`+xmlEscape(t)+`</tr2:Token></tr2:DeleteMask>`, &ignore)
-			}
-			return nil, err
+			return made, err
 		}
 		made = append(made, strings.TrimSpace(r.Body.Resp.Token))
 	}
 	return made, nil
+}
+
+// deleteMasks deletes masks by token. A mask removed on the camera
+// already is fine.
+func (c *Client) deleteMasks(ctx context.Context, m2 string, tokens []string) {
+	for _, t := range tokens {
+		var ignore struct{}
+		_ = c.call(ctx, m2, true, `<tr2:DeleteMask><tr2:Token>`+xmlEscape(t)+`</tr2:Token></tr2:DeleteMask>`, &ignore)
+	}
 }

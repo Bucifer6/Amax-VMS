@@ -404,6 +404,7 @@ func serve(ctx context.Context, args []string) error {
 	if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
 		apiServer.CertExpires = leaf.NotAfter
 	}
+	apiServer.ClockSynced = timesync.ClockSynced
 	go apiServer.RunHealth(ctx)
 
 	// Headers must come within 10 seconds and bodies keep arriving (the

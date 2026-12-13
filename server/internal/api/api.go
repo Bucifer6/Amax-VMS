@@ -134,6 +134,10 @@ type Server struct {
 	// CertExpires is when the server's TLS certificate expires, for the
 	// health page; zero when not known.
 	CertExpires time.Time
+	// ClockSynced says whether a time service keeps the server's own
+	// clock in step (known false when it can't be told); nil doesn't
+	// check.
+	ClockSynced func() (synced, known bool)
 
 	// MediaAPIUser and MediaAPIPass are the only credentials media-auth
 	// accepts for MediaMTX's local API.
