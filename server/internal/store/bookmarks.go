@@ -117,16 +117,29 @@ func (s *Store) Bookmark(ctx context.Context, id int64) (Bookmark, error) {
 	return b, err
 }
 
-// DeleteBookmark removes a bookmark.
+// DeleteBookmark removes a bookmark, unless an incident holds it (a
+// BookmarkInIncidentError): its video is kept for the incident.
 func (s *Store) DeleteBookmark(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	held, err := bookmarkHolder(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if held != 0 {
+		return BookmarkInIncidentError{Incident: held}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM bookmarks WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func scanBookmark(row interface{ Scan(...any) error }) (Bookmark, error) {

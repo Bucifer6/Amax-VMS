@@ -425,6 +425,13 @@ func (s *Store) EndAlarm(ctx context.Context, cameraID int64, kind, source strin
 	if _, err := s.db.ExecContext(ctx, `UPDATE alarms SET ended_at = ? WHERE id = ?`, at.UnixMilli(), id); err != nil {
 		return Alarm{}, false, err
 	}
+	// An incident that took the alarm while it was going keeps its video
+	// to the end.
+	if _, err := s.db.ExecContext(ctx, `UPDATE bookmarks SET end_at = ?
+		WHERE id IN (SELECT bookmark_id FROM incident_items WHERE type = 'alarm' AND ref_id = ? AND bookmark_id != 0) AND start_at < ? AND (end_at IS NULL OR end_at < ?)`,
+		at.UnixMilli(), id, at.UnixMilli(), at.UnixMilli()); err != nil {
+		return Alarm{}, false, err
+	}
 	a, err := s.Alarm(ctx, id)
 	return a, err == nil, err
 }
@@ -767,9 +774,11 @@ func (s *Store) EscalateAlarms(ctx context.Context, now time.Time) ([]Alarm, err
 	return out, nil
 }
 
-// PruneAlarms deletes alarms that started before 'before'.
+// PruneAlarms deletes alarms that started before 'before', except the
+// ones in an incident, which keeps them until it is deleted.
 func (s *Store) PruneAlarms(ctx context.Context, before time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM alarms WHERE started_at < ?`, before.UTC().UnixMilli())
+	res, err := s.db.ExecContext(ctx, `DELETE FROM alarms WHERE started_at < ? AND id NOT IN (SELECT ref_id FROM incident_items WHERE type = 'alarm')`,
+		before.UTC().UnixMilli())
 	if err != nil {
 		return 0, err
 	}
