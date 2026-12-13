@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/fleet.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/maps.dart';
 import 'package:amax_vms/state/board.dart';
@@ -15,6 +17,10 @@ const admin = User(id: 1, username: 'john', role: 'admin');
 const viewer = User(id: 2, username: 'guard', role: 'viewer');
 
 class FakeMaps implements MapSource {
+  /// Maps whose loading waits for the test, or fails.
+  final gates = <int, Completer<void>>{};
+  final broken = <int>{};
+
   var points_ = <Point>[];
   var doors_ = <Door>[];
 
@@ -32,8 +38,13 @@ class FakeMaps implements MapSource {
   Future<List<SiteMap>> maps() async => [for (final m in stored) m.copy()];
 
   @override
-  Future<SiteMap> map(int id) async =>
-      stored.firstWhere((m) => m.id == id).copy();
+  Future<SiteMap> map(int id) async {
+    await gates[id]?.future;
+    if (broken.contains(id)) {
+      throw const ApiException(500, 'the map could not be read');
+    }
+    return stored.firstWhere((m) => m.id == id).copy();
+  }
 
   @override
   Future<SiteMap> createMap(String name) async {
@@ -64,8 +75,10 @@ class FakeMaps implements MapSource {
   }
 }
 
-Future<Board> board() async {
-  final b = Board(FakeSource());
+Future<Board> board({List<Camera> more = const []}) async {
+  final source = FakeSource();
+  source.cams = [...source.cams, ...more];
+  final b = Board(source);
   await b.refresh();
   return b;
 }
@@ -254,5 +267,86 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Open'), findsOneWidget);
+  });
+
+  testWidgets('a map offers only the home server\'s cameras', (tester) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // In a fleet the board also has the second server's cameras; the
+    // home server's map can't use their ids.
+    final b = await board(
+      more: const [
+        Camera(
+          id: siteStride + 1,
+          name: 'Depot gate',
+          manufacturer: 'Axis',
+          model: 'M',
+          streams: [],
+        ),
+      ],
+    );
+    final maps = FakeMaps()..stored.add(SiteMap(id: 1, name: 'Ground'));
+    await tester.pumpWidget(app(b, admin, maps));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit map'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Place camera'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(MenuItemButton, 'Front'), findsOneWidget);
+    expect(find.widgetWithText(MenuItemButton, 'Yard'), findsOneWidget);
+    expect(find.text('Depot gate'), findsNothing);
+  });
+
+  testWidgets('a slow map does not replace the one picked after it', (
+    tester,
+  ) async {
+    final maps = FakeMaps()
+      ..stored.addAll([
+        SiteMap(id: 1, name: 'Ground'),
+        SiteMap(id: 2, name: 'Roof'),
+      ]);
+    await tester.pumpWidget(app(await board(), viewer, maps));
+    await tester.pumpAndSettle();
+    bool picked(String name) => tester
+        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, name))
+        .selected;
+    expect(picked('Ground'), isTrue);
+
+    final slow = maps.gates[2] = Completer<void>();
+    await tester.tap(find.text('Roof'));
+    await tester.pump();
+    // While it loads, the page says so.
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await tester.tap(find.text('Ground'));
+    await tester.pumpAndSettle();
+    slow.complete();
+    await tester.pumpAndSettle();
+    expect(picked('Ground'), isTrue);
+    expect(picked('Roof'), isFalse);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  testWidgets('a map that fails to open says so', (tester) async {
+    final maps = FakeMaps()
+      ..stored.addAll([
+        SiteMap(id: 1, name: 'Ground'),
+        SiteMap(id: 2, name: 'Roof'),
+      ])
+      ..broken.add(2);
+    await tester.pumpWidget(app(await board(), viewer, maps));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Roof'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not open the map: the map could not be read'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Ground'))
+          .selected,
+      isTrue,
+    );
   });
 }

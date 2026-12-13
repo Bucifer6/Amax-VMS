@@ -6,6 +6,7 @@ import '../ui/file_dialogs.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/map_symbols.dart';
@@ -106,6 +107,13 @@ class _MapsPageState extends State<MapsPage> {
   // A line or rectangle being drawn, in fractions.
   (double, double)? _dragFrom, _dragTo;
 
+  /// Counts map loads, so a slow answer for a map no longer picked is
+  /// dropped instead of replacing the one now picked.
+  int _openRun = 0;
+
+  /// The map last asked for, which a reload keeps to.
+  int? _wanted;
+
   @override
   void initState() {
     super.initState();
@@ -124,7 +132,7 @@ class _MapsPageState extends State<MapsPage> {
     if (widget.board.mapsVersion == _seenVersion) return;
     _seenVersion = widget.board.mapsVersion;
     // Someone changed a map: reload, unless we are part-way through editing.
-    if (_draft == null) _loadList(keep: _map?.id);
+    if (_draft == null) _loadList();
   }
 
   Future<void> _loadList({int? keep}) async {
@@ -135,7 +143,7 @@ class _MapsPageState extends State<MapsPage> {
         _list = list;
         _error = null;
       });
-      final id = keep ?? _map?.id ?? widget.mapId;
+      final id = keep ?? _wanted ?? _map?.id ?? widget.mapId;
       final pick =
           list.where((m) => m.id == id).firstOrNull ?? list.firstOrNull;
       if (pick == null) {
@@ -158,6 +166,8 @@ class _MapsPageState extends State<MapsPage> {
   }
 
   Future<void> _open(int id) async {
+    final run = ++_openRun;
+    _wanted = id;
     setState(() => _loading = true);
     try {
       final m = await widget.source.map(id);
@@ -166,7 +176,7 @@ class _MapsPageState extends State<MapsPage> {
       // Older servers, and users without access, have no points or doors.
       final points = await widget.source.points().catchError((_) => <Point>[]);
       final doors = await widget.source.doors().catchError((_) => <Door>[]);
-      if (!mounted) return;
+      if (!mounted || run != _openRun) return;
       setState(() {
         _map = m;
         _image = img;
@@ -176,17 +186,20 @@ class _MapsPageState extends State<MapsPage> {
         _error = null;
       });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = errorText(e);
-          _loading = false;
-        });
-      }
+      if (!mounted || run != _openRun) return;
+      setState(() {
+        _error = errorText(e);
+        _loading = false;
+      });
+      // With a map on screen the error page doesn't show, so say it here.
+      if (_map != null) _snack('Could not open the map: ${errorText(e)}');
     }
   }
 
-  void _snack(String text) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
 
   Future<String?> _askName(
     String title,
@@ -204,7 +217,7 @@ class _MapsPageState extends State<MapsPage> {
     try {
       final m = await widget.source.createMap(name);
       await _loadList(keep: m.id);
-      _startEdit();
+      if (mounted) _startEdit();
     } catch (e) {
       _snack('Could not create the map: ${errorText(e)}');
     }
@@ -358,7 +371,10 @@ class _MapsPageState extends State<MapsPage> {
         device: d.devices[i],
         points: _points,
         doors: _doors,
-        tiles: widget.board.tiles,
+        tiles: [
+          for (final t in widget.board.tiles)
+            if (isHomeId(t.camera.id)) t,
+        ],
       ),
     );
     if (changed != null && mounted) setState(() => d.devices[i] = changed);
@@ -525,7 +541,11 @@ class _MapsPageState extends State<MapsPage> {
         if (!widget.embedded) ...[
           _header(context, admin),
           if (_draft != null) _editBar(context),
-          const Divider(height: 1),
+          // Another map is on its way.
+          if (_loading)
+            const LinearProgressIndicator(minHeight: 1)
+          else
+            const Divider(height: 1),
         ],
         Expanded(
           child: ListenableBuilder(
@@ -590,8 +610,9 @@ class _MapsPageState extends State<MapsPage> {
   Widget _editBar(BuildContext context) {
     final d = _draft!;
     final placed = {for (final c in d.cameras) c.cameraId};
+    // Maps belong to the home server, which knows only its own cameras.
     final free = widget.board.tiles
-        .where((t) => !placed.contains(t.camera.id))
+        .where((t) => isHomeId(t.camera.id) && !placed.contains(t.camera.id))
         .toList();
     final sel = _selCamera == null
         ? null
@@ -740,7 +761,7 @@ class _MapsPageState extends State<MapsPage> {
                 MenuItemButton(
                   onPressed: () async {
                     final n = await _askName('Rename map', 'Rename', d.name);
-                    if (n != null && n.trim().isNotEmpty) {
+                    if (n != null && n.trim().isNotEmpty && mounted) {
                       setState(() => d.name = n.trim());
                     }
                   },
