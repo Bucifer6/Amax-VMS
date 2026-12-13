@@ -308,6 +308,77 @@ func TestHealthWhenMediaMTXIsDown(t *testing.T) {
 	}
 }
 
+// A camera whose stream the media server can't use, a recordings disk
+// that dropped out, and cameras whose recordings the full disk took
+// early are each a problem; before, none was noticed.
+func TestHealthStorageAndStreamProblems(t *testing.T) {
+	ht := newHealthTest(t)
+	ctx := context.Background()
+	rec := filepath.Join(t.TempDir(), "video")
+	if err := media.MarkRecordingsDir(rec); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := media.NewManager(media.Settings{DataDir: t.TempDir(), RecordingsDir: rec, RetentionDays: 30}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ht.api.Media = mgr
+	cams, _ := ht.api.Store.Cameras(ctx)
+	for i := range cams {
+		if cams[i].ID == ht.camB {
+			cams[i].Streams = []store.Stream{{RTSPURL: "http://10.0.0.9/video"}}
+		}
+	}
+	if err := mgr.Sync(cams); err != nil {
+		t.Fatal(err)
+	}
+	// Camera A's recordings: one from 5 days ago and the newest.
+	for _, age := range []time.Duration{5 * 24 * time.Hour, time.Minute} {
+		start := time.Now().Add(-age)
+		p := filepath.Join(rec, media.PathName(ht.camA, "hi"), start.Format("2006-01-02_15-04-05")+"-000000.mp4")
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		os.WriteFile(p, []byte("video"), 0o600)
+		os.Chtimes(p, start.Add(time.Minute), start.Add(time.Minute))
+	}
+	// One pass of the storage guard on a disk that can never be free
+	// enough deletes the older one, 25 days early.
+	once, cancel := context.WithCancel(ctx)
+	cancel()
+	mgr.RunStorageGuard(once, time.Hour, 1<<62, func(context.Context) (media.Retention, error) {
+		return media.Retention{DefaultDays: 30}, nil
+	}, nil)
+
+	ov := ht.overview(t, ht.op)
+	for _, want := range []string{fmt.Sprintf("critical camera.stream:%d", ht.camB), fmt.Sprintf("warning storage.short:%d", ht.camA)} {
+		if !strings.Contains(keys(ov.Problems), want) {
+			t.Errorf("problems %q lack %s", keys(ov.Problems), want)
+		}
+	}
+	_, body := doAs(t, ht.ts, ht.guard, "GET", "/api/v1/status", nil)
+	if !strings.Contains(string(body), fmt.Sprintf(`"stream_errors":[{"camera_id":%d,"error":"the stream address starts \"http://\"`, ht.camB)) {
+		t.Errorf("status: %s", body)
+	}
+	if strings.Contains(keys(ov.Problems), fmt.Sprintf("camera.offline:%d", ht.camB)) {
+		t.Errorf("the unusable camera is listed as offline too: %q", keys(ov.Problems))
+	}
+	for _, p := range ov.Problems {
+		if p.Key == fmt.Sprintf("storage.short:%d", ht.camA) && (p.CameraID != ht.camA || !strings.Contains(p.Title, "less than 30 days") || !strings.Contains(p.Detail, "about 5 days")) {
+			t.Errorf("short retention %+v", p)
+		}
+	}
+
+	// The disk drops out: recording stops and that is the problem.
+	os.Remove(filepath.Join(rec, media.RecordingsMarker))
+	mgr.CheckRecordingsDisk()
+	ov = ht.overview(t, ht.op)
+	if !strings.Contains(keys(ov.Problems), "critical storage.offline") || ov.Storage.OfflineSince == nil || ov.Storage.Available {
+		t.Errorf("disk gone: %q %+v", keys(ov.Problems), ov.Storage)
+	}
+	if ov := ht.overview(t, ht.limited); !strings.Contains(keys(ov.Problems), "storage.offline") {
+		t.Errorf("limited users see it too: %q", keys(ov.Problems))
+	}
+}
+
 // A problem is raised once it has lasted a minute, with a health.problem
 // event, and resolved with health.resolved when it clears. From the
 // first check on, the overview lists only raised problems.

@@ -206,3 +206,37 @@ func TestBackupRestore(t *testing.T) {
 		t.Fatalf("the old database was not kept: %v", olds)
 	}
 }
+
+// A camera whose encoder answered with an http:// stream address was
+// saved as it was, and from then on the media server's configuration
+// could not be written for any camera. Now such addresses are left out,
+// and a camera with no usable stream is refused.
+func TestCamerasNeedARecordableStream(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Probe = func(_ context.Context, deviceURL, _, _ string) (onvif.DeviceInfo, []onvif.Profile, error) {
+		profiles := []onvif.Profile{{Token: "p1", Name: "Main", StreamURI: "http://10.0.0.9/mjpeg"}}
+		if !strings.Contains(deviceURL, "10.0.0.9") {
+			profiles = append(profiles, onvif.Profile{Token: "p2", Name: "Sub", StreamURI: "rtsp://10.0.0.8/sub"})
+		}
+		return onvif.DeviceInfo{Manufacturer: "Acme", Model: "X"}, profiles, nil
+	}
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	res, body := do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.9", "username": "admin", "password": "pw"})
+	if res.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "no video stream the server can record") {
+		t.Fatalf("add with no usable stream: %d %s", res.StatusCode, body)
+	}
+	res, body = do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.8", "username": "admin", "password": "pw"})
+	var cam store.Camera
+	json.Unmarshal(body, &cam)
+	if res.StatusCode != http.StatusCreated || len(cam.Streams) != 1 || cam.Streams[0].RTSPURL != "rtsp://10.0.0.8/sub" {
+		t.Fatalf("add with one usable stream: %d %s", res.StatusCode, body)
+	}
+	res, body = do(t, ts, "POST", "/api/v1/cameras/"+itoa(cam.ID)+"/replace", map[string]string{"address": "10.0.0.9", "username": "admin", "password": "pw"})
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("replace with no usable stream: %d %s", res.StatusCode, body)
+	}
+	if saved, _ := s.Store.Camera(context.Background(), cam.ID); !strings.Contains(saved.DeviceURL, "10.0.0.8") {
+		t.Errorf("the camera changed anyway: %+v", saved)
+	}
+}

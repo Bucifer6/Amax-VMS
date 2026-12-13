@@ -1,6 +1,8 @@
 package media
 
 import (
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,9 +79,9 @@ func TestRenderConfigShortSegmentsOnMotion(t *testing.T) {
 		{ID: 1, RecordMode: store.RecordMotion, Streams: []store.Stream{{Width: 1920, Height: 1080, Encoding: "H264", RTSPURL: "rtsp://10.0.0.5/a"}}},
 		{ID: 2, Streams: []store.Stream{{Width: 1920, Height: 1080, Encoding: "H264", RTSPURL: "rtsp://10.0.0.6/a"}}},
 	}
-	b, err := RenderConfig(Settings{DataDir: t.TempDir()}, cams)
-	if err != nil {
-		t.Fatal(err)
+	b, skipped := RenderConfig(Settings{DataDir: t.TempDir()}, cams)
+	if len(skipped) > 0 {
+		t.Fatal(skipped)
 	}
 	s := string(b)
 	one := s[strings.Index(s, "cam1_hi:"):strings.Index(s, "cam2_hi:")]
@@ -88,5 +90,103 @@ func TestRenderConfigShortSegmentsOnMotion(t *testing.T) {
 	}
 	if strings.Count(s, "recordSegmentDuration: 1m") != 1 {
 		t.Errorf("short segments on the continuous camera too:\n%s", s)
+	}
+}
+
+// Recording an operator or a rule asked for (Record now, a rule's record
+// action) only switched recording on, which a camera that records on
+// motion already had, so the sweep deleted it when no alarm overlapped
+// it. Now the stretches asked for are kept like events.
+func TestApplyRetentionKeepsRecordingAskedFor(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	at := func(m int) time.Time { return now.Add(time.Duration(m) * time.Minute) }
+	write := func(start time.Time) string {
+		p := filepath.Join(dir, "cam1_hi", start.Format("2006-01-02_15-04-05")+"-000000.mp4")
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		end := start.Add(time.Minute)
+		os.Chtimes(p, end, end)
+		return p
+	}
+	files := map[string]bool{
+		write(at(-40)): false, // before it was asked for
+		write(at(-30)): true,  // Record now, 10 minutes
+		write(at(-25)): true,
+		write(at(-21)): true,
+		write(at(-15)): false, // after
+	}
+	r := Retention{
+		OnEvents:  map[int64]EventKeep{1: {Pre: 10 * time.Second, Post: 30 * time.Second, Since: at(-180)}},
+		SpansFrom: at(-360),
+		Forced:    map[int64][][2]time.Time{1: {{at(-30), at(-20)}}},
+	}
+	if _, err := ApplyRetention(dir, r, now); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range files {
+		if _, err := os.Stat(p); (err == nil) != want {
+			t.Errorf("%s kept = %v, want %v", filepath.Base(p), err == nil, want)
+		}
+	}
+
+	// A camera that keeps only events after some days keeps it too.
+	old := write(now.Add(-10 * 24 * time.Hour))
+	r = Retention{KeepAllDays: map[int64]int{1: 7},
+		Forced: map[int64][][2]time.Time{1: {{now.Add(-10 * 24 * time.Hour), now.Add(-10*24*time.Hour + 10*time.Minute)}}}}
+	ApplyRetention(dir, r, now)
+	if _, err := os.Stat(old); err != nil {
+		t.Error("recording asked for was deleted after the keep-all days")
+	}
+}
+
+// Retention goes by the wall clock, so a bad time server setting the
+// date a year ahead made every recording look a year old and the next
+// sweep deleted them all. Now a forward jump pauses deleting until the
+// clock is set back or the server restarts.
+func TestRetentionPausesWhenTheClockJumps(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, RecordingsMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(Settings{DataDir: t.TempDir(), RecordingsDir: dir}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Round(0)
+	start := now.Add(-5 * 24 * time.Hour)
+	p := filepath.Join(dir, "cam1_hi", start.Format("2006-01-02_15-04-05")+"-000000.mp4")
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	os.WriteFile(p, []byte("x"), 0o600)
+	os.Chtimes(p, start.Add(time.Minute), start.Add(time.Minute))
+	policy := func(context.Context) (Retention, error) { return Retention{DefaultDays: 30}, nil }
+	kept := func() bool { _, err := os.Stat(p); return err == nil }
+
+	m.sweep(context.Background(), policy, now, 0)
+	if !kept() || m.RetentionPaused().Paused {
+		t.Fatal("deleted, or paused, with the clock right")
+	}
+	// Five minutes later the clock says a year on.
+	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0), 5*time.Minute)
+	jump := m.RetentionPaused()
+	if !kept() || !jump.Paused || jump.By < 360*24*time.Hour || jump.Since.IsZero() {
+		t.Fatalf("after the clock jumped: kept %v, %+v", kept(), jump)
+	}
+	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0).Add(5*time.Minute), 10*time.Minute)
+	if !kept() || !m.RetentionPaused().Paused {
+		t.Fatal("deleting resumed while the clock is still wrong")
+	}
+	// Set right again: deleting resumes.
+	m.sweep(context.Background(), policy, now.Add(15*time.Minute), 15*time.Minute)
+	if m.RetentionPaused().Paused {
+		t.Error("still paused once the clock is right")
+	}
+	// Small corrections are not jumps.
+	var c clockWatch
+	c.observe(now, 0)
+	if c.observe(now.Add(5*time.Minute+30*time.Second), 5*time.Minute) {
+		t.Error("a 30-second correction counted as a jump")
 	}
 }

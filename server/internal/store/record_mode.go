@@ -98,3 +98,60 @@ func (s *Store) EventSpans(ctx context.Context, since time.Time) (map[int64][]Ev
 	}
 	return out, rows.Err()
 }
+
+const recordingWindowsSchema = `
+CREATE TABLE IF NOT EXISTS recording_windows (
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	camera_id INTEGER NOT NULL,
+	from_at   INTEGER NOT NULL,
+	until_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recording_windows_until ON recording_windows (until_at);
+`
+
+// AddRecordingWindow notes that a camera was made to record, by an
+// operator or a rule, from from until until. A camera that records on
+// motion keeps that video as it keeps events, and recording still to
+// come carries on after a restart.
+func (s *Store) AddRecordingWindow(ctx context.Context, cameraID int64, from, until time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO recording_windows (camera_id, from_at, until_at) VALUES (?, ?, ?)`,
+		cameraID, from.UnixMilli(), until.UnixMilli())
+	return err
+}
+
+// EndRecordingWindows ends a camera's recording windows still running at
+// at, when recording on demand is stopped early.
+func (s *Store) EndRecordingWindows(ctx context.Context, cameraID int64, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE recording_windows SET until_at = max(from_at, ?) WHERE camera_id = ? AND until_at > ?`,
+		at.UnixMilli(), cameraID, at.UnixMilli())
+	return err
+}
+
+// RecordingWindows lists, by camera, the recording windows that run
+// until since or later.
+func (s *Store) RecordingWindows(ctx context.Context, since time.Time) (map[int64][][2]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT camera_id, from_at, until_at FROM recording_windows WHERE until_at >= ? ORDER BY from_at`, since.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][][2]time.Time{}
+	for rows.Next() {
+		var cam, from, until int64
+		if err := rows.Scan(&cam, &from, &until); err != nil {
+			return nil, err
+		}
+		out[cam] = append(out[cam], [2]time.Time{time.UnixMilli(from), time.UnixMilli(until)})
+	}
+	return out, rows.Err()
+}
+
+// PruneRecordingWindows deletes recording windows that ended before
+// before, once their video has gone.
+func (s *Store) PruneRecordingWindows(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM recording_windows WHERE until_at < ?`, before.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

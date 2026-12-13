@@ -297,7 +297,10 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 	if cam.Name == "" {
 		cam.Name = strings.TrimSpace(info.Manufacturer + " " + info.Model)
 	}
-	cam.Streams = streamsFrom(profiles)
+	if cam.Streams, err = streamsFrom(profiles); err != nil {
+		badStreams(w, err)
+		return
+	}
 	// New cameras record on motion, at full resolution only.
 	store.NewCameraDefaults(&cam)
 	if err := s.Store.AddCamera(r.Context(), &cam); err != nil {

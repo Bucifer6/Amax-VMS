@@ -364,6 +364,14 @@ func serve(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		// Recording on demand (Record now, a rule's record action) is
+		// noted, so the sweep keeps it and a restart carries it on.
+		mgr.SetRecordLog(db)
+		if windows, err := db.RecordingWindows(ctx, time.Now()); err == nil {
+			mgr.Resume(lastUntil(windows))
+		} else {
+			log.Warn("cannot read the recordings started on demand", "err", err)
+		}
 		if err := mgr.Sync(cams); err != nil {
 			return err
 		}
@@ -558,6 +566,12 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 				return media.Retention{}, err
 			}
 		}
+		if len(r.OnEvents) > 0 || len(r.KeepAllDays) > 0 {
+			// Recording asked for on demand is kept like an event.
+			if r.Forced, err = db.RecordingWindows(ctx, time.Time{}); err != nil {
+				return media.Retention{}, err
+			}
+		}
 		if len(r.OnEvents) > 0 {
 			// Only recent segments are judged (older ones were judged by
 			// earlier sweeps, or recorded while the server was down), so
@@ -569,6 +583,20 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 		}
 		return r, nil
 	}
+}
+
+// lastUntil gives, by camera, when the last of its recording windows
+// ends.
+func lastUntil(windows map[int64][][2]time.Time) map[int64]time.Time {
+	out := map[int64]time.Time{}
+	for cam, list := range windows {
+		for _, w := range list {
+			if w[1].After(out[cam]) {
+				out[cam] = w[1]
+			}
+		}
+	}
+	return out
 }
 
 // pruneAlarms deletes alarm history older than the longest recordings
@@ -601,6 +629,9 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 			log.Warn("cannot prune external data", "err", err)
 		} else if n > 0 {
 			log.Info("pruned old external data", "records", n)
+		}
+		if _, err := db.PruneRecordingWindows(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
+			log.Warn("cannot prune the recordings started on demand", "err", err)
 		}
 		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
 			log.Warn("cannot prune door events", "err", err)

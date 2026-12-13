@@ -333,7 +333,11 @@ func (s *Server) repoint(ctx context.Context, cam store.Camera, deviceURL string
 	old := cam
 	cam.DeviceURL, cam.TLSFingerprint = reachedAt(deviceURL, info)
 	cam.Manufacturer, cam.Model, cam.Firmware, cam.Serial = info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber
-	cam.Streams = streamsFrom(profiles)
+	streams, err := streamsFrom(profiles)
+	if err != nil {
+		return cam, err
+	}
+	cam.Streams = streams
 	if err := s.Store.ReplaceCameraDevice(ctx, &cam); err != nil {
 		s.Log.Error("cannot save camera's new address", "camera", cam.ID, "err", err)
 		return cam, err

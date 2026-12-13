@@ -58,9 +58,9 @@ func TestRecordingsDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(data, "recordings")); err == nil {
 		t.Fatal("made a recordings folder in the data directory too")
 	}
-	b, err := RenderConfig(Settings{DataDir: data, RecordingsDir: fresh}, []store.Camera{{ID: 1, Streams: []store.Stream{{Name: "Main", RTSPURL: "rtsp://10.0.0.1/a"}}}})
-	if err != nil {
-		t.Fatal(err)
+	b, skipped := RenderConfig(Settings{DataDir: data, RecordingsDir: fresh}, []store.Camera{{ID: 1, Streams: []store.Stream{{Name: "Main", RTSPURL: "rtsp://10.0.0.1/a"}}}})
+	if len(skipped) > 0 {
+		t.Fatal(skipped)
 	}
 	if !strings.Contains(string(b), filepath.ToSlash(fresh)+"/%path") {
 		t.Fatal("recordPath does not use the recordings folder")

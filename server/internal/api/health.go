@@ -134,8 +134,14 @@ type HealthStorage struct {
 	RetentionTargetDays int `json:"retention_target_days"`
 	// RetentionMet says the disk can hold every camera's retention at
 	// today's rate; true when there is no rate yet.
-	RetentionMet bool   `json:"retention_met"`
-	Error        string `json:"error,omitempty"`
+	RetentionMet bool `json:"retention_met"`
+	// OfflineSince is when the recordings disk of its own was found not
+	// connected, while it isn't; recording is off until it is back.
+	OfflineSince *time.Time `json:"offline_since,omitempty"`
+	// DeletingPausedSince is when deleting recordings past their
+	// retention was paused because the server's clock jumped forward.
+	DeletingPausedSince *time.Time `json:"deleting_paused_since,omitempty"`
+	Error               string     `json:"error,omitempty"`
 }
 
 // HealthIntegration is one integration's link.
@@ -547,6 +553,10 @@ func (s *Server) checkCameras(ov *HealthOverview, cams []store.Camera, running b
 			manual = rec.RecordingUntil()
 		}
 	}
+	var skipped map[int64]string
+	if s.Media != nil {
+		skipped = s.Media.Skipped()
+	}
 	for _, c := range cams {
 		st := paths[media.PathName(c.ID, "hi")]
 		_, extra := manual[c.ID]
@@ -555,7 +565,11 @@ func (s *Server) checkCameras(ov *HealthOverview, cams []store.Camera, running b
 		if !running {
 			continue
 		}
-		switch {
+		switch why, bad := skipped[c.ID]; {
+		case bad:
+			add(HealthProblem{Key: fmt.Sprintf("camera.stream:%d", c.ID), Severity: SeverityCritical, Area: store.HealthCameras, CameraID: c.ID,
+				Title:  c.Name + " has a stream the server can't use",
+				Detail: "The media server can't pull its video (" + why + "), so that video is not shown live or recorded. Replace the camera to read its streams again."})
 		case !ch.online:
 			add(HealthProblem{Key: fmt.Sprintf("camera.offline:%d", c.ID), Severity: SeverityCritical, Area: store.HealthCameras, CameraID: c.ID,
 				Title:  c.Name + " is offline",
@@ -591,6 +605,24 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 			st.RetentionTargetDays = max(st.RetentionTargetDays, retention(c))
 		}
 	}
+	if since := s.Media.RecordingsOffline(); !since.IsZero() {
+		// What is there now is the folder the disk mounts on, on another
+		// disk: its space says nothing about the recordings disk.
+		st.OfflineSince = timePtr(since)
+		st.Error = "the recordings disk is not connected"
+		add(HealthProblem{Key: "storage.offline", Severity: SeverityCritical, Area: store.HealthStorage, began: since,
+			Title: "The recordings disk is not connected",
+			Detail: fmt.Sprintf("No camera is recording. The folder %s has lost its %s file, so its disk has dropped out. "+
+				"Connect the disk again and recording starts by itself.", s.Media.RecordingsDir(), media.RecordingsMarker)})
+		return nil
+	}
+	if jump := s.Media.RetentionPaused(); jump.Paused {
+		st.DeletingPausedSince = timePtr(jump.Since)
+		add(HealthProblem{Key: "storage.clock", Severity: SeverityCritical, Area: store.HealthStorage, began: jump.Since,
+			Title: "The server's clock jumped ahead",
+			Detail: fmt.Sprintf("It moved %s further than the time that passed, so recordings would look older than they are. "+
+				"Old recordings are not deleted for now. Set the clock right; if the new time is right, restart the server.", plainDuration(jump.By))})
+	}
 	dir := s.Media.RecordingsDir()
 	d, err := media.DiskSpace(dir)
 	if err != nil {
@@ -611,6 +643,19 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 	// is the retention warning below. Under half of it, the guard can't
 	// keep up (bookmarked recordings or other files fill the disk) and
 	// recording is about to stop.
+	early := s.Media.DeletedEarly()
+	for _, c := range cams {
+		days := retention(c)
+		end, ok := early[c.ID]
+		if !ok || days <= 0 || time.Since(end) >= time.Duration(days)*24*time.Hour {
+			continue
+		}
+		kept := int(time.Since(end).Hours()/24 + 0.5)
+		add(HealthProblem{Key: fmt.Sprintf("storage.short:%d", c.ID), Severity: SeverityWarning, Area: store.HealthStorage, CameraID: c.ID,
+			Title: fmt.Sprintf("%s keeps less than %s", c.Name, plainDays(days)),
+			Detail: fmt.Sprintf("The disk filled up, so its recordings from before %s were deleted early: it holds about %s. "+
+				"Add disk space or keep recordings for less time.", end.Local().Format("2 Jan 2006 15:04"), plainDays(kept))})
+	}
 	if d.Free < st.MinFree/2 {
 		add(HealthProblem{Key: "storage.full", Severity: SeverityCritical, Area: store.HealthStorage,
 			Title: "The recordings disk is full",

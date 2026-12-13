@@ -256,7 +256,10 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 	cam.DeviceURL, cam.TLSFingerprint = reachedAt(deviceURL, info)
 	cam.Username, cam.Password = req.Username, req.Password
 	cam.Manufacturer, cam.Model, cam.Firmware, cam.Serial = info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber
-	cam.Streams = streamsFrom(profiles)
+	if cam.Streams, err = streamsFrom(profiles); err != nil {
+		badStreams(w, err)
+		return
+	}
 	if err := s.Store.ReplaceCameraDevice(r.Context(), &cam); err != nil {
 		s.internalError(w, "replace camera", err)
 		return

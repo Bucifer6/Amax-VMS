@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -102,17 +103,33 @@ type secureResult struct {
 	Kept int
 }
 
-// streamsFrom turns probed profiles into a camera's streams.
-func streamsFrom(profiles []onvif.Profile) []store.Stream {
-	var out []store.Stream
+// streamsFrom turns probed profiles into a camera's streams. A profile
+// whose stream address the media server can't pull (one that is not
+// rtsp:// or rtsps://) is left out; if every profile has such an address
+// the camera can't be used, and err says why.
+func streamsFrom(profiles []onvif.Profile) (out []store.Stream, err error) {
 	for _, p := range profiles {
+		if bad := media.CheckStreamURL(p.StreamURI); bad != nil {
+			err = bad
+			continue
+		}
 		out = append(out, store.Stream{
 			ProfileToken: p.Token, Name: p.Name, Encoding: p.Encoding,
 			Width: p.Width, Height: p.Height, FrameRate: p.FrameRate, BitrateKbps: p.Bitrate,
 			RTSPURL: p.StreamURI, TLSFingerprint: p.Fingerprint,
 		})
 	}
-	return out
+	if len(out) > 0 {
+		err = nil
+	}
+	return out, err
+}
+
+// badStreams answers that a camera gives no stream address the media
+// server can use.
+func badStreams(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera gives no video stream the server can record: " + err.Error() +
+		"; check its RTSP settings"})
 }
 
 // reachedAt is where a probe found the camera: the address it asked for,
@@ -178,6 +195,12 @@ func SecureCamera(ctx context.Context, db *store.Store, cam store.Camera, check 
 	for _, st := range cam.Streams {
 		p, ok := byToken[st.ProfileToken]
 		if !ok {
+			continue
+		}
+		if media.CheckStreamURL(p.StreamURI) != nil {
+			// An address the media server can't pull would stop the
+			// camera's video: keep the one that works.
+			streams = append(streams, st)
 			continue
 		}
 		if video && rtsps(st.RTSPURL) && !rtsps(p.StreamURI) {

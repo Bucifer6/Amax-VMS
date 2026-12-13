@@ -1,6 +1,8 @@
 package media
 
 import (
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,10 +54,11 @@ func TestFreeUpDeletesOldestFirstAndKeepsNewest(t *testing.T) {
 		}
 		return Disk{Total: 400, Free: 400 - used}, nil
 	}
-	files, bytes, err := FreeUp(dir, 250, space, Retention{})
+	freed, err := FreeUp(dir, 250, space, Retention{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
+	files, bytes := freed.Files, freed.Bytes
 	// Oldest first: cam1 12-01, then cam1 12-03 (cam2's only segment is its
 	// newest, so it stays). That leaves 200 free, short of 250, but nothing
 	// else may go.
@@ -68,8 +71,8 @@ func TestFreeUpDeletesOldestFirstAndKeepsNewest(t *testing.T) {
 	}
 
 	// Enough space already: nothing is touched.
-	if files, _, _ := FreeUp(dir, 100, space, Retention{}); files != 0 {
-		t.Errorf("deleted %d with space to spare", files)
+	if freed, _ := FreeUp(dir, 100, space, Retention{}, time.Now()); freed.Files != 0 {
+		t.Errorf("deleted %d with space to spare", freed.Files)
 	}
 }
 
@@ -109,9 +112,9 @@ func TestFreeUpKeepsBookmarkedRecordings(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 5, 0, 0, time.Local)
 	keep := Retention{Protected: map[int64][][2]time.Time{1: {{at, at.Add(time.Minute)}}}}
 	// Asking for all 300 bytes: only the unmarked middle segment can go.
-	files, _, _ := FreeUp(dir, 300, space, keep)
-	if files != 1 {
-		t.Errorf("deleted %d files, want 1", files)
+	freed, _ := FreeUp(dir, 300, space, keep, time.Now())
+	if freed.Files != 1 {
+		t.Errorf("deleted %d files, want 1", freed.Files)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "cam1_hi", names[0]+"-000000.mp4")); err != nil {
 		t.Error("bookmarked segment was deleted")
@@ -129,5 +132,97 @@ func TestSegmentStartReadsTimeZone(t *testing.T) {
 	}
 	if _, ok := segmentStart("2026-03-29_01-30-00.mp4"); ok {
 		t.Fatal("name without micros accepted")
+	}
+}
+
+// writeAged writes a 100-byte segment that started days ago and ran ten
+// minutes.
+func writeAged(t *testing.T, dir, path string, now time.Time, days int) string {
+	t.Helper()
+	start := now.Add(-time.Duration(days) * 24 * time.Hour)
+	p := filepath.Join(dir, path, start.Format("2006-01-02_15-04-05")+"-000000.mp4")
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	if err := os.WriteFile(p, make([]byte, 100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	end := start.Add(10 * time.Minute)
+	os.Chtimes(p, end, end)
+	return p
+}
+
+// With the disk full, the oldest recordings went first. Retention had
+// already trimmed short-retention cameras, so that always took the
+// longest-kept cameras' video: a 90-day camera fell to a fraction of
+// its time while 14-day cameras kept everything. Now what goes first is
+// what is furthest through its own retention, and the cameras that lost
+// recording early are known.
+func TestFreeUpSharesTheShortfallByRetention(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	long30 := writeAged(t, dir, "cam1_hi", now, 30)
+	long20 := writeAged(t, dir, "cam1_hi", now, 20)
+	writeAged(t, dir, "cam1_hi", now, 1)
+	short13 := writeAged(t, dir, "cam2_hi", now, 13)
+	short10 := writeAged(t, dir, "cam2_hi", now, 10)
+	writeAged(t, dir, "cam2_hi", now, 1)
+	space := func() (Disk, error) {
+		u, _ := Usage(dir)
+		var used uint64
+		for _, p := range u {
+			used += uint64(p.Bytes)
+		}
+		return Disk{Total: 600, Free: 600 - used}, nil
+	}
+	keep := Retention{DefaultDays: 30, CameraDays: map[int64]int{1: 90, 2: 14}}
+	freed, err := FreeUp(dir, 200, space, keep, now)
+	if err != nil || freed.Files != 2 {
+		t.Fatalf("freed %+v, %v", freed, err)
+	}
+	for _, p := range []string{short13, short10} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s kept: the 14-day camera is furthest through its retention", filepath.Base(p))
+		}
+	}
+	for _, p := range []string{long30, long20} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s deleted: the 90-day camera has kept only a third of its time", filepath.Base(p))
+		}
+	}
+	want := now.Add(-10*24*time.Hour + 10*time.Minute)
+	if len(freed.Early) != 1 || !freed.Early[2].Equal(want) {
+		t.Errorf("early = %v, want camera 2 at %v", freed.Early, want)
+	}
+}
+
+// Once full, the guard stopped exactly at the minimum free space, so a
+// minute later it listed every recording again to delete one more
+// minute. Now it frees a margin beyond the minimum.
+func TestStorageGuardFreesAMargin(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	for d := 10; d >= 1; d-- {
+		writeAged(t, dir, "cam1_hi", now, d)
+	}
+	m, err := NewManager(Settings{DataDir: t.TempDir(), RecordingsDir: dir}, slog.New(slog.DiscardHandler))
+	if err == nil {
+		t.Fatal("a recordings folder of its own without a marker was taken")
+	}
+	os.WriteFile(filepath.Join(dir, RecordingsMarker), nil, 0o600)
+	if m, err = NewManager(Settings{DataDir: t.TempDir(), RecordingsDir: dir}, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	// 10 segments of 100 bytes on a disk of 20,000: 1% is 200 bytes.
+	m.diskSpace = func(string) (Disk, error) {
+		u, _ := Usage(dir)
+		return Disk{Total: 20000, Free: 1200 - uint64(u["cam1_hi"].Bytes)}, nil
+	}
+	var reported int
+	m.guard(context.Background(), 300, func(context.Context) (Retention, error) { return Retention{}, nil }, func(files int, _ int64, _ Disk) { reported = files })
+	// Free starts at 200, short of 300: the guard frees to 300 + 200.
+	if reported != 3 {
+		t.Errorf("deleted %d segments, want 3 (to the minimum plus the margin)", reported)
+	}
+	if FreeMargin(Disk{Total: 4 << 40}) != 10<<30 || FreeMargin(Disk{Total: 100 << 30}) != 1<<30 {
+		t.Error("FreeMargin")
 	}
 }

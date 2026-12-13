@@ -158,16 +158,32 @@ func forViewers(typ string) bool {
 	return false
 }
 
+// streamError is a camera the media server leaves out because it can't
+// use its stream address.
+type streamError struct {
+	CameraID int64  `json:"camera_id"`
+	Error    string `json:"error"`
+}
+
 // status returns each stream's live state, as last seen in MediaMTX.
 // running says whether MediaMTX answers (while it doesn't, every stream
 // is offline and not recording), and checked_at when it last did.
+// stream_errors lists cameras with no live video or recording because
+// their stream address can't be used.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if s.Monitor == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"available": false, "running": false, "streams": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "running": false, "streams": []any{}, "stream_errors": []any{}})
 		return
 	}
 	state := s.Monitor.State()
 	streams := s.Monitor.Status()
+	bad := []streamError{}
+	if s.Media != nil {
+		for id, why := range s.Media.Skipped() {
+			bad = append(bad, streamError{CameraID: id, Error: why})
+		}
+		slices.SortFunc(bad, func(a, b streamError) int { return int(a.CameraID - b.CameraID) })
+	}
 	if p := who(r); !p.allowsAll() {
 		ids, err := s.restriction(r.Context(), p)
 		if err != nil {
@@ -181,8 +197,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		streams = kept
+		bad = slices.DeleteFunc(bad, func(e streamError) bool { return !slices.Contains(ids, e.CameraID) })
 	}
-	out := map[string]any{"available": true, "running": state.Running, "streams": streams}
+	out := map[string]any{"available": true, "running": state.Running, "streams": streams, "stream_errors": bad}
 	if !state.CheckedAt.IsZero() {
 		out["checked_at"] = state.CheckedAt.UTC()
 	}
