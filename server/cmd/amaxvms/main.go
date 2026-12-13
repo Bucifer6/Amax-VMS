@@ -268,13 +268,15 @@ func serve(ctx context.Context, args []string) error {
 	go pruneAudit(ctx, db, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: &api.ONVIFRelays{Store: db}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	if site != nil {
 		apiServer.Site = site
 	}
 	apiServer.Live = liveBoxes
 	apiServer.SetupCode = setupCode
 	apiServer.RecentLog = recent.Tail
+	// Outputs a pulse left on when the server stopped are switched off.
+	go apiServer.Relays.(*api.ONVIFRelays).Resume(ctx)
 	apiServer.Volumes = media.Volumes
 	apiServer.RecordingsDir, apiServer.RecordingsFixed = *recordingsDir, recordingsFixed
 	apiServer.ChooseRecordings = func(dir string) error { return chooseRecordings(cfg.DataDir, dir) }

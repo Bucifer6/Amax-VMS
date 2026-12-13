@@ -20,10 +20,10 @@ import (
 // fakeCamera is a minimal ONVIF device and media service. Its clock runs one
 // hour ahead to check that the client corrects for clock skew.
 type fakeCamera struct {
-	t          *testing.T
-	user       string
-	pass       string
-	skew       time.Duration
+	t    *testing.T
+	user string
+	pass string
+	skew time.Duration
 	// jump moves the camera's clock while it runs; anyCreated accepts a
 	// password whatever its timestamp, as some cameras do.
 	jump       atomic.Int64

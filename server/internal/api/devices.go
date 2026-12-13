@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -216,6 +217,23 @@ func (s *Server) setDevicePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "changed"})
 }
 
+// deviceFree answers 409 and reports false when a camera other than id
+// already uses one of the device addresses.
+func (s *Server) deviceFree(w http.ResponseWriter, r *http.Request, id int64, urls ...string) bool {
+	cams, err := s.Store.Cameras(r.Context())
+	if err != nil {
+		s.internalError(w, "check camera", err)
+		return false
+	}
+	for _, c := range cams {
+		if c.ID != id && c.DeviceURL != "" && slices.Contains(urls, c.DeviceURL) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "another camera already uses this device"})
+			return false
+		}
+	}
+	return true
+}
+
 // replaceDevice moves a camera onto another device, such as a new camera
 // fitted in place of a broken one, keeping its name, settings and
 // recordings. It is also how a changed address or password is entered.
@@ -239,16 +257,10 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceURL := onvif.DeviceURLForHost(req.Address)
-	if deviceURL != cam.DeviceURL {
-		exists, err := s.Store.HasDeviceURL(r.Context(), deviceURL)
-		if err != nil {
-			s.internalError(w, "check camera", err)
-			return
-		}
-		if exists {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "another camera already uses this device"})
-			return
-		}
+	// The device may be stored on the other scheme: a camera added as
+	// 10.0.0.5 that moved to HTTPS is https://10.0.0.5/...
+	if !s.deviceFree(w, r, cam.ID, deviceURL, otherScheme(deviceURL)) {
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -264,6 +276,9 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	old := cam
 	cam.DeviceURL, cam.TLSFingerprint = reachedAt(deviceURL, info)
+	if cam.DeviceURL != deviceURL && !s.deviceFree(w, r, cam.ID, cam.DeviceURL) {
+		return
+	}
 	cam.Username, cam.Password = req.Username, req.Password
 	cam.Manufacturer, cam.Model, cam.Firmware, cam.Serial = info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber
 	if cam.Streams, err = streamsFrom(profiles); err != nil {

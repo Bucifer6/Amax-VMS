@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
@@ -232,15 +233,77 @@ func (s *Server) cameraFocus(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	moving := body.Action == "near" || body.Action == "far"
+	if !moving {
+		s.focus.disarm(cam.ID)
+	}
 	if err := l.Focus(ctx, cam, body.Action); err != nil {
 		s.Log.Info("cannot move focus", "camera", cam.ID, "action", body.Action, "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": cameraError(err, "move its focus")})
 		return
 	}
+	if moving {
+		// A continuous move runs until it is stopped, so if the app's
+		// stop never comes (a lost connection) the lens would run to its
+		// end and the camera record blurred video. The server stops it
+		// itself unless another move renews it.
+		s.focus.arm(cam.ID, FocusMoveTimeout, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := l.Focus(ctx, cam, "stop"); err != nil {
+				s.Log.Info("cannot stop a focus move", "camera", cam.ID, "err", err)
+			}
+		})
+	}
 	if body.Action == "auto" {
 		s.audit(r, "", "camera.focus", fmt.Sprintf("camera %d auto focus", cam.ID))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// FocusMoveTimeout is how long a focus move runs, after the last near
+// or far, before the server stops it.
+var FocusMoveTimeout = 5 * time.Second
+
+// focusStops holds each camera's pending focus stop.
+type focusStops struct {
+	mu     sync.Mutex
+	timers map[int64]*time.Timer
+}
+
+// arm stops a camera's focus after d, in place of any stop pending.
+func (f *focusStops) arm(cam int64, d time.Duration, stop func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.timers == nil {
+		f.timers = map[int64]*time.Timer{}
+	}
+	if t := f.timers[cam]; t != nil {
+		t.Stop()
+	}
+	var t *time.Timer
+	t = time.AfterFunc(d, func() {
+		f.mu.Lock()
+		current := f.timers[cam] == t
+		if current {
+			delete(f.timers, cam)
+		}
+		f.mu.Unlock()
+		if current {
+			stop()
+		}
+	})
+	f.timers[cam] = t
+}
+
+// disarm drops a camera's pending focus stop.
+func (f *focusStops) disarm(cam int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t := f.timers[cam]; t != nil {
+		t.Stop()
+		delete(f.timers, cam)
+	}
 }
 
 // setCameraOrientation turns a camera's picture.

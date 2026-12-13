@@ -107,6 +107,17 @@ func TestDevices(t *testing.T) {
 	if res, _ = do(t, ts, "POST", id+"/replace", map[string]string{"address": "10.0.0.7", "username": "admin", "password": "right"}); res.StatusCode != http.StatusConflict {
 		t.Fatalf("replace onto a used device: %d", res.StatusCode)
 	}
+	// Nor one stored on the other scheme: a camera that moved to HTTPS
+	// is the same device as its plain address.
+	secure := store.Camera{Name: "Secure", DeviceURL: "https://10.0.0.8/onvif/device_service"}
+	s.Store.AddCamera(context.Background(), &secure)
+	if res, _ = do(t, ts, "POST", id+"/replace", map[string]string{"address": "10.0.0.8", "username": "admin", "password": "right"}); res.StatusCode != http.StatusConflict {
+		t.Fatalf("replace onto a device stored as HTTPS: %d", res.StatusCode)
+	}
+	// Replacing a camera with its own device is fine.
+	if res, body = do(t, ts, "POST", id+"/replace", map[string]string{"address": "10.0.0.6", "username": "admin", "password": "right"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("replace with the same device: %d %s", res.StatusCode, body)
+	}
 }
 
 func TestEmailGroups(t *testing.T) {

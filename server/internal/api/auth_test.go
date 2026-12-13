@@ -250,6 +250,8 @@ func TestMediaAuth(t *testing.T) {
 	defer api.Close()
 	doAs(t, api, token, "POST", "/api/v1/users", map[string]string{"username": "guard", "password": "viewer password 1", "role": "viewer"})
 	tok := loginAs(t, api, "guard", "viewer password 1")
+	doAs(t, api, token, "POST", "/api/v1/users", map[string]string{"username": "op", "password": "operator password 1", "role": "operator"})
+	opTok := loginAs(t, api, "op", "operator password 1")
 
 	auth := httptest.NewServer(s.MediaAuthHandler())
 	defer auth.Close()
@@ -269,6 +271,12 @@ func TestMediaAuth(t *testing.T) {
 	}{
 		{"viewer token as password", map[string]string{"ip": "10.0.0.9", "user": "guard", "password": tok, "action": "read", "path": "cam1_lo"}, 200},
 		{"viewer token as bearer", map[string]string{"ip": "10.0.0.9", "token": tok, "action": "playback", "path": "cam1_hi"}, 200},
+		// A viewer plays clips of up to 30 minutes, but can't take two
+		// hours away from the playback port: that is an export.
+		{"viewer plays a clip", map[string]string{"ip": "10.0.0.9", "token": tok, "action": "playback", "path": "cam1_hi", "query": "path=cam1_hi&start=2026-12-10T09:00:00Z&duration=1800&format=fmp4"}, 200},
+		{"viewer downloads two hours", map[string]string{"ip": "10.0.0.9", "token": tok, "action": "playback", "path": "cam1_hi", "query": "path=cam1_hi&start=2026-12-10T09:00:00Z&duration=7200&format=mp4"}, 401},
+		{"viewer with a bad duration", map[string]string{"ip": "10.0.0.9", "token": tok, "action": "playback", "path": "cam1_hi", "query": "duration=1h"}, 401},
+		{"operator downloads two hours", map[string]string{"ip": "10.0.0.9", "token": opTok, "action": "playback", "path": "cam1_hi", "query": "path=cam1_hi&duration=7200"}, 200},
 		{"wrong token", map[string]string{"ip": "10.0.0.9", "password": strings.Repeat("a", 64), "action": "read"}, 401},
 		{"no token", map[string]string{"ip": "10.0.0.9", "action": "read"}, 401},
 		{"publish never", map[string]string{"ip": "127.0.0.1", "token": tok, "action": "publish"}, 401},

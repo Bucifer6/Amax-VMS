@@ -9,6 +9,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -584,6 +585,25 @@ func (s *Server) userError(w http.ResponseWriter, err error) bool {
 	return false
 }
 
+// MaxViewerClip is the longest recording a user who may not export can
+// fetch from the playback port in one request: the clips the app plays
+// are at most this long.
+const MaxViewerClip = 30 * time.Minute
+
+// viewerClip reports whether a playback request's query asks for no more
+// than MaxViewerClip of recording. Listing recordings asks for none.
+func viewerClip(query string) bool {
+	v, err := url.ParseQuery(query)
+	if err != nil {
+		return false
+	}
+	if !v.Has("duration") {
+		return true
+	}
+	secs, err := strconv.ParseFloat(v.Get("duration"), 64)
+	return err == nil && secs >= 0 && secs <= MaxViewerClip.Seconds()
+}
+
 // MediaAuthHandler answers MediaMTX's "may this request go ahead?" calls.
 // Serve it only on a loopback listener. Viewers pass their session token as
 // the password (or as a Bearer token); localhost may use MediaMTX's API.
@@ -632,6 +652,14 @@ func (s *Server) MediaAuthHandler() http.Handler {
 				ok = false
 			}
 			if ok && p.Role.AtLeast(store.RoleViewer) && s.mayWatchPath(r.Context(), p, req.Path) {
+				if req.Action == "playback" && !p.Role.AtLeast(store.RoleOperator) && !viewerClip(req.Query) {
+					// Only those who may export take recordings away: a
+					// longer clip from the playback port would be an
+					// export without its record or SHA-256.
+					s.Log.Info("recording download refused", "user", p.Name, "path", req.Path, "query", req.Query)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
 				// HLS asks again for every segment, so only stream
 				// openings (WebRTC, RTSPS) are counted against limits.
 				if req.Action == "read" && (req.Protocol == "webrtc" || req.Protocol == "rtsp") {

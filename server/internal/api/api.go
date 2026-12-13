@@ -146,6 +146,10 @@ type Server struct {
 	usage usageCache
 	admit admission
 	watch healthMonitor
+	// play is the client exports reach the recordings with.
+	play playbackClient
+	// focus stops focus moves the app didn't stop.
+	focus focusStops
 
 	setupMu    sync.Mutex
 	limiter    loginLimiter
