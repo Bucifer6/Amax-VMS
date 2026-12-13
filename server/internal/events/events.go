@@ -21,6 +21,10 @@ const (
 	WebhookTest    = "webhook.test"
 	LoginFailed    = "security.login_failed"
 	LoginRateLimit = "security.login_blocked"
+	// MediaDown and MediaUp say the media server (MediaMTX), which carries
+	// all live video and recording, stopped answering and came back.
+	MediaDown = "media.down"
+	MediaUp   = "media.up"
 )
 
 // Event is one thing that happened.

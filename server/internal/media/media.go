@@ -333,6 +333,76 @@ type Manager struct {
 	// is the last list Sync had, to apply such a change at once.
 	extra map[int64]time.Time
 	cams  []store.Camera
+	// proc is what Run knows of the MediaMTX process.
+	proc procState
+}
+
+type procState struct {
+	running bool
+	since   time.Time
+	// exits are when it stopped, within RestartWindow; lastErr is why it
+	// last stopped.
+	exits   []time.Time
+	lastErr string
+}
+
+// RestartWindow is how far back Process counts the times MediaMTX stopped.
+const RestartWindow = 10 * time.Minute
+
+// Process is how the MediaMTX process is doing.
+type Process struct {
+	// Running is true while the process runs.
+	Running bool `json:"running"`
+	// Since is when it last started; zero before it has.
+	Since time.Time `json:"since,omitzero"`
+	// Restarts is how many times it stopped in the last RestartWindow.
+	Restarts int `json:"restarts"`
+	// LastExit is when it last stopped, and LastError why.
+	LastExit  time.Time `json:"last_exit,omitzero"`
+	LastError string    `json:"last_error,omitempty"`
+}
+
+// Process says how the MediaMTX process is doing.
+func (m *Manager) Process() Process {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := Process{Running: m.proc.running, Since: m.proc.since, LastError: m.proc.lastErr}
+	cut := time.Now().Add(-RestartWindow)
+	for _, t := range m.proc.exits {
+		if t.After(cut) {
+			p.Restarts++
+		}
+	}
+	if n := len(m.proc.exits); n > 0 {
+		p.LastExit = m.proc.exits[n-1]
+	}
+	return p
+}
+
+// started and exited keep Process up to date.
+func (m *Manager) started(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.proc.running, m.proc.since = true, now
+}
+
+func (m *Manager) exited(now time.Time, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.proc.running = false
+	if err != nil {
+		m.proc.lastErr = err.Error()
+	} else {
+		m.proc.lastErr = "it stopped by itself"
+	}
+	cut := now.Add(-RestartWindow)
+	kept := m.proc.exits[:0]
+	for _, t := range m.proc.exits {
+		if t.After(cut) {
+			kept = append(kept, t)
+		}
+	}
+	m.proc.exits = append(kept, now)
 }
 
 // RecordFor makes a camera record for d from now, whatever its switch and
@@ -556,8 +626,12 @@ func (m *Manager) Run(ctx context.Context) error {
 		start := time.Now()
 		err := m.runOnce(ctx)
 		if ctx.Err() != nil {
+			m.mu.Lock()
+			m.proc.running = false
+			m.mu.Unlock()
 			return nil
 		}
+		m.exited(time.Now(), err)
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
@@ -584,6 +658,7 @@ func (m *Manager) runOnce(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	m.started(time.Now())
 	m.log.Info("media server started", "pid", cmd.Process.Pid)
 	sc := bufio.NewScanner(out)
 	for sc.Scan() {

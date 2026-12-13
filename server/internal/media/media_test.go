@@ -1,9 +1,11 @@
 package media
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -338,5 +340,35 @@ func TestRenderConfigRecordStreams(t *testing.T) {
 	paths := Paths([]store.Camera{{ID: 4, Streams: two, RecordStreams: "hi"}})
 	if len(paths) != 2 || !paths[0].Recorded || paths[1].Recorded {
 		t.Errorf("paths %+v", paths)
+	}
+}
+
+// The manager counts the times MediaMTX stopped, so the health page can
+// tell a media server that keeps crashing from one that runs.
+func TestManagerCountsMediaMTXStopping(t *testing.T) {
+	bin, err := exec.LookPath("false")
+	if err != nil {
+		t.Skip("no false command here")
+	}
+	m, err := NewManager(Settings{DataDir: t.TempDir(), Binary: bin}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := m.Process(); p.Running || p.Restarts != 0 || !p.Since.IsZero() {
+		t.Fatalf("before Run: %+v", p)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+	defer cancel()
+	m.Run(ctx) // false stops at once; Run starts it again after a second
+	p := m.Process()
+	if p.Running || p.Restarts != 2 || p.Since.IsZero() || p.LastExit.IsZero() || !strings.Contains(p.LastError, "exit status 1") {
+		t.Fatalf("after Run: %+v", p)
+	}
+
+	// Stops older than the window no longer count.
+	m.exited(time.Now().Add(-RestartWindow-time.Minute), nil)
+	m.exited(time.Now(), nil)
+	if p := m.Process(); p.Restarts != 3 || p.LastError != "it stopped by itself" {
+		t.Fatalf("window: %+v", p)
 	}
 }

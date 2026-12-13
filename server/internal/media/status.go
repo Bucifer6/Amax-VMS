@@ -39,6 +39,11 @@ func audioTrack(tracks []string) string {
 
 // Monitor polls MediaMTX for each stream's state and publishes an event
 // when a camera goes online or offline, or recording starts or stops.
+//
+// When MediaMTX stops answering (DownAfter polls in a row fail), every
+// stream is marked offline and not recording, and one events.MediaDown
+// is published instead of an event per camera; events.MediaUp follows
+// when it answers again.
 type Monitor struct {
 	APIURL string // e.g. http://127.0.0.1:9997
 	Bus    *events.Bus
@@ -53,6 +58,53 @@ type Monitor struct {
 	// bytes is each path's byte counters at the last poll, for rates.
 	bytes   map[string][2]uint64
 	bytesAt time.Time
+
+	// checkedAt is the last poll MediaMTX answered.
+	checkedAt time.Time
+	// failures counts polls in a row that failed, since firstFail, the
+	// last with lastErr.
+	failures  int
+	firstFail time.Time
+	lastErr   string
+	// down is true once DownAfter polls in a row failed. baseline is the
+	// state before, which streams are compared with once MediaMTX is back
+	// and has had settle to reconnect them, so cameras that come back
+	// raise no events and only those that stay off do.
+	down     bool
+	baseline map[string]PathStatus
+	settle   time.Time
+}
+
+// DownAfter is how many polls in a row must fail before MediaMTX counts
+// as down: 3 polls, about 9 seconds.
+const DownAfter = 3
+
+// mediaSettle is how long cameras have to reconnect after MediaMTX comes
+// back before the ones still off are announced.
+var mediaSettle = 15 * time.Second
+
+// ServerState is whether MediaMTX answers.
+type ServerState struct {
+	// Running is true once MediaMTX has answered and until it stops
+	// answering for DownAfter polls.
+	Running bool `json:"running"`
+	// CheckedAt is when it last answered; zero if it never has.
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	// DownSince is when it stopped answering, while it doesn't.
+	DownSince time.Time `json:"down_since,omitzero"`
+	// Error is why the last poll failed.
+	Error string `json:"error,omitempty"`
+}
+
+// State says whether MediaMTX answers.
+func (m *Monitor) State() ServerState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := ServerState{Running: m.seeded && !m.down, CheckedAt: m.checkedAt, Error: m.lastErr}
+	if m.down || !m.seeded {
+		st.DownSince = m.firstFail
+	}
+	return st
 }
 
 // PathLoad is the traffic of one stream path.
@@ -138,6 +190,9 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	}
 	var list apiPathList
 	if err := m.get(ctx, client, "/v3/paths/list?itemsPerPage=1000", &list); err != nil {
+		if ctx.Err() == nil {
+			m.failed(err)
+		}
 		return err
 	}
 	// Who watches what: WebRTC and RTSPS sessions carry the user name.
@@ -203,16 +258,33 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	}
 
 	m.mu.Lock()
-	prev, seeded := m.status, m.seeded
+	prev, seeded, wasDown, downSince := m.status, m.seeded, m.down, m.firstFail
 	m.status, m.seeded = next, true
 	m.bytes, m.bytesAt = bytes, now
+	m.checkedAt, m.failures, m.firstFail, m.lastErr, m.down = now, 0, time.Time{}, "", false
+	if wasDown && seeded {
+		// Back: give cameras time to reconnect, then compare with how
+		// they were before MediaMTX stopped.
+		m.settle = now.Add(mediaSettle)
+	}
+	quiet := false
+	if !m.settle.IsZero() {
+		if now.Before(m.settle) {
+			quiet = true
+		} else {
+			prev, m.baseline, m.settle = m.baseline, nil, time.Time{}
+		}
+	}
 	if prevAt.IsZero() {
 		load.InboundMbps, load.OutboundMbps = 0, 0 // no rate yet
 	}
 	load.Seq = m.load.Seq + 1
 	m.load = load
 	m.mu.Unlock()
-	if !seeded || m.Bus == nil {
+	if wasDown && m.Bus != nil {
+		m.Bus.Publish(events.New(events.MediaUp, 0, map[string]any{"down_since": downSince.UTC()}))
+	}
+	if !seeded || quiet || m.Bus == nil {
 		return nil
 	}
 	for name, now := range next {
@@ -234,6 +306,40 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// failed counts a poll MediaMTX didn't answer. At DownAfter in a row,
+// every stream is marked offline and not recording, without an event per
+// camera, and one events.MediaDown is published.
+func (m *Monitor) failed(err error) {
+	now := time.Now()
+	m.mu.Lock()
+	if m.failures == 0 {
+		m.firstFail = now
+	}
+	m.failures++
+	m.lastErr = err.Error()
+	if m.failures < DownAfter || m.down {
+		m.mu.Unlock()
+		return
+	}
+	m.down = true
+	if m.settle.IsZero() {
+		// Down again while settling keeps the first baseline.
+		m.baseline = m.status
+	}
+	m.settle = time.Time{}
+	off := make(map[string]PathStatus, len(m.status))
+	for name, st := range m.status {
+		st.Online, st.Since, st.Recording, st.Viewers = false, nil, false, 0
+		off[name] = st
+	}
+	m.status = off
+	data := map[string]any{"since": m.firstFail.UTC(), "error": m.lastErr}
+	m.mu.Unlock()
+	if m.Bus != nil {
+		m.Bus.Publish(events.New(events.MediaDown, 0, data))
+	}
 }
 
 func (m *Monitor) get(ctx context.Context, client *http.Client, path string, out any) error {
