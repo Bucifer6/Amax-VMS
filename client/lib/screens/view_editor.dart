@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
 import '../state/views.dart';
+import '../ui/panel_tile.dart';
 import '../ui/theme.dart';
 
 /// What the view editor hands back: the edited view, and whether to keep
@@ -101,9 +102,11 @@ class _ViewEditorState extends State<ViewEditor> {
 
   void _setCamera(int tile, int? camera) {
     setState(() {
-      // A camera may be in several tiles.
+      // A camera may be in several tiles. It takes the place of a web
+      // page, map or buttons the tile showed.
       _draft.cells[tile] = camera;
       _draft.tours.remove(tile);
+      _draft.panels.remove(tile);
     });
   }
 
@@ -270,6 +273,7 @@ class _ViewEditorState extends State<ViewEditor> {
                                       index: i,
                                       picked: picked.contains(i),
                                       camera: _draft.cells[i],
+                                      panel: _draft.panels[i],
                                       touring: _draft.tours.containsKey(i),
                                       cameras: widget.cameras,
                                       onCamera: (id) => _setCamera(i, id),
@@ -325,21 +329,29 @@ class _EditorTile extends StatelessWidget {
     required this.touring,
     required this.cameras,
     required this.onCamera,
+    this.panel,
   });
 
   final int index;
   final bool picked;
   final int? camera;
+
+  /// The web page, map or buttons the tile shows instead of a camera.
+  final TilePanel? panel;
   final bool touring;
   final List<Camera> cameras;
   final ValueChanged<int?> onCamera;
 
   @override
   Widget build(BuildContext context) {
-    final name = camera == null
+    final shows = panel;
+    final name = shows != null
+        ? panelTitle(shows)
+        : camera == null
         ? null
         : cameras.where((c) => c.id == camera).map((c) => c.name).firstOrNull ??
               'Camera $camera';
+    final filled = name != null;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: picked
@@ -380,13 +392,15 @@ class _EditorTile extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      touring
+                      shows != null
+                          ? shows.kind.icon
+                          : touring
                           ? Icons.autorenew
                           : camera == null
                           ? Icons.add_circle_outline
                           : Icons.videocam,
                       size: 16,
-                      color: camera == null ? Colors.white54 : AmaxBrand.gold,
+                      color: filled ? AmaxBrand.gold : Colors.white54,
                     ),
                     const SizedBox(width: 6),
                     Flexible(
@@ -395,7 +409,7 @@ class _EditorTile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: camera == null ? Colors.white54 : Colors.white,
+                          color: filled ? Colors.white : Colors.white54,
                         ),
                       ),
                     ),

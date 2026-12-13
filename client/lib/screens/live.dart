@@ -79,10 +79,23 @@ class _LivePageState extends State<LivePage> {
   }
 
   final _search = TextEditingController();
+  final _keys = FocusNode(debugLabel: 'Live page keys');
+  bool _shown = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The page stays in place under other pages; back in front, it takes
+    // the keyboard again, for F11.
+    final shown = TickerMode.valuesOf(context).enabled;
+    if (shown && !_shown) _keys.requestFocus();
+    _shown = shown;
+  }
 
   @override
   void dispose() {
     _search.dispose();
+    _keys.dispose();
     super.dispose();
   }
 
@@ -158,6 +171,7 @@ class _LivePageState extends State<LivePage> {
         },
       },
       child: Focus(
+        focusNode: _keys,
         autofocus: true,
         child: _wide(context, review, events, sideBySide, showExplorer),
       ),
@@ -215,7 +229,7 @@ class _LivePageState extends State<LivePage> {
         if (showExplorer) const VerticalDivider(width: 1),
         Expanded(
           child: ListenableBuilder(
-            listenable: views,
+            listenable: Listenable.merge([views, board]),
             builder: (context, _) => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -245,16 +259,7 @@ class _LivePageState extends State<LivePage> {
                             user: user,
                             actions: actions,
                             maps: widget.maps,
-                            onReplay:
-                                widget.actions.reviewPlayer == null ||
-                                    widget.openReview == null
-                                ? null
-                                : (id) => widget.openReview!(
-                                    id,
-                                    DateTime.now().subtract(
-                                      const Duration(seconds: 30),
-                                    ),
-                                  ),
+                            onReplay: _replay,
                           ),
                         ),
                 ),
@@ -444,21 +449,43 @@ class _LivePageState extends State<LivePage> {
     _showEvents = show;
   });
 
+  /// Plays a camera's last 30 seconds in the page; null when recordings
+  /// can't be played here.
+  void Function(int cameraId)? get _replay =>
+      widget.actions.reviewPlayer == null || widget.openReview == null
+      ? null
+      : (id) => widget.openReview!(
+          id,
+          DateTime.now().subtract(const Duration(seconds: 30)),
+        );
+
   /// Shows only the view's tiles, on black, filling the window. Escape,
-  /// F11 or the close button go back.
-  Future<void> _fullScreen(BuildContext context) => Navigator.of(context).push(
-    PageRouteBuilder<void>(
-      opaque: true,
-      pageBuilder: (context, _, _) => _FullScreenWall(
-        child: ViewGrid(
-          board: widget.board,
-          views: widget.views,
-          user: widget.user,
-          actions: widget.actions,
+  /// F11 or the close button go back. It follows the open view, so an
+  /// alarm view that opens shows here too.
+  Future<void> _fullScreen(BuildContext context) {
+    final replay = _replay;
+    return Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: true,
+        pageBuilder: (context, _, _) => _FullScreenWall(
+          child: ViewGrid(
+            board: widget.board,
+            views: widget.views,
+            user: widget.user,
+            actions: widget.actions,
+            maps: widget.maps,
+            // Replay plays in the page, so full screen closes first.
+            onReplay: replay == null
+                ? null
+                : (id) {
+                    Navigator.of(context).pop();
+                    replay(id);
+                  },
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Every camera, searchable, with its state. Drag one onto a tile, or
@@ -747,6 +774,12 @@ class _CameraRow extends StatelessWidget {
           );
     return Draggable<int>(
       data: tile.camera.id,
+      // On a touch screen a swipe up or down scrolls the list; a camera
+      // is dragged out sideways, towards the tiles.
+      affinity: switch (Theme.of(context).platform) {
+        TargetPlatform.android || TargetPlatform.iOS => Axis.horizontal,
+        _ => null,
+      },
       dragAnchorStrategy: pointerDragAnchorStrategy,
       feedback: Material(
         elevation: 4,
@@ -815,13 +848,53 @@ class _ViewBar extends StatelessWidget {
   }
 
   Future<void> _edit(BuildContext context) async {
-    final got = await editView(context, view: views.current, cameras: cameras);
+    // An alarm may open another view while the editor is open: the edit
+    // goes to the view it started from.
+    final editing = views.current;
+    final got = await editView(context, view: editing, cameras: cameras);
     if (got == null) return;
     if (got.asNew) {
       views.addView(got.view);
     } else {
-      views.replaceCurrent(got.view);
+      views.replaceView(editing, got.view);
     }
+  }
+
+  /// Asks, then deletes a view, with a moment to undo it.
+  Future<void> _delete(BuildContext context, int index) async {
+    final view = views.views[index];
+    final messenger = ScaffoldMessenger.of(context);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete view?'),
+        content: Text(
+          '“${view.name}” and its tiles are deleted from this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    final at = views.views.indexWhere((v) => identical(v, view));
+    if (at < 0 || views.remove(at) == null) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Deleted “${view.name}”.'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () => views.restore(at, view),
+        ),
+      ),
+    );
   }
 
   @override
@@ -906,7 +979,7 @@ class _ViewBar extends StatelessWidget {
               'edit' => _edit(context),
               'copy' => views.duplicate('${current.name} copy'),
               'rename' => _rename(context, views.selected),
-              'remove' => views.remove(views.selected),
+              'remove' => _delete(context, views.selected),
               _ => null,
             },
             itemBuilder: (_) => [
@@ -917,7 +990,10 @@ class _ViewBar extends StatelessWidget {
               ),
               const PopupMenuItem(value: 'rename', child: Text('Rename view')),
               if (views.views.length > 1)
-                const PopupMenuItem(value: 'remove', child: Text('Close view')),
+                const PopupMenuItem(
+                  value: 'remove',
+                  child: Text('Delete view…'),
+                ),
             ],
           ),
         ],
@@ -1004,13 +1080,14 @@ class ViewGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final view = views.current;
+    // The open view can change under the grid (an alarm opens an alarm
+    // view), so the layout is read each time either changes.
     return ListenableBuilder(
-      listenable: board,
+      listenable: Listenable.merge([board, views]),
       builder: (context, _) => Padding(
         padding: const EdgeInsets.all(2),
         child: LayoutGrid(
-          layout: view.layout,
+          layout: views.current.layout,
           builder: (context, index) => Padding(
             padding: const EdgeInsets.all(2),
             child: _Cell(
@@ -1133,6 +1210,7 @@ class _Cell extends StatelessWidget {
         if (tile == null) {
           body = _EmptyCell(
             selected: selected || hovering,
+            missing: id != null,
             armed: armed,
             onArm: () => views.arm(index, !armed),
             onPanel: (kind) => _pickPanel(context, kind: kind),
@@ -1661,6 +1739,7 @@ class _TourDialogState extends State<TourDialog> {
 class _EmptyCell extends StatelessWidget {
   const _EmptyCell({
     required this.selected,
+    this.missing = false,
     this.armed = false,
     this.onArm,
     this.onPanel,
@@ -1676,6 +1755,10 @@ class _EmptyCell extends StatelessWidget {
   final List<PanelKind> panelKinds;
 
   final bool selected;
+
+  /// True when the tile holds a camera the app can't find now, such as
+  /// one on a server that is not answering.
+  final bool missing;
 
   /// True when alarms come up on this tile; [onArm] switches it.
   final bool armed;
@@ -1707,7 +1790,9 @@ class _EmptyCell extends StatelessWidget {
                       child: ArmedBadge(),
                     ),
                   Text(
-                    armed
+                    missing
+                        ? 'Camera not available'
+                        : armed
                         ? 'Alarms come up here'
                         : selected
                         ? 'Pick a camera from the list, or drag one here'

@@ -323,6 +323,88 @@ void main() {
     board.dispose();
   });
 
+  testWidgets('focus previews a card only once the pointer rests on it', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
+    await tester.tap(find.text('Focus'));
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    // Sweeping across a card opens nothing.
+    await mouse.moveTo(
+      tester.getCenter(find.bySemanticsLabel(RegExp('Front, Online'))),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('tile:cam1_lo'), findsNothing);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('tile:cam1_lo'), findsNothing);
+    // Resting on it does.
+    await mouse.moveTo(
+      tester.getCenter(find.bySemanticsLabel(RegExp('Front, Online'))),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('tile:cam1_lo'), findsOneWidget);
+    board.dispose();
+  });
+
+  testWidgets('the Live page keeps its camera search across pages', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
+    await tester.enterText(find.byType(TextField), 'Yard');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
+    await tester.tap(find.text('Focus'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find a camera'), findsNothing, reason: 'hidden');
+    await tester.tap(find.text('Live'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Yard'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
+    board.dispose();
+  });
+
+  testWidgets('on a touch screen the camera list scrolls on a swipe', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    Future<Axis?> affinityOn(TargetPlatform platform) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(platform: platform),
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: admin,
+            theme: ThemeChoice(),
+            onLogout: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(); // the theme fades from the last one
+      return tester
+          .widget<Draggable<int>>(find.byType(Draggable<int>).first)
+          .affinity;
+    }
+
+    expect(await affinityOn(TargetPlatform.android), Axis.horizontal);
+    expect(await affinityOn(TargetPlatform.iOS), Axis.horizontal);
+    expect(
+      await affinityOn(TargetPlatform.windows),
+      isNull,
+      reason: 'with a mouse a camera drags any way',
+    );
+    board.dispose();
+  });
+
   testWidgets('alarms: viewers see them, operators acknowledge and replay', (
     tester,
   ) async {

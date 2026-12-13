@@ -174,8 +174,24 @@ class _HomeShellState extends State<HomeShell> {
     _noticeSeen = widget.board.noticeVersion;
     _alertSeen = widget.board.alertVersion;
     _alarmPopupSeen = widget.board.alarmPopupVersion;
+    _chrome = _chromeOf(widget.board);
     widget.board.addListener(_onBoard);
   }
+
+  /// What the bars and page switch show from the board. The shell builds
+  /// again only when this changes, not with every live event: each page
+  /// follows the board itself.
+  late ({bool loading, bool failed, bool empty, int waiting, bool live})
+  _chrome;
+
+  static ({bool loading, bool failed, bool empty, int waiting, bool live})
+  _chromeOf(Board b) => (
+    loading: b.loading,
+    failed: b.error != null && b.tiles.isEmpty,
+    empty: b.tiles.isEmpty,
+    waiting: b.shownWaiting.length,
+    live: b.live,
+  );
 
   int _alarmPopupSeen = 0;
   Route<void>? _alarmPopupRoute;
@@ -317,6 +333,7 @@ class _HomeShellState extends State<HomeShell> {
       _noticeSeen = widget.board.noticeVersion;
       _alertSeen = widget.board.alertVersion;
       _alarmPopupSeen = widget.board.alarmPopupVersion;
+      _chrome = _chromeOf(widget.board);
     }
   }
 
@@ -329,6 +346,8 @@ class _HomeShellState extends State<HomeShell> {
   /// Opens the camera a rule asked to show, in place of the one a rule
   /// opened before, with the rule's message.
   void _onBoard() {
+    final chrome = _chromeOf(widget.board);
+    if (chrome != _chrome && mounted) setState(() => _chrome = chrome);
     _onNotice();
     _onAlert();
     _onAlarmPopup();
@@ -382,13 +401,12 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.board,
-      builder: (context, _) => LayoutBuilder(
+    return Builder(
+      builder: (context) => LayoutBuilder(
         builder: (context, box) {
           final rail = box.maxWidth >= 600;
           final wide = box.maxWidth >= 900;
-          final waiting = widget.board.shownWaiting.length;
+          final waiting = _chrome.waiting;
           final badge = waiting == 0 ? null : '$waiting';
           final pages = _pages;
           if (!pages.contains(_current)) _current = _Page.live;
@@ -492,8 +510,10 @@ class _HomeShellState extends State<HomeShell> {
 
   Widget _body(bool wide) {
     final board = widget.board;
-    if (board.loading) return const Center(child: CircularProgressIndicator());
-    if (board.error != null && board.tiles.isEmpty) {
+    if (_chrome.loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_chrome.failed) {
       return EmptyState(
         icon: Icons.cloud_off,
         title: 'Cannot load cameras',
@@ -504,8 +524,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       );
     }
-    if ((_current == _Page.live || _current == _Page.focus) &&
-        board.tiles.isEmpty) {
+    if ((_current == _Page.live || _current == _Page.focus) && _chrome.empty) {
       return EmptyState(
         icon: Icons.videocam_outlined,
         title: 'No cameras yet',
@@ -524,20 +543,49 @@ class _HomeShellState extends State<HomeShell> {
       );
     }
     final actions = wide ? _desktopActions() : widget.actions;
-    return switch (_current) {
-      _Page.live => LivePage(
-        review: wide ? _review : null,
-        openReview: _openReview,
-        openAlarms: () => _go(_Page.alarms),
-        returnLive: () => setState(() => _review = null),
-        onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
-        board: board,
-        views: widget.views,
-        user: widget.user,
-        actions: actions,
-        wide: wide,
-        maps: widget.maps,
+    final onLive = _current == _Page.live;
+    // The Live page stays in place while another page shows, so its
+    // camera list, scroll position and tours are still there on return.
+    // Hidden, its tickers stop, and live video pauses after a moment.
+    final live = Offstage(
+      offstage: !onLive,
+      child: TickerMode(
+        enabled: onLive,
+        child: LivePage(
+          key: _livePage,
+          review: wide ? _review : null,
+          openReview: _openReview,
+          openAlarms: () => _go(_Page.alarms),
+          returnLive: () => setState(() => _review = null),
+          onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
+          board: board,
+          views: widget.views,
+          user: widget.user,
+          actions: actions,
+          wide: wide,
+          maps: widget.maps,
+        ),
       ),
+    );
+    if (onLive) return Stack(fit: StackFit.expand, children: [live]);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        live,
+        ListenableBuilder(
+          listenable: board,
+          builder: (context, _) => _page(board, wide, actions),
+        ),
+      ],
+    );
+  }
+
+  final _livePage = GlobalKey(debugLabel: 'Live page');
+
+  /// Pages other than Live, built again with each change on the board.
+  Widget _page(Board board, bool wide, VmsActions actions) {
+    return switch (_current) {
+      _Page.live => const SizedBox.shrink(),
       _Page.focus => FocusPage(
         board: board,
         user: widget.user,

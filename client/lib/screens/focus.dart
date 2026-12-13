@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -38,6 +39,29 @@ class FocusPage extends StatefulWidget {
 class _FocusPageState extends State<FocusPage> {
   int? _hovered;
   int? _selected;
+
+  /// A camera's live preview starts only once the pointer rests on its
+  /// card, so sweeping across the grid doesn't open a stream for every
+  /// card it crosses.
+  static const hoverDelay = Duration(milliseconds: 400);
+  Timer? _hovering;
+
+  void _hover(int? id) {
+    _hovering?.cancel();
+    if (id == null) {
+      if (_hovered != null) setState(() => _hovered = null);
+      return;
+    }
+    _hovering = Timer(hoverDelay, () {
+      if (mounted) setState(() => _hovered = id);
+    });
+  }
+
+  @override
+  void dispose() {
+    _hovering?.cancel();
+    super.dispose();
+  }
 
   /// Shows only cameras in this state; null shows all.
   Attention? _only;
@@ -137,9 +161,7 @@ class _FocusPageState extends State<FocusPage> {
                           StatusGrid(
                             tiles: e.value,
                             selected: _selected,
-                            onHover: widget.wide
-                                ? (id) => setState(() => _hovered = id)
-                                : null,
+                            onHover: widget.wide ? _hover : null,
                             onTap: _pick,
                           ),
                         ],
@@ -167,6 +189,7 @@ class _FocusPageState extends State<FocusPage> {
                       onClose: _selected == null
                           ? null
                           : () => setState(() {
+                              _hovering?.cancel();
                               _selected = null;
                               _hovered = null;
                             }),

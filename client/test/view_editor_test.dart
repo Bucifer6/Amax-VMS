@@ -286,4 +286,130 @@ void main() {
     expect(board.tile(1)!.recordingUntil, isNull);
     board.dispose();
   });
+
+  testWidgets('the editor shows panel tiles; a camera picked replaces one', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final view = CameraView(
+      name: 'Plant',
+      columns: 2,
+      cells: [1],
+      panels: {1: const TilePanel(kind: PanelKind.map, title: 'Ground floor')},
+    );
+    ViewEdit? got;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => got = await editView(
+              context,
+              view: view,
+              cameras: const [
+                Camera(
+                  id: 2,
+                  name: 'Yard',
+                  manufacturer: '',
+                  model: '',
+                  streams: [],
+                ),
+              ],
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ground floor'), findsOneWidget);
+    await tester.tap(find.byTooltip('Camera for tile 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Yard').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Ground floor'), findsNothing);
+    await tester.tap(find.text('Save view'));
+    await tester.pumpAndSettle();
+    expect(got!.view.cells[1], 2);
+    expect(got!.view.panels, isEmpty);
+  });
+
+  testWidgets('deleting a view asks first and can be undone', (tester) async {
+    setSize(tester, const Size(1600, 1000));
+    final board = Board(FakeSource());
+    await board.refresh();
+    final views = Views([
+      CameraView(name: 'Site', cells: [1]),
+      CameraView(name: 'Yard', cells: [2]),
+    ])..select(1);
+    await tester.pumpWidget(app(board, views, admin));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('View options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete view…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete view?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(views.views, hasLength(2));
+
+    await tester.tap(find.byTooltip('View options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete view…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(views.views.map((v) => v.name), ['Site']);
+    expect(find.text('Deleted “Yard”.'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(views.views.map((v) => v.name), ['Site', 'Yard']);
+    expect(views.current.name, 'Yard');
+    expect(views.current.cells.first, 2);
+    board.dispose();
+  });
+
+  testWidgets('an edit saved after an alarm view opened changes its view', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1600, 1000));
+    final board = Board(FakeSource());
+    await board.refresh();
+    final views = Views([
+      CameraView(name: 'Site', columns: 1, cells: [1]),
+    ]);
+    await tester.pumpWidget(app(board, views, admin));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(RegExp('^Edit view')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      ),
+      'Front door',
+    );
+    // The only tile is full, so an alarm opens an alarm view meanwhile.
+    views.routeAlarm(alarmId: 3, cameraId: 2);
+    await tester.pump();
+    await tester.tap(find.text('Save view'));
+    await tester.pumpAndSettle();
+    expect(views.views.map((v) => v.name), ['Front door', alarmViewName]);
+    expect(views.views.last.alarms.values.single.alarmId, 3);
+    board.dispose();
+  });
+
+  testWidgets('a tile whose camera is missing says so', (tester) async {
+    setSize(tester, const Size(1600, 1000));
+    final board = Board(FakeSource());
+    await board.refresh();
+    final views = Views([
+      CameraView(name: 'Site', columns: 2, cells: [1, 99]),
+    ]);
+    await tester.pumpWidget(app(board, views, admin));
+    await tester.pumpAndSettle();
+    expect(find.text('Camera not available'), findsOneWidget);
+    board.dispose();
+  });
 }

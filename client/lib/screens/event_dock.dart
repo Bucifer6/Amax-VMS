@@ -34,7 +34,10 @@ class _EventDockState extends State<EventDock> {
   bool showHidden = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ListenableBuilder(listenable: widget.board, builder: _build);
+
+  Widget _build(BuildContext context, Widget? _) {
     final board = widget.board;
     final theme = Theme.of(context);
     final all = waitingOnly ? board.unacknowledged : board.alarms;

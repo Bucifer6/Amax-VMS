@@ -266,5 +266,56 @@ void main() {
       expect(find.bySemanticsLabel('Warehouse PIR, active'), findsOneWidget);
       board.dispose();
     });
+
+    testWidgets('full screen follows the open view and shows map panels', (
+      tester,
+    ) async {
+      setSize(tester, const Size(1400, 900));
+      final board = Board(FakeSource());
+      await board.refresh();
+      final views = Views([
+        CameraView(name: 'Site', columns: 2, cells: [1, 2, null, null]),
+        CameraView(name: 'Yard', columns: 1, cells: [2]),
+      ])..setPanel(3, const TilePanel(kind: PanelKind.map));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: admin,
+            theme: ThemeChoice(),
+            onLogout: () {},
+            maps: FakeMaps(),
+            actions: VmsActions(video: (c, s, f) => Text('tile:${s.path}')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Full screen (F11)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Exit full screen (Esc)'), findsOneWidget);
+      expect(find.text('Maps are not available'), findsNothing);
+      expect(find.text('tile:cam1_lo'), findsOneWidget);
+
+      // A rule opens the other view: full screen shows it, and a live
+      // event after that is no trouble.
+      views.select(1);
+      await tester.pump();
+      board.apply(
+        VmsEvent(
+          id: 'x',
+          type: 'camera.online',
+          at: DateTime.now(),
+          cameraId: 2,
+          data: {'role': 'hi'},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('tile:cam1_lo'), findsNothing);
+      expect(find.text('tile:cam2_hi'), findsOneWidget);
+      board.dispose();
+    });
   });
 }
