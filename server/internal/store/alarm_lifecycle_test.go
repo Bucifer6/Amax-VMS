@@ -38,6 +38,7 @@ func TestAlarmSettingsCheck(t *testing.T) {
 		"priority 0":              {change: func(a *AlarmSettings) { a.Priorities["motion"] = 0 }, bad: "1 (low) to 4"},
 		"priority 5":              {change: func(a *AlarmSettings) { a.Priorities["motion"] = 5 }, bad: "1 (low) to 4"},
 		"empty kind":              {change: func(a *AlarmSettings) { a.Priorities[" "] = 2 }, bad: "kinds are 1 to 64"},
+		"same kind twice":         {change: func(a *AlarmSettings) { a.Priorities["Motion"], a.Priorities["motion"] = 2, 3 }, bad: "two priorities"},
 		"code with capitals":      {change: func(a *AlarmSettings) { a.Dispositions[0].Code = "Genuine" }, bad: "lower-case"},
 		"code too long":           {change: func(a *AlarmSettings) { a.Dispositions[0].Code = strings.Repeat("a", 33) }, bad: "lower-case"},
 		"same code twice":         {change: func(a *AlarmSettings) { a.Dispositions[1].Code = "genuine" }, bad: "two outcomes"},

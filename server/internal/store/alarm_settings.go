@@ -142,6 +142,9 @@ func (a *AlarmSettings) Check() error {
 		if p < PriorityLow || p > PriorityCritical {
 			return bad("the priority of %q must be 1 (low) to 4 (critical)", k)
 		}
+		if _, dup := pri[k]; dup {
+			return bad("%q has two priorities", k)
+		}
 		pri[k] = p
 	}
 	a.Priorities = pri
