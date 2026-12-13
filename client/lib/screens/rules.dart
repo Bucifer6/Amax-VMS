@@ -38,6 +38,8 @@ String describeRule(
     when = 'Seen: ${r.kinds.join(', ')}';
   } else if (r.kinds.isNotEmpty && (r.isDoor || r.isPoint)) {
     when = '$when: ${r.kinds.map(_kindLabel).join(', ')}';
+  } else if (r.kinds.isNotEmpty && r.isHealth) {
+    when = '$when: ${r.kinds.map((k) => healthRuleAreas[k] ?? k).join(', ')}';
   }
   if (r.isTime && r.times.isNotEmpty) when = 'At ${r.times.join(', ')}';
   if (r.isData && r.match.isNotEmpty) when = 'Data containing “${r.match}”';
@@ -778,6 +780,7 @@ class _RuleDialogState extends State<RuleDialog> {
       if (probe.isTaught)
         for (final c in {...widget.classes, ..._kinds}) c: c,
       if (probe.isUserAction) ...userActionKinds,
+      if (probe.isHealth) ...healthRuleAreas,
     };
     final cams = [...widget.cameras]..sort((a, b) => a.name.compareTo(b.name));
     final points = [...widget.points]..sort((a, b) => a.name.compareTo(b.name));
@@ -875,9 +878,15 @@ class _RuleDialogState extends State<RuleDialog> {
                           ? 'Any kind of alarm or detection. Pick kinds to narrow it.'
                           : probe.isTaught
                           ? 'Anything taught. Pick some to narrow it.'
+                          : probe.isHealth
+                          ? 'Any problem. Pick areas to narrow it. Problems '
+                                'with no camera, such as storage, start only '
+                                'rules for every camera.'
                           : 'Any kind. Pick kinds to narrow it.')
                     : probe.isTaught
                     ? 'Only these:'
+                    : probe.isHealth
+                    ? 'Only problems with:'
                     : 'Only these kinds:',
                 style: theme.textTheme.bodySmall,
               ),

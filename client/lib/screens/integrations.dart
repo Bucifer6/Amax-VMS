@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../ui/theme.dart';
+import '../ui/widgets.dart' show formatAgo;
 
 String _message(Object e) => errorText(e);
 
@@ -205,11 +206,16 @@ class _IntegrationsTabState extends State<IntegrationsTab> {
 
   String _status(Integration i) {
     if (!i.enabled) return 'Off';
-    if (i.type == 'http') return 'Waiting for systems to send points';
-    if (i.connected == true) return 'Connected to ${i.address}';
+    final last = i.lastMessageAt;
+    final heard = last == null
+        ? null
+        : 'last message ${formatAgo(last, DateTime.now())}';
+    if (i.type == 'http') return heard ?? 'Waiting for systems to send points';
+    final also = heard == null ? '' : ' · $heard';
+    if (i.connected == true) return 'Connected to ${i.address}$also';
     return i.error.isEmpty
-        ? 'Connecting to ${i.address}'
-        : 'Not connected: ${i.error}';
+        ? 'Connecting to ${i.address}$also'
+        : 'Not connected: ${i.error}$also';
   }
 
   @override
@@ -406,6 +412,11 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
     text: widget.current?.publish ?? '',
   );
   final _testLine = TextEditingController();
+  late final _silent = TextEditingController(
+    text: (widget.current?.silentMinutes ?? 0) > 0
+        ? '${widget.current!.silentMinutes}'
+        : '',
+  );
   late bool _enabled = widget.current?.enabled ?? true;
   late bool _tls = widget.current?.tls ?? false;
   late String _kind = widget.current?.kind ?? 'fire';
@@ -434,6 +445,7 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
       _topics,
       _publish,
       _testLine,
+      _silent,
     ]) {
       c.dispose();
     }
@@ -480,7 +492,21 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
     }
   }
 
+  /// The minutes typed for [Integration.silentMinutes]: empty is 0, for
+  /// no check; null when out of range.
+  int? get _silentMinutes {
+    final t = _silent.text.trim();
+    if (t.isEmpty) return 0;
+    final n = int.tryParse(t);
+    return n == null || n < 0 || n > Integration.maxSilentMinutes ? null : n;
+  }
+
   Future<void> _save() async {
+    final silent = _silentMinutes;
+    if (silent == null) {
+      setState(() => _error = _silentProblem);
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
@@ -501,6 +527,7 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
       publish: _publish.text.trim(),
       patterns: _type == 'serial' ? [for (final p in _patterns) p.value] : [],
       kind: _kind,
+      silentMinutes: silent,
     );
     try {
       final saved = await widget.source.saveIntegration(
@@ -518,6 +545,31 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
       }
     }
   }
+
+  static const _silentProblem =
+      'Expect a message every 1 to 10080 minutes (a week), or leave it '
+      'empty for no check.';
+
+  /// How often it must send something before System health calls it
+  /// silent: for panels that print a regular test, and brokers that
+  /// should never go quiet.
+  Widget _silentField() => TextField(
+    key: const ValueKey('silent minutes'),
+    controller: _silent,
+    keyboardType: TextInputType.number,
+    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+    decoration: InputDecoration(
+      labelText: 'Expect a message every (minutes)',
+      hintText: 'No check',
+      helperText:
+          'Quiet for longer, it shows as silent in System health. Leave it '
+          'empty for no check.',
+      helperMaxLines: 2,
+      errorText: _silentMinutes == null ? _silentProblem : null,
+      errorMaxLines: 2,
+    ),
+    onChanged: (_) => setState(() {}),
+  );
 
   Widget _kindField(String label) => DropdownButtonFormField<String>(
     initialValue: pointKinds.containsKey(_kind) ? _kind : 'other',
@@ -748,6 +800,8 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
                   ),
                 ],
               },
+              const SizedBox(height: 12),
+              _silentField(),
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
@@ -762,7 +816,7 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: _saving ? null : _save,
+          onPressed: _saving || _silentMinutes == null ? null : _save,
           child: Text(_isNew ? 'Add integration' : 'Save'),
         ),
       ],

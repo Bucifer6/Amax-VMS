@@ -538,6 +538,52 @@ void main() {
     expect(find.textContaining('Seen: hi-vis vest · any camera'), findsOne);
   });
 
+  testWidgets('a rule starts when system health finds a problem', (
+    tester,
+  ) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'On call');
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Something stops working (system health)').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Any problem. Pick areas to narrow it.'),
+      findsOne,
+    );
+    await tester.tap(find.widgetWithText(FilterChip, 'Recording stopped'));
+    await tester.tap(find.widgetWithText(FilterChip, 'Storage'));
+    await tester.pumpAndSettle();
+    expect(find.text('Only problems with:'), findsOne);
+    // Camera problems follow the cameras picked; the rest only rules for
+    // every camera.
+    expect(find.widgetWithText(SwitchListTile, 'Any camera'), findsOne);
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Post to Teams, Slack or other chat'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Webhook address'),
+      'https://example.webhook.office.com/x',
+    );
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final j = f.saved.last;
+    expect(j['when']['event'], 'health.problem');
+    expect(j['when']['kinds'], ['recording', 'storage']);
+    expect(
+      find.textContaining(
+        'Something stops working (system health): Recording stopped, '
+        'Storage',
+      ),
+      findsOne,
+    );
+  });
+
   testWidgets('the server error shows in the rule dialog', (tester) async {
     final f = await pump(tester);
     await tester.tap(find.text('Add rule'));

@@ -1991,6 +1991,7 @@ const ruleEvents = {
   'server.started': 'The server starts',
   'server.stopping': 'The server shuts down',
   'mail.failed': 'An email from a rule can\'t be sent',
+  'health.problem': 'Something stops working (system health)',
   'user.action': 'A user does something (sign-in, settings, export...)',
   'button.pressed': 'An operator presses its button',
   'time.of_day': 'At set times of day',
@@ -2016,6 +2017,7 @@ const ruleEventGroups = {
     'point.normal',
   ],
   'Server': [
+    'health.problem',
     'server.started',
     'server.stopping',
     'storage.pruned',
@@ -2023,6 +2025,20 @@ const ruleEventGroups = {
   ],
   'Users': ['user.action', 'security.login_failed'],
   'Buttons, times and data': ['button.pressed', 'time.of_day', 'data.received'],
+};
+
+/// The areas of system health problems that 'health.problem' rules can
+/// pick, as the rule editor names them.
+const healthRuleAreas = {
+  'cameras': 'Cameras offline',
+  'recording': 'Recording stopped',
+  'storage': 'Storage',
+  'integrations': 'Integrations',
+  'access': 'Access control',
+  'server': 'Server and media server',
+  'time': 'Camera clocks',
+  'certificate': 'Certificate',
+  'backup': 'Backup',
 };
 
 /// What users do that rules can follow, for 'user.action' rules.
@@ -2151,13 +2167,17 @@ class Rule {
   /// Something a user did; [kinds] are [userActionKinds]' keys.
   bool get isUserAction => event == 'user.action';
 
+  /// A system health problem; [kinds] are [healthRuleAreas]' keys.
+  bool get isHealth => event == 'health.problem';
+
   /// An action button in live view; its cameras are where it shows.
   bool get isButton => event == 'button.pressed';
   bool get isTime => event == 'time.of_day';
   bool get isData => event == 'data.received';
 
   /// Whether [kinds] means something for the event.
-  bool get hasKinds => isAlarm || isDoor || isPoint || isTaught || isUserAction;
+  bool get hasKinds =>
+      isAlarm || isDoor || isPoint || isTaught || isUserAction || isHealth;
 
   /// Whether the event can come from cameras, so the camera filter counts.
   bool get hasCameras =>
@@ -3058,6 +3078,8 @@ class Integration {
     this.since,
     this.error = '',
     this.lines = const [],
+    this.silentMinutes = 0,
+    this.lastMessageAt,
   });
 
   final int id;
@@ -3086,6 +3108,17 @@ class Integration {
   /// The last lines a panel sent, newest last.
   final List<String> lines;
 
+  /// How often it must send something, in minutes: quiet for longer, it
+  /// shows as silent in System health. 0 for no check, and on servers
+  /// older than 0.19.
+  final int silentMinutes;
+
+  /// The last time it sent something; null before the first message.
+  final DateTime? lastMessageAt;
+
+  /// The longest [silentMinutes] can be: a week.
+  static const maxSilentMinutes = 7 * 24 * 60;
+
   factory Integration.fromJson(Map<String, dynamic> j) {
     final c = j['config'] as Map<String, dynamic>? ?? const {};
     final st = j['status'] as Map<String, dynamic>?;
@@ -3111,7 +3144,22 @@ class Integration {
       since: since == null ? null : DateTime.tryParse(since)?.toLocal(),
       error: st?['error'] as String? ?? '',
       lines: [for (final l in st?['lines'] as List? ?? const []) l as String],
+      silentMinutes: c['silent_minutes'] is num
+          ? (c['silent_minutes'] as num).toInt()
+          : 0,
+      lastMessageAt: _lastMessage(st?['last_message_at'], j['last_message_at']),
     );
+  }
+
+  /// The later of the live time, which is exact but only since the server
+  /// started, and the saved one, which is kept across restarts but saved
+  /// at most once a minute.
+  static DateTime? _lastMessage(Object? live, Object? saved) {
+    DateTime? read(Object? v) =>
+        v is String ? DateTime.tryParse(v)?.toLocal() : null;
+    final a = read(live), b = read(saved);
+    if (a == null || b == null) return a ?? b;
+    return a.isAfter(b) ? a : b;
   }
 
   /// The body for saving it; an empty [password] keeps the saved one.
@@ -3128,6 +3176,8 @@ class Integration {
       'publish': publish,
       'patterns': [for (final p in patterns) p.toJson()],
       'kind': kind,
+      // Every save sends it, as the server replaces the whole config.
+      'silent_minutes': silentMinutes,
     },
   };
 }

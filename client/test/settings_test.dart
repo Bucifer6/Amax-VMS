@@ -168,6 +168,7 @@ class FakeAdmin implements AdminSource {
       patterns: i.patterns,
       kind: i.kind,
       token: i.id == 0 && i.type == 'http' ? 'int_secret' : '',
+      silentMinutes: i.silentMinutes,
     );
     integrations_ = [
       for (final x in integrations_)
@@ -586,6 +587,124 @@ void main() {
     expect(a.points_.single.name, 'Kitchen smoke');
     expect(a.points_.single.cameras, [4]);
     expect(find.text('Kitchen smoke (Z3)'), findsOneWidget);
+  });
+
+  test('integrations read and send how often a message is expected', () {
+    final i = Integration.fromJson({
+      'id': 1,
+      'type': 'serial',
+      'name': 'Fire panel',
+      'enabled': true,
+      'config': {'address': '10.0.0.50:4001', 'silent_minutes': 60},
+      'last_message_at': '2026-12-13T09:00:00Z',
+      'status': {'connected': true, 'last_message_at': '2026-12-13T09:00:40Z'},
+    });
+    expect(i.silentMinutes, 60);
+    // The live time is the later one.
+    expect(i.lastMessageAt, DateTime.utc(2026, 12, 13, 9, 0, 40).toLocal());
+    expect(i.toJson()['config']['silent_minutes'], 60);
+    // An older server sends neither.
+    final old = Integration.fromJson({'id': 2, 'type': 'mqtt', 'name': 'x'});
+    expect(old.silentMinutes, 0);
+    expect(old.lastMessageAt, isNull);
+    expect(old.toJson()['config']['silent_minutes'], 0);
+    // Only the saved time, after a restart.
+    expect(
+      Integration.fromJson({'last_message_at': '2026-12-13T09:00:00Z'})
+          .lastMessageAt,
+      DateTime.utc(2026, 12, 13, 9).toLocal(),
+    );
+  });
+
+  testWidgets('admins set how often a panel must send, within a week', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin()
+      ..integrations_ = [
+        Integration(
+          id: 1,
+          type: 'serial',
+          name: 'Fire panel',
+          address: '10.0.0.50:4001',
+          connected: true,
+          silentMinutes: 60,
+          lastMessageAt: DateTime.now().subtract(const Duration(minutes: 5)),
+        ),
+      ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: SettingsPage(
+          source: a,
+          me: const User(id: 1, username: 'john', role: 'admin'),
+          initialTab: SettingsTab.integrations,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining(
+        'Connected to 10.0.0.50:4001 · last message 5 min ago',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Change Fire panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('silent minutes'));
+    expect(
+      find.descendant(of: field, matching: find.text('60')),
+      findsOneWidget,
+    );
+    await tester.enterText(field, '20000');
+    await tester.pump();
+    expect(
+      find.text(
+        'Expect a message every 1 to 10080 minutes (a week), or leave it '
+        'empty for no check.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed,
+      isNull,
+    );
+    await tester.enterText(field, '1440');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(a.integrations_.single.silentMinutes, 1440);
+
+    // Renaming keeps it: the server replaces the whole config.
+    await tester.tap(find.byTooltip('Change Fire panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Main fire panel',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(a.integrations_.single.name, 'Main fire panel');
+    expect(a.integrations_.single.silentMinutes, 1440);
+
+    // Empty is no check.
+    await tester.tap(find.byTooltip('Change Main fire panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(a.integrations_.single.silentMinutes, 0);
+    await tester.pumpWidget(const SizedBox());
   });
 
   test('disk time is said in words, never "about 0 days"', () {
