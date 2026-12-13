@@ -264,6 +264,7 @@ func serve(ctx context.Context, args []string) error {
 	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log, Bus: bus}
 	go searchModel.Run(ctx)
 	go pruneAlarms(ctx, db, *retention, log)
+	go pruneAudit(ctx, db, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
 	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
@@ -597,6 +598,25 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 			log.Warn("cannot prune door events", "err", err)
 		} else if n > 0 {
 			log.Info("pruned old door events", "events", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// pruneAudit deletes audit entries older than the audit log's retention
+// (Settings, Audit log), daily. The deletion is itself in the log.
+func pruneAudit(ctx context.Context, db *store.Store, log *slog.Logger) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		if n, err := db.PruneAudit(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			log.Warn("cannot prune the audit log", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old audit entries", "entries", n)
 		}
 		select {
 		case <-ctx.Done():

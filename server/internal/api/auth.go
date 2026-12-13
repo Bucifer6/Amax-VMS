@@ -584,16 +584,6 @@ func (s *Server) userError(w http.ResponseWriter, err error) bool {
 	return false
 }
 
-func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	entries, err := s.Store.AuditLog(r.Context(), limit)
-	if err != nil {
-		s.internalError(w, "read audit log", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
-}
-
 // MediaAuthHandler answers MediaMTX's "may this request go ahead?" calls.
 // Serve it only on a loopback listener. Viewers pass their session token as
 // the password (or as a Bearer token); localhost may use MediaMTX's API.
@@ -611,6 +601,9 @@ func (s *Server) MediaAuthHandler() http.Handler {
 			Action   string `json:"action"`
 			Path     string `json:"path"`
 			Protocol string `json:"protocol"`
+			// Query is the request's query, such as a recording's
+			// start and duration.
+			Query string `json:"query"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -648,6 +641,8 @@ func (s *Server) MediaAuthHandler() http.Handler {
 						return
 					}
 				}
+				// Who watched what is in the audit log.
+				s.auditVideo(r.Context(), p, req.Action, req.Path, req.Query, req.IP)
 				var exp *time.Time
 				if p.Token != "" {
 					if _, e, err := s.Store.UserForToken(r.Context(), token); err == nil {

@@ -142,7 +142,10 @@ type Server struct {
 	setupMu    sync.Mutex
 	limiter    loginLimiter
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
-	moves      sync.Map // camera id -> networkMove after a network change
+	// videoAudited is when each user's live and recorded video was last
+	// audited, by camera.
+	videoAudited videoAudit
+	moves        sync.Map // camera id -> networkMove after a network change
 }
 
 // Handler returns the API's HTTP handler.
@@ -268,6 +271,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/users/{id}", s.require(admin, s.deleteUser))
 	mux.Handle("DELETE /api/v1/users/{id}/sessions", s.require(admin, s.endUserSessions))
 	mux.Handle("GET /api/v1/audit", s.require(admin, s.auditLog))
+	mux.Handle("GET /api/v1/audit.csv", s.require(admin, s.auditCSV))
+	mux.Handle("GET /api/v1/audit/settings", s.require(admin, s.getAuditSettings))
+	mux.Handle("PUT /api/v1/audit/settings", s.require(admin, s.putAuditSettings))
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
 	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
 	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))

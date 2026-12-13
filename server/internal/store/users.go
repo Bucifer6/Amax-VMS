@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS audit (
 	ip     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor COLLATE NOCASE, id);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
 `
@@ -553,27 +554,11 @@ func (s *Store) Audit(ctx context.Context, actor, action, target, ip string) err
 	return err
 }
 
-// AuditLog returns the newest entries first, at most limit of them.
+// AuditLog returns the newest entries first, at most limit of them
+// (DefaultAuditPage when 0, at most MaxAuditPage).
 func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at, actor, action, target, ip FROM audit ORDER BY id DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []AuditEntry{}
-	for rows.Next() {
-		var e AuditEntry
-		var at int64
-		if err := rows.Scan(&e.ID, &at, &e.Actor, &e.Action, &e.Target, &e.IP); err != nil {
-			return nil, err
-		}
-		e.At = time.Unix(at, 0).UTC()
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	entries, _, err := s.AuditEntries(ctx, AuditFilter{Limit: limit})
+	return entries, err
 }
 
 var (

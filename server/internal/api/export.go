@@ -77,7 +77,10 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The media server checks the user's own session, like any viewer.
+	// The export is audited itself, so the check needn't record it as
+	// recorded video watched too.
 	user := who(r)
+	s.videoAudited.mark(videoKey(user.Name, VideoPlayback, media.PathName(id, role)), time.Now())
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	req.SetBasicAuth(user.Name, token)
 	res, err := client.Do(req)
