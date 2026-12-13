@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -309,5 +311,75 @@ func TestUnreadablePasswordSparesOtherCameras(t *testing.T) {
 	one, err := s.Camera(ctx, good.ID)
 	if err != nil || len(one.Streams) != 1 || one.Streams[0].RTSPURL != "rtsp://10.0.0.5/main" {
 		t.Errorf("Camera = %+v, %v", one, err)
+	}
+}
+
+// Cameras load their streams in one query for the whole list rather than
+// one per camera, which busy loops called often. Each camera must still
+// get only its own streams, in their order, whether the whole list or one
+// camera is read.
+func TestCamerasLoadTheirOwnStreams(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	want := map[int64][]string{}
+	for i := range 12 {
+		c := &Camera{Name: fmt.Sprintf("cam %d", i), DeviceURL: fmt.Sprintf("http://10.0.1.%d/onvif/device_service", i+1)}
+		// Every third camera has no streams; the others have one to four.
+		for j := range i % 3 * (i%2 + 1) {
+			c.Streams = append(c.Streams, Stream{ProfileToken: fmt.Sprintf("c%d-p%d", i, j), Name: fmt.Sprintf("s%d", j), RTSPURL: fmt.Sprintf("rtsp://10.0.1.%d/%d", i+1, j)})
+		}
+		if err := s.AddCamera(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range c.Streams {
+			want[c.ID] = append(want[c.ID], st.ProfileToken)
+		}
+	}
+	tokens := func(c Camera) []string {
+		var out []string
+		for _, st := range c.Streams {
+			out = append(out, st.ProfileToken)
+		}
+		return out
+	}
+	cams, err := s.Cameras(ctx)
+	if err != nil || len(cams) != 12 {
+		t.Fatalf("Cameras: %d, %v", len(cams), err)
+	}
+	for _, c := range cams {
+		if got := tokens(c); !slices.Equal(got, want[c.ID]) {
+			t.Errorf("camera %d in the list has streams %v, want %v", c.ID, got, want[c.ID])
+		}
+		one, err := s.Camera(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tokens(one); !slices.Equal(got, want[c.ID]) {
+			t.Errorf("camera %d on its own has streams %v, want %v", c.ID, got, want[c.ID])
+		}
+	}
+}
+
+// BenchmarkCameras reads a large site's camera list, as the recorder and
+// status loops do.
+func BenchmarkCameras(b *testing.B) {
+	s, err := Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for i := range 200 {
+		c := &Camera{Name: fmt.Sprintf("cam %d", i), DeviceURL: fmt.Sprintf("http://10.0.%d.%d/onvif/device_service", i/250, i%250+1),
+			Streams: []Stream{{ProfileToken: "hi", RTSPURL: "rtsp://x/hi"}, {ProfileToken: "lo", RTSPURL: "rtsp://x/lo"}}}
+		if err := s.AddCamera(ctx, c); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for range b.N {
+		if _, err := s.Cameras(ctx); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
