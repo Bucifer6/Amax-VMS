@@ -124,7 +124,7 @@ Login returns a session `token` to send as `Authorization: Bearer <token>`. A se
 | Role | Can |
 | --- | --- |
 | `viewer` | Watch live video and recordings, list cameras, see site maps |
-| `operator` | Everything a viewer can, plus handling alarms (acknowledging, resolving, snoozing and forwarding them), working on incidents, exporting clips and moving PTZ cameras |
+| `operator` | Everything a viewer can, plus handling alarms (acknowledging, resolving, snoozing and forwarding them), working on incidents, seeing reports, exporting clips and moving PTZ cameras |
 | `admin` | Everything: cameras, users, site maps, audit log |
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes (429, with a `Retry-After` header saying when to try again). The limit holds for guesses sent all at once too: an attempt counts while its password is checked, so with 5 under way from an address the next waits for them. The server checks at most half as many passwords at a time as it has processor cores, so a flood of sign-ins can't take the cores that record; a sign-in that can't be checked within 5 seconds gets 503 and `Retry-After`. Every login, failed login and change is written to the audit log, even when the app goes away before the answer (an export stopped half-way is recorded as `export.incomplete`).
@@ -219,6 +219,8 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `DELETE /api/v1/incidents/{id}/items/{item}` | operator | Take an item out of an open incident; a note only by whoever wrote it, or an admin |
 | `DELETE /api/v1/incidents/{id}` | admin | Delete an incident, with the bookmarks it made |
 | `GET /api/v1/incidents/{id}/report` | operator | A printable report of the incident as one HTML file (audited) |
+| `GET /api/v1/reports/alarms?after=...&before=...&camera=3&group=Head%20office` | operator | Alarm figures for a range (RFC 3339 times; the last 7 days when left out, at most 366 days), for one camera, a group (with its subgroups) or every camera you can see: `totals` (`alarms`, `acknowledged`, `resolved`, `escalated`, `waiting`, `false_alarms`), `by_priority`, `by_kind`, `by_disposition`, `false_alarm_rate`, `by_day`, `by_hour`, `top_cameras`, `time_to_ack` and `time_to_resolve` (median and 90th percentile, overall and by priority), `operators`, `alarm_rate` and `truncated`. See [Reports](#reports) |
+| `GET /api/v1/reports/alarms.csv?after=...&before=...&camera=3&group=...` | operator | The same alarms as CSV, one row each, newest first (audited as `report.alarms.export`). `X-Truncated: true` when the range held more than 200,000 |
 | `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
 | `GET /api/v1/exports/verify?sha256=...` | operator | Says whether this server exported a file with this SHA-256, and which clip, by whom and when. In the app: account menu, **Check an exported clip** (the file is hashed on the device, not uploaded) |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
@@ -449,6 +451,20 @@ An **incident** gathers what an investigation needs in one place: the alarms, re
 - **Kept until deleted.** Incidents are kept until an admin deletes them, as a legal hold. Alarms in an incident are not pruned with old alarm history. Adding an alarm or a stretch of recording makes a bookmark named after the incident, such as "Incident #12: Break-in at the yard", so its video is kept like any bookmarked recording; an alarm still going when it was added is kept to its end. A bookmark an incident holds can't be removed. Taking the item out, or deleting the incident, removes the bookmarks it made, and the video then ages out as usual. Renaming the incident renames its bookmarks.
 
 Every change is in the audit log: `incident.create`, `incident.update`, `incident.close`, `incident.reopen`, `incident.item.add`, `incident.item.remove`, `incident.delete` and `incident.report`. Open apps hear of changes from the `incident.created`, `incident.changed` and `incident.closed` events.
+
+## Reports
+
+Supervisors and operators can see how alarms were handled over a range: the last 24 hours, 7 days, 30 days or any range up to 366 days, for every camera, one camera or a group (with its subgroups). Someone limited to some cameras only ever counts theirs. A report covers the alarms that started in the range:
+
+- **Totals.** How many alarms there were, how many were acknowledged, resolved and escalated, how many are still waiting now (not acknowledged and not snoozed), and how many were false alarms.
+- **What they were.** Counts by priority, by kind and by outcome (resolved alarms given none count as "No outcome given"). The **false-alarm rate** is the share of resolved alarms whose outcome code starts with `false_`, such as `false_environment` and `false_equipment`; it is empty when none were resolved.
+- **When.** Alarms each day, split by priority, and by hour of the day, in the server's time zone. Every day of the range is listed, even with no alarms.
+- **Where.** The 10 cameras with the most alarms, with how many of theirs were false alarms. Alarms with no camera count in the totals but not here.
+- **How fast.** The time to acknowledge and the time to resolve, counted from when the alarm started: the median and the 90th percentile (9 in 10 were handled at least this fast), overall and for each priority, in seconds. These are the response times alarm receiving centres report on (BS 8418, EN 50518).
+- **Who.** For each user, how many alarms they acknowledged and resolved, and their median time to acknowledge.
+- **Alarm rate.** The average number of alarms per 10 minutes over the range (up to now), and the most that started within any 10 minutes, with when. EEMUA 191 and ISA-18.2 see an average of up to about 1 alarm per 10 minutes as very likely acceptable for one operator, and more than 10 within 10 minutes as an alarm flood.
+
+A report reads at most 200,000 alarms. A range with more covers the newest 200,000 and says `truncated`. **Download CSV** gives the same alarms with one row each: `id`, `started`, `ended`, `camera_id`, `camera`, `kind`, `priority`, `acked_at`, `acked_by`, `resolved_at`, `resolved_by`, `disposition`, `escalations`, `seconds_to_ack` and `seconds_to_resolve`. Times are in the server's time zone with their offset. A text cell that a spreadsheet would run as a formula (one starting with `=`, `+`, `-` or `@`) starts with an apostrophe. Each download is in the audit log as `report.alarms.export`, with how many alarms it held and what it covered.
 
 ## Rules
 

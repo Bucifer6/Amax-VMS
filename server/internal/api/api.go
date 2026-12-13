@@ -253,6 +253,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/incidents/{id}/items", s.require(operator, s.addIncidentItem))
 	mux.Handle("DELETE /api/v1/incidents/{id}/items/{item}", s.require(operator, s.deleteIncidentItem))
 	mux.Handle("GET /api/v1/incidents/{id}/report", s.require(operator, s.incidentReport))
+	mux.Handle("GET /api/v1/reports/alarms", s.require(operator, s.alarmReport))
+	mux.Handle("GET /api/v1/reports/alarms.csv", s.require(operator, s.alarmReportCSV))
 
 	mux.Handle("GET /api/v1/webhooks", s.require(admin, s.listWebhooks))
 	mux.Handle("POST /api/v1/webhooks", s.require(admin, s.addWebhook))
