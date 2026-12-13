@@ -32,6 +32,17 @@ class _RecordingStripState extends State<RecordingStrip> {
     return widget.load(widget.stream, from, to);
   }
 
+  @override
+  void didUpdateWidget(RecordingStrip old) {
+    super.didUpdateWidget(old);
+    // Another camera: two servers can both have a "cam1_hi", so the path
+    // alone doesn't tell them apart.
+    if (old.stream.cameraId != widget.stream.cameraId ||
+        old.stream.path != widget.stream.path) {
+      spans = _load();
+    }
+  }
+
   void _changeDay(DateTime date) => setState(() {
     day = date;
     spans = _load();
