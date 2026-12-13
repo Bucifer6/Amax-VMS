@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/fleet.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/rules.dart';
 import 'package:amax_vms/ui/theme.dart';
@@ -38,6 +40,9 @@ class FakeRules implements AdminSource, PtzSource, DoorSource, ObjectSource {
   final saved = <Map<String, dynamic>>[];
   String? mailPassword;
   final tests = <String>[];
+
+  /// Holds a test email until the test lets it go.
+  Completer<void>? testGate;
 
   @override
   Future<List<Rule>> rules() async => List.of(rules_);
@@ -164,6 +169,7 @@ class FakeRules implements AdminSource, PtzSource, DoorSource, ObjectSource {
   @override
   Future<String?> testMail(String to) async {
     tests.add(to);
+    await testGate?.future;
     return to.startsWith('bad') ? '550 no such user' : null;
   }
 
@@ -211,6 +217,7 @@ const cams = [
 Future<FakeRules> pump(
   WidgetTester tester, {
   List<Point> points = const [],
+  List<Camera> cameras = cams,
 }) async {
   tester.view.physicalSize = const Size(1000, 2400);
   tester.view.devicePixelRatio = 1;
@@ -220,7 +227,7 @@ Future<FakeRules> pump(
     MaterialApp(
       theme: buildTheme(Brightness.light),
       home: Scaffold(
-        body: RulesTab(source: f, cameras: cams, ptz: f),
+        body: RulesTab(source: f, cameras: cameras, ptz: f),
       ),
     ),
   );
@@ -581,5 +588,84 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Email server: smtp.example.com'), findsOneWidget);
     expect(f.mail_.port, 587);
+  });
+
+  testWidgets('a rule for some cameras needs one picked', (tester) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Yard');
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Call a URL'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'URL'),
+      'https://siren.local/on',
+    );
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Any camera'));
+    await tester.pumpAndSettle();
+    // Saved with no camera, it would run for every camera.
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Pick a camera or a group, or turn on Any camera.'),
+      findsOneWidget,
+    );
+    expect(f.saved, isEmpty);
+
+    await tester.tap(find.widgetWithText(FilterChip, 'Car park'));
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    expect((f.saved.single['when'] as Map)['cameras'], [1]);
+  });
+
+  testWidgets('rules offer only the home server\'s cameras', (tester) async {
+    await pump(
+      tester,
+      cameras: [
+        ...cams,
+        const Camera(
+          id: siteStride + 1,
+          name: 'Depot gate',
+          manufacturer: '',
+          model: '',
+          streams: [],
+          group: 'Depot',
+        ),
+      ],
+    );
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Any camera'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilterChip, 'Car park'), findsOneWidget);
+    expect(find.text('Depot gate'), findsNothing);
+    expect(find.text('Depot'), findsNothing);
+  });
+
+  testWidgets('closing the email dialog during a test is safe', (tester) async {
+    final f = await pump(tester);
+    f.testGate = Completer<void>();
+    await tester.tap(find.text('Set up email'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server'),
+      'smtp.example.com',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Send a test to'),
+      'guard@example.com',
+    );
+    await tester.tap(find.text('Save and send test'));
+    await tester.pump();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Send a test to'), findsNothing);
+    // The test email goes out after the dialog has gone.
+    f.testGate!.complete();
+    await tester.pumpAndSettle();
+    expect(f.tests, ['guard@example.com']);
+    expect(tester.takeException(), isNull);
   });
 }

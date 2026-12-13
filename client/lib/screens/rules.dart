@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../ui/theme.dart';
 import '../ui/schedule_editor.dart';
@@ -189,6 +190,13 @@ class _RulesTabState extends State<RulesTab> {
   List<Integration> _integrations = const [];
   String? _error;
 
+  /// Rules belong to the home server, which knows only its own cameras;
+  /// in a fleet the others are left out.
+  List<Camera> get _cameras => [
+    for (final c in widget.cameras)
+      if (isHomeId(c.id)) c,
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -257,7 +265,7 @@ class _RulesTabState extends State<RulesTab> {
       context: context,
       builder: (_) => RuleDialog(
         source: widget.source,
-        cameras: widget.cameras,
+        cameras: _cameras,
         points: _points,
         integrations: _integrations,
         doors: _doors,
@@ -394,7 +402,7 @@ class _RulesTabState extends State<RulesTab> {
                             [
                               describeRule(
                                 r,
-                                widget.cameras,
+                                _cameras,
                                 points: _points,
                                 doors: _doors,
                                 integrations: _integrations,
@@ -655,6 +663,17 @@ class _RuleDialogState extends State<RuleDialog> {
     }
     if (_actions.isEmpty) {
       setState(() => _error = 'Add at least one thing for the rule to do.');
+      return;
+    }
+    // No cameras and no groups is saved as any camera, which is not what
+    // turning "Any camera" off asked for.
+    if (Rule(name: '', event: _event).hasCameras &&
+        !_anyCamera &&
+        _cams.isEmpty &&
+        _groups.isEmpty) {
+      setState(
+        () => _error = 'Pick a camera or a group, or turn on Any camera.',
+      );
       return;
     }
     final isTime = _event == 'time.of_day';
@@ -1949,28 +1968,34 @@ class _MailDialogState extends State<MailDialog> {
         ),
         password: _pw.text,
       );
+      // The dialog may have been closed while the server answered.
+      if (!mounted) return false;
       setState(() {
         _saved = saved;
         _busy = false;
       });
       return true;
     } catch (e) {
-      setState(() {
-        _busy = false;
-        _error = _message(e);
-      });
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = _message(e);
+        });
+      }
       return false;
     }
   }
 
   Future<void> _test() async {
-    if (!await _save()) return;
+    if (!await _save() || !mounted) return;
     setState(() {
       _busy = true;
       _testResult = null;
     });
     try {
       final err = await widget.source.testMail(_testTo.text.trim());
+      // A test can take a while; Close may have been pressed meanwhile.
+      if (!mounted) return;
       setState(() {
         _testOk = err == null;
         _testResult = err == null
@@ -1978,6 +2003,7 @@ class _MailDialogState extends State<MailDialog> {
             : 'It did not go: $err';
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _testOk = false;
         _testResult = _message(e);
