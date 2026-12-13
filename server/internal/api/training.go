@@ -86,6 +86,14 @@ func (s *Server) addTraining(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera did not send a picture"})
 			return
 		}
+		// Kept and shown to whoever trains the model, so privacy zones
+		// are covered as in live view.
+		if covered, err := coverPrivacy(cam, b); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera sent a picture the server cannot read"})
+			return
+		} else if len(covered) > 0 {
+			b = covered
+		}
 		p.Picture, p.CameraID = b, cam.ID
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(p.Picture))
