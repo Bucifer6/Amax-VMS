@@ -274,6 +274,11 @@ func (s *Server) integrationFromToken(w http.ResponseWriter, r *http.Request, wh
 		s.internalError(w, what, err)
 		return store.Integration{}, false
 	}
+	// A call with the token shows the other system is alive, for the
+	// integration's "expect a message" check.
+	if err := s.Store.TouchIntegration(r.Context(), in.ID, now); err != nil {
+		s.Log.Warn("integrations: cannot save when it last sent something", "integration", in.ID, "err", err)
+	}
 	return in, true
 }
 

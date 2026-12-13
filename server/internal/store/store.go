@@ -258,6 +258,8 @@ func Open(dataDir string) (*Store, error) {
 		// snoozed...) and its detail.
 		{"alarm_notes", "action", "TEXT NOT NULL DEFAULT 'note'"},
 		{"alarm_notes", "detail", "TEXT NOT NULL DEFAULT ''"},
+		// When an integration last sent anything, for the health page.
+		{"integrations", "last_message", "INTEGER"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()

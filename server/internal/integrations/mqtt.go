@@ -213,8 +213,9 @@ func UpdateFromMessage(topic string, payload []byte) Update {
 }
 
 // runMQTT subscribes to the integration's topics and, with a publish
-// prefix, sends the server's events.
-func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-chan outMsg, emit func(Update), up func()) error {
+// prefix, sends the server's events. heard is called for each message
+// that comes in on the topics.
+func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-chan outMsg, emit func(Update), heard, up func()) error {
 	c, err := mqttDial(ctx, in.Config)
 	if err != nil {
 		return err
@@ -302,6 +303,11 @@ func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-c
 			// Leave out what this server published itself.
 			if prefix != "" && strings.HasPrefix(topic, prefix+"/") {
 				continue
+			}
+			// A retained message the broker hands over on subscribing may
+			// be old, so it says nothing of whether anyone still publishes.
+			if flags&1 == 0 {
+				heard()
 			}
 			emit(UpdateFromMessage(topic, rest))
 		case mqttPingresp:

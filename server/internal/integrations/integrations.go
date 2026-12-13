@@ -32,9 +32,11 @@ type Update struct {
 // Sink records updates: it saves the point, tells clients and raises alarms.
 type Sink func(ctx context.Context, integrationID int64, u Update)
 
-// Store is what the manager reads.
+// Store is what the manager reads and writes.
 type Store interface {
 	Integrations(ctx context.Context, withSecrets bool) ([]store.Integration, error)
+	// TouchIntegration saves when an integration last sent something.
+	TouchIntegration(ctx context.Context, id int64, at time.Time) error
 }
 
 // Status is how a running integration is doing.
@@ -45,7 +47,15 @@ type Status struct {
 	// Lines are the last lines a serial panel sent, newest last, to help
 	// write patterns.
 	Lines []string `json:"lines,omitempty"`
+	// LastMessage is when it last sent anything since the server started:
+	// any line from a panel, matched or not, or any MQTT message on its
+	// topics (the broker's own keep-alive answers don't count).
+	LastMessage time.Time `json:"last_message_at,omitzero"`
 }
+
+// touchEvery is how often a busy integration's last message time is
+// saved; the live status has the exact time.
+const touchEvery = time.Minute
 
 // Manager runs the enabled integrations and restarts them when they change.
 type Manager struct {
@@ -61,6 +71,8 @@ type Manager struct {
 	configs map[int64]store.Integration
 	status  map[int64]*Status
 	out     map[int64]chan outMsg
+	// saved is when each integration's last message time was last saved.
+	saved map[int64]time.Time
 }
 
 // outMsg is a message for an MQTT integration to publish.
@@ -106,6 +118,7 @@ func (m *Manager) Start(ctx context.Context) {
 	m.configs = map[int64]store.Integration{}
 	m.status = map[int64]*Status{}
 	m.out = map[int64]chan outMsg{}
+	m.saved = map[int64]time.Time{}
 	m.mu.Unlock()
 	m.Reload()
 }
@@ -178,6 +191,26 @@ func (m *Manager) setStatus(id int64, f func(*Status)) {
 	}
 }
 
+// heard records that an integration sent something, saving the time at
+// most once every touchEvery.
+func (m *Manager) heard(ctx context.Context, id int64) {
+	now := time.Now().UTC()
+	m.mu.Lock()
+	if s := m.status[id]; s != nil {
+		s.LastMessage = now
+	}
+	save := now.Sub(m.saved[id]) >= touchEvery
+	if save {
+		m.saved[id] = now
+	}
+	m.mu.Unlock()
+	if save {
+		if err := m.Store.TouchIntegration(ctx, id, now); err != nil && ctx.Err() == nil {
+			m.Log.Warn("integrations: cannot save when it last sent something", "integration", id, "err", err)
+		}
+	}
+}
+
 func (m *Manager) connected(id int64, err error) {
 	m.setStatus(id, func(s *Status) {
 		if err != nil {
@@ -205,6 +238,7 @@ func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg
 		switch in.Type {
 		case store.IntegrationSerial:
 			err = runSerial(ctx, in, emit, func(line string) {
+				m.heard(ctx, in.ID)
 				m.setStatus(in.ID, func(s *Status) {
 					s.Lines = append(s.Lines, line)
 					if len(s.Lines) > 20 {
@@ -213,7 +247,7 @@ func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg
 				})
 			}, func() { m.connected(in.ID, nil) })
 		case store.IntegrationMQTT:
-			err = runMQTT(ctx, in, m.Bus, out, emit, func() { m.connected(in.ID, nil) })
+			err = runMQTT(ctx, in, m.Bus, out, emit, func() { m.heard(ctx, in.ID) }, func() { m.connected(in.ID, nil) })
 		default:
 			return
 		}

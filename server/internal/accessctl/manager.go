@@ -32,6 +32,9 @@ type Status struct {
 	Error     string    `json:"error,omitempty"`
 	// Info describes the system, such as its model and firmware.
 	Info string `json:"info,omitempty"`
+	// LastEvent is when the system last reported a door event since the
+	// server started.
+	LastEvent time.Time `json:"last_event_at,omitzero"`
 }
 
 // ErrNotConnected means the server is not connected to the system now.
@@ -241,7 +244,9 @@ func (m *Manager) session(ctx context.Context, sys store.AccessSystem, log *slog
 	done := make(chan error, 1)
 	go func() {
 		done <- c.Events(evCtx, func(e Event) {
-			_ = m.Store.TouchAccessSystem(ctx, sys.ID, time.Now())
+			now := time.Now()
+			_ = m.Store.TouchAccessSystem(ctx, sys.ID, now)
+			m.setStatus(sys.ID, func(s *Status) { s.LastEvent = now.UTC() })
 			m.Sink.DoorEvent(ctx, sys.ID, e)
 		})
 	}()

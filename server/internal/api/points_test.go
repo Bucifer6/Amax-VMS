@@ -25,11 +25,14 @@ func TestHTTPIntegrationPoints(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, body := doAs(t, ts, token, "POST", "/api/v1/integrations", map[string]any{"type": "http", "name": "BMS", "enabled": true, "config": map[string]any{"kind": "smoke"}})
+	res, body := doAs(t, ts, token, "POST", "/api/v1/integrations", map[string]any{"type": "http", "name": "BMS", "enabled": true, "config": map[string]any{"kind": "smoke", "silent_minutes": 60}})
 	var in store.Integration
 	json.Unmarshal(body, &in)
-	if res.StatusCode != http.StatusCreated || !strings.HasPrefix(in.Token, "int_") {
+	if res.StatusCode != http.StatusCreated || !strings.HasPrefix(in.Token, "int_") || in.Config.SilentMinutes != 60 || in.LastMessage != nil {
 		t.Fatalf("add: %d %s", res.StatusCode, body)
+	}
+	if res, body := doAs(t, ts, token, "POST", "/api/v1/integrations", map[string]any{"type": "http", "name": "Bad", "config": map[string]any{"silent_minutes": -5}}); res.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "expect a message every 1 to 10080 minutes") {
+		t.Errorf("bad silent_minutes: %d %s", res.StatusCode, body)
 	}
 	if res, body := doAs(t, ts, token, "POST", "/api/v1/integrations", map[string]any{"type": "serial", "name": "Panel", "config": map[string]any{"address": "10.0.0.5:4001", "patterns": []map[string]string{{"match": "(", "action": "active"}}}}); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("bad pattern: %d %s", res.StatusCode, body)
@@ -49,8 +52,15 @@ func TestHTTPIntegrationPoints(t *testing.T) {
 	if c := send("int_nope", map[string]any{"point": "s1", "state": "on"}); c != http.StatusUnauthorized {
 		t.Errorf("wrong token: %d", c)
 	}
+	if got, _ := s.Store.Integration(ctx, in.ID, false); got.LastMessage != nil {
+		t.Errorf("a wrong token counted as a message: %v", got.LastMessage)
+	}
 	if c := send(in.Token, map[string]any{"point": "s1", "state": "on", "text": "Smoke in kitchen"}); c != http.StatusNoContent {
 		t.Fatalf("event: %d", c)
+	}
+	// The call is the other system's sign of life.
+	if _, body := doAs(t, ts, token, "GET", "/api/v1/integrations", nil); !strings.Contains(string(body), `"last_message_at"`) {
+		t.Errorf("no last message after a call: %s", body)
 	}
 	// Unlinked, the alarm has no camera.
 	e := pointEvent(t, sub, PointChanged)

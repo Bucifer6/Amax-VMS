@@ -113,7 +113,7 @@ func TestConnectedAccessSystem(t *testing.T) {
 		t.Fatalf("door %+v last %+v", door, door.Last)
 	}
 	_, body = doAs(t, ts, token, "GET", "/api/v1/access/systems", nil)
-	if !strings.Contains(string(body), `"connected":true`) || !strings.Contains(string(body), `"tls_fingerprint"`) {
+	if !strings.Contains(string(body), `"connected":true`) || !strings.Contains(string(body), `"tls_fingerprint"`) || !strings.Contains(string(body), `"last_event_at"`) {
 		t.Errorf("list: %s", body)
 	}
 	if _, body := doAs(t, ts, token, "GET", "/api/v1/doors", nil); !strings.Contains(string(body), `"can_open":true`) {

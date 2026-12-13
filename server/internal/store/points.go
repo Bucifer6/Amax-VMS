@@ -53,6 +53,11 @@ type Integration struct {
 	// Token is shown once, for HTTP integrations, when made or replaced.
 	Token   string    `json:"token,omitempty"`
 	Created time.Time `json:"created_at"`
+	// LastMessage is when the integration last sent anything: a panel
+	// line, an MQTT message or a call with its token. It is saved at most
+	// once a minute for chatty serial and MQTT links (their live status
+	// has the exact time); nil before the first.
+	LastMessage *time.Time `json:"last_message_at,omitempty"`
 }
 
 // IntegrationConfig holds every type's settings; unused ones stay empty.
@@ -75,7 +80,16 @@ type IntegrationConfig struct {
 	Patterns []LinePattern `json:"patterns,omitempty"`
 	// Kind is given to new points from this integration.
 	Kind string `json:"kind,omitempty"`
+	// SilentMinutes, when not 0, is how often the integration must send
+	// something (a panel line, an MQTT message or a call): quiet for
+	// longer, it shows as silent on the health page, so a panel whose
+	// printer port died, or a broker no one publishes to, is noticed.
+	SilentMinutes int `json:"silent_minutes,omitempty"`
 }
+
+// MaxSilentMinutes is the longest an integration may be expected to be
+// quiet: a week, for panels that print only a weekly test.
+const MaxSilentMinutes = 7 * 24 * 60
 
 // LinePattern matches a line of panel output. The regular expression's
 // named group "point" picks the point (a zone or device address); without
@@ -146,6 +160,9 @@ func (in *Integration) Validate() error {
 	}
 	if !slices.Contains(PointKinds, c.Kind) {
 		return badIntegration("kind must be one of " + strings.Join(PointKinds, ", "))
+	}
+	if c.SilentMinutes < 0 || c.SilentMinutes > MaxSilentMinutes {
+		return badIntegration(fmt.Sprintf("expect a message every 1 to %d minutes (a week), or 0 for no check", MaxSilentMinutes))
 	}
 	switch in.Type {
 	case IntegrationSerial, IntegrationMQTT:
@@ -347,7 +364,7 @@ func (s *Store) Integrations(ctx context.Context, withSecrets bool) ([]Integrati
 }
 
 func (s *Store) integrations(ctx context.Context, tail string, withSecrets bool, args ...any) ([]Integration, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, type, name, enabled, config, created_at FROM integrations `+tail, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, type, name, enabled, config, created_at, last_message FROM integrations `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -358,11 +375,16 @@ func (s *Store) integrations(ctx context.Context, tail string, withSecrets bool,
 			in      Integration
 			enc     string
 			created int64
+			heard   sql.NullInt64
 		)
-		if err := rows.Scan(&in.ID, &in.Type, &in.Name, &in.Enabled, &enc, &created); err != nil {
+		if err := rows.Scan(&in.ID, &in.Type, &in.Name, &in.Enabled, &enc, &created, &heard); err != nil {
 			return nil, err
 		}
 		in.Created = time.UnixMilli(created).UTC()
+		if heard.Valid {
+			t := time.UnixMilli(heard.Int64).UTC()
+			in.LastMessage = &t
+		}
 		if in.Config, err = s.openConfig(enc); err != nil {
 			return nil, fmt.Errorf("integration %d settings: %w", in.ID, err)
 		}
@@ -373,6 +395,14 @@ func (s *Store) integrations(ctx context.Context, tail string, withSecrets bool,
 		out = append(out, in)
 	}
 	return out, rows.Err()
+}
+
+// TouchIntegration records that an integration sent something at at. An
+// earlier time than the one saved is ignored.
+func (s *Store) TouchIntegration(ctx context.Context, id int64, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE integrations SET last_message = ? WHERE id = ? AND (last_message IS NULL OR last_message < ?)`,
+		at.UTC().UnixMilli(), id, at.UTC().UnixMilli())
+	return err
 }
 
 // DeleteIntegration removes an integration and its points.
