@@ -117,7 +117,14 @@ func (s *Server) deleteBookmark(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only an admin can remove someone else's bookmark"})
 		return
 	}
-	if err := s.Store.DeleteBookmark(r.Context(), id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	err = s.Store.DeleteBookmark(r.Context(), id)
+	var held store.BookmarkInIncidentError
+	if errors.As(err, &held) {
+		// It keeps video for an incident.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": held.Error()})
+		return
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.internalError(w, "delete bookmark", err)
 		return
 	}

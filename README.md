@@ -124,12 +124,12 @@ Login returns a session `token` to send as `Authorization: Bearer <token>`. A se
 | Role | Can |
 | --- | --- |
 | `viewer` | Watch live video and recordings, list cameras, see site maps |
-| `operator` | Everything a viewer can, plus handling alarms (acknowledging, resolving, snoozing and forwarding them), exporting clips and moving PTZ cameras |
+| `operator` | Everything a viewer can, plus handling alarms (acknowledging, resolving, snoozing and forwarding them), working on incidents, exporting clips and moving PTZ cameras |
 | `admin` | Everything: cameras, users, site maps, audit log |
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes (429, with a `Retry-After` header saying when to try again). The limit holds for guesses sent all at once too: an attempt counts while its password is checked, so with 5 under way from an address the next waits for them. The server checks at most half as many passwords at a time as it has processor cores, so a flood of sign-ins can't take the cores that record; a sign-in that can't be checked within 5 seconds gets 503 and `Retry-After`. Every login, failed login and change is written to the audit log, even when the app goes away before the answer (an export stopped half-way is recorded as `export.incomplete`).
 
-**Cameras a user sees.** Viewers and operators see every camera unless an admin limits them (Settings, Users, then Choose cameras): pick groups (a group includes its subgroups and cameras added to it later) and single cameras. A limited user's camera list, live and recorded video, alarms, bookmarks, exports, PTZ, site maps and live events only cover their cameras; to them, other cameras don't exist. Admins always see everything. In the API this is `camera_access` on a user: `null` for all cameras, or `{"cameras":[1,2],"groups":["Head office"]}`. A new user is saved together with their list, so a list that is refused (400) creates no account.
+**Cameras a user sees.** Viewers and operators see every camera unless an admin limits them (Settings, Users, then Choose cameras): pick groups (a group includes its subgroups and cameras added to it later) and single cameras. A limited user's camera list, live and recorded video, alarms, bookmarks, exports, incidents, PTZ, site maps and live events only cover their cameras; to them, other cameras don't exist. Admins always see everything. In the API this is `camera_access` on a user: `null` for all cameras, or `{"cameras":[1,2],"groups":["Head office"]}`. A new user is saved together with their list, so a list that is refused (400) creates no account.
 
 **Two-factor sign-in.** Each user can turn it on in the app (the account menu, then Two-factor sign-in) with any authenticator app, such as Google Authenticator, Microsoft Authenticator, 1Password or Authy. After that, signing in needs the password and the 6-digit code from the app. A code works once. Wrong codes count towards the 5 failed logins. If someone loses their phone, an admin turns it off for them in Settings, Users. The secret is stored encrypted, like camera passwords.
 
@@ -210,7 +210,15 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `PUT /api/v1/alarm-settings` | admin | Change the alarm settings. Fields left out keep their defaults |
 | `GET /api/v1/bookmarks?camera=1&after=...&before=...&q=van&limit=200` | viewer | Bookmarks on recordings, newest first; `q` searches the notes |
 | `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
-| `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any |
+| `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any. 409 while an incident holds it |
+| `GET /api/v1/incidents?status=open&q=fence&limit=200` | viewer | Incidents, the most recently changed first: `id`, `title`, `status` (`open` or `closed`), `priority` (1 to 4), `owner`, `created_by`, `created_at`, `updated_at`, `closed_at`, `closed_by`, `summary`, `outcome` and `item_count`. `q` searches the title, summary and outcome (`12` or `#12` also finds incident 12). See [Incidents](#incidents) |
+| `POST /api/v1/incidents` `{"title", "priority", "summary", "alarm_ids": [12, 13]}` | operator | Open an incident, with you as its owner and up to 200 alarms in it. Left out, the priority is the most urgent alarm's (normal with none). Answers 201 with the incident and its `items` |
+| `GET /api/v1/incidents/{id}` | viewer | One incident with its `items`, oldest first: each has `type` (`alarm`, `bookmark`, `export`, `clip` or `note`), `camera_id`, `camera_name`, `at`, `end_at`, `text`, `added_by`, `added_at`, `bookmark_id`, and the `alarm` (with its notes and outcome), `bookmark` or `export` (with its `sha256`) it refers to |
+| `PATCH /api/v1/incidents/{id}` `{"title", "priority", "summary", "owner", "status", "outcome"}` | operator | Change an incident. The owner must be an enabled operator or admin who can see it. `{"status": "closed", "outcome": "..."}` closes it (an outcome of 1 to 2000 characters is needed); a closed incident can only be opened again, with `{"status": "open"}` |
+| `POST /api/v1/incidents/{id}/items` | operator | Add to an open incident: `{"type": "alarm", "ref_id": 12}`, `{"type": "bookmark", "ref_id": 3}`, `{"type": "export", "sha256": "..."}`, `{"type": "clip", "camera_id": 2, "at": "...", "end_at": "..."}` (up to 24 hours) or `{"type": "note", "text": "..."}`, each with an optional `text`. 409 for an alarm, bookmark or export already in it |
+| `DELETE /api/v1/incidents/{id}/items/{item}` | operator | Take an item out of an open incident; a note only by whoever wrote it, or an admin |
+| `DELETE /api/v1/incidents/{id}` | admin | Delete an incident, with the bookmarks it made |
+| `GET /api/v1/incidents/{id}/report` | operator | A printable report of the incident as one HTML file (audited) |
 | `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
 | `GET /api/v1/exports/verify?sha256=...` | operator | Says whether this server exported a file with this SHA-256, and which clip, by whom and when. In the app: account menu, **Check an exported clip** (the file is hashed on the device, not uploaded) |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
@@ -310,7 +318,7 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 | Recordings list | `https://<server>:9996/list?path=cam1_hi` |
 | Recorded clip | `https://<server>:9996/get?path=cam1_hi&start=2026-12-10T09:00:00Z&duration=60` |
 
-The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection, digital inputs and analytics need to be turned on in the camera itself. Alarm history is kept as long as recordings.
+The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection, digital inputs and analytics need to be turned on in the camera itself. Alarm history is kept as long as recordings, and alarms in an incident until it is deleted.
 
 Camera analytics come in as detections. The server reads the ONVIF rule engine events (area intrusion `FieldDetector`, line crossing `LineDetector`, loitering, `ObjectDetection` with its classes) and the vendors' own, such as AXIS Object Analytics scenarios. When the camera says what it saw, the kind is `person` or `vehicle`; otherwise it is `object`, named after the camera's rule or scenario. A detection with no start and end, such as a line being crossed, is recorded as a moment. Detections, like motion, need no acknowledgement. Set up the rules (and, for AXIS Object Analytics, one scenario per class, such as "Humans in area") in the camera's own web page.
 
@@ -318,7 +326,7 @@ Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the
 
 - each camera's recordings go once they are older than its retention;
 - a removed camera's recordings stay until they reach the default age;
-- recording that a bookmark covers (a single-moment bookmark covers a minute either side) is kept until the bookmark is removed.
+- recording that a bookmark covers (a single-moment bookmark covers a minute either side) is kept until the bookmark is removed. This includes the bookmarks [incidents](#incidents) make for their alarms and recordings.
 
 The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes the oldest recordings, across all cameras, until there is enough again. It never deletes the file a camera is recording into. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
 
@@ -379,6 +387,9 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | `alarm_settings.changed` | An admin changed the alarm settings |
 | `map.changed` | An admin created, changed or deleted a site map. `data.map_id` names it |
 | `bookmark.added` / `bookmark.removed` | Someone bookmarked a recording, or removed a bookmark. `data.id` names it |
+| `incident.created` | Someone opened an incident. `data.incident_id`, `data.title`, `data.status`, `data.priority`, `data.owner`, `data.by` and `data.cameras` (the cameras of what it holds) |
+| `incident.changed` | An incident changed: `data.change` is `edited`, `reopened`, `item_added`, `item_removed` (both with `data.item_id` and `data.item_type`) or `deleted`; `data.previous_owner` when the owner changed. The same fields as `incident.created` |
+| `incident.closed` | Someone closed an incident. The same fields as `incident.created` |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
 | `storage.pruned` | The recordings disk was nearly full, so the oldest recordings were deleted early. `data.files`, `data.bytes`, `data.free`. Admins only |
@@ -424,7 +435,20 @@ The outcomes are set in the alarm settings: up to 30, each with a code (1 to 32 
 
 **Escalation.** Every 30 seconds the server looks for alarms nobody has acknowledged in time. By default that is 2 minutes for critical alarms, 5 for high and 15 for normal; low alarms never escalate. Admins can set 0 (never) to 1440 minutes for each priority. Such an alarm is escalated: counted, noted in its history and announced with `alarm.escalated`. It escalates again each time the same time passes, at most 10 times, and not once it is a day old. Time spent snoozed doesn't count: the wait starts again when the snooze ends. Escalating never changes an alarm's priority. Rules can start on it, to email a supervisor or post to chat.
 
-**History.** Each alarm keeps a timeline of what happened to it and who did it: claimed, released, acknowledged, resolved, snoozed, forwarded, escalated and notes. It is deleted with the alarm when old alarm history is pruned. Every change is in the audit log: `alarm.claim`, `alarm.release`, `alarm.note`, `alarm.acknowledge`, `alarm.resolve`, `alarm.snooze`, `alarm.wake`, `alarm.forward` and, for the settings, `settings.alarms`.
+**History.** Each alarm keeps a timeline of what happened to it and who did it: claimed, released, acknowledged, resolved, snoozed, forwarded, escalated and notes. It is deleted with the alarm when old alarm history is pruned, unless the alarm is in an [incident](#incidents). Every change is in the audit log: `alarm.claim`, `alarm.release`, `alarm.note`, `alarm.acknowledge`, `alarm.resolve`, `alarm.snooze`, `alarm.wake`, `alarm.forward` and, for the settings, `settings.alarms`.
+
+## Incidents
+
+An **incident** gathers what an investigation needs in one place: the alarms, recordings, bookmarks, exported clips and notes about one event, such as a break-in that set off three alarms on two cameras. Each incident has a title, a priority (critical, high, normal or low), an owner, a summary and a status, open or closed.
+
+- **Opening one.** An operator opens an incident, on its own or from one or more alarms, and becomes its owner. Left out, its priority is the most urgent alarm's. Anyone who works on it can change the title, priority, summary or owner. The owner must be an enabled operator or admin who can see the incident.
+- **What it holds.** Alarms (with their notes and outcome), bookmarks, exported clips (found by their SHA-256 in the exports log), stretches of recording (a camera, a start and an end, up to 24 hours) and notes. Each can carry a note of its own. The same alarm, bookmark or export is in an incident once. The timeline lists them in the order they happened, with who added each.
+- **Closing.** Closing needs an outcome of 1 to 2000 characters, saying how it ended. A closed incident can't be changed or added to; it can be opened again, keeping its outcome. Notes can be taken out by whoever wrote them, or an admin; other items by any operator, while the incident is open. Only admins delete incidents.
+- **Report.** **Open report** makes a printable HTML file: the title, status, priority, owner, times, summary, outcome and the whole timeline, with export hashes and who added what. It holds its own style, runs no scripts and loads nothing, so it can be emailed or printed as it is. Its footer says which server made it, when and for whom. Making one is in the audit log.
+- **Who sees what.** Someone limited to some cameras sees an incident when it holds something about one of their cameras, or nothing about any camera (only notes). Items about other cameras, and alarms with no camera, are left out of what they see, of the item count, and of their report, which then says so.
+- **Kept until deleted.** Incidents are kept until an admin deletes them, as a legal hold. Alarms in an incident are not pruned with old alarm history. Adding an alarm or a stretch of recording makes a bookmark named after the incident, such as "Incident #12: Break-in at the yard", so its video is kept like any bookmarked recording; an alarm still going when it was added is kept to its end. A bookmark an incident holds can't be removed. Taking the item out, or deleting the incident, removes the bookmarks it made, and the video then ages out as usual. Renaming the incident renames its bookmarks.
+
+Every change is in the audit log: `incident.create`, `incident.update`, `incident.close`, `incident.reopen`, `incident.item.add`, `incident.item.remove`, `incident.delete` and `incident.report`. Open apps hear of changes from the `incident.created`, `incident.changed` and `incident.closed` events.
 
 ## Rules
 

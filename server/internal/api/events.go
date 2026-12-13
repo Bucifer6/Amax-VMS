@@ -117,6 +117,9 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 				if (e.Type == DoorEventType || e.Type == PointChanged || e.Type == DataReceived) && !anyAllowed(allowed, e.Data["cameras"]) {
 					continue
 				}
+				if (e.Type == IncidentCreated || e.Type == IncidentChanged || e.Type == IncidentClosed) && !incidentAllowed(allowed, e.Data["cameras"]) {
+					continue
+				}
 			}
 			b, _ := json.Marshal(e)
 			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", e.ID, e.Type, b)
@@ -143,7 +146,8 @@ func forViewers(typ string) bool {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
 		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
 		AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged,
-		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass:
+		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass,
+		IncidentCreated, IncidentChanged, IncidentClosed:
 		return true
 	}
 	return false
