@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -143,6 +142,7 @@ func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
 		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
+		AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged,
 		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass:
 		return true
 	}
@@ -276,14 +276,17 @@ func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bo
 }
 
 // listAlarms returns alarm history, newest first. Query: camera (id),
-// before (RFC 3339, for paging), limit (up to 1000, default 200).
+// after and before (RFC 3339, for paging), unacked=true, priority_min
+// (1 to 4), state (store.AlarmStates), kind (a comma list),
+// sort=priority (most urgent first) and limit (up to 1000, default 200).
 func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	bad := func(msg string) { writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg}) }
 	f := store.AlarmFilter{Before: time.Now().Add(time.Minute), Unacked: q.Get("unacked") == "true"}
 	if v := q.Get("camera"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera"})
+			bad("invalid camera")
 			return
 		}
 		f.CameraID = n
@@ -292,10 +295,46 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 		if v := q.Get(name); v != "" {
 			t, err := time.Parse(time.RFC3339Nano, v)
 			if err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": name + " must be an RFC 3339 time"})
+				bad(name + " must be an RFC 3339 time")
 				return
 			}
 			*dst = t
+		}
+	}
+	if v := q.Get("priority_min"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < store.PriorityLow || n > store.PriorityCritical {
+			bad("priority_min must be 1 (low) to 4 (critical)")
+			return
+		}
+		f.PriorityMin = n
+	}
+	if v := q.Get("state"); v != "" {
+		if !slices.Contains(store.AlarmStates, v) {
+			bad(store.ErrBadAlarmState.Error())
+			return
+		}
+		f.State = v
+	}
+	switch q.Get("sort") {
+	case "", "newest":
+	case "priority":
+		f.ByPriority = true
+	default:
+		bad("sort must be newest or priority")
+		return
+	}
+	if v := q.Get("kind"); v != "" {
+		for _, k := range strings.Split(v, ",") {
+			k = strings.ToLower(strings.TrimSpace(k))
+			if k == "" || slices.Contains(f.Kinds, k) {
+				continue
+			}
+			if len(k) > 64 || len(f.Kinds) == 50 {
+				bad("kind is up to 50 alarm kinds, separated by commas")
+				return
+			}
+			f.Kinds = append(f.Kinds, k)
 		}
 	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
@@ -312,13 +351,15 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"alarms": list})
 }
 
-// ackAlarm records that the user has seen an alarm and is dealing with it.
+// ackAlarm records that the user has seen an alarm and is dealing with
+// it, with an optional note.
 func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid alarm id"})
 		return
 	}
+	const gone = "no such alarm, or it is already acknowledged"
 	user := who(r).Name
 	if p := who(r); !p.allowsAll() {
 		camID, err := s.Store.AlarmCamera(r.Context(), id)
@@ -326,7 +367,7 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 			_, err = s.camera(r.Context(), p, camID)
 		}
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errNoCamera) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": gone})
 			return
 		}
 		if err != nil {
@@ -338,30 +379,18 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Note string `json:"note"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+	if !decodeOptional(w, r, &req) {
 		return
 	}
-	if n := []rune(strings.TrimSpace(req.Note)); len(n) > store.MaxAlarmNote {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrBadNote.Error()})
+	a, entry, err := s.Store.AcknowledgeAlarm(r.Context(), id, user, req.Note, time.Now())
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrAlarmAcked) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": gone})
 		return
 	}
-	a, ok, err := s.Store.AckAlarm(r.Context(), id, user, time.Now())
-	if err != nil {
-		s.internalError(w, "acknowledge alarm", err)
+	if s.alarmError(w, "acknowledge alarm", err) {
 		return
 	}
-	if !ok {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
-		return
-	}
-	if strings.TrimSpace(req.Note) != "" {
-		if n, err := s.Store.AddAlarmNote(r.Context(), id, user, req.Note, time.Now()); err == nil {
-			s.publish(AlarmNoted, a.CameraID, map[string]any{"alarm_id": a.ID, "note_id": n.ID, "by": n.By, "text": n.Text})
-		}
-	}
-	s.audit(r, user, "alarm.acknowledge", strconv.FormatInt(id, 10))
-	s.publish(AlarmAcked, a.CameraID, map[string]any{"alarm_id": a.ID, "kind": a.Kind, "by": user})
+	s.acknowledged(r, a, entry)
 	writeJSON(w, http.StatusOK, a)
 }
 

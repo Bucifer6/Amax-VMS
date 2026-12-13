@@ -353,15 +353,14 @@ func (s *Server) pointAlarm(ctx context.Context, cam int64, kind string, p store
 	if on {
 		a, isNew, err := s.Store.StartAlarm(ctx, cam, kind, p.Name, p.Changed)
 		if err == nil && isNew {
-			data["alarm_id"] = a.ID
-			s.publishAt(alarmStarted, cam, p.Changed, data)
+			s.publishAt(alarmStarted, cam, p.Changed, alarmData(a, data))
 		}
 		return err
 	}
 	a, ended, err := s.Store.EndAlarm(ctx, cam, kind, p.Name, p.Changed)
 	if err == nil && ended {
-		data["alarm_id"], data["started_at"] = a.ID, a.Started
-		s.publishAt(alarmEnded, cam, p.Changed, data)
+		data["started_at"] = a.Started
+		s.publishAt(alarmEnded, cam, p.Changed, alarmData(a, data))
 	}
 	return err
 }

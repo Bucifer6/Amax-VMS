@@ -42,16 +42,23 @@ func (s *Server) alarmFor(w http.ResponseWriter, r *http.Request) (store.Alarm, 
 	return a, true
 }
 
-// getAlarm returns one alarm with its notes and response plan.
+// getAlarm returns one alarm with its timeline, notes and response plan.
 func (s *Server) getAlarm(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.alarmFor(w, r)
 	if !ok {
 		return
 	}
 	var err error
-	if a.Notes, err = s.Store.AlarmNotes(r.Context(), a.ID); err != nil {
-		s.internalError(w, "read alarm notes", err)
+	if a.History, err = s.Store.AlarmHistory(r.Context(), a.ID); err != nil {
+		s.internalError(w, "read alarm history", err)
 		return
+	}
+	// Notes are the entries with text, as apps before the timeline read.
+	a.Notes = []store.AlarmNote{}
+	for _, n := range a.History {
+		if n.Text != "" {
+			a.Notes = append(a.Notes, n)
+		}
 	}
 	if a.RuleID != 0 {
 		// A rule removed since keeps no plan.
@@ -91,7 +98,7 @@ func (s *Server) claimAlarm(w http.ResponseWriter, r *http.Request) {
 		action = "alarm.release"
 	}
 	s.audit(r, user, action, strconv.FormatInt(a.ID, 10))
-	s.publish(AlarmClaimed, a.CameraID, map[string]any{"alarm_id": a.ID, "by": a.ClaimedBy})
+	s.publish(AlarmClaimed, a.CameraID, alarmData(a, map[string]any{"by": a.ClaimedBy}))
 	writeJSON(w, http.StatusOK, a)
 }
 
@@ -119,6 +126,6 @@ func (s *Server) addAlarmNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, user, "alarm.note", strconv.FormatInt(a.ID, 10))
-	s.publish(AlarmNoted, a.CameraID, map[string]any{"alarm_id": a.ID, "note_id": n.ID, "by": n.By, "text": n.Text})
+	s.publish(AlarmNoted, a.CameraID, alarmData(a, map[string]any{"note_id": n.ID, "by": n.By, "text": n.Text}))
 	writeJSON(w, http.StatusOK, n)
 }

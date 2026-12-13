@@ -439,14 +439,14 @@ func (s *Server) recordDoorEvent(ctx context.Context, d store.Door, e *store.Doo
 			return err
 		}
 		if isNew {
-			s.publishAt(alarmStarted, cam, e.At, map[string]any{"alarm_id": a.ID, "kind": kind, "source": d.Name, "door_id": d.ID})
+			s.publishAt(alarmStarted, cam, e.At, alarmData(a, map[string]any{"source": d.Name, "door_id": d.ID}))
 		}
 		a, ended, err := s.Store.EndAlarm(ctx, cam, kind, d.Name, e.At)
 		if err != nil {
 			return err
 		}
 		if ended {
-			s.publishAt(alarmEnded, cam, e.At, map[string]any{"alarm_id": a.ID, "kind": kind, "source": d.Name, "door_id": d.ID, "started_at": a.Started})
+			s.publishAt(alarmEnded, cam, e.At, alarmData(a, map[string]any{"source": d.Name, "door_id": d.ID, "started_at": a.Started}))
 		}
 	}
 	return nil

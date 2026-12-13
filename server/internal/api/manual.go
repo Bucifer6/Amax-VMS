@@ -132,7 +132,7 @@ func (s *Server) raiseAlarm(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "raise alarm", err)
 		return
 	}
-	s.publish("alarm.started", id, map[string]any{"alarm_id": al.ID, "kind": ManualAlarmKind, "source": source, "by": by})
+	s.publish("alarm.started", id, alarmData(al, map[string]any{"source": source, "by": by}))
 	ended, done, err := s.Store.EndAlarm(r.Context(), id, ManualAlarmKind, source, at)
 	if err != nil {
 		s.internalError(w, "raise alarm", err)
@@ -140,7 +140,7 @@ func (s *Server) raiseAlarm(w http.ResponseWriter, r *http.Request) {
 	}
 	if done {
 		al = ended
-		s.publish("alarm.ended", id, map[string]any{"alarm_id": al.ID, "kind": ManualAlarmKind, "source": source, "started_at": al.Started})
+		s.publish("alarm.ended", id, alarmData(al, map[string]any{"source": source, "started_at": al.Started}))
 	}
 	s.audit(r, "", "alarm.raise", fmt.Sprintf("camera %d: %s", id, source))
 	writeJSON(w, http.StatusCreated, al)
