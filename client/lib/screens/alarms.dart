@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart' show errorText;
 import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/theme.dart';
@@ -66,12 +67,15 @@ class _AlarmsPageState extends State<AlarmsPage> {
         before: shown.last.started,
         limit: 100,
       );
+      // The operator may have left the page while the server answered.
+      if (!mounted) return;
       setState(() {
         _older.addAll(more);
         _noMore = more.isEmpty;
       });
     } catch (e) {
-      setState(() => _olderError = e.toString());
+      if (!mounted) return;
+      setState(() => _olderError = errorText(e));
     }
     if (mounted) setState(() => _loadingOlder = false);
   }
@@ -538,7 +542,7 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$failed: $e')));
+            .showSnackBar(SnackBar(content: Text('$failed: ${errorText(e)}')));
       }
     }
     if (mounted) setState(() => _busy = false);
@@ -559,7 +563,9 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
       context: context,
       builder: (_) => const _AckDialog(),
     );
-    if (note == null) return;
+    // The alarm may have left the queue while the dialog was open, taking
+    // this panel with it.
+    if (note == null || !mounted) return;
     await _run('Could not acknowledge it', () async {
       await widget.board.acknowledge(a, note: note);
       await _load();

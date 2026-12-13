@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/state/board.dart';
@@ -12,6 +15,33 @@ class _Response extends FakeSource implements AlarmResponseSource {
   final claims = <(int, bool)>[];
   final notes = <String>[];
   String? ackNote;
+
+  /// Holds back older alarms until completed.
+  Completer<void>? olderGate;
+
+  /// Thrown when older alarms are asked for.
+  Object? olderError;
+
+  @override
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    bool unacked = false,
+    int limit = 200,
+  }) async {
+    if (before != null) {
+      await olderGate?.future;
+      if (olderError != null) throw olderError!;
+    }
+    return super.alarms(
+      cameraId: cameraId,
+      after: after,
+      before: before,
+      unacked: unacked,
+      limit: limit,
+    );
+  }
 
   Alarm _with(int id) {
     final a = alarmList.firstWhere((a) => a.id == id);
@@ -118,6 +148,90 @@ void main() {
     await tester.pumpAndSettle();
     expect(src.ackNote, 'Keyholder told');
     expect(src.acked, [7]);
+    board.dispose();
+  });
+
+  Future<_Response> pumpAlarms(WidgetTester tester, Board board) async {
+    setSize(tester, const Size(1400, 900));
+    await board.refresh();
+    await tester.pumpWidget(
+      app(
+        board,
+        Views.starter([1]),
+        const User(id: 3, username: 'op', role: 'operator'),
+        actions: videoActions(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alarms').last);
+    await tester.pumpAndSettle();
+    return board.source as _Response;
+  }
+
+  List<Alarm> oneAlarm() => [
+    Alarm(
+      id: 7,
+      cameraId: 1,
+      kind: 'tamper',
+      started: DateTime.now().subtract(const Duration(minutes: 2)),
+    ),
+  ];
+
+  testWidgets('leaving while older alarms load does not break the app', (
+    tester,
+  ) async {
+    final board = Board(_Response()..alarmList = oneAlarm());
+    final src = await pumpAlarms(tester, board);
+    src.olderGate = Completer<void>();
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Load older alarms'));
+    await tester.pump();
+    expect(find.text('Loading...'), findsOneWidget);
+    await tester.tap(find.text('Live').first);
+    await tester.pumpAndSettle();
+    src.olderGate!.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    board.dispose();
+  });
+
+  testWidgets('older alarms that fail to load say why in plain words', (
+    tester,
+  ) async {
+    final board = Board(_Response()..alarmList = oneAlarm());
+    final src = await pumpAlarms(tester, board);
+    src.olderError = const SocketException('Connection refused');
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Load older alarms'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Could not load older alarms: Cannot reach the server. '
+        'Check the address and the network.',
+      ),
+      findsOneWidget,
+    );
+    board.dispose();
+  });
+
+  testWidgets('an alarm that goes while acknowledging it is left alone', (
+    tester,
+  ) async {
+    final board = Board(_Response()..alarmList = oneAlarm());
+    final src = await pumpAlarms(tester, board);
+    await tester.tap(find.text('Acknowledge'));
+    await tester.pumpAndSettle();
+    // The alarm is pruned on the server while the dialog is open.
+    src.alarmList = [];
+    await board.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('All clear'), findsOneWidget);
+    await tester.tap(find.text('Acknowledge').last);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(src.acked, isEmpty);
     board.dispose();
   });
 }
