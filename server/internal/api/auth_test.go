@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -370,4 +371,25 @@ func TestEndingSessions(t *testing.T) {
 		t.Errorf("unknown user: %d", res.StatusCode)
 	}
 	loginAs(t, ts, "amy", "operator password") // the account still works
+}
+
+// TestFailedSignInUsernameIsCut checks that the username a failed sign-in
+// event carries, which anyone can type, is cut short before rules, emails
+// and chats see it.
+func TestFailedSignInUsernameIsCut(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{}
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	sub, unsub := s.Bus.Subscribe(16)
+	defer unsub()
+	long := strings.Repeat("<!channel> ", 50)
+	if res, _ := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": long, "password": "nope"}); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("login: %d", res.StatusCode)
+	}
+	e := nextEvent(t, sub)
+	name, _ := e.Data["username"].(string)
+	if e.Type != events.LoginFailed || len(name) > 64 || !strings.HasPrefix(name, "<!channel>") {
+		t.Errorf("event %s username %q", e.Type, name)
+	}
 }

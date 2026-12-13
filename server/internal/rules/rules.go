@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,7 +187,7 @@ func (e *Engine) Tick(ctx context.Context, t time.Time) {
 		return
 	}
 	for _, r := range list {
-		if !r.Enabled || !r.AtTime(t) {
+		if !r.Enabled || r.Broken != "" || !r.AtTime(t) {
 			continue
 		}
 		var cam int64
@@ -203,11 +204,35 @@ func (e *Engine) Tick(ctx context.Context, t time.Time) {
 // point.active, point.fault or point.normal.
 const pointChanged = "point.changed"
 
+// RuleHops, in an event's data, counts the rules that led to it through
+// points they set: a point a rule sets may start other rules, which may
+// set points in turn, but only MaxRuleHops deep.
+const RuleHops = "rule_hops"
+
+// MaxRuleHops is how many rules in a row may set points that start the
+// next one. It stops rules such as "X active: set X normal" and "X
+// normal: set X active" flipping a point for ever.
+const MaxRuleHops = 3
+
+type hopsKey struct{}
+
+// Hops returns how many rules led to an action, from its context, for
+// the events the action causes.
+func Hops(ctx context.Context) int {
+	n, _ := ctx.Value(hopsKey{}).(int)
+	return n
+}
+
 // Handle runs the rules that ev starts. Actions run in the background.
 func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	// Events a rule made, such as its own alarm, never start rules, so
 	// rules cannot loop.
 	if _, own := ev.Data["rule_id"]; own {
+		return
+	}
+	if hops := toInt(ev.Data[RuleHops]); hops >= MaxRuleHops {
+		e.Log.Warn("rules: rules setting points started each other too many times in a row; stopped so they cannot loop",
+			"event", ev.Type, "hops", hops)
 		return
 	}
 	typ := ev.Type
@@ -273,7 +298,7 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	loadedOK := false
 	now := e.now()
 	for _, r := range list {
-		if !r.Enabled || r.When.Event != typ || (only != 0 && r.ID != only) {
+		if !r.Enabled || r.Broken != "" || r.When.Event != typ || (only != 0 && r.ID != only) {
 			continue
 		}
 		if typ == store.RuleData {
@@ -311,14 +336,20 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 				cam = loaded[0]
 			}
 		}
-		if !ok || !e.holds(ctx, r) || !e.due(r, cam.ID, door+point+subject, now) {
+		if !ok || !e.holds(ctx, r) {
 			continue
 		}
-		// The rule's response plan goes with the alarm that started it.
+		// The rule's response plan goes with every alarm that matches it,
+		// even within the cooldown: that only holds back the actions.
 		if id := toInt(ev.Data["alarm_id"]); id != 0 && len(r.Plan) > 0 && typ == store.RuleAlarmStarts {
 			if err := e.Store.SetAlarmRule(ctx, id, r.ID); err != nil {
 				e.Log.Warn("rules: cannot link the alarm to the rule's plan", "rule", r.ID, "err", err)
 			}
+		}
+		// A button press is someone asking for the actions now, so the
+		// cooldown, meant for floods of events, does not hold it back.
+		if typ != store.RuleButton && !e.due(r, cam.ID, door+point+subject, now) {
+			continue
 		}
 		e.wg.Add(1)
 		go func() {
@@ -391,6 +422,8 @@ type Result struct {
 }
 
 func (e *Engine) run(ctx context.Context, r store.Rule, cam store.Camera, ev events.Event, kind string) {
+	// What the actions cause is one more rule down the chain.
+	ctx = context.WithValue(ctx, hopsKey{}, int(toInt(ev.Data[RuleHops]))+1)
 	results := make([]Result, len(r.Actions))
 	var wg sync.WaitGroup
 	for i, a := range r.Actions {
@@ -729,8 +762,18 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		if err != nil {
 			return err
 		}
+		// Only the kinds asked for, or the kind of the alarm that started
+		// the rule, so "motion ended: acknowledge" leaves a fire alarm on
+		// the same camera alone.
+		kinds := a.Kinds
+		if len(kinds) == 0 && kind != "" && strings.HasPrefix(ev.Type, "alarm.") {
+			kinds = []string{kind}
+		}
 		by := "rule: " + r.Name
 		for _, al := range open {
+			if (len(kinds) > 0 && !slices.Contains(kinds, al.Kind)) || al.Priority >= store.PriorityCritical {
+				continue
+			}
 			acked, ok, err := e.Store.AckAlarm(ctx, al.ID, by, time.Now())
 			if err != nil {
 				return err
@@ -772,9 +815,12 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		}
 		return e.SetPoint(ctx, a.PointID, a.State)
 	case store.ActionChat:
-		text := what
+		// What happened can hold text from outside, such as a username
+		// typed at the sign-in page, so it must not mention everyone or
+		// show a link under other words. The admin's note is sent as is.
+		text := chatSafe(a.Chat, what)
 		if a.Note != "" {
-			text = a.Note + ": " + what
+			text = a.Note + ": " + text
 		}
 		return e.chat(ctx, a, "[Amax VMS] "+text)
 	}
@@ -897,6 +943,27 @@ func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) erro
 		return fmt.Errorf("the chat answered %s", res.Status)
 	}
 	return nil
+}
+
+// chatSafe makes text from outside plain text in a chat service's
+// message: Slack and Google Chat read <...> as mentions (<!channel>,
+// <users/all>) and links (<https://...|words>), Discord reads @everyone
+// and <@id> as mentions, and Discord and Teams read [words](url) as links.
+// A zero-width space breaks each of those up without changing how the
+// text looks.
+func chatSafe(service, s string) string {
+	const zw = "\u200b"
+	switch service {
+	case "slack":
+		// Slack's own escapes, which it shows as the characters.
+		return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+	case "google_chat":
+		return strings.NewReplacer("<", "<"+zw).Replace(s)
+	case "discord":
+		return strings.NewReplacer("@", "@"+zw, "<", "<"+zw, "](", "]"+zw+"(").Replace(s)
+	default: // teams
+		return strings.NewReplacer("](", "]"+zw+"(").Replace(s)
+	}
 }
 
 // values are what placeholders stand for, for one run of a rule.

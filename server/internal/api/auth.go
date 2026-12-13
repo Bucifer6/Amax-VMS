@@ -283,7 +283,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrBadCode) {
 		blocks := s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "two-factor code")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
 		if blocks {
 			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
 		}
@@ -293,7 +293,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrBadLogin) {
 		blocks := s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
 		if blocks {
 			// Sent once, when this failure is the one that blocks the address.
 			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
@@ -782,3 +782,8 @@ func accessNote(a *store.CameraAccess) string {
 	}
 	return fmt.Sprintf(" %d cameras, groups %q", len(a.Cameras), a.Groups)
 }
+
+// eventUsername is a username someone typed at the sign-in page, as
+// failed sign-in events carry it: anyone can type anything there, so it
+// is cut to 64 characters before it reaches rules, emails and chats.
+func eventUsername(name string) string { return truncate(name, 64) }

@@ -547,11 +547,12 @@ Then:
 - switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one;
 - **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message. It is high priority unless the action picks another (`"priority"`, 1 to 4);
 - **show a camera**: every open app that can see the camera opens it full size, with the rule's message (event `rule.popup`);
-- **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS.
+- **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS. The rule's note is posted as written; what happened, which can hold text from outside (such as a username someone typed at the sign-in page, cut to 64 characters), is posted as plain text, so it can't mention everyone or hide a link;
+- **acknowledge alarms** on a camera (the one that raised it, or another one): only those of the kinds the action names (`"kinds"`), or else of the alarm's kind that started the rule, or else of any kind. Critical alarms, such as fire and panic, are never acknowledged by a rule: they need a person.
 
-Events with no camera (a point with no linked camera, a failed sign-in, a full disk) still run rules that are not limited to cameras; actions that need a camera (PTZ, output, bookmark) then need one picked in the action. Alarms and popups a rule makes never start other rules, so rules cannot loop.
+Events with no camera (a point with no linked camera, a failed sign-in, a full disk) still run rules that are not limited to cameras; actions that need a camera (PTZ, output, bookmark) then need one picked in the action. Alarms and popups a rule makes never start other rules. A point a rule sets can start other rules, but only 3 rules in a row, so rules that set each other's points stop too: rules cannot loop.
 
-A rule runs at most once per camera (and per door or point) in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
+A rule runs at most once per camera (and per door or point) in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. The cooldown holds back only the actions: the rule's response plan still goes with every alarm it matches. A button press always runs its rule. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged. A rule whose saved settings can't be read (after a hand edit of the database, say) never runs and is listed with `broken` saying so; the other rules carry on, and saving it with new settings mends it.
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 
@@ -822,7 +823,8 @@ Besides camera, door, point and system events, a rule can start:
 
 - **When an operator presses its button.** The rule's name is the button;
   it shows in the tile menu of the rule's cameras, or for the whole site in
-  the live toolbar. `GET /api/v1/buttons`, `POST /api/v1/buttons/{id}/press`.
+  the live toolbar. Every press runs the rule, whatever its cooldown.
+  `GET /api/v1/buttons`, `POST /api/v1/buttons/{id}/press`.
 - **At set times of day** (`time.of_day`), on chosen days.
 - **When another system sends data** (`data.received`), from chosen systems
   and containing some text.

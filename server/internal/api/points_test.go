@@ -3,12 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/integrations"
+	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -149,5 +154,61 @@ func TestPointsFollowCameraAccess(t *testing.T) {
 	json.Unmarshal(body, &pts)
 	if len(pts) != 1 || pts[0].Key != "pa" {
 		t.Errorf("guard sees points %s, want only pa", body)
+	}
+}
+
+// TestRulesSettingPointsCannotLoop runs the real rules engine on two rules
+// that set a point back and forth, with no cooldown, and checks that they
+// stop: the README says rules cannot loop.
+func TestRulesSettingPointsCannotLoop(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	in, err := s.Store.AddIntegration(ctx, store.Integration{Type: store.IntegrationHTTP, Name: "Flags", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.applyPoint(ctx, in.ID, integrations.Update{Key: "flag", Kind: "input", State: store.PointNormal, At: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	pts, _ := s.Store.Points(ctx, in.ID)
+	if len(pts) != 1 {
+		t.Fatalf("points %+v", pts)
+	}
+	p := pts[0]
+	for _, r := range []store.Rule{
+		{Name: "Active: set normal", Enabled: true, When: store.RuleTrigger{Event: store.RulePointActive, Points: []int64{p.ID}},
+			Actions: []store.RuleAction{{Type: store.ActionSetPoint, PointID: p.ID, State: store.PointNormal}}},
+		{Name: "Normal: set active", Enabled: true, When: store.RuleTrigger{Event: store.RulePointNormal, Points: []int64{p.ID}},
+			Actions: []store.RuleAction{{Type: store.ActionSetPoint, PointID: p.ID, State: store.PointActive}}},
+	} {
+		if err := s.Store.SaveRule(ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changes, unsub := s.Bus.SubscribeQueue("test", 1000)
+	defer unsub()
+	engine := &rules.Engine{Store: s.Store, Bus: s.Bus, SetPoint: s.SetVirtualPoint, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	go engine.Run(ctx)
+	time.Sleep(50 * time.Millisecond) // let the engine subscribe
+	if err := s.applyPoint(ctx, in.ID, integrations.Update{Key: "flag", Kind: "input", State: store.PointActive, At: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for quiet := false; !quiet; {
+		select {
+		case e := <-changes:
+			if e.Type == PointChanged {
+				n++
+			}
+		case <-time.After(500 * time.Millisecond):
+			quiet = true
+		}
+	}
+	engine.Wait()
+	// The change by hand, then one by each rule in the chain.
+	if n != 1+rules.MaxRuleHops {
+		t.Errorf("%d point changes, want %d", n, 1+rules.MaxRuleHops)
 	}
 }

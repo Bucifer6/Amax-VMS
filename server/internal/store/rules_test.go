@@ -207,3 +207,37 @@ func TestRulesAndMailStore(t *testing.T) {
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+// TestBrokenRuleDoesNotStopOthers checks that a rule whose saved settings
+// cannot be read is listed as broken, and the others still load.
+func TestBrokenRuleDoesNotStopOthers(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	for _, name := range []string{"A", "B"} {
+		r := Rule{Name: name, Enabled: true, When: RuleTrigger{Event: RuleAlarmStarts}, Actions: []RuleAction{{Type: ActionBookmark}}}
+		if err := s.SaveRule(ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE rules SET body = '{"when": 5' WHERE name = 'A'`); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Rules(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("rules %+v %v", list, err)
+	}
+	if list[0].Broken == "" || list[0].When.Event != "" || list[1].Broken != "" || list[1].When.Event != RuleAlarmStarts {
+		t.Errorf("rules %+v", list)
+	}
+	if r, err := s.Rule(ctx, list[0].ID); err != nil || r.Broken == "" {
+		t.Errorf("rule %+v %v", r, err)
+	}
+	// Saved again with new settings, it works.
+	fixed := Rule{ID: list[0].ID, Name: "A", Enabled: true, When: RuleTrigger{Event: RuleAlarmEnds}, Actions: []RuleAction{{Type: ActionBookmark}}}
+	if err := s.SaveRule(ctx, &fixed); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.Rule(ctx, fixed.ID); r.Broken != "" || r.When.Event != RuleAlarmEnds {
+		t.Errorf("fixed rule %+v", r)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/integrations"
+	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -326,10 +327,16 @@ func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrat
 		}
 	}
 	for _, p := range changed {
-		s.publishAt(PointChanged, 0, p.Changed, map[string]any{
+		data := map[string]any{
 			"point_id": p.ID, "integration_id": p.IntegrationID, "key": p.Key, "name": p.Name,
 			"kind": p.Kind, "state": p.State, "text": p.Text, "cameras": p.Cameras,
-		})
+		}
+		// A point a rule set says how many rules led to it, so rules that
+		// set each other's points stop before they can loop.
+		if hops := rules.Hops(ctx); hops > 0 {
+			data[rules.RuleHops] = hops
+		}
+		s.publishAt(PointChanged, 0, p.Changed, data)
 		cams := p.Cameras
 		if len(cams) == 0 {
 			cams = []int64{0}
@@ -355,6 +362,9 @@ func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrat
 
 func (s *Server) pointAlarm(ctx context.Context, cam int64, kind string, p store.Point, on bool) error {
 	data := map[string]any{"kind": kind, "source": p.Name, "point_id": p.ID}
+	if hops := rules.Hops(ctx); hops > 0 {
+		data[rules.RuleHops] = hops
+	}
 	if on {
 		a, isNew, err := s.Store.StartAlarm(ctx, cam, kind, p.Name, p.Changed)
 		if err == nil && isNew {
