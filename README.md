@@ -124,7 +124,7 @@ Login returns a session `token` (valid 30 days) to send as `Authorization: Beare
 | Role | Can |
 | --- | --- |
 | `viewer` | Watch live video and recordings, list cameras, see site maps |
-| `operator` | Everything a viewer can, plus acknowledging alarms, exporting clips and moving PTZ cameras |
+| `operator` | Everything a viewer can, plus handling alarms (acknowledging, resolving, snoozing and forwarding them), exporting clips and moving PTZ cameras |
 | `admin` | Everything: cameras, users, site maps, audit log |
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
@@ -163,8 +163,17 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
-| `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (detections, motion, tamper, inputs), newest first |
-| `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
+| `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&priority_min=3&state=waiting&kind=fire,smoke&sort=priority&limit=200` | viewer | Alarm history (detections, motion, tamper, inputs), newest first. `priority_min` (1 to 4) keeps that priority and above. `state` is `waiting` (everything still to acknowledge that isn't snoozed, in hand or not), `in_hand`, `snoozed`, `acknowledged` or `resolved`. `kind` is a list separated by commas. `sort=priority` puts the most urgent first, then the newest. Each alarm has its `priority` (1 low to 4 critical) and `state`, and, when they apply, `claimed_by`, `forwarded_to`, `acked_at`, `acked_by`, `resolved_at`, `resolved_by`, `disposition`, `snoozed_until`, `snoozed_by`, `escalated_at` and `escalations`. See [Alarm handling](#alarm-handling) |
+| `GET /api/v1/alarms/{id}` | viewer | One alarm with its `history` (every entry: `at`, `by`, `action`, `text` and `detail`), its `notes` (the entries with text) and the response `plan` of the rule that raised it |
+| `POST /api/v1/alarms/{id}/ack` `{"note"}` | operator | Acknowledge an alarm, with an optional note |
+| `POST /api/v1/alarms/ack` `{"ids": [1, 2, 3], "note"}` | operator | Acknowledge up to 200 alarms at once, with one optional note. Answers `{"acknowledged": [1, 3], "skipped": [2]}`: alarms you can't see, missing ones and ones already acknowledged are skipped |
+| `POST /api/v1/alarms/{id}/claim` `{"release": false}` | operator | Say you are dealing with an alarm, or with `{"release": true}` let it go |
+| `POST /api/v1/alarms/{id}/notes` `{"text"}` | operator | Add a note, up to 2000 characters |
+| `POST /api/v1/alarms/{id}/resolve` `{"disposition": "false_environment", "note": "Fox on the fence"}` | operator | Close the handling of an alarm with an outcome from the alarm settings and an optional note. It acknowledges the alarm too if nobody had |
+| `POST /api/v1/alarms/{id}/snooze` `{"minutes": 15, "note"}` | operator | Hide an unacknowledged alarm from the waiting queue for 1 to 480 minutes; it comes back by itself. `{"minutes": 0}` brings it back now |
+| `POST /api/v1/alarms/{id}/forward` `{"to": "alex", "note"}` | operator | Pass an unacknowledged alarm to another operator or admin who can see its camera. It is claimed for them |
+| `GET /api/v1/alarm-settings` | viewer | How alarms are handled: `priorities` (an admin's priority for a kind, 1 to 4), `dispositions` (the outcomes: `code` and `label`), `require_disposition`, and `escalation` (minutes by priority `"1"` to `"4"`, 0 for never), with the built-in `default_priorities` and `fallback_priority` |
+| `PUT /api/v1/alarm-settings` | admin | Change the alarm settings. Fields left out keep their defaults |
 | `GET /api/v1/bookmarks?camera=1&after=...&before=...&q=van&limit=200` | viewer | Bookmarks on recordings, newest first; `q` searches the notes |
 | `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
 | `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any |
@@ -287,8 +296,15 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | `camera.changed` | An admin renamed a camera or moved it to another group |
 | `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
-| `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
+| `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history. Every alarm event also has `data.priority`, 1 (low) to 4 (critical) |
+| `alarm.claimed` | Someone said they are dealing with an alarm, or let it go. `data.by` is who holds it now, empty when nobody does |
+| `alarm.note` | Someone wrote a note on an alarm: `data.by` and `data.text` |
 | `alarm.acknowledged` | Someone acknowledged an alarm. `data.by` is their username |
+| `alarm.resolved` | Someone resolved an alarm: `data.by`, `data.disposition` (the outcome's code, empty for none) and `data.note` |
+| `alarm.snoozed` | Someone snoozed an alarm for `data.minutes`, until `data.until`, or brought it back (`data.minutes` is 0). `data.by` and `data.note` |
+| `alarm.forwarded` | Someone passed an alarm to another user: `data.by`, `data.to` and `data.note` |
+| `alarm.escalated` | An alarm waited too long to be acknowledged: `data.priority`, `data.escalations` (how many times so far) and `data.waiting_seconds` (since it started) |
+| `alarm_settings.changed` | An admin changed the alarm settings |
 | `map.changed` | An admin created, changed or deleted a site map. `data.map_id` names it |
 | `bookmark.added` / `bookmark.removed` | Someone bookmarked a recording, or removed a bookmark. `data.id` names it |
 | `security.login_failed` | Someone gave a wrong username or password |
@@ -307,6 +323,37 @@ A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all.
 
 Receivers should recompute the signature, compare it in constant time and reject timestamps more than 5 minutes old. Webhook secrets are stored encrypted, like camera passwords.
 
+## Alarm handling
+
+Every alarm has a **priority**: critical, high, normal or low. It comes from the alarm's kind when the alarm starts:
+
+| Priority | Kinds |
+| --- | --- |
+| 4, critical | `fire`, `smoke`, `heat`, `call_point`, `panic`, `manual` (raised by hand) |
+| 3, high | `tamper`, `door_forced`, `intruder`, `sprinkler`, `input`, `rule` |
+| 2, normal | everything else, such as `person`, `vehicle` and `door_held` |
+| 1, low | `motion` |
+
+Admins can change the priority of any kind in the alarm settings (Settings, Alarm handling). An alarm keeps the priority it started with. Alarms recorded before priorities existed get their kind's priority when the server is upgraded.
+
+An alarm is in one of these states:
+
+- **Waiting**: nobody has acknowledged it.
+- **In hand**: someone has claimed it (they are dealing with it) but not acknowledged it yet. Anyone can take it over.
+- **Snoozed**: hidden from the waiting queue for 1 to 480 minutes, also called shelving. It comes back by itself when the time is up, or sooner if someone brings it back.
+- **Acknowledged**: someone has seen it and is dealing with it, with an optional note.
+- **Resolved**: someone has closed the handling with an **outcome**, such as "False alarm: weather, animals or light", and an optional note. Resolving an alarm nobody had acknowledged acknowledges it too.
+
+The outcomes are set in the alarm settings: up to 30, each with a code (1 to 32 lower-case letters, digits or `_`) and a label of up to 100 characters. The defaults are `genuine` (Genuine: police or keyholder called), `false_environment` (False alarm: weather, animals or light), `false_equipment` (False alarm: equipment fault), `test` (Test or maintenance), `duplicate` (Duplicate of another alarm) and `other` (Other, see note). Admins can make picking an outcome necessary.
+
+**Forwarding** passes an alarm to another operator or admin who can see its camera. It is claimed for them, and brought back if it was snoozed, so they see it. Their app hears it from the `alarm.forwarded` event. A viewer, a disabled user or someone who can't see the camera can't be picked.
+
+**Acknowledging many at once** takes up to 200 alarms and one note for all of them. Each one is in the audit log and sends its own event, as if acknowledged on its own.
+
+**Escalation.** Every 30 seconds the server looks for alarms nobody has acknowledged in time. By default that is 2 minutes for critical alarms, 5 for high and 15 for normal; low alarms never escalate. Admins can set 0 (never) to 1440 minutes for each priority. Such an alarm is escalated: counted, noted in its history and announced with `alarm.escalated`. It escalates again each time the same time passes, at most 10 times, and not once it is a day old. Time spent snoozed doesn't count: the wait starts again when the snooze ends. Escalating never changes an alarm's priority. Rules can start on it, to email a supervisor or post to chat.
+
+**History.** Each alarm keeps a timeline of what happened to it and who did it: claimed, released, acknowledged, resolved, snoozed, forwarded, escalated and notes. It is deleted with the alarm when old alarm history is pruned. Every change is in the audit log: `alarm.claim`, `alarm.release`, `alarm.note`, `alarm.acknowledge`, `alarm.resolve`, `alarm.snooze`, `alarm.wake`, `alarm.forward` and, for the settings, `settings.alarms`.
+
 ## Rules
 
 Admins set rules in the app (Settings, Rules). A rule says **when**, optionally **which kinds**, **which cameras** (cameras or groups), **only while** (conditions) and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**. A rule can do several things at once.
@@ -314,6 +361,7 @@ Admins set rules in the app (Settings, Rules). A rule says **when**, optionally 
 When:
 
 - an alarm or detection starts or ends (person, vehicle, motion, a detector from an integration, ...);
+- an alarm nobody acknowledged in time is escalated (see [Alarm handling](#alarm-handling)), for any kind or chosen kinds, such as emailing a supervisor or posting to chat when a fire alarm is unattended;
 - a camera goes offline or comes back;
 - a door event from an access control system (access granted or denied, door forced or held open, ...), for any door or chosen doors;
 - a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
@@ -330,7 +378,7 @@ Then:
 - send an email;
 - call a URL (GET or POST), for an I/O box, a siren or another system;
 - switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one;
-- **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message;
+- **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message. It is high priority unless the action picks another (`"priority"`, 1 to 4);
 - **show a camera**: every open app that can see the camera opens it full size, with the rule's message (event `rule.popup`);
 - **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS.
 
