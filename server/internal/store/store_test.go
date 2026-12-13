@@ -174,9 +174,21 @@ func TestCameraRecordingSettings(t *testing.T) {
 	st.StartAlarm(ctx, c.ID, "person", "Gate", t0)
 	st.EndAlarm(ctx, c.ID, "person", "Gate", t0.Add(time.Second))
 	st.StartAlarm(ctx, c.ID, "motion", "", t0.Add(time.Minute))
-	ranges, err := st.AlarmRanges(ctx)
-	if err != nil || len(ranges[c.ID]) != 2 {
+	other := &Camera{Name: "Other", DeviceURL: "http://10.0.0.99/onvif/device_service"}
+	if err := st.AddCamera(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	st.StartAlarm(ctx, other.ID, "person", "", t0)
+	ranges, err := st.AlarmRanges(ctx, []int64{c.ID}, time.Time{})
+	if err != nil || len(ranges[c.ID]) != 2 || len(ranges) != 1 {
 		t.Fatalf("ranges = %v, %v", ranges, err)
+	}
+	// Only alarms still going at or after since, less the padding.
+	if r, _ := st.AlarmRanges(ctx, []int64{c.ID}, t0.Add(time.Second+EventPadding+time.Millisecond)); len(r[c.ID]) != 1 {
+		t.Errorf("since after the first alarm: %v", r)
+	}
+	if r, _ := st.AlarmRanges(ctx, []int64{c.ID}, t0.Add(time.Second+EventPadding)); len(r[c.ID]) != 2 {
+		t.Errorf("since at the first alarm's padded end: %v", r)
 	}
 	r0 := ranges[c.ID][0]
 	if !r0[0].Equal(t0.Add(-EventPadding)) || !r0[1].Equal(t0.Add(time.Second+EventPadding)) {

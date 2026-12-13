@@ -83,9 +83,12 @@ type Door struct {
 
 // DoorEvent is something that happened at a door.
 type DoorEvent struct {
-	ID     int64  `json:"id"`
-	DoorID int64  `json:"door_id"`
-	Kind   string `json:"kind"`
+	ID int64 `json:"id"`
+	// DoorID is 0 once the door has been deleted; DoorName is the name it
+	// had when the event happened.
+	DoorID   int64  `json:"door_id"`
+	DoorName string `json:"door_name"`
+	Kind     string `json:"kind"`
 	// Person and Credential say who, when the system knows.
 	Person     string    `json:"person,omitempty"`
 	Credential string    `json:"credential,omitempty"`
@@ -142,17 +145,58 @@ CREATE TABLE IF NOT EXISTS doors (
 	unlock_enc  TEXT NOT NULL DEFAULT '',
 	UNIQUE (system_id, external_id)
 );
-CREATE TABLE IF NOT EXISTS door_events (
+CREATE TABLE IF NOT EXISTS door_events (` + doorEventColumns + `);
+` + doorEventIndexes
+
+// doorEventColumns are door_events' columns. An event outlives its door:
+// deleting the door, or the access system with its doors, leaves door_id
+// empty and the name the door had in door_name, so the access history
+// stays for as long as history is kept.
+const doorEventColumns = `
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
-	door_id    INTEGER NOT NULL REFERENCES doors(id) ON DELETE CASCADE,
+	door_id    INTEGER REFERENCES doors(id) ON DELETE SET NULL,
+	door_name  TEXT NOT NULL DEFAULT '',
 	kind       TEXT NOT NULL,
 	person     TEXT NOT NULL DEFAULT '',
 	credential TEXT NOT NULL DEFAULT '',
 	at         INTEGER NOT NULL
-);
+`
+
+const doorEventIndexes = `
 CREATE INDEX IF NOT EXISTS door_events_at ON door_events (at);
 CREATE INDEX IF NOT EXISTS door_events_door ON door_events (door_id, at);
 `
+
+// keepDoorHistory rebuilds a door_events table made before events
+// outlived their doors, when deleting a door deleted its events too
+// (ON DELETE CASCADE). SQLite can't change a foreign key in place, so the
+// events are copied into a table made as doorEventColumns says, with each
+// door's name, in one transaction.
+func keepDoorHistory(db *sql.DB) error {
+	var done int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('door_events') WHERE name = 'door_name'`).Scan(&done); err != nil || done > 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE door_events_new (` + doorEventColumns + `)`,
+		`INSERT INTO door_events_new (id, door_id, door_name, kind, person, credential, at)
+			SELECT e.id, e.door_id, COALESCE(d.name, ''), e.kind, e.person, e.credential, e.at
+			FROM door_events e LEFT JOIN doors d ON d.id = e.door_id`,
+		`DROP TABLE door_events`,
+		`ALTER TABLE door_events_new RENAME TO door_events`,
+		doorEventIndexes,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("keep door history: %w", err)
+		}
+	}
+	return tx.Commit()
+}
 
 func cleanName(name string, max int, what string) (string, error) {
 	name = strings.Join(strings.Fields(name), " ")
@@ -456,12 +500,9 @@ func (s *Store) AddDoorEvent(ctx context.Context, e *DoorEvent) error {
 		return badDoor("person and credential must be at most 200 characters")
 	}
 	e.At = e.At.UTC().Truncate(time.Millisecond)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO door_events (door_id, kind, person, credential, at) VALUES (?, ?, ?, ?, ?)`,
-		e.DoorID, e.Kind, e.Person, e.Credential, e.At.UnixMilli())
-	if err != nil {
-		return err
-	}
-	e.ID, err = res.LastInsertId()
+	err := s.db.QueryRowContext(ctx, `INSERT INTO door_events (door_id, door_name, kind, person, credential, at)
+		VALUES (?, COALESCE((SELECT name FROM doors WHERE id = ?), ''), ?, ?, ?, ?) RETURNING id, door_name`,
+		e.DoorID, e.DoorID, e.Kind, e.Person, e.Credential, e.At.UnixMilli()).Scan(&e.ID, &e.DoorName)
 	return err
 }
 
@@ -490,7 +531,7 @@ func (s *Store) DoorEvents(ctx context.Context, f DoorEventFilter) ([]DoorEvent,
 	restrict, only := f.Doors.sqlArgs()
 	kinds, _ := json.Marshal(f.Kinds)
 	like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.ToLower(f.Person)) + "%"
-	rows, err := s.db.QueryContext(ctx, `SELECT id, door_id, kind, person, credential, at FROM door_events
+	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(door_id, 0), door_name, kind, person, credential, at FROM door_events
 		WHERE (? = 0 OR door_id IN (SELECT value FROM json_each(?)))
 		AND (? = 0 OR kind IN (SELECT value FROM json_each(?)))
 		AND (? = '' OR lower(person) LIKE ? ESCAPE '\' OR lower(credential) LIKE ? ESCAPE '\')
@@ -504,7 +545,7 @@ func (s *Store) DoorEvents(ctx context.Context, f DoorEventFilter) ([]DoorEvent,
 	for rows.Next() {
 		var e DoorEvent
 		var at int64
-		if err := rows.Scan(&e.ID, &e.DoorID, &e.Kind, &e.Person, &e.Credential, &at); err != nil {
+		if err := rows.Scan(&e.ID, &e.DoorID, &e.DoorName, &e.Kind, &e.Person, &e.Credential, &at); err != nil {
 			return nil, err
 		}
 		e.At = time.UnixMilli(at).UTC()

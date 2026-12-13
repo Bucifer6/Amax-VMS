@@ -567,7 +567,25 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 			}
 		}
 		if len(r.KeepAllDays) > 0 {
-			if r.Events, err = db.AlarmRanges(ctx); err != nil {
+			// Events matter only for these cameras' video, which goes
+			// back at most their retention.
+			var cams []int64
+			since, days := time.Time{}, 0
+			for id := range r.KeepAllDays {
+				cams = append(cams, id)
+				d := r.CameraDays[id]
+				if d <= 0 {
+					d = defaultDays
+				}
+				if days = max(days, d); d <= 0 {
+					days = -1 // kept until the disk is full: every alarm
+					break
+				}
+			}
+			if days > 0 {
+				since = time.Now().AddDate(0, 0, -days)
+			}
+			if r.Events, err = db.AlarmRanges(ctx, cams, since); err != nil {
 				return media.Retention{}, err
 			}
 		}
@@ -604,50 +622,60 @@ func lastUntil(windows map[int64][][2]time.Time) map[int64]time.Time {
 	return out
 }
 
-// pruneAlarms deletes alarm history older than the longest recordings
-// retention, daily. Alarms are kept as long as any camera keeps video,
-// since a camera that keeps only its events needs them.
+// pruneAlarms deletes event history (alarms, the footage search index,
+// external data, recordings started on demand and door events) older
+// than its retention, daily: the admin's setting, or as long as any
+// camera keeps video (store.HistorySettings.Days).
 func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *slog.Logger) {
-	if retentionDays <= 0 {
-		return
-	}
 	t := time.NewTicker(24 * time.Hour)
 	defer t.Stop()
 	for {
-		days := retentionDays
-		if cams, err := db.Cameras(ctx); err == nil {
-			for _, c := range cams {
-				days = max(days, c.RetentionDays)
+		cams, err := db.Cameras(ctx)
+		if err == nil {
+			var set store.HistorySettings
+			if set, err = db.HistorySettings(ctx); err == nil {
+				pruneHistory(ctx, db, set.Days(retentionDays, cams), log)
 			}
 		}
-		if n, err := db.PruneAlarms(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune alarm history", "err", err)
-		} else if n > 0 {
-			log.Info("pruned old alarm history", "alarms", n)
-		}
-		if n, err := db.PruneObjects(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune the footage search index", "err", err)
-		} else if n > 0 {
-			log.Info("pruned old footage search entries", "objects", n)
-		}
-		if n, err := db.PruneData(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune external data", "err", err)
-		} else if n > 0 {
-			log.Info("pruned old external data", "records", n)
-		}
-		if _, err := db.PruneRecordingWindows(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune the recordings started on demand", "err", err)
-		}
-		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune door events", "err", err)
-		} else if n > 0 {
-			log.Info("pruned old door events", "events", n)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("cannot prune event history", "err", err)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// pruneHistory deletes event history from more than days ago; 0 keeps it.
+func pruneHistory(ctx context.Context, db *store.Store, days int, log *slog.Logger) {
+	if days <= 0 {
+		return
+	}
+	before := time.Now().AddDate(0, 0, -days)
+	if n, err := db.PruneAlarms(ctx, before); err != nil {
+		log.Warn("cannot prune alarm history", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old alarm history", "alarms", n, "days", days)
+	}
+	if n, err := db.PruneObjects(ctx, before); err != nil {
+		log.Warn("cannot prune the footage search index", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old footage search entries", "objects", n, "days", days)
+	}
+	if n, err := db.PruneData(ctx, before); err != nil {
+		log.Warn("cannot prune external data", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old external data", "records", n, "days", days)
+	}
+	if _, err := db.PruneRecordingWindows(ctx, before); err != nil {
+		log.Warn("cannot prune the recordings started on demand", "err", err)
+	}
+	if n, err := db.PruneDoorEvents(ctx, before); err != nil {
+		log.Warn("cannot prune door events", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old door events", "events", n, "days", days)
 	}
 }
 

@@ -80,4 +80,3 @@ func TestEngineDoesNotSeeInPrivacyZones(t *testing.T) {
 		t.Fatalf("events %+v from movement inside a privacy zone", got)
 	}
 }
-

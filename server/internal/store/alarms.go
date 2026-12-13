@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS alarms (
 	acked_by   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS alarms_started ON alarms (started_at);
+CREATE INDEX IF NOT EXISTS alarms_camera ON alarms (camera_id, started_at);
 CREATE INDEX IF NOT EXISTS alarms_open ON alarms (camera_id, kind, source) WHERE ended_at IS NULL;
 CREATE TABLE IF NOT EXISTS alarm_notes (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -794,10 +795,20 @@ func (s *Store) PruneAlarms(ctx context.Context, before time.Time) (int64, error
 // it, so the moments before and after are kept with it.
 const EventPadding = time.Minute
 
-// AlarmRanges returns, by camera ID, the stretches alarms cover, padded by
-// EventPadding; an alarm still going runs to now.
-func (s *Store) AlarmRanges(ctx context.Context) (map[int64][][2]time.Time, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT camera_id, started_at, ended_at FROM alarms`)
+// AlarmRanges returns, by camera ID, the stretches the alarms of cams
+// cover, padded by EventPadding, leaving out those over before since; an
+// alarm still going runs to now. The recordings sweep asks only for the
+// cameras and the time it judges, so it doesn't read every alarm there
+// is every few minutes.
+func (s *Store) AlarmRanges(ctx context.Context, cams []int64, since time.Time) (map[int64][][2]time.Time, error) {
+	ids, _ := json.Marshal(cams)
+	var from int64
+	if !since.IsZero() {
+		from = since.Add(-EventPadding).UTC().UnixMilli()
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT camera_id, started_at, ended_at FROM alarms
+		WHERE camera_id IN (SELECT value FROM json_each(?)) AND (ended_at IS NULL OR ended_at >= ?)
+		ORDER BY camera_id, started_at`, string(ids), from)
 	if err != nil {
 		return nil, err
 	}

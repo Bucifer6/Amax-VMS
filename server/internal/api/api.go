@@ -292,6 +292,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/audit.csv", s.require(admin, s.auditCSV))
 	mux.Handle("GET /api/v1/audit/settings", s.require(admin, s.getAuditSettings))
 	mux.Handle("PUT /api/v1/audit/settings", s.require(admin, s.putAuditSettings))
+	mux.Handle("GET /api/v1/history/settings", s.require(admin, s.getHistorySettings))
+	mux.Handle("PUT /api/v1/history/settings", s.require(admin, s.putHistorySettings))
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
 	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
 	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))
