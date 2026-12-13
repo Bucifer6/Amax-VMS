@@ -35,6 +35,9 @@ class ZoneEditorDialog extends StatefulWidget {
 /// it up.
 const _grab = 16.0;
 
+/// The server refuses more zones, or more corners in one, than these.
+const _maxZones = 8, _maxCorners = 32;
+
 class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
   late final List<List<Offset>> _zones = [
     for (final z in widget.zones) [...z.points],
@@ -75,6 +78,8 @@ class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
       if (mounted) setState(() => _loading = false);
     }
   }
+
+  bool _full(int zone) => _zones[zone].length >= _maxCorners;
 
   void _newZone() => setState(() {
     _zones.add([]);
@@ -130,13 +135,19 @@ class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
     }
     final edge = _edgeAt(px, size);
     if (edge != null) {
+      if (_full(_current)) return;
       setState(() {
         _zones[_current].insert(edge + 1, edgeMiddle(_zones[_current], edge));
         _corner = edge + 1;
       });
       return;
     }
-    if (_current < 0 || _zones[_current].length >= 32) _newZone();
+    if (_current < 0 || _full(_current)) {
+      // With no zone picked, or the picked one full, a tap starts a new
+      // zone, but only while the camera can take another.
+      if (_zones.length >= _maxZones) return;
+      _newZone();
+    }
     final p = _clamp(Offset(px.dx / size.width, px.dy / size.height));
     setState(() {
       _zones[_current].add(p);
@@ -149,7 +160,7 @@ class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
     var hit = _cornerAt(px, size);
     if (hit == null) {
       final edge = _edgeAt(px, size);
-      if (edge != null) {
+      if (edge != null && !_full(_current)) {
         _zones[_current].insert(edge + 1, edgeMiddle(_zones[_current], edge));
         hit = (_current, edge + 1);
       }
@@ -311,7 +322,7 @@ class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: _zones.length >= 8 ? null : _newZone,
+                  onPressed: _zones.length >= _maxZones ? null : _newZone,
                   icon: const Icon(Icons.add),
                   label: const Text('New zone'),
                 ),
@@ -335,6 +346,15 @@ class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
               Text(
                 'Each zone needs at least 3 corners.',
                 style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ],
+            if (_zones.length >= _maxZones ||
+                _current >= 0 && _full(_current)) ...[
+              const SizedBox(height: 8),
+              Text(
+                'A camera takes up to $_maxZones zones of up to '
+                '$_maxCorners corners each.',
+                style: theme.textTheme.bodySmall,
               ),
             ],
           ],
