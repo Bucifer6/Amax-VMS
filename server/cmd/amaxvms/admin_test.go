@@ -58,7 +58,7 @@ func adminClient(t *testing.T, tool *adminTool) func(method, path string, body a
 			r = httptest.NewRequest(method, path, bytes.NewReader(j))
 		}
 		r.Host = tool.host
-		r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.token})
+		r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.session})
 		r.Header.Set("X-Amax-Admin", "1")
 		w := httptest.NewRecorder()
 		tool.ServeHTTP(w, r)
@@ -73,18 +73,32 @@ func TestAdminToolGuards(t *testing.T) {
 		tool.ServeHTTP(w, r)
 		return w.Code
 	}
-	// The printed link sets the cookie.
-	r := httptest.NewRequest("GET", "/?t="+tool.token, nil)
-	r.Host = tool.host
-	w := httptest.NewRecorder()
-	tool.ServeHTTP(w, r)
-	if w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Set-Cookie"), tool.token) {
-		t.Fatalf("link: %d %v", w.Code, w.Header())
-	}
-	r = httptest.NewRequest("GET", "/?t=wrong", nil)
+	r := httptest.NewRequest("GET", "/?t=wrong", nil)
 	r.Host = tool.host
 	if c := do(r); c != http.StatusForbidden {
 		t.Errorf("wrong token: %d", c)
+	}
+	// The printed link sets a cookie of its own, not the link's key.
+	r = httptest.NewRequest("GET", "/?t="+tool.token, nil)
+	r.Host = tool.host
+	w := httptest.NewRecorder()
+	tool.ServeHTTP(w, r)
+	if w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Set-Cookie"), tool.session) || strings.Contains(w.Header().Get("Set-Cookie"), tool.token) {
+		t.Fatalf("link: %d %v", w.Code, w.Header())
+	}
+	// The link works once: another user of the computer who read it
+	// from the browser's command line gets nothing, and the key is no
+	// cookie either.
+	r = httptest.NewRequest("GET", "/?t="+tool.token, nil)
+	r.Host = tool.host
+	if c := do(r); c != http.StatusForbidden {
+		t.Errorf("link used again: %d", c)
+	}
+	r = httptest.NewRequest("GET", "/api/status", nil)
+	r.Host = tool.host
+	r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.token})
+	if c := do(r); c != http.StatusForbidden {
+		t.Errorf("the link's key as a cookie: %d", c)
 	}
 	// Without the cookie nothing answers.
 	r = httptest.NewRequest("GET", "/api/status", nil)
@@ -95,20 +109,20 @@ func TestAdminToolGuards(t *testing.T) {
 	// Another name for this computer (DNS rebinding) is refused.
 	r = httptest.NewRequest("GET", "/api/status", nil)
 	r.Host = "evil.example:5000"
-	r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.token})
+	r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.session})
 	if c := do(r); c != http.StatusMisdirectedRequest {
 		t.Errorf("other host: %d", c)
 	}
 	// A change needs the header another site's page can't send.
 	r = httptest.NewRequest("POST", "/api/service/stop", nil)
 	r.Host = tool.host
-	r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.token})
+	r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.session})
 	if c := do(r); c != http.StatusForbidden {
 		t.Errorf("no header: %d", c)
 	}
 	r = httptest.NewRequest("GET", "/", nil)
 	r.Host = tool.host
-	r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.token})
+	r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.session})
 	w = httptest.NewRecorder()
 	tool.ServeHTTP(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Amax Server Admin Tool") {
@@ -216,7 +230,7 @@ func TestAdminTool(t *testing.T) {
 		r := httptest.NewRequest("POST", "/api/restore", &buf)
 		r.Header.Set("Content-Type", mw.FormDataContentType())
 		r.Host = tool.host
-		r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.token})
+		r.AddCookie(&http.Cookie{Name: adminCookie, Value: tool.session})
 		r.Header.Set("X-Amax-Admin", "1")
 		w := httptest.NewRecorder()
 		tool.ServeHTTP(w, r)

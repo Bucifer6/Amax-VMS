@@ -105,7 +105,7 @@ The Admin Tool looks after the service on the server computer itself, and works 
 
 **Forgotten password.** An administrator of the server computer can give any account a new password: in the Admin Tool (**Reset a password**), or from a command prompt opened with **Run as administrator** with `"C:\Program Files\Amax VMS\amaxvms.exe" reset-password` (`sudo /opt/amaxvms/amaxvms reset-password` on Linux, `sudo /usr/local/amaxvms/amaxvms reset-password` on macOS). With no username it resets the only admin account, or lists the accounts to choose from. It prints a new random password, signs the account out everywhere, turns the account back on and turns off its two-factor sign-in (`-keep-2fa` keeps it). The audit log records it. Nobody on the network can do this; only someone who can already open the server's data folder.
 
-Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in a window of its own (Edge or Chrome in app mode, without tabs or an address bar; the default browser when neither is installed), and quits when that window closes. The link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
+Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in a window of its own (Edge or Chrome in app mode, without tabs or an address bar; the default browser when neither is installed or the window fails to open), and quits when that window closes. Under `sudo` on Linux the window runs as you, not as root, as Chrome and Edge won't run as root; if no window appears, copy the printed address into a browser on that computer. The link it prints holds a one-time key: it works once, and the page then keeps a key of its own in a cookie, so other users who read the link (from the browser's command line, say) and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
 
 On Windows the server also has an icon by the clock (**Amax VMS server icon**, started at sign-in for every user): its dot is green when the server runs, amber while it starts or stops and red when it is stopped, and its menu opens the app and the Admin Tool and starts, stops or restarts the server (Windows asks for an administrator). `amaxvms service start|stop|restart` does the same from an administrator's command prompt.
 
@@ -136,6 +136,8 @@ Passwords are hashed with bcrypt. Changing a password or disabling a user ends t
 ## API
 
 All endpoints except health and login need `Authorization: Bearer <token>`. The role needed is shown for each.
+
+A request's headers must arrive within 10 seconds, and its body must keep coming: it has a minute to start and must then average at least 4 KB a second, so a large upload on a slow link has the time it needs. A client that sends more slowly is cut off, and a connection left idle between requests is closed after 2 minutes, so slow or silent clients can't hold connections open until the server runs out. Event streams and exports are not limited, as they send for as long as they last.
 
 | Method and path | Role | What it does |
 | --- | --- | --- |
@@ -693,7 +695,9 @@ include `amaxrelay-<version>-linux-<arch>.tar.gz` with a systemd unit
 (`amaxrelay.service`; set your domain in it). `-domain` gets a Let's
 Encrypt certificate by itself; `-cert`/`-key` use your
 own instead. Without a join key, any server could use the relay, so `-open`
-must be passed to allow that.
+must be passed to allow that. A request to the relay must be done within 30
+seconds (a joined connection then has no limit), and a connection left idle
+between requests is closed after 2 minutes.
 
 On the site, an admin opens Server settings → System → Set up remote access
 and enters the relay address and join key (or `PUT /api/v1/remote` with

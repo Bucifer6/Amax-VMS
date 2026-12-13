@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -314,7 +315,60 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/points/{id}", s.require(admin, s.deletePoint))
 	// Other systems send point changes here with an HTTP integration's token.
 	mux.HandleFunc("POST /api/v1/points/events", s.inboundPoint)
-	return securityHeaders(mux)
+	return securityHeaders(bodyDeadline(mux))
+}
+
+// A request body must keep arriving: bodyGrace to start, then at least
+// bodyMinRate on average. A big upload on a slow link (a backup, a site
+// map plan, a detector) has all the time it needs, but a client that
+// sends a byte a minute to hold a connection open is cut off. Once the
+// body is in, the deadline goes, so live event streams and long exports,
+// which send for hours, are not.
+var (
+	bodyGrace   = 60 * time.Second
+	bodyMinRate = 4 << 10 // bytes a second
+)
+
+func bodyDeadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		b := &deadlineBody{ReadCloser: r.Body, rc: http.NewResponseController(w), start: time.Now()}
+		b.extend()
+		r.Body = b
+		next.ServeHTTP(w, r)
+	})
+}
+
+// deadlineBody moves the connection's read deadline on as a body arrives,
+// and takes it away once the body has all come.
+type deadlineBody struct {
+	io.ReadCloser
+	rc    *http.ResponseController
+	start time.Time
+	n     int64
+	done  bool
+}
+
+func (b *deadlineBody) extend() {
+	allowed := bodyGrace + time.Duration(float64(b.n)/float64(bodyMinRate)*float64(time.Second))
+	_ = b.rc.SetReadDeadline(b.start.Add(allowed))
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	if err != nil {
+		if err == io.EOF && !b.done {
+			b.done = true
+			_ = b.rc.SetReadDeadline(time.Time{})
+		}
+		return n, err
+	}
+	b.extend()
+	return n, nil
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {

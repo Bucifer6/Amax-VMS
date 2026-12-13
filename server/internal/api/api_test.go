@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,4 +85,58 @@ func TestDiscoverWithToken(t *testing.T) {
 	if len(body.Devices) != 1 || body.Devices[0].Name != "Test cam" {
 		t.Fatalf("devices = %+v", body.Devices)
 	}
+}
+
+// A client that sends a request body a byte at a time, to hold the
+// connection open, is cut off; one that sends at a steady pace, however
+// big the body, is not. Before, there was no limit at all once the
+// headers had come, so thousands of such connections could use up the
+// server's file descriptors.
+func TestSlowRequestBodiesAreCutOff(t *testing.T) {
+	defer func(g time.Duration, r int) { bodyGrace, bodyMinRate = g, r }(bodyGrace, bodyMinRate)
+	bodyGrace, bodyMinRate = 300*time.Millisecond, 1<<10
+	ts := httptest.NewTLSServer(newCameraAPI(t).Handler())
+	defer ts.Close()
+	addr := strings.TrimPrefix(ts.URL, "https://")
+
+	t.Run("trickled", func(t *testing.T) {
+		conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprint(conn, "POST /api/v1/auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		start := time.Now()
+		_, err = io.ReadAll(conn) // the answer, then the connection closes
+		if err != nil {
+			t.Fatalf("the server kept a trickling connection open: %v", err)
+		}
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("cut off after %v", d)
+		}
+	})
+
+	t.Run("steady", func(t *testing.T) {
+		// 1.5 KB a second for longer than the grace: within the rate.
+		pr, pw := io.Pipe()
+		go func() {
+			pw.Write([]byte(`{"username":"nobody","password":"`))
+			for range 6 {
+				time.Sleep(100 * time.Millisecond)
+				pw.Write(bytes.Repeat([]byte("x"), 150))
+			}
+			pw.Write([]byte(`"}`))
+			pw.Close()
+		}()
+		req, _ := http.NewRequest("POST", ts.URL+"/api/v1/auth/login", pr)
+		res, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("a steady upload: %d, want the body read (401)", res.StatusCode)
+		}
+	})
 }

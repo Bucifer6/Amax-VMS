@@ -102,6 +102,7 @@ func admin(args []string) error {
 		// The tool opens in a window of its own, and quits when that
 		// window closes; the console it was started from is not needed.
 		if !openAppWindow(url) {
+			fmt.Println("No Admin Tool window could open, so the page is opening in the default browser. If nothing opens, copy the address above into a browser on this computer.")
 			openBrowser(url)
 		}
 		hideConsole()
@@ -135,11 +136,17 @@ func openBrowser(url string) {
 }
 
 type adminTool struct {
-	svc   adminService
-	host  string // 127.0.0.1:port, the only Host the page answers
-	token string
-	mux   *http.ServeMux
-	http  *http.Client
+	svc  adminService
+	host string // 127.0.0.1:port, the only Host the page answers
+	// token is the key in the printed link. It works once: it is
+	// swapped for session, the page's cookie, which never leaves the
+	// browser. Other users of the computer can read the link from the
+	// browser's command line, but it is spent by then.
+	token   string
+	session string
+	spent   atomic.Bool
+	mux     *http.ServeMux
+	http    *http.Client
 	// seen is when the page last asked for anything and bye when it said
 	// it was closing, in Unix milliseconds, so the tool quits with its
 	// window.
@@ -189,7 +196,9 @@ const adminCookie = "amax_admin"
 func newAdminTool(svc adminService, host string) *adminTool {
 	b := make([]byte, 16)
 	rand.Read(b)
-	t := &adminTool{svc: svc, host: host, token: hex.EncodeToString(b), mux: http.NewServeMux(),
+	c := make([]byte, 32)
+	rand.Read(c)
+	t := &adminTool{svc: svc, host: host, token: hex.EncodeToString(b), session: hex.EncodeToString(c), mux: http.NewServeMux(),
 		http: &http.Client{Timeout: 10 * time.Second}}
 	t.mux.HandleFunc("GET /{$}", t.page)
 	t.mux.HandleFunc("GET /api/status", t.status)
@@ -212,9 +221,10 @@ func newAdminTool(svc adminService, host string) *adminTool {
 	return t
 }
 
-// ServeHTTP lets in only this computer's browser holding the token: the
-// page sets it as a cookie, and changes need a header no other site's
-// page can send, so a web page can't drive the tool.
+// ServeHTTP lets in only this computer's browser that opened the
+// printed link first: the link's one-time key is swapped for a cookie,
+// and changes need a header no other site's page can send, so a web page
+// can't drive the tool.
 func (t *adminTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Host != t.host {
 		http.Error(w, "wrong address", http.StatusMisdirectedRequest)
@@ -223,16 +233,16 @@ func (t *adminTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
 	if r.URL.Path == "/" && r.URL.Query().Has("t") {
-		if !t.goodToken(r.URL.Query().Get("t")) {
-			http.Error(w, "this link has expired: start the Admin Tool again", http.StatusForbidden)
+		if !t.goodToken(r.URL.Query().Get("t")) || !t.spent.CompareAndSwap(false, true) {
+			http.Error(w, "this link has been used or has expired: start the Admin Tool again", http.StatusForbidden)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: t.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: t.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	c, err := r.Cookie(adminCookie)
-	if err != nil || !t.goodToken(c.Value) {
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(t.session)) != 1 {
 		http.Error(w, "open the Admin Tool from the link it printed", http.StatusForbidden)
 		return
 	}

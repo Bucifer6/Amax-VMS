@@ -389,11 +389,17 @@ func serve(ctx context.Context, args []string) error {
 		go apiServer.SecureCameras(ctx)
 	}
 
+	// Headers must come within 10 seconds and bodies keep arriving (the
+	// API's handler sees to that), and a connection left idle between
+	// requests is closed after 2 minutes, so slow or silent clients
+	// can't hold connections until the server runs out. There is no
+	// whole-request limit: event streams and exports run for hours.
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           apiServer.Handler(),
 		TLSConfig:         tlsutil.ServerConfig(cert),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	// Remote access: apps outside the site reach the API, and the media
