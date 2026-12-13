@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -245,5 +246,50 @@ func TestDoorWithoutCameraRaisesAlarm(t *testing.T) {
 	}
 	if res, body := doAs(t, ts, token, "POST", fmt.Sprintf("/api/v1/alarms/%d/ack", alarms[0].ID), nil); res.StatusCode != http.StatusOK {
 		t.Errorf("ack: %d %s", res.StatusCode, body)
+	}
+}
+
+// TestRestrictedUserHandlesAlarmsWithNoCamera checks that an alarm with no
+// camera, which a user limited to some cameras is sent live, is also in
+// their history and can be opened and acknowledged, while another
+// camera's alarm stays hidden.
+func TestRestrictedUserHandlesAlarmsWithNoCamera(t *testing.T) {
+	s := newCameraAPI(t)
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	gate := store.Camera{Name: "Gate", DeviceURL: "http://10.0.0.1/onvif/device_service", Group: "Site A"}
+	yard := store.Camera{Name: "Yard", DeviceURL: "http://10.0.0.2/onvif/device_service", Group: "Site B"}
+	s.Store.AddCamera(ctx, &gate)
+	s.Store.AddCamera(ctx, &yard)
+	now := time.Now()
+	fire, _, _ := s.Store.StartAlarm(ctx, 0, "door_forced", "Fire exit", now.Add(-3*time.Second))
+	other, _, _ := s.Store.StartAlarm(ctx, yard.ID, "motion", "", now.Add(-2*time.Second))
+	mine, _, _ := s.Store.StartAlarm(ctx, gate.ID, "motion", "", now.Add(-time.Second))
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "guard", "password": "operator password 1", "role": "operator",
+		"camera_access": map[string]any{"groups": []string{"Site A"}}})
+	guard := loginAs(t, ts, "guard", "operator password 1")
+
+	_, body := doAs(t, ts, guard, "GET", "/api/v1/alarms", nil)
+	var list struct{ Alarms []store.Alarm }
+	json.Unmarshal(body, &list)
+	var ids []int64
+	for _, a := range list.Alarms {
+		ids = append(ids, a.ID)
+	}
+	if !slices.Equal(ids, []int64{mine.ID, fire.ID}) {
+		t.Fatalf("guard's history has %v, want %v", ids, []int64{mine.ID, fire.ID})
+	}
+	if res, body := doAs(t, ts, guard, "GET", fmt.Sprintf("/api/v1/alarms/%d", fire.ID), nil); res.StatusCode != http.StatusOK {
+		t.Errorf("open: %d %s", res.StatusCode, body)
+	}
+	if res, body := doAs(t, ts, guard, "POST", fmt.Sprintf("/api/v1/alarms/%d/ack", fire.ID), nil); res.StatusCode != http.StatusOK {
+		t.Errorf("ack: %d %s", res.StatusCode, body)
+	}
+	if res, _ := doAs(t, ts, guard, "GET", fmt.Sprintf("/api/v1/alarms/%d", other.ID), nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("another camera's alarm: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, guard, "POST", fmt.Sprintf("/api/v1/alarms/%d/ack", other.ID), nil); res.StatusCode != http.StatusConflict {
+		t.Errorf("ack of another camera's alarm: %d", res.StatusCode)
 	}
 }

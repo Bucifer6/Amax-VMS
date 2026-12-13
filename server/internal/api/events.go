@@ -382,7 +382,7 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	var err error
-	if f.Only, err = s.restriction(r.Context(), who(r)); err != nil {
+	if f.Only, err = s.alarmRestriction(r.Context(), who(r)); err != nil {
 		s.internalError(w, "list alarms", err)
 		return
 	}
@@ -407,7 +407,7 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 	if p := who(r); !p.allowsAll() {
 		camID, err := s.Store.AlarmCamera(r.Context(), id)
 		if err == nil {
-			_, err = s.camera(r.Context(), p, camID)
+			err = s.mayHandleAlarm(r.Context(), p, camID)
 		}
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errNoCamera) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": gone})

@@ -17,8 +17,8 @@ const (
 	AlarmNoted   = "alarm.note"
 )
 
-// alarmFor reads the alarm in the path, checking the user may see its
-// camera. It writes the error and returns false when not.
+// alarmFor reads the alarm in the path, checking the user may see it
+// (mayHandleAlarm). It writes the error and returns false when not.
 func (s *Server) alarmFor(w http.ResponseWriter, r *http.Request) (store.Alarm, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -27,9 +27,7 @@ func (s *Server) alarmFor(w http.ResponseWriter, r *http.Request) (store.Alarm, 
 	}
 	a, err := s.Store.Alarm(r.Context(), id)
 	if err == nil {
-		if p := who(r); !p.allowsAll() {
-			_, err = s.camera(r.Context(), p, a.CameraID)
-		}
+		err = s.mayHandleAlarm(r.Context(), who(r), a.CameraID)
 	}
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, errNoCamera) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such alarm"})

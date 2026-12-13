@@ -153,7 +153,7 @@ func (s *Server) ackAlarms(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx, p := r.Context(), who(r)
-	allowed, err := s.restriction(ctx, p)
+	allowed, err := s.alarmRestriction(ctx, p)
 	if err != nil {
 		s.internalError(w, "acknowledge alarms", err)
 		return

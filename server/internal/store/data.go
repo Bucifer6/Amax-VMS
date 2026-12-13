@@ -128,6 +128,10 @@ type DataQuery struct {
 	// Before pages back: records with smaller ids only.
 	Before int64
 	Limit  int
+	// Only, when not nil, keeps records linked to at least one of these
+	// cameras, before the limit is applied, so a user limited to some
+	// cameras gets full pages.
+	Only Restriction
 }
 
 // Data lists matching records, newest first.
@@ -146,6 +150,11 @@ func (s *Store) Data(ctx context.Context, q DataQuery) ([]DataRecord, error) {
 	if q.CameraID != 0 {
 		where = append(where, "EXISTS (SELECT 1 FROM json_each(d.cameras) WHERE value = ?)")
 		args = append(args, q.CameraID)
+	}
+	if q.Only != nil {
+		_, only := q.Only.sqlArgs()
+		where = append(where, "EXISTS (SELECT 1 FROM json_each(d.cameras) c WHERE c.value IN (SELECT value FROM json_each(?)))")
+		args = append(args, only)
 	}
 	if !q.From.IsZero() {
 		where = append(where, "d.at >= ?")

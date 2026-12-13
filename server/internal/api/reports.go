@@ -100,7 +100,7 @@ func (s *Server) reportRequest(w http.ResponseWriter, r *http.Request) (reportRe
 		req.scope += ", group " + g
 	}
 	if req.filter.Only == nil {
-		only, err := s.restriction(r.Context(), p)
+		only, err := s.alarmRestriction(r.Context(), p)
 		if err != nil {
 			s.internalError(w, "read camera access", err)
 			return reportRequest{}, false
