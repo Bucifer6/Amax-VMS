@@ -846,11 +846,20 @@ class ExportRecord {
     required this.at,
     this.stream = 'hi',
     this.bytes = 0,
+    this.id = 0,
+    this.cameraId = 0,
+    this.sha256 = '',
   });
 
   final String cameraName, stream, by;
   final DateTime start, end, at;
   final int bytes;
+
+  /// The export's id and camera, 0 when the server did not say.
+  final int id, cameraId;
+
+  /// The file's SHA-256 as 64 hex digits; empty when not sent.
+  final String sha256;
 
   factory ExportRecord.fromJson(Map<String, dynamic> j) => ExportRecord(
     cameraName: j['camera_name'] as String? ?? '',
@@ -860,6 +869,9 @@ class ExportRecord {
     at: DateTime.parse(j['at'] as String),
     stream: j['stream'] as String? ?? 'hi',
     bytes: (j['bytes'] as num?)?.toInt() ?? 0,
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    sha256: j['sha256'] as String? ?? '',
   );
 }
 
@@ -4111,4 +4123,326 @@ Map<int, List<LiveBox>> liveBoxesFromJson(Map<String, dynamic> j) {
     ];
   }
   return out;
+}
+
+/// The longest incident title, summary, outcome and note the server
+/// takes, in characters.
+const incidentTitleMax = 200;
+const incidentSummaryMax = 5000;
+const incidentOutcomeMax = 2000;
+const incidentNoteMax = 2000;
+
+DateTime? _incidentTime(Object? v) =>
+    v is String ? DateTime.tryParse(v)?.toLocal() : null;
+
+int _incidentInt(Object? v) => v is num ? v.toInt() : 0;
+
+String _incidentText(Object? v) => v is String ? v : '';
+
+Map<String, dynamic>? _incidentMap(Object? v) =>
+    v is Map ? v.cast<String, dynamic>() : null;
+
+/// An investigation: the alarms, clips, bookmarks, exports and notes about
+/// one event, with someone in charge of it, a status and, once closed, how
+/// it ended. Incidents are kept until an admin deletes them. Servers from
+/// 0.19 keep them.
+class Incident {
+  const Incident({
+    required this.id,
+    required this.title,
+    required this.created,
+    required this.updated,
+    this.status = 'open',
+    this.priority = 2,
+    this.owner = '',
+    this.createdBy = '',
+    this.closed,
+    this.closedBy = '',
+    this.summary = '',
+    this.outcome = '',
+    this.itemCount = 0,
+    this.items = const [],
+  });
+
+  final int id;
+  final String title;
+
+  /// "open" or "closed".
+  final String status;
+
+  /// 1 (low) to 4 (critical), on the same scale as alarms.
+  final int priority;
+
+  /// Who is in charge of it; at first whoever opened it.
+  final String owner;
+  final String createdBy;
+  final DateTime created;
+
+  /// The last change to it or to what it holds.
+  final DateTime updated;
+
+  /// When it was closed and by whom; null and empty while open.
+  final DateTime? closed;
+  final String closedBy;
+
+  /// What it is about; may be empty, may run over several lines.
+  final String summary;
+
+  /// How it ended. Kept when the incident is opened again.
+  final String outcome;
+
+  /// How many items the user may see in it.
+  final int itemCount;
+
+  /// What it holds, oldest first. Only a single incident read from the
+  /// server carries them.
+  final List<IncidentItem> items;
+
+  bool get isOpen => status != 'closed';
+
+  factory Incident.fromJson(Map<String, dynamic> j) {
+    final created = _incidentTime(j['created_at']) ?? DateTime.now();
+    final items = [
+      for (final i in j['items'] as List? ?? const [])
+        // Kinds a newer server may add, that this app can't show, are
+        // left out.
+        if (_incidentMap(i) case final m?) ?IncidentItem.tryParse(m),
+    ];
+    final p = _incidentInt(j['priority']);
+    return Incident(
+      id: _incidentInt(j['id']),
+      title: _incidentText(j['title']),
+      status: j['status'] == 'closed' ? 'closed' : 'open',
+      priority: p < 1 ? 2 : (p > 4 ? 4 : p),
+      owner: _incidentText(j['owner']),
+      createdBy: _incidentText(j['created_by']),
+      created: created,
+      updated: _incidentTime(j['updated_at']) ?? created,
+      closed: _incidentTime(j['closed_at']),
+      closedBy: _incidentText(j['closed_by']),
+      summary: _incidentText(j['summary']),
+      outcome: _incidentText(j['outcome']),
+      itemCount: j['item_count'] is num
+          ? _incidentInt(j['item_count'])
+          : items.length,
+      items: items,
+    );
+  }
+}
+
+/// What an incident can hold.
+enum IncidentItemType {
+  alarm('alarm', 'Alarm'),
+  bookmark('bookmark', 'Bookmark'),
+  export('export', 'Export'),
+  clip('clip', 'Clip'),
+  note('note', 'Note');
+
+  const IncidentItemType(this.wire, this.label);
+  final String wire, label;
+
+  static IncidentItemType? parse(Object? v) {
+    for (final t in values) {
+      if (t.wire == v) return t;
+    }
+    return null;
+  }
+}
+
+/// A stretch of one camera's recordings, to play.
+typedef IncidentVideo = ({int cameraId, DateTime start, DateTime? end});
+
+/// One thing in an incident: an alarm, a bookmark, an export, a clip or a
+/// note, with who added it.
+class IncidentItem {
+  const IncidentItem({
+    required this.id,
+    required this.type,
+    required this.at,
+    required this.added,
+    this.incidentId = 0,
+    this.refId = 0,
+    this.cameraId = 0,
+    this.cameraName = '',
+    this.end,
+    this.text = '',
+    this.addedBy = '',
+    this.bookmarkId = 0,
+    this.alarm,
+    this.bookmark,
+    this.export,
+  });
+
+  final int id, incidentId;
+  final IncidentItemType type;
+
+  /// The alarm, bookmark or export it is about; 0 for clips and notes.
+  final int refId;
+
+  /// The camera it is about, 0 for notes and alarms with no camera, and
+  /// the camera's name (empty when the server did not say).
+  final int cameraId;
+  final String cameraName;
+
+  /// When it happened, and until when (null for notes and alarms still
+  /// going).
+  final DateTime at;
+  final DateTime? end;
+
+  /// A note's words; for the other kinds, a comment written when it was
+  /// added (empty for none).
+  final String text;
+  final String addedBy;
+  final DateTime added;
+
+  /// The bookmark the server made to keep an alarm's or a clip's video;
+  /// 0 for none.
+  final int bookmarkId;
+
+  /// The alarm, with its notes, for alarm items.
+  final Alarm? alarm;
+
+  /// The bookmark, for bookmark items.
+  final Bookmark? bookmark;
+
+  /// The export, with its SHA-256, for export items.
+  final ExportRecord? export;
+
+  /// The recording to play for it, or null for notes and items with no
+  /// camera.
+  IncidentVideo? get video {
+    switch (type) {
+      case IncidentItemType.note:
+        return null;
+      case IncidentItemType.bookmark:
+        final b = bookmark;
+        if (b != null && b.cameraId != 0) {
+          return (cameraId: b.cameraId, start: b.start, end: b.end);
+        }
+      case IncidentItemType.export:
+        final e = export;
+        if (e != null && e.cameraId != 0) {
+          return (
+            cameraId: e.cameraId,
+            start: e.start.toLocal(),
+            end: e.end.toLocal(),
+          );
+        }
+      case IncidentItemType.alarm:
+        final a = alarm;
+        if (cameraId == 0 && a != null && a.cameraId != 0) {
+          return (cameraId: a.cameraId, start: a.started, end: a.ended);
+        }
+      case IncidentItemType.clip:
+        break;
+    }
+    return cameraId == 0 ? null : (cameraId: cameraId, start: at, end: end);
+  }
+
+  /// Read from the server's answer; null for kinds this app does not know.
+  static IncidentItem? tryParse(Map<String, dynamic> j) {
+    final type = IncidentItemType.parse(j['type']);
+    if (type == null) return null;
+    final added = _incidentTime(j['added_at']) ?? DateTime.now();
+    ExportRecord? export;
+    if (_incidentMap(j['export']) case final m?) {
+      try {
+        export = ExportRecord.fromJson(m);
+      } catch (_) {
+        // An export record with missing times: its hash is still shown.
+        export = null;
+      }
+    }
+    return IncidentItem(
+      id: _incidentInt(j['id']),
+      incidentId: _incidentInt(j['incident_id']),
+      type: type,
+      refId: _incidentInt(j['ref_id']),
+      cameraId: _incidentInt(j['camera_id']),
+      cameraName: _incidentText(j['camera_name']),
+      at: _incidentTime(j['at']) ?? added,
+      end: _incidentTime(j['end_at']),
+      text: _incidentText(j['text']),
+      addedBy: _incidentText(j['added_by']),
+      added: added,
+      bookmarkId: _incidentInt(j['bookmark_id']),
+      alarm: switch (_incidentMap(j['alarm'])) {
+        final m? => Alarm.fromJson(m),
+        null => null,
+      },
+      bookmark: switch (_incidentMap(j['bookmark'])) {
+        final m? => Bookmark.fromJson(m),
+        null => null,
+      },
+      export: export,
+    );
+  }
+
+  factory IncidentItem.fromJson(Map<String, dynamic> j) =>
+      tryParse(j) ??
+      (throw FormatException('Unknown incident item type: ${j['type']}'));
+}
+
+/// Something to add to an incident.
+class NewIncidentItem {
+  const NewIncidentItem._(
+    this.type, {
+    this.refId = 0,
+    this.cameraId = 0,
+    this.start,
+    this.end,
+    this.sha256 = '',
+    this.text = '',
+  });
+
+  /// An alarm, by its id.
+  const NewIncidentItem.alarm(int id, {String comment = ''})
+    : this._(IncidentItemType.alarm, refId: id, text: comment);
+
+  /// A bookmark, by its id.
+  const NewIncidentItem.bookmark(int id, {String comment = ''})
+    : this._(IncidentItemType.bookmark, refId: id, text: comment);
+
+  /// An exported file, by its SHA-256.
+  const NewIncidentItem.export(String sha256, {String comment = ''})
+    : this._(IncidentItemType.export, sha256: sha256, text: comment);
+
+  /// A stretch of a camera's recordings: 1 second to 24 hours.
+  const NewIncidentItem.clip(
+    int cameraId,
+    DateTime start,
+    DateTime end, {
+    String comment = '',
+  }) : this._(
+         IncidentItemType.clip,
+         cameraId: cameraId,
+         start: start,
+         end: end,
+         text: comment,
+       );
+
+  /// A note, written now.
+  const NewIncidentItem.note(String text)
+    : this._(IncidentItemType.note, text: text);
+
+  final IncidentItemType type;
+  final int refId, cameraId;
+  final DateTime? start, end;
+  final String sha256, text;
+
+  /// What it is, for messages: "the alarm", "the clip".
+  String get name => 'the ${type.label.toLowerCase()}';
+
+  Map<String, dynamic> toJson() => {
+    'type': type.wire,
+    if (type == IncidentItemType.alarm || type == IncidentItemType.bookmark)
+      'ref_id': refId,
+    if (type == IncidentItemType.export) 'sha256': sha256.trim(),
+    if (type == IncidentItemType.clip) ...{
+      'camera_id': cameraId,
+      'at': start!.toUtc().toIso8601String(),
+      'end_at': end!.toUtc().toIso8601String(),
+    },
+    if (text.trim().isNotEmpty) 'text': text.trim(),
+  };
 }

@@ -120,6 +120,67 @@ class ForwardNotice {
       to.isNotEmpty && to.toLowerCase() == username.toLowerCase();
 }
 
+/// A change to an incident, from its live event.
+class IncidentNotice {
+  const IncidentNotice({
+    required this.incidentId,
+    required this.type,
+    this.change = '',
+    this.title = '',
+    this.status = 'open',
+    this.owner = '',
+    this.previousOwner = '',
+    this.by = '',
+  });
+
+  /// Read from an incident.created, incident.changed or incident.closed
+  /// event; null when it names no incident.
+  static IncidentNotice? fromEvent(VmsEvent e) {
+    final d = e.data;
+    final id = d['incident_id'];
+    if (id is! num || id <= 0) return null;
+    String text(String key) => d[key] is String ? d[key] as String : '';
+    return IncidentNotice(
+      incidentId: id.toInt(),
+      type: e.type,
+      change: text('change'),
+      title: text('title'),
+      status: text('status') == 'closed' ? 'closed' : 'open',
+      owner: text('owner'),
+      previousOwner: text('previous_owner'),
+      by: text('by'),
+    );
+  }
+
+  final int incidentId;
+
+  /// The event: incident.created, incident.changed or incident.closed.
+  final String type;
+
+  /// For incident.changed: edited, reopened, item_added, item_removed or
+  /// deleted.
+  final String change;
+  final String title, status;
+
+  /// Who owns it now, and who did before when this change moved it.
+  final String owner, previousOwner;
+
+  /// Who made the change.
+  final String by;
+
+  bool get deleted => change == 'deleted';
+
+  /// Whether someone else just made [username] the owner (usernames match
+  /// whatever their case).
+  bool madeOwner(String username) {
+    final me = username.toLowerCase();
+    return previousOwner.isNotEmpty &&
+        owner.toLowerCase() == me &&
+        previousOwner.toLowerCase() != me &&
+        by.toLowerCase() != me;
+  }
+}
+
 /// An event the user asked to hear about or have brought up on screen.
 class EventAlert {
   const EventAlert({
@@ -192,6 +253,11 @@ class Board extends ChangeNotifier {
 
   /// Goes up with each door event, so the Doors page reloads.
   int doorsVersion = 0;
+
+  /// Goes up with each change to an incident, and after live events come
+  /// back, so the Incidents page reloads; [incident] is the latest change.
+  int incidentsVersion = 0;
+  IncidentNotice? incident;
 
   /// The latest state of each point that changed since the board started,
   /// by point id; maps lay these over the points they loaded.
@@ -689,7 +755,10 @@ class Board extends ChangeNotifier {
     _sub = null;
     if (_disposed) return;
     _retry = Timer(reconnectDelay(_drops++), () async {
-      // Catch up on anything missed while disconnected.
+      // Catch up on anything missed while disconnected; the refresh tells
+      // the Incidents page to reload too.
+      incident = null;
+      incidentsVersion++;
       await refresh();
       _listen();
     });
@@ -765,6 +834,9 @@ class Board extends ChangeNotifier {
         mapsVersion++;
       case 'door.event':
         doorsVersion++;
+      case 'incident.created' || 'incident.changed' || 'incident.closed':
+        incident = IncidentNotice.fromEvent(e);
+        incidentsVersion++;
       case 'point.changed':
         final p = Point.fromJson(e.data);
         if (p.id != 0) pointUpdates[p.id] = p;

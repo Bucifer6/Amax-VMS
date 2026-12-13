@@ -409,6 +409,83 @@ abstract interface class ExportSource {
   Future<List<ExportRecord>> verifyExport(String sha256);
 }
 
+/// An incident's printable report: the file name the server gave it and
+/// the HTML page.
+typedef IncidentReport = ({String fileName, Uint8List html});
+
+/// Incidents: investigations that gather alarms, clips, bookmarks, exports
+/// and notes under one title. Everyone can read those about their cameras;
+/// operators open, change and close them; admins delete them. Servers
+/// before 0.19 have none: their list answers 404 (see
+/// [incidentsMissing]).
+abstract interface class IncidentSource {
+  /// The most recently changed first. [status] is "open" or "closed"
+  /// (empty for both); [query] looks in titles, summaries and outcomes,
+  /// and "12" or "#12" finds incident 12.
+  Future<List<Incident>> incidents({
+    String status = '',
+    String query = '',
+    int limit = 200,
+  });
+
+  /// One incident with what it holds.
+  Future<Incident> incident(int id);
+
+  /// Opens an incident owned by the user. [priority] 0 takes the highest
+  /// of [alarmIds], or normal; each alarm becomes an item.
+  Future<Incident> createIncident({
+    required String title,
+    int priority = 0,
+    String summary = '',
+    List<int> alarmIds = const [],
+  });
+
+  /// Changes the fields given. [status] "closed" closes it, which needs an
+  /// [outcome] (now or from before); "open" opens it again. A closed
+  /// incident only changes when opened again.
+  Future<Incident> updateIncident(
+    int id, {
+    String? title,
+    int? priority,
+    String? summary,
+    String? owner,
+    String? status,
+    String? outcome,
+  });
+
+  Future<IncidentItem> addIncidentItem(int id, NewIncidentItem item);
+
+  /// Removes an item; notes only by their writer or an admin.
+  Future<void> removeIncidentItem(int id, int itemId);
+
+  /// Deletes an incident with its items (admins).
+  Future<void> deleteIncident(int id);
+
+  /// The printable HTML report (operators and admins).
+  Future<IncidentReport> incidentReport(int id);
+}
+
+/// Whether [e] says the server keeps no incidents, being older than 0.19.
+bool incidentsMissing(Object e) =>
+    e is ApiException && (e.statusCode == 404 || e.statusCode == 405);
+
+/// A safe file name from a Content-Disposition header's filename, or
+/// [fallback]: letters, digits, dots, dashes and underscores only, so it
+/// can't point into another folder.
+String attachmentName(String? header, String fallback) {
+  final m = RegExp(
+    r'filename="?([^";]+)"?',
+    caseSensitive: false,
+  ).firstMatch(header ?? '');
+  final name = (m?.group(1) ?? '').trim();
+  if (name.isEmpty ||
+      name.startsWith('.') ||
+      !RegExp(r'^[A-Za-z0-9._-]{1,100}$').hasMatch(name)) {
+    return fallback;
+  }
+  return name;
+}
+
 /// Doors of access control systems: everyone sees the doors of their
 /// cameras, operators unlock them, admins set them up.
 abstract interface class DoorSource {
@@ -651,6 +728,7 @@ class ApiClient
         TrainingSource,
         DoorSource,
         ExportSource,
+        IncidentSource,
         AdminSource,
         TwoFactorSource,
         AlarmResponseSource,
@@ -737,7 +815,14 @@ class ApiClient
       }
       final res = await req.close().timeout(const Duration(seconds: 45));
       final text = await res.transform(utf8.decoder).join();
-      final json = text.isEmpty ? null : jsonDecode(text);
+      dynamic json;
+      try {
+        json = text.isEmpty ? null : jsonDecode(text);
+      } on FormatException {
+        // An error page that isn't JSON, such as an older server's "404
+        // page not found", still reads as the status it came with.
+        if (res.statusCode < 400) rethrow;
+      }
       if (res.statusCode >= 400) {
         final msg = json is Map && json['error'] is String
             ? json['error'] as String
@@ -1865,6 +1950,112 @@ class ApiClient
   Future<void> deleteBookmark(int id) =>
       _request('DELETE', '/api/v1/bookmarks/$id');
 
+  @override
+  Future<List<Incident>> incidents({
+    String status = '',
+    String query = '',
+    int limit = 200,
+  }) async {
+    final q = {
+      if (status.isNotEmpty) 'status': status,
+      if (query.trim().isNotEmpty) 'q': query.trim(),
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/incidents', queryParameters: q).toString(),
+    );
+    return [
+      for (final i in (j is Map ? j['incidents'] : null) as List? ?? const [])
+        if (i is Map) Incident.fromJson(i.cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<Incident> incident(int id) async => Incident.fromJson(
+    await _request('GET', '/api/v1/incidents/$id') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Incident> createIncident({
+    required String title,
+    int priority = 0,
+    String summary = '',
+    List<int> alarmIds = const [],
+  }) async => Incident.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/incidents',
+      body: {
+        'title': title.trim(),
+        if (priority > 0) 'priority': priority,
+        if (summary.trim().isNotEmpty) 'summary': summary.trim(),
+        if (alarmIds.isNotEmpty) 'alarm_ids': alarmIds,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Incident> updateIncident(
+    int id, {
+    String? title,
+    int? priority,
+    String? summary,
+    String? owner,
+    String? status,
+    String? outcome,
+  }) async => Incident.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/incidents/$id',
+      body: {
+        'title': ?title?.trim(),
+        'priority': ?priority,
+        'summary': ?summary?.trim(),
+        'owner': ?owner?.trim(),
+        'status': ?status,
+        'outcome': ?outcome?.trim(),
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<IncidentItem> addIncidentItem(int id, NewIncidentItem item) async =>
+      IncidentItem.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/incidents/$id/items',
+          body: item.toJson(),
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<void> removeIncidentItem(int id, int itemId) =>
+      _request('DELETE', '/api/v1/incidents/$id/items/$itemId');
+
+  @override
+  Future<void> deleteIncident(int id) =>
+      _request('DELETE', '/api/v1/incidents/$id');
+
+  @override
+  Future<IncidentReport> incidentReport(int id) async {
+    final res = await _raw('GET', '/api/v1/incidents/$id/report');
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      if (res.statusCode == HttpStatus.unauthorized) {
+        _refused('/api/v1/incidents');
+      }
+      _fail(res.statusCode, bytes);
+    }
+    return (
+      fileName: attachmentName(
+        res.headers.value('content-disposition'),
+        'incident-$id.html',
+      ),
+      html: bytes,
+    );
+  }
+
   /// Every site map, without layouts.
   @override
   Future<List<SiteMap>> maps() async {
@@ -1915,15 +2106,18 @@ class ApiClient
   Future<Uint8List> _bytes(String path) async {
     final res = await _raw('GET', path);
     final bytes = await consolidateBytes(res);
-    if (res.statusCode != HttpStatus.ok) {
-      String msg = 'The server answered ${res.statusCode}.';
-      try {
-        final j = jsonDecode(utf8.decode(bytes));
-        if (j is Map && j['error'] is String) msg = j['error'] as String;
-      } catch (_) {}
-      throw ApiException(res.statusCode, msg);
-    }
+    if (res.statusCode != HttpStatus.ok) _fail(res.statusCode, bytes);
     return bytes;
+  }
+
+  /// Throws the server's error from an answer read as bytes.
+  Never _fail(int status, Uint8List body) {
+    String msg = 'The server answered $status.';
+    try {
+      final j = jsonDecode(utf8.decode(body));
+      if (j is Map && j['error'] is String) msg = j['error'] as String;
+    } catch (_) {}
+    throw ApiException(status, msg);
   }
 
   /// Uploads a new plan image (admins only); returns the updated map.

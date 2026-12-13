@@ -100,13 +100,17 @@ class FleetSite {
 }
 
 /// Event types about things only the home server's pages show (maps,
-/// doors, points, rule sounds and saved views); the same events from other
-/// servers are left out, as their ids would mix with the home server's.
+/// doors, points, rule sounds, saved views and incidents); the same
+/// events from other servers are left out, as their ids would mix with
+/// the home server's.
 const _homeOnlyEvents = {
   'map.changed',
   'door.event',
   'point.changed',
   'rule.view',
+  'incident.created',
+  'incident.changed',
+  'incident.closed',
 };
 
 /// Several servers seen as one: cameras, status, alarms and live events
