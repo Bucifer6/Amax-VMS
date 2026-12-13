@@ -28,6 +28,7 @@ class AlarmsPage extends StatefulWidget {
     this.commands,
     this.incidents,
     this.openIncident,
+    this.openReports,
   });
 
   final Board board;
@@ -43,6 +44,9 @@ class AlarmsPage extends StatefulWidget {
 
   /// Shows an incident, after an alarm was added to it.
   final ValueChanged<int>? openIncident;
+
+  /// Opens the alarm reports; null leaves the button out.
+  final VoidCallback? openReports;
 
   @override
   State<AlarmsPage> createState() => _AlarmsPageState();
@@ -640,17 +644,34 @@ class _AlarmsPageState extends State<AlarmsPage> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: SegmentedButton<_Show>(
-              showSelectedIcon: false,
-              segments: [
-                ButtonSegment(
-                  value: _Show.waiting,
-                  label: Text('To acknowledge (${queue.length})'),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SegmentedButton<_Show>(
+                    showSelectedIcon: false,
+                    segments: [
+                      ButtonSegment(
+                        value: _Show.waiting,
+                        label: Text('To acknowledge (${queue.length})'),
+                      ),
+                      const ButtonSegment(
+                        value: _Show.all,
+                        label: Text('History'),
+                      ),
+                    ],
+                    selected: {_show},
+                    onSelectionChanged: (s) => setState(() => _show = s.first),
+                  ),
                 ),
-                const ButtonSegment(value: _Show.all, label: Text('History')),
+                if (widget.openReports != null) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Reports',
+                    onPressed: widget.openReports,
+                    icon: const Icon(Icons.insights_outlined),
+                  ),
+                ],
               ],
-              selected: {_show},
-              onSelectionChanged: (s) => setState(() => _show = s.first),
             ),
           ),
           _WaitingSummary(alarms: queue),

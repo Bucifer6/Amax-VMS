@@ -11,6 +11,7 @@ import 'clocks.dart';
 import 'event_prefs.dart';
 import 'models.dart';
 import 'mp4_clock.dart';
+import 'reports.dart';
 import 'relay.dart';
 
 export 'relay.dart' show RelayAddress, RelayTunnel;
@@ -441,6 +442,16 @@ typedef IncidentReport = ({String fileName, Uint8List html});
 /// whether it was cut short because too much matched.
 typedef CsvFile = ({String fileName, Uint8List bytes, bool truncated});
 
+/// Alarm reports for supervisors: operators and admins, over the cameras
+/// they see. Servers before 0.19 have none (see [olderServer]).
+abstract interface class ReportSource {
+  Future<AlarmReport> alarmReport(ReportQuery query);
+
+  /// Every alarm of the report, one row each, newest first. The server
+  /// writes each download to its audit log.
+  Future<CsvFile> alarmReportCsv(ReportQuery query);
+}
+
 /// The audit log, searched and paged, for admins. Servers before 0.19
 /// send only their newest entries and ignore the filters; they have no
 /// audit settings (see [olderServer]).
@@ -783,6 +794,7 @@ class ApiClient
         DoorSource,
         ExportSource,
         IncidentSource,
+        ReportSource,
         AuditSource,
         AdminSource,
         TwoFactorSource,
@@ -1544,6 +1556,26 @@ class ApiClient
       j is Map ? j.cast<String, dynamic>() : const {},
     );
   }
+
+  @override
+  Future<AlarmReport> alarmReport(ReportQuery query) async {
+    final q = query.toQuery();
+    final j = await _request(
+      'GET',
+      Uri(
+        path: '/api/v1/reports/alarms',
+        queryParameters: q.isEmpty ? null : q,
+      ).toString(),
+    );
+    if (j is! Map) {
+      throw const FormatException('The alarm report is not a JSON object.');
+    }
+    return AlarmReport.fromJson(j.cast<String, dynamic>());
+  }
+
+  @override
+  Future<CsvFile> alarmReportCsv(ReportQuery query) =>
+      _csv('/api/v1/reports/alarms.csv', query.toQuery(), 'alarms.csv');
 
   @override
   Future<SearchModelStatus> searchModel() async => SearchModelStatus.fromJson(

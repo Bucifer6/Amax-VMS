@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/event_prefs.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
@@ -28,6 +29,7 @@ import 'focus.dart';
 import 'incidents.dart';
 import 'live.dart';
 import 'maps.dart';
+import 'reports.dart';
 import 'search.dart';
 import 'settings.dart';
 
@@ -51,6 +53,7 @@ class HomeShell extends StatefulWidget {
     this.doors,
     this.exports,
     this.incidents,
+    this.reports,
     this.onServers,
     this.onNewWindow,
     this.serverName,
@@ -79,6 +82,10 @@ class HomeShell extends StatefulWidget {
 
   /// The home server's incidents; null hides the Incidents page.
   final IncidentSource? incidents;
+
+  /// The home server's alarm reports, offered to operators and admins;
+  /// null hides them.
+  final ReportSource? reports;
 
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
@@ -473,6 +480,14 @@ class _HomeShellState extends State<HomeShell> {
             _incidents.create();
             _go(_Page.incidents);
           },
+        ),
+      if (_canReport)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open reports',
+          icon: Icons.insights_outlined,
+          keywords: 'report kpi statistics false alarm rate response csv',
+          run: () => _openReports(this.context),
         ),
       if (user.isAdmin && widget.admin != null)
         PaletteCommand(
@@ -1155,6 +1170,7 @@ class _HomeShellState extends State<HomeShell> {
         commands: _alarms,
         incidents: _addsToIncidents,
         openIncident: _showIncident,
+        openReports: _canReport ? () => _openReports(context) : null,
       ),
       _Page.incidents => IncidentsPage(
         board: board,
@@ -1334,6 +1350,7 @@ class _HomeShellState extends State<HomeShell> {
               builder: (_) => VerifyExportDialog(source: widget.exports!),
             ),
             'settings' => _openSettings(context),
+            'reports' => _openReports(context),
             'events' => openEventPrefs(context, widget.board),
             'system' => widget.theme.set(ThemeMode.system),
             'light' => widget.theme.set(ThemeMode.light),
@@ -1401,6 +1418,8 @@ class _HomeShellState extends State<HomeShell> {
                 ],
               ),
             ),
+            if (_canReport)
+              const PopupMenuItem(value: 'reports', child: Text('Reports')),
             if (widget.user.isAdmin && widget.admin != null)
               PopupMenuItem(
                 value: 'settings',
@@ -1444,6 +1463,26 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
     ];
+  }
+
+  /// Whether the user may see alarm reports: operators and admins.
+  bool get _canReport => widget.user.canAcknowledge && widget.reports != null;
+
+  /// Opens the alarm reports of the home server, over its cameras.
+  void _openReports(BuildContext context) {
+    if (!_canReport) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ReportsPage(
+          source: widget.reports!,
+          cameras: [
+            for (final c in widget.board.cameras)
+              if (isHomeId(c.id)) c,
+          ],
+          board: widget.board,
+        ),
+      ),
+    );
   }
 
   /// Server settings at the foot of the side menu, for admins.

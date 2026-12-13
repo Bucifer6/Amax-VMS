@@ -4,6 +4,7 @@
 // ignore_for_file: avoid_print
 import 'package:amax_vms/api/audit.dart';
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/reports.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() => test('api', check, timeout: const Timeout(Duration(minutes: 2)));
@@ -42,6 +43,7 @@ Future<void> run(ApiClient c) async {
   await t('webhooks', c.webhooks);
   await t('audit', () => c.auditPage(const AuditQuery()));
   await t('audit settings', c.auditSettings);
+  await t('alarm report', () => c.alarmReport(const ReportQuery()));
   await t('integrations', c.integrations);
   await t('system', c.systemInfo);
   await t('maps', c.maps);
