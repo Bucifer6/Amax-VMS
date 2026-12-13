@@ -175,18 +175,18 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/cameras/{id}/settings` | admin | The camera's own settings, read over ONVIF: `picture` and `picture_options`, `streams` (each encoder with its options), `lens` for a motorised lens, and its `web_page`. A part the camera can't give has `picture_error` or `streams_error` instead |
 | `PUT /api/v1/cameras/{id}/settings/picture` | admin | Change picture settings (`brightness`, `contrast`, `saturation`, `sharpness`, `ir_cut`, `wdr`, `wdr_level`, `backlight`, `exposure`, `focus`, `white_balance`, `stabilization`, `defog`, `tone`, `noise_reduction`) within the options the camera gives; 400 for a value outside them |
 | `PUT /api/v1/cameras/{id}/settings/streams/{token}` `{"width", "height", "frame_rate", "bitrate_kbps", "gop", "quality"}` | admin | Change one of the camera's encoders within its options; 404 for a stream the camera doesn't have |
-| `POST /api/v1/cameras/{id}/settings/focus` `{"action": "near"}` | admin | Move a motorised lens' focus: `near` or `far` until `stop`, or `auto` to focus once |
+| `POST /api/v1/cameras/{id}/settings/focus` `{"action": "near"}` | admin | Move a motorised lens' focus: `near` or `far` until `stop`, or `auto` to focus once. A move stops by itself after 5 seconds, so a lost `stop` can't leave the lens at its end; send `near` or `far` again to keep going |
 | `PUT /api/v1/cameras/{id}/settings/orientation` `{"rotate": "ON", "degree": 180}` | admin | Turn the camera's picture, with a mode and angle from the lens' `rotate_modes` and `degrees` |
 | `PUT /api/v1/cameras/{id}/settings/ir-lamp` `{"state": "Auto"}` | admin | Switch the IR lamp `On`, `Off` or `Auto` |
 | `GET /api/v1/cameras/{id}/device` | admin | The device's `address`, whether the server reaches it over HTTPS (`secure`), and its network cards (`network`); `error` when it can't be asked |
 | `POST /api/v1/cameras/{id}/reboot` | admin | Restarts the camera: `{"status": "restarting"}` |
 | `GET /api/v1/cameras/{id}/network` | admin | The camera's network settings (`settings`: `dhcp`, `address`, `prefix`, `gateway`, `dns_from_dhcp`, `dns`, `http_port`, `https_port`, `rtsp_port`), and `move` while the server looks for it after a change |
 | `PUT /api/v1/cameras/{id}/network` | admin | Change them, with the same fields. The server follows the camera to its new address; 409 while it is still looking after the last change, 400 for an address another camera has |
-| `PUT /api/v1/cameras/{id}/privacy` `{"zones": [{"name", "points"}]}` | admin | Set privacy zones. The camera is asked to hide them itself; when it can't, they are saved anyway, the app covers them, and the answer says why |
+| `PUT /api/v1/cameras/{id}/privacy` `{"zones": [{"name", "points"}]}` | admin | Set privacy zones. The camera is asked to hide them itself; when it can't, they are saved anyway, the app covers them, and the answer says why. The camera's old masks stay until the new ones are in place, or are put back when they can't be |
 | `POST /api/v1/cameras/{id}/password` `{"password"}` | admin | Change the password on the camera itself (8 to 64 characters) and the one the server keeps |
-| `POST /api/v1/cameras/{id}/replace` `{"address", "username", "password"}` | admin | Move the camera onto another device, such as a new camera fitted in place of a broken one, keeping its name, settings and recordings; also how a changed address or password is entered. 409 when another camera uses that device, 422 when it refuses the login |
+| `POST /api/v1/cameras/{id}/replace` `{"address", "username", "password"}` | admin | Move the camera onto another device, such as a new camera fitted in place of a broken one, keeping its name, settings and recordings; also how a changed address or password is entered. 409 when another camera uses that device (at its HTTP or its HTTPS address), 422 when it refuses the login |
 | `POST /api/v1/cameras/{id}/encryption` `{"video": true}` | admin | Check the camera again and use HTTPS and RTSPS where it can; `false` moves its video back to plain RTSP. See [Encryption on every link](#encryption-on-every-link) |
-| `GET /api/v1/cameras/{id}/relays`, `POST /api/v1/cameras/{id}/relays/{token}` `{"active": true, "seconds": 5}` | operator | List the camera's outputs, or switch one on, off, or on for 1 to 600 seconds |
+| `GET /api/v1/cameras/{id}/relays`, `POST /api/v1/cameras/{id}/relays/{token}` `{"active": true, "seconds": 5}` | operator | List the camera's outputs, or switch one on, off, or on for 1 to 600 seconds (see **Camera outputs** under [Rules](#rules)) |
 | `POST /api/v1/cameras/{id}/record` `{"minutes": 30}` | operator | Record a camera now, for 1 to 480 minutes (asking again lengthens it), or stop with `{"stop": true}`; answers `{"until"}` |
 | `POST /api/v1/cameras/{id}/alarm` `{"note"}` | operator | Raise an alarm on the camera by hand, with an optional note; it waits in Alarms to be acknowledged |
 | `GET /api/v1/recording/manual` | viewer | The cameras you can see that are recording on demand (by an operator or a rule), with when each stops: `{"cameras": {"3": "2026-12-11T10:00:00Z"}}` |
@@ -202,7 +202,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/audit.csv?actor=...&action=...&q=...&after=...&before=...` | admin | The entries the same filters pick as CSV, newest first, at most 100,000 (`X-Truncated: true` when there were more). Audited as `audit.export` |
 | `GET/PUT /api/v1/audit/settings` `{"retention_days": 365}` | admin | How long the audit log is kept: 30 to 3660 days, or 0 to keep it forever (default 365). `GET` also gives `default_retention_days`, `min_retention_days` and `max_retention_days`. Keeping it for less time needs `"password"` (and `"code"`, with two-factor sign-in) unless you signed in within the last 10 minutes; without them the answer is 403 with `"password_required": true` |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
-| `GET /api/v1/status` | viewer | Each stream's state (online, recording, viewers) under `streams`, whether the media server is `available` (installed) and `running` (answering), and `checked_at`, when it last answered |
+| `GET /api/v1/status` | viewer | Each stream's state (online, recording, viewers) under `streams`, whether the media server is `available` (installed) and `running` (answering), `checked_at`, when it last answered, and `stream_errors`: cameras the server can't record, because they give no usable RTSP stream (`camera_id`, `error`) |
 | `GET /api/v1/health/overview` | operator | Everything wrong with the system in one answer: `status` (`ok`, `warning` or `critical`), `checked_at`, `problems`, and the state of the `cameras`, `storage`, `integrations`, `access_systems`, `media_server`, `certificate`, `last_backup_at`, `ai` and `server`. See [System health](#system-health) |
 | `GET /api/v1/streaming`, `PUT /api/v1/streaming` `{"max_outbound_mbps", "max_streams_per_user", "max_viewers_per_stream"}` | admin | Live video limits; `GET` also shows the live load and how cameras are reached. See [Many viewers at once](#many-viewers-at-once) |
 | `GET /api/v1/system/log?lines=500&filter=onvif` | admin | The newest lines of the server's log, with the media server's: `lines` (default 500, at most 3000), and `filter` keeps lines containing that text, case ignored |
@@ -232,7 +232,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/incidents/{id}/report` | operator | A printable report of the incident as one HTML file (audited) |
 | `GET /api/v1/reports/alarms?after=...&before=...&camera=3&group=Head%20office` | operator | Alarm figures for a range (RFC 3339 times; the last 7 days when left out, at most 366 days), for one camera, a group (with its subgroups) or every camera you can see: `totals` (`alarms`, `acknowledged`, `resolved`, `escalated`, `waiting`, `false_alarms`), `by_priority`, `by_kind`, `by_disposition`, `false_alarm_rate`, `by_day`, `by_hour`, `top_cameras`, `time_to_ack` and `time_to_resolve` (median and 90th percentile, overall and by priority), `operators`, `alarm_rate` and `truncated`. See [Reports](#reports) |
 | `GET /api/v1/reports/alarms.csv?after=...&before=...&camera=3&group=...` | operator | The same alarms as CSV, one row each, newest first (audited as `report.alarms.export`). `X-Truncated: true` when the range held more than 200,000 |
-| `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
+| `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log. The answer ends with the trailers `Amax-Sha256` and `Amax-Bytes`, to check the file against. If the recording can't be read to the end, the transfer is broken off, not ended, so a cut file is never taken for a whole one (`export.incomplete` in the audit log) |
 | `GET /api/v1/exports/verify?sha256=...` | operator | Says whether this server exported a file with this SHA-256, and which clip, by whom and when. In the app: account menu, **Check an exported clip** (the file is hashed on the device, not uploaded) |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
@@ -253,7 +253,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/mail`, `PUT /api/v1/mail` | admin | The email server: `host`, `port`, `security`, `username`, `from`, and `password`, which is never sent back (`password_set` says there is one; `clear_password` removes it) |
 | `POST /api/v1/mail/test` `{"to"}` | admin | Send a test email with the saved settings: `{"ok"}`, with `error` when it failed |
 | `GET /api/v1/email-groups`, `PUT /api/v1/email-groups` `{"groups": [{"name", "to"}]}` | admin | Email groups rules can send to; `PUT` replaces them all |
-| `GET /api/v1/recording-templates`, `PUT /api/v1/recording-templates` `{"templates": [{"name", "windows"}]}` | admin | Recording schedules cameras can share; `PUT` replaces them all and applies them to the cameras that use them |
+| `GET /api/v1/recording-templates`, `PUT /api/v1/recording-templates` `{"templates": [{"id", "name", "windows"}], "reassign": {"Office hours": "Nights"}}` | admin | Recording schedules cameras can share; `PUT` replaces them all and applies them to the cameras that use them. Send a schedule's `id` back to rename it: its cameras follow the new name. Removing a schedule that cameras use is refused (409, naming them) unless `reassign` says where they go: another schedule, or `""` for each camera's own. The answer lists the cameras `moved`; each gets a `camera.changed` event and is named in the audit log |
 | `GET /api/v1/access/systems`, `POST /api/v1/access/systems` | admin | List or add access control systems. See [Access control](#access-control) |
 | `POST /api/v1/access/systems/test` | admin | Connect to a system once, without saving, and show the doors found |
 | `PATCH /api/v1/access/systems/{id}`, `DELETE /api/v1/access/systems/{id}` | admin | Change a system (`name`, `address`, `username`, `password`, `client_id`, `disabled`, `trust_new_certificate`) or remove it |
@@ -331,17 +331,24 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 | Recordings list | `https://<server>:9996/list?path=cam1_hi` |
 | Recorded clip | `https://<server>:9996/get?path=cam1_hi&start=2026-12-10T09:00:00Z&duration=60` |
 
+Viewers can fetch at most 30 minutes of recording in one request (the app plays shorter clips); operators and admins can fetch more, and export.
+
 The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection, digital inputs and analytics need to be turned on in the camera itself. Alarm history is kept as long as recordings, and alarms in an incident until it is deleted.
 
 Camera analytics come in as detections. The server reads the ONVIF rule engine events (area intrusion `FieldDetector`, line crossing `LineDetector`, loitering, `ObjectDetection` with its classes) and the vendors' own, such as AXIS Object Analytics scenarios. When the camera says what it saw, the kind is `person` or `vehicle`; otherwise it is `object`, named after the camera's rule or scenario. A detection with no start and end, such as a line being crossed, is recorded as a moment. Detections, like motion, need no acknowledgement. Set up the rules (and, for AXIS Object Analytics, one scenario per class, such as "Humans in area") in the camera's own web page.
 
-Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. A camera can also record **only at set times**: days of the week and a window such as 18:00 to 07:00 (in the server's time zone; a window past midnight counts from the day it starts). Outside it the camera doesn't record but live video still works; the server checks schedules every 20 seconds and MediaMTX starts or stops recording without dropping the live stream. The server, not MediaMTX, deletes old recordings, every 15 minutes:
+Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. A camera can also record **only at set times**: days of the week and a window such as 18:00 to 07:00 (in the server's time zone; a window past midnight counts from the day it starts). Outside it the camera doesn't record but live video still works; the server checks schedules every 20 seconds and MediaMTX starts or stops recording without dropping the live stream. The server, not MediaMTX, deletes old recordings, every 5 minutes:
 
 - each camera's recordings go once they are older than its retention;
 - a removed camera's recordings stay until they reach the default age;
+- recording on demand (by an operator or a rule) is kept for the camera's whole retention, even on a camera that otherwise keeps only the minutes around events. It still counts after a restart, and recording on demand carries on after one until its time is up;
 - recording that a bookmark covers (a single-moment bookmark covers a minute either side) is kept until the bookmark is removed. This includes the bookmarks [incidents](#incidents) make for their alarms and recordings.
 
-The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes the oldest recordings, across all cameras, until there is enough again. It never deletes the file a camera is recording into. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
+Retention goes by the server's clock. If the clock jumps more than a day ahead (a failed clock battery, a bad time server), deleting by age stops, so the jump doesn't make every recording look old. It starts again when the clock is put right, or when the server restarts (which is how an admin confirms a new time). Health shows it as a problem.
+
+The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes recordings, across all cameras, until there is that much free and another 1% of the disk (at most 10 GB), so it doesn't have to start again a minute later. It takes first from the cameras furthest through their retention, not simply the oldest files, so cameras kept for 90 days don't lose their video to those kept for 14. It never deletes the file a camera is recording into, or recording a bookmark covers. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
+
+A recordings folder on a disk of its own (one chosen in the app or with `-recordings-dir`) is marked. If that disk drops out (a USB, iSCSI or network disk that unmounts), every camera stops recording until it is back, so the system disk doesn't fill and no video is hidden under the disk once it returns.
 
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
 
@@ -353,7 +360,7 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | App ↔ live video | WebRTC: DTLS-SRTP, always encrypted; the offer goes over the pinned HTTPS link |
 | App ↔ recordings | HTTPS to the playback service, same pinned certificate |
 | App ↔ server from outside | through the relay, still end-to-end TLS; the relay can't read it |
-| Server ↔ camera control (ONVIF) | **HTTPS when the camera has it**, else HTTP; the password is never sent in plain text either way (WS-Security digest) |
+| Server ↔ camera control (ONVIF) | **HTTPS when the camera has it**, else HTTP; the password is never sent in plain text either way (WS-Security digest, or HTTP digest for cameras that ask for it) |
 | Server ↔ camera video | **RTSPS when the camera offers it** (ONVIF Media2), else RTSP; MediaMTX answers digest challenges, so the password stays hidden whenever the camera supports digest |
 | Server ↔ MediaMTX | loopback only; MediaMTX's API needs credentials made fresh at each start |
 | Stored camera passwords | AES-GCM with `secret.key`, kept beside the database |
@@ -387,13 +394,17 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | Area | Problem | Severity |
 | --- | --- | --- |
 | `server` | The media server (MediaMTX) is not installed, has stopped answering, or stopped 3 times in 10 minutes | critical |
-| `cameras` | A camera is offline | critical |
+| `cameras` | A camera is offline, or gives no stream the server can record (no usable RTSP address) | critical |
 | `recording` | A camera should be recording now (by its schedule, or on demand) but isn't | critical |
 | `storage` | The recordings disk can't be read, or has less than half the free space the server keeps (`-min-free-gb`): deleting the oldest recordings can't keep up, so recording may stop | critical |
+| `storage` | The recordings disk is missing (unplugged or not mounted), so nothing records | critical |
+| `storage` | The server's clock jumped more than a day ahead, so old recordings are not being deleted | critical |
 | `storage` | At today's rate the disk can't hold every camera's retention, so the oldest recordings go early | warning |
+| `storage` | The disk was full, so a camera's recordings were deleted before its retention was up: it keeps about this many days | warning |
 | `integrations` | An integration is not connected, or has sent nothing for longer than its **Expect a message every** setting | warning |
 | `access` | The server can't connect to an access control system it should | warning |
 | `time` | A camera's clock was last measured further out than the allowed drift, even in **Measure only** or for a camera whose clock is left alone | warning |
+| `time` | The server's own clock is not kept right by a time server (Linux), so the cameras that follow it may all be wrong | warning |
 | `certificate` | The server's certificate has expired (critical), or expires within 30 days | warning |
 | `backup` | The settings were never backed up, or not for 30 days (the app's and the Admin Tool's backups both count) | warning |
 
@@ -411,7 +422,7 @@ Someone limited to some cameras sees the problems and counts of their cameras, t
 | --- | --- |
 | `camera.added`, `camera.removed` | A camera is added or removed |
 | `camera.changed` | An admin renamed a camera or moved it to another group |
-| `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 3 seconds) |
+| `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 3 seconds). A camera back within 20 seconds (a network blip) raises neither |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
 | `recording.manual` | Someone started a camera recording by hand, or stopped it: `data.by` and `data.until` (empty when it stopped). Everyone who can see the camera gets it |
 | `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history. Every alarm event also has `data.priority`, 1 (low) to 4 (critical) |
@@ -541,7 +552,7 @@ A rule runs at most once per camera (and per door or point) in its cooldown (onc
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 
-**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
+**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer, and still goes off if the server restarts in between. Switching an output on again while it is timed lengthens the time, never shortens it; switching it off cancels it. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
 
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
 
