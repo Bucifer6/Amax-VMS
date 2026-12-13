@@ -20,6 +20,9 @@ const (
 	RuleAlarmEnds     = "alarm.ended"
 	RuleCameraOffline = "camera.offline"
 	RuleCameraOnline  = "camera.online"
+	// RuleAlarmEscalated is an alarm nobody acknowledged in the time the
+	// alarm settings give its priority; Kinds picks alarm kinds.
+	RuleAlarmEscalated = "alarm.escalated"
 	// RuleDoor is any door event; Kinds picks granted, denied, forced...
 	RuleDoor = "door.event"
 	// RulePointActive, RulePointFault and RulePointNormal follow points
@@ -107,7 +110,7 @@ func UserActionKind(action string) string {
 }
 
 // RuleEvents lists what can start a rule.
-var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline,
+var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleAlarmEscalated, RuleCameraOffline, RuleCameraOnline,
 	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass,
 	RuleCameraAdded, RuleCameraRemoved, RuleCameraChanged, RuleRecordingStarted, RuleRecordingStopped,
 	RuleServerStarted, RuleServerStopping, RuleMailFailed, RuleUserAction,
@@ -120,8 +123,8 @@ const (
 	ActionEmail     = "email"
 	ActionHTTP      = "http"
 	ActionRelay     = "relay"
-	// ActionAlarm raises an alarm for operators to acknowledge, with Note;
-	// with Popup it also brings up a window showing Message.
+	// ActionAlarm raises an alarm for operators to acknowledge, with Note
+	// and Priority; with Popup it also brings up a window showing Message.
 	ActionAlarm = "alarm"
 	// ActionPopup shows a camera (CameraID, 0 for the event's) on every
 	// open app, with Note.
@@ -280,6 +283,9 @@ type RuleAction struct {
 	// app, showing Message (or, when empty, what happened).
 	Popup   bool   `json:"popup,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Priority is the raised alarm's, 1 (low) to 4 (critical); 0 is the
+	// alarm settings' priority for kind rule.
+	Priority int `json:"priority,omitempty"`
 }
 
 // MaxPopupMessage is the longest pop-up message an alarm can carry.
@@ -538,7 +544,13 @@ func (a *RuleAction) validate() error {
 		if a.Type != ActionAlarm || !a.Popup {
 			a.Popup, a.Message = false, ""
 		}
-		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Note: a.Note, Popup: a.Popup, Message: a.Message}
+		if a.Priority < PriorityUnknown || a.Priority > PriorityCritical {
+			return badRule("an alarm's priority is 1 (low) to 4 (critical), or 0 for the usual")
+		}
+		if a.Type != ActionAlarm {
+			a.Priority = PriorityUnknown
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Note: a.Note, Popup: a.Popup, Message: a.Message, Priority: a.Priority}
 	case ActionChat:
 		if !slices.Contains(ChatServices, a.Chat) {
 			return badRule("chat is one of %s", strings.Join(ChatServices, ", "))

@@ -33,7 +33,7 @@ type Store interface {
 	AddBookmark(ctx context.Context, b *store.Bookmark) error
 	Mail(ctx context.Context) (store.MailSettings, error)
 	Point(ctx context.Context, id int64) (store.Point, error)
-	StartAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
+	StartAlarmPriority(ctx context.Context, cameraID int64, kind, source string, at time.Time, priority int) (store.Alarm, bool, error)
 	EndAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
 	SetAlarmRule(ctx context.Context, id, ruleID int64) error
 	Alarms(ctx context.Context, f store.AlarmFilter) ([]store.Alarm, error)
@@ -214,7 +214,7 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	var door, point int64
 	var removed store.Camera
 	switch ev.Type {
-	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleCameraAdded, store.RuleCameraChanged:
+	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleAlarmEscalated, store.RuleCameraAdded, store.RuleCameraChanged:
 	case store.RuleCameraOffline, store.RuleCameraOnline, store.RuleRecordingStarted, store.RuleRecordingStopped:
 		// Each camera has a main and a second stream; rules follow the main one.
 		if role, _ := ev.Data["role"].(string); role != "" && role != "hi" {
@@ -411,7 +411,7 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 	}
 	str := func(k string) string { v, _ := ev.Data[k].(string); return v }
 	switch ev.Type {
-	case store.RuleAlarmStarts, store.RuleAlarmEnds:
+	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleAlarmEscalated:
 		// Alarms from points and doors with no camera say where instead.
 		where, sep := name, "on"
 		if cam.ID == 0 {
@@ -420,8 +420,11 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 				where = "the site"
 			}
 		}
-		if ev.Type == store.RuleAlarmEnds {
+		switch ev.Type {
+		case store.RuleAlarmEnds:
 			return fmt.Sprintf("%s ended %s %s", label(kind), sep, where)
+		case store.RuleAlarmEscalated:
+			return fmt.Sprintf("%s %s %s not acknowledged after %s", label(kind), sep, where, waited(toInt(ev.Data["waiting_seconds"])))
 		}
 		return fmt.Sprintf("%s %s %s", label(kind), sep, where)
 	case store.RuleCameraOffline:
@@ -488,6 +491,14 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 		return ev.Type
 	}
 	return ev.Type + " on " + name
+}
+
+// waited says how long an alarm has waited, in whole minutes.
+func waited(seconds int64) string {
+	if m := seconds / 60; m != 1 {
+		return fmt.Sprintf("%d min", m)
+	}
+	return "1 min"
 }
 
 func doorLabel(kind string) string {
@@ -707,7 +718,7 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 				return err
 			}
 			if ok && e.Bus != nil {
-				e.Bus.Publish(events.New("alarm.acknowledged", acked.CameraID, map[string]any{"alarm_id": acked.ID, "kind": acked.Kind, "by": by, "rule_id": r.ID}))
+				e.Bus.Publish(events.New("alarm.acknowledged", acked.CameraID, map[string]any{"alarm_id": acked.ID, "kind": acked.Kind, "priority": acked.Priority, "by": by, "rule_id": r.ID}))
 			}
 		}
 		return nil
@@ -788,7 +799,7 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 	if at.IsZero() {
 		at = time.Now()
 	}
-	al, isNew, err := e.Store.StartAlarm(ctx, camID, AlarmKind, source, at)
+	al, isNew, err := e.Store.StartAlarmPriority(ctx, camID, AlarmKind, source, at, a.Priority)
 	if err != nil {
 		return err
 	}
@@ -798,7 +809,7 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 		}
 	}
 	if isNew && e.Bus != nil {
-		data := map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID}
+		data := map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "priority": al.Priority, "source": source, "rule_id": r.ID}
 		if a.Popup {
 			// Open apps bring up a window with this message.
 			msg := a.Message
@@ -818,7 +829,7 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 		return err
 	}
 	if ended && e.Bus != nil {
-		end := events.New("alarm.ended", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID, "started_at": al.Started})
+		end := events.New("alarm.ended", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "priority": al.Priority, "source": source, "rule_id": r.ID, "started_at": al.Started})
 		end.At = at
 		e.Bus.Publish(end)
 	}

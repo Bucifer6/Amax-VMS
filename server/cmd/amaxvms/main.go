@@ -213,6 +213,8 @@ func serve(ctx context.Context, args []string) error {
 	}
 	watcher := &alarms.Watcher{Store: db, Bus: bus, Log: log}
 	go watcher.Run(ctx)
+	// Alarms nobody acknowledges in time are escalated, every 30 s.
+	go (&alarms.Escalator{Store: db, Bus: bus, Log: log}).Run(ctx)
 	liveBoxes := &analytics.Live{}
 	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Live: liveBoxes, Interval: max(*analyticsEvery, 200*time.Millisecond)}
 	ai := loadAI(*ortPath, *aiDevice, log)

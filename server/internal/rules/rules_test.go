@@ -97,11 +97,14 @@ func (f *fakeStore) Point(_ context.Context, id int64) (store.Point, error) {
 	}
 	return p, nil
 }
-func (f *fakeStore) StartAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+func (f *fakeStore) StartAlarmPriority(_ context.Context, cam int64, kind, source string, at time.Time, priority int) (store.Alarm, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.alarms = append(f.alarms, fmt.Sprintf("%d %s %s", cam, kind, source))
-	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
+	if priority == 0 {
+		priority = store.DefaultPriority(kind)
+	}
+	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at, Priority: priority}, true, nil
 }
 func (f *fakeStore) EndAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
 	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
@@ -367,7 +370,7 @@ func TestAlarmPopup(t *testing.T) {
 			Actions: []store.RuleAction{
 				{Type: store.ActionAlarm, Popup: true, Message: "Call the fire brigade"},
 				{Type: store.ActionAlarm, CameraID: 2, Popup: true},
-				{Type: store.ActionAlarm, CameraID: 3},
+				{Type: store.ActionAlarm, CameraID: 3, Priority: store.PriorityCritical},
 			}}},
 	}
 	bus := &events.Bus{}
@@ -395,6 +398,34 @@ func TestAlarmPopup(t *testing.T) {
 	}
 	if d := got[3]; d["popup"] != nil || d["message"] != nil {
 		t.Errorf("camera 3 = %v", d)
+	}
+	// A rule's alarm is high priority unless the action says otherwise.
+	if got[1]["priority"] != store.PriorityHigh || got[3]["priority"] != store.PriorityCritical {
+		t.Errorf("priorities: %v %v", got[1]["priority"], got[3]["priority"])
+	}
+}
+
+// An alarm nobody acknowledged in time can start a rule, so someone is
+// told; the rule's own name and the wait are in what it says.
+func TestAlarmEscalatedStartsRules(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Kitchen"}},
+		rules: []store.Rule{{ID: 1, Name: "Unattended fire", Enabled: true,
+			When:    store.RuleTrigger{Event: store.RuleAlarmEscalated, Kinds: []string{"fire"}},
+			Actions: []store.RuleAction{{Type: store.ActionBookmark}}}},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	e.Handle(ctx, events.New(store.RuleAlarmEscalated, 1, map[string]any{"alarm_id": int64(7), "kind": "motion", "waiting_seconds": int64(400)}))
+	e.Handle(ctx, events.New(store.RuleAlarmEscalated, 1, map[string]any{"alarm_id": int64(8), "kind": "fire", "priority": 4, "escalations": 3, "waiting_seconds": int64(400)}))
+	e.Wait()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.bookmarks) != 1 || st.bookmarks[0].Note != "Fire on Kitchen not acknowledged after 6 min" {
+		t.Fatalf("bookmarks = %+v", st.bookmarks)
+	}
+	if err := (&store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleAlarmEscalated}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}).Validate(); err != nil {
+		t.Fatalf("escalated is not a rule event: %v", err)
 	}
 }
 

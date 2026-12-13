@@ -57,7 +57,8 @@ func TestWatcherRecordsAndPublishes(t *testing.T) {
 			t.Fatalf("events so far: %+v", got)
 		}
 	}
-	if got[0].Type != Started || got[1].Type != Ended || got[0].CameraID != cam.ID || got[0].Data["kind"] != "motion" {
+	if got[0].Type != Started || got[1].Type != Ended || got[0].CameraID != cam.ID || got[0].Data["kind"] != "motion" ||
+		got[0].Data["priority"] != store.PriorityLow || got[1].Data["priority"] != store.PriorityLow {
 		t.Fatalf("events = %+v", got)
 	}
 	if !got[1].At.Equal(t0.Add(5 * time.Second)) {

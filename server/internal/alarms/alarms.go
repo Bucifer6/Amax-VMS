@@ -177,7 +177,7 @@ func (w *Watcher) handle(ctx context.Context, cameraID int64, a onvif.Alarm) {
 	if !isNew || w.Bus == nil {
 		return
 	}
-	data := map[string]any{"alarm_id": rec.ID, "kind": a.Kind}
+	data := map[string]any{"alarm_id": rec.ID, "kind": a.Kind, "priority": rec.Priority}
 	if a.Source != "" {
 		data["source"] = a.Source
 	}
