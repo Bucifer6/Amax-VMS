@@ -61,6 +61,15 @@ class FleetSite {
   Camera camera(Camera c) => c.onSite(global(c.id), name);
   Alarm alarm(Alarm a) => a.withIds(global(a.id), global(a.cameraId));
 
+  Bookmark bookmark(Bookmark b) => Bookmark(
+    id: global(b.id),
+    cameraId: global(b.cameraId),
+    start: b.start,
+    end: b.end,
+    note: b.note,
+    by: b.by,
+  );
+
   /// A button with app-wide ids. Buttons from servers other than home
   /// carry the server's name, as two servers may both have an "Open gate".
   ActionButton button(ActionButton b) => ActionButton(
@@ -117,7 +126,8 @@ class FleetSource
         PtzSource,
         CameraDeviceSource,
         CameraNetworkSource,
-        SetupSource {
+        SetupSource,
+        BookmarkSource {
   FleetSource(this.sites, {this.retryAfter = const Duration(seconds: 30)})
     : assert(sites.isNotEmpty),
       assert(sites.first.offset == 0);
@@ -417,6 +427,60 @@ class FleetSource
   @override
   Future<List<DataSource>> dataSources() =>
       _as<ActionSource>(home).dataSources();
+
+  // ---- BookmarkSource: each server keeps its own cameras' bookmarks ----
+
+  @override
+  Future<List<Bookmark>> bookmarks({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    String query = '',
+    int limit = 200,
+  }) async {
+    if (cameraId != null) {
+      final s = siteOf(cameraId);
+      return [
+        for (final b in await _as<BookmarkSource>(s).bookmarks(
+          cameraId: s.local(cameraId),
+          after: after,
+          before: before,
+          query: query,
+          limit: limit,
+        ))
+          s.bookmark(b),
+      ];
+    }
+    final all = await _all(
+      (s) => _as<BookmarkSource>(s)
+          .bookmarks(after: after, before: before, query: query, limit: limit),
+    );
+    final merged = [
+      for (final (s, list) in all)
+        for (final b in list) s.bookmark(b),
+    ]..sort((a, b) => b.start.compareTo(a.start));
+    return merged.take(limit).toList();
+  }
+
+  @override
+  Future<Bookmark> addBookmark(
+    int cameraId,
+    DateTime start,
+    String note, {
+    DateTime? end,
+  }) async {
+    final s = siteOf(cameraId);
+    return s.bookmark(
+      await _as<BookmarkSource>(s)
+          .addBookmark(s.local(cameraId), start, note, end: end),
+    );
+  }
+
+  @override
+  Future<void> deleteBookmark(int id) {
+    final s = siteOf(id);
+    return _as<BookmarkSource>(s).deleteBookmark(s.local(id));
+  }
 
   // ---- LiveBoxSource ----
 

@@ -9,10 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'board_test.dart' show FakeSource, alarmEv;
 
-/// A server with tile actions, PTZ and action buttons, recording which
-/// ids it was asked about.
+/// A server with tile actions, PTZ, action buttons and bookmarks,
+/// recording which ids it was asked about.
 class SiteSource extends FakeSource
-    implements TileActionSource, PtzSource, ActionSource {
+    implements TileActionSource, PtzSource, ActionSource, BookmarkSource {
   SiteSource(String prefix) {
     cams = [
       Camera(
@@ -73,6 +73,38 @@ class SiteSource extends FakeSource
   @override
   Future<void> pressButton(int id, {int cameraId = 0}) async =>
       asked.add('press $id on $cameraId');
+
+  /// Bookmarks kept on this server, in its own ids.
+  List<Bookmark> marks = const [];
+
+  @override
+  Future<List<Bookmark>> bookmarks({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    String query = '',
+    int limit = 200,
+  }) async {
+    asked.add('bookmarks ${cameraId ?? 'all'}');
+    return [
+      for (final m in marks)
+        if (cameraId == null || m.cameraId == cameraId) m,
+    ];
+  }
+
+  @override
+  Future<Bookmark> addBookmark(
+    int cameraId,
+    DateTime start,
+    String note, {
+    DateTime? end,
+  }) async {
+    asked.add('bookmark $cameraId');
+    return Bookmark(id: 9, cameraId: cameraId, start: start, note: note);
+  }
+
+  @override
+  Future<void> deleteBookmark(int id) async => asked.add('unmark $id');
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
@@ -203,6 +235,38 @@ void main() {
     expect(b.acked, [1]);
     expect(a.acked, isEmpty);
     expect(acked.id, 3 * siteStride + 1);
+  });
+
+  test('bookmarks merge newest first and change on their server', () async {
+    a.marks = [
+      Bookmark(id: 1, cameraId: 1, start: DateTime(2026, 1, 1), note: 'Van'),
+    ];
+    b.marks = [
+      Bookmark(id: 1, cameraId: 2, start: DateTime(2026, 1, 2), note: 'Gate'),
+    ];
+    final all = await fleet.bookmarks();
+    expect([for (final x in all) x.id], [3 * siteStride + 1, 1]);
+    expect(all.first.cameraId, 3 * siteStride + 2);
+    expect(all.first.note, 'Gate');
+    expect((await fleet.bookmarks(limit: 1)).single.note, 'Gate');
+    // A camera's bookmarks come from its own server, asked in its own ids.
+    a.asked.clear();
+    b.asked.clear();
+    final one = await fleet.bookmarks(cameraId: 3 * siteStride + 2);
+    expect(one.single.id, 3 * siteStride + 1);
+    expect(b.asked, ['bookmarks 2']);
+    expect(a.asked, isEmpty);
+    final added = await fleet.addBookmark(
+      3 * siteStride + 2,
+      DateTime(2026, 1, 3),
+      'Parcel',
+    );
+    expect(b.asked.last, 'bookmark 2');
+    expect(added.id, 3 * siteStride + 9);
+    expect(added.cameraId, 3 * siteStride + 2);
+    await fleet.deleteBookmark(3 * siteStride + 1);
+    expect(b.asked.last, 'unmark 1');
+    expect(a.asked, isEmpty);
   });
 
   test(
