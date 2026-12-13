@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 const testFingerprint =
     '4dfb70144de2d8426db3e500d194b1f7e2a5a7b727b4138fa5767b1192a2c50a';
+
+/// Completed when the app hangs up on the long export of camera 2.
+Completer<void>? longExportStopped;
 
 /// A small HTTPS server with the test certificate that mimics the VMS API.
 Future<HttpServer> fakeServer() async {
@@ -85,6 +89,19 @@ Future<HttpServer> fakeServer() async {
         } else {
           res.headers.contentType = ContentType('video', 'mp4');
           res.write('clip-bytes');
+        }
+      case 'GET /api/v1/cameras/2/export' when auth == 'Bearer t0k':
+        // A long clip that keeps coming until the app hangs up.
+        res.headers.contentType = ContentType('video', 'mp4');
+        try {
+          for (var i = 0; i < 1000; i++) {
+            res.add(List.filled(1024, i % 256));
+            await res.flush();
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        } catch (_) {
+          longExportStopped?.complete();
+          return;
         }
       case 'GET /list'
           when auth == 'Basic ${base64Encode(utf8.encode('john:t0k'))}':
@@ -295,6 +312,48 @@ void main() {
           'nothing was recorded in that time',
         ),
       ),
+    );
+    c.close();
+  });
+
+  test('a cancelled export stops and hangs up on the server', () async {
+    final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+      ..token = 't0k';
+    longExportStopped = Completer<void>();
+    final stop = Completer<void>();
+    var seen = 0;
+    await expectLater(
+      c.exportClip(
+        2,
+        DateTime.utc(2026, 12, 10, 9),
+        DateTime.utc(2026, 12, 10, 11),
+        _Collect(),
+        onBytes: (n) {
+          seen = n;
+          if (n >= 4096 && !stop.isCompleted) stop.complete();
+        },
+        cancel: stop.future,
+      ),
+      throwsA(isA<ExportCancelled>()),
+    );
+    expect(seen, lessThan(1024 * 1000));
+    // The server notices and stops reading the recording.
+    await longExportStopped!.future.timeout(const Duration(seconds: 10));
+    c.close();
+  });
+
+  test('an export cancelled before the server answers stops too', () async {
+    final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+      ..token = 't0k';
+    await expectLater(
+      c.exportClip(
+        1,
+        DateTime.utc(2026, 12, 10, 9),
+        DateTime.utc(2026, 12, 10, 9, 1),
+        _Collect(),
+        cancel: Future.value(),
+      ),
+      throwsA(isA<ExportCancelled>()),
     );
     c.close();
   });

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../ui/file_dialogs.dart';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -74,7 +75,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   PlaybackProxy? _proxy;
   final _subs = <StreamSubscription<Object?>>[];
 
-  late DateTime _day = widget.startAt ?? DateTime.now();
+  // The local day, also when the moment to start at came as a UTC time
+  // (such as the start of a recorded span).
+  late DateTime _day = (widget.startAt ?? DateTime.now()).toLocal();
   late DateTime? _seek = widget.startAt;
   List<RecordingSpan> _spans = const [];
   List<Alarm> _alarms = const [];
@@ -94,6 +97,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   DateTime? get _now => _clipStart?.add(_position);
 
+  /// Counts day loads, so an older day's answer that comes late is
+  /// dropped instead of drawn over the day now picked.
+  int _dayRun = 0;
+
   @override
   void initState() {
     super.initState();
@@ -106,7 +113,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       }),
     );
     _subs.add(
-      _player.stream.playing.listen((p) => setState(() => _playing = p)),
+      _player.stream.playing.listen((p) {
+        if (mounted) setState(() => _playing = p);
+      }),
     );
     _subs.add(
       _player.stream.completed.listen((done) {
@@ -135,6 +144,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _loadDay() async {
+    final run = ++_dayRun;
     setState(() {
       _loading = true;
       _error = null;
@@ -164,7 +174,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
             ) ??
             const [];
       } catch (_) {}
-      if (!mounted) return;
+      if (!mounted || run != _dayRun) return;
       setState(() {
         _spans = spans;
         _alarms = alarms;
@@ -185,10 +195,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
         _play(t.isBefore(last.start) ? last.start : t);
       } else {
         await _player.stop();
-        setState(() => _clipStart = null);
+        if (mounted && run == _dayRun) setState(() => _clipStart = null);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && run == _dayRun) {
         setState(() {
           _loading = false;
           _error = errorText(e);
@@ -310,24 +320,23 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
     if (path == null || !mounted) return;
     final file = File(path);
-    final progress = ValueNotifier<int>(0);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('Exporting clip'),
-        content: ValueListenableBuilder(
-          valueListenable: progress,
-          builder: (context, n, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const LinearProgressIndicator(),
-              const SizedBox(height: 16),
-              Text('${(n / 1048576).toStringAsFixed(1)} MB saved'),
-            ],
-          ),
-        ),
+    final progress = ValueNotifier<ExportProgress>(const (0, Duration.zero));
+    final stop = Completer<void>();
+    BuildContext? dialog;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) {
+          dialog = context;
+          return ExportProgressDialog(
+            length: to.difference(from),
+            progress: progress,
+            onCancel: () {
+              if (!stop.isCompleted) stop.complete();
+            },
+          );
+        },
       ),
     );
     String? hash;
@@ -339,20 +348,31 @@ class _PlaybackPageState extends State<PlaybackPage> {
         from,
         to,
         out,
-        onBytes: (n) => progress.value = n,
+        onBytes: (n) => progress.value = (n, progress.value.$2),
+        onTime: (t) => progress.value = (progress.value.$1, t),
+        cancel: stop.future,
       );
     } catch (e) {
       error = e;
     }
-    await out.close();
+    try {
+      await out.close();
+    } catch (_) {}
     if (error != null) {
+      // A part of a clip is no evidence; don't leave it looking like one.
       try {
         await file.delete();
       } catch (_) {}
     }
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    // The dialog closes even when this page has gone meanwhile.
+    final shown = dialog;
+    if (shown != null && shown.mounted) Navigator.of(shown).pop();
     progress.dispose();
+    if (!mounted) return;
+    if (error is ExportCancelled) {
+      _snack('Export cancelled. The part already saved was deleted.');
+      return;
+    }
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -362,9 +382,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
               ? 'Saved to $path\n\nSHA-256: $hash\n\n'
                     'The server keeps the same fingerprint in its audit log, '
                     'so this copy can be checked later.'
-              : error is ApiException
-              ? error.message
-              : '$error',
+              : errorText(error),
         ),
         actions: [
           FilledButton(
@@ -433,12 +451,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
               if (!await confirmRemoveBookmark(context, b)) return;
               try {
                 await widget.bookmarks!.deleteBookmark(b.id);
-              } on ApiException catch (e) {
-                _snack('Could not remove the bookmark: ${e.message}');
+              } catch (e) {
+                if (mounted) {
+                  _snack('Could not remove the bookmark: ${errorText(e)}');
+                }
                 return;
               }
               await _reloadBookmarks();
-              setSheet(() {});
+              // The sheet may have been closed while it was removed.
+              if (context.mounted) setSheet(() {});
             },
           ),
         ),
@@ -457,13 +478,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final keep = widget.media.retentionDays > 0
         ? widget.media.retentionDays
         : 365;
+    final first = today.subtract(Duration(days: keep));
     final picked = await showDatePicker(
       context: context,
       initialDate: _day,
-      firstDate: today.subtract(Duration(days: keep)),
+      // An alarm older than the recordings kept still opens on its day.
+      firstDate: _day.isBefore(first) ? _day : first,
       lastDate: today,
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() => _day = picked);
       _loadDay();
     }
@@ -720,6 +743,81 @@ class _Message extends StatelessWidget {
         textAlign: TextAlign.center,
         style: const TextStyle(color: Colors.white70),
       ),
+    ),
+  );
+}
+
+/// How far an export has got: the bytes saved, and how far into the clip
+/// the video has come.
+typedef ExportProgress = (int bytes, Duration received);
+
+/// Shows an export as it runs, against the clip's length, with a way to
+/// stop it. Back does nothing while it runs, so an export is never left
+/// going with nothing on screen.
+class ExportProgressDialog extends StatefulWidget {
+  const ExportProgressDialog({
+    super.key,
+    required this.length,
+    required this.progress,
+    required this.onCancel,
+  });
+
+  /// How long the clip is.
+  final Duration length;
+  final ValueListenable<ExportProgress> progress;
+  final VoidCallback onCancel;
+
+  @override
+  State<ExportProgressDialog> createState() => _ExportProgressDialogState();
+}
+
+class _ExportProgressDialogState extends State<ExportProgressDialog> {
+  bool _cancelling = false;
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    child: AlertDialog(
+      title: const Text('Exporting clip'),
+      content: ValueListenableBuilder(
+        valueListenable: widget.progress,
+        builder: (context, p, _) {
+          final (bytes, received) = p;
+          final total = widget.length.inMilliseconds;
+          final done = total <= 0 || received <= Duration.zero
+              ? null
+              : (received.inMilliseconds / total).clamp(0.0, 1.0);
+          final mb = '${(bytes / 1048576).toStringAsFixed(1)} MB saved';
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LinearProgressIndicator(value: _cancelling ? null : done),
+              const SizedBox(height: 16),
+              Text(
+                _cancelling
+                    ? 'Cancelling…'
+                    : done == null
+                    ? 'Starting… $mb'
+                    : '${formatLength(received)} of '
+                          '${formatLength(widget.length)} '
+                          '(${(done * 100).floor()}%). $mb',
+              ),
+            ],
+          );
+        },
+      ),
+      actions: [
+        TextButton(
+          onPressed: _cancelling
+              ? null
+              : () {
+                  setState(() => _cancelling = true);
+                  widget.onCancel();
+                },
+          child: const Text('Cancel'),
+        ),
+      ],
     ),
   );
 }

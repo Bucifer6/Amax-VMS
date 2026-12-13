@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'clocks.dart';
 import 'event_prefs.dart';
 import 'models.dart';
+import 'mp4_clock.dart';
 import 'relay.dart';
 
 export 'relay.dart' show RelayAddress, RelayTunnel;
@@ -22,6 +23,14 @@ class ApiException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// An export stopped because the user cancelled it.
+class ExportCancelled implements Exception {
+  const ExportCancelled();
+
+  @override
+  String toString() => 'The export was cancelled.';
 }
 
 /// Words for an error, for people: the server's own message, or a plain
@@ -1824,15 +1833,21 @@ class ApiClient
   }
 
   /// Downloads a recorded clip of [cameraId] from [start] to [end] into
-  /// [out] (operators and admins). Calls [onBytes] as data arrives and
-  /// returns the file's SHA-256, which the server also writes to its audit
-  /// log.
+  /// [out] (operators and admins). Calls [onBytes] as data arrives, and
+  /// [onTime] with how far into the clip the video has come, and returns
+  /// the file's SHA-256, which the server also writes to its audit log.
+  ///
+  /// When [cancel] completes, the transfer stops, the connection closes
+  /// (so the server stops reading the recording) and [ExportCancelled] is
+  /// thrown.
   Future<String> exportClip(
     int cameraId,
     DateTime start,
     DateTime end,
     IOSink out, {
     void Function(int bytes)? onBytes,
+    void Function(Duration received)? onTime,
+    Future<void>? cancel,
   }) async {
     final url = base.replace(
       path: '/api/v1/cameras/$cameraId/export',
@@ -1841,7 +1856,28 @@ class ApiClient
         'end': end.toUtc().toIso8601String(),
       },
     );
-    final req = await _http.getUrl(url);
+    var cancelled = false;
+    HttpClientRequest? pending;
+    StreamSubscription<List<int>>? sub;
+    Completer<void>? done;
+    unawaited(
+      cancel?.then((_) {
+        cancelled = true;
+        final d = done;
+        if (d == null) {
+          // Still waiting for the server to answer.
+          pending?.abort(const ExportCancelled());
+        } else if (!d.isCompleted) {
+          d.completeError(const ExportCancelled());
+          sub?.cancel();
+        }
+      }),
+    );
+    final req = pending = await _http.getUrl(url);
+    if (cancelled) {
+      req.abort(const ExportCancelled());
+      throw const ExportCancelled();
+    }
     req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     final res = await req.close();
     if (res.statusCode != HttpStatus.ok) {
@@ -1856,13 +1892,34 @@ class ApiClient
     }
     final digest = _DigestSink();
     final hash = sha256.startChunkedConversion(digest);
+    final clock = onTime == null ? null : Mp4Clock();
     var n = 0;
-    await for (final chunk in res) {
-      out.add(chunk);
-      hash.add(chunk);
-      n += chunk.length;
-      onBytes?.call(n);
+    final finished = done = Completer<void>();
+    sub = res.listen(
+      (chunk) {
+        out.add(chunk);
+        hash.add(chunk);
+        n += chunk.length;
+        onBytes?.call(n);
+        if (clock != null) {
+          final before = clock.received;
+          clock.add(chunk);
+          if (clock.received != before) onTime!(clock.received);
+        }
+      },
+      onError: (Object e, StackTrace s) {
+        if (!finished.isCompleted) finished.completeError(e, s);
+      },
+      onDone: () {
+        if (!finished.isCompleted) finished.complete();
+      },
+      cancelOnError: true,
+    );
+    if (cancelled) {
+      finished.completeError(const ExportCancelled());
+      await sub.cancel();
     }
+    await finished.future;
     hash.close();
     await out.flush();
     return digest.value.toString();
