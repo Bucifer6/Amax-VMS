@@ -13,6 +13,9 @@ func TestLaunchdPlist(t *testing.T) {
 		"<string>/Library/Application Support/Amax VMS</string>",
 		"<string>a&amp;b</string>",
 		"<key>KeepAlive</key>",
+		// The server runs as its own account, not as root.
+		"<key>UserName</key>\n\t<string>_amaxvms</string>",
+		"<key>GroupName</key>\n\t<string>_amaxvms</string>",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("plist lacks %q:\n%s", want, p)

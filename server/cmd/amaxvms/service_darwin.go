@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -17,6 +18,13 @@ const (
 	launchdLabel = "com.amaxvms.server"
 	plistPath    = "/Library/LaunchDaemons/" + launchdLabel + ".plist"
 )
+
+// serviceUser is the hidden system account, and group, the server runs
+// as. The server reads camera replies, uploads and video from the
+// network, so a flaw there must not hand over the whole computer, as it
+// would if it ran as root, which services installed by earlier releases
+// did. Its name starts with an underscore, as macOS's own daemons' do.
+const serviceUser = "_amaxvms"
 
 func defaultServiceDataDir() string { return "/Library/Application Support/Amax VMS" }
 func serviceBinDir() string         { return "/usr/local/amaxvms" }
@@ -44,11 +52,17 @@ func stopService() error {
 }
 
 func installService(exe, dataDir, recDir string, args []string) error {
+	if err := ensureServiceUser(dataDir); err != nil {
+		return err
+	}
 	for _, d := range []string{dataDir, recDir} {
 		if d == "" {
 			continue
 		}
 		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
+		if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, d); err != nil {
 			return err
 		}
 	}
@@ -67,8 +81,62 @@ func removeService() error {
 	return os.Remove(plistPath)
 }
 
+// ensureServiceUser creates the hidden account and group the server runs
+// as, with the data folder as its home, the way macOS's own daemons have
+// theirs. It has no password and can't sign in.
+func ensureServiceUser(home string) error {
+	if exec.Command("dscl", ".", "-read", "/Users/"+serviceUser).Run() == nil {
+		return nil
+	}
+	users, err := exec.Command("dscl", ".", "-list", "/Users", "UniqueID").Output()
+	if err != nil {
+		return fmt.Errorf("can't list this Mac's accounts: %w", err)
+	}
+	groups, err := exec.Command("dscl", ".", "-list", "/Groups", "PrimaryGroupID").Output()
+	if err != nil {
+		return fmt.Errorf("can't list this Mac's groups: %w", err)
+	}
+	uids, gids := dsclIDs(string(users)), dsclIDs(string(groups))
+	id, err := freeSystemID(uids, gids)
+	if err != nil {
+		return err
+	}
+	gid, ok := gids[serviceUser]
+	if !ok {
+		gid = id
+		if err := dsclCreate("/Groups/"+serviceUser,
+			"PrimaryGroupID", strconv.Itoa(gid),
+			"RealName", "Amax VMS server",
+			"Password", "*"); err != nil {
+			return err
+		}
+	}
+	return dsclCreate("/Users/"+serviceUser,
+		"UniqueID", strconv.Itoa(id),
+		"PrimaryGroupID", strconv.Itoa(gid),
+		"UserShell", "/usr/bin/false",
+		"NFSHomeDirectory", home,
+		"RealName", "Amax VMS server",
+		"Password", "*",
+		"IsHidden", "1")
+}
+
+// dsclCreate makes a directory record and sets its attributes, given as
+// name and value pairs.
+func dsclCreate(record string, attrs ...string) error {
+	if err := runCmd("dscl", ".", "-create", record); err != nil {
+		return err
+	}
+	for i := 0; i+1 < len(attrs); i += 2 {
+		if err := runCmd("dscl", ".", "-create", record, attrs[i], attrs[i+1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // launchdPlist is the launch daemon definition: started at boot, and
-// started again if it stops.
+// started again if it stops, as the server's own account.
 func launchdPlist(exe, dataDir string, args []string) string {
 	var b strings.Builder
 	for _, a := range append([]string{exe}, args...) {
@@ -79,12 +147,16 @@ func launchdPlist(exe, dataDir string, args []string) string {
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>%s</string>
+	<string>%[1]s</string>
+	<key>UserName</key>
+	<string>%[4]s</string>
+	<key>GroupName</key>
+	<string>%[4]s</string>
 	<key>ProgramArguments</key>
 	<array>
-%s	</array>
+%[2]s	</array>
 	<key>WorkingDirectory</key>
-	<string>%s</string>
+	<string>%[3]s</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -96,7 +168,7 @@ func launchdPlist(exe, dataDir string, args []string) string {
 	</dict>
 </dict>
 </plist>
-`, launchdLabel, b.String(), html.EscapeString(dataDir))
+`, launchdLabel, b.String(), html.EscapeString(dataDir), serviceUser)
 }
 
 // systemService is the launch daemon, for the Admin Tool.
@@ -167,7 +239,16 @@ func (systemService) Logs(dataDir string, lines int) (string, error) {
 	return tailFile(filepath.Join(dataDir, "amaxvms.log"), lines)
 }
 
-func (systemService) Own(string) error { return nil }
+// Own gives a path the tool wrote, as root, to the server's account.
+func (systemService) Own(path string) error {
+	return runCmd("chown", "-R", serviceUser+":"+serviceUser, path)
+}
+
+// grantFolderHint says how to give a folder the server can't write to
+// the service's account.
+func grantFolderHint(dir string) string {
+	return fmt.Sprintf("The server runs as the %[1]s user: make the folder and give it to that user with\n  sudo mkdir -p '%[2]s' && sudo chown %[1]s: '%[2]s'\nthen try again", serviceUser, dir)
+}
 
 // plistArgs reads ProgramArguments from a launchd plist.
 func plistArgs(b []byte) ([]string, error) {

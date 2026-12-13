@@ -166,18 +166,41 @@ func stopAndWait(s *mgr.Service) error {
 	return errors.New("the service did not stop within 30 seconds")
 }
 
-func installService(exe, dataDir, recDir string, args []string) error {
-	// Only the system and administrators may read the data folder: it
-	// holds the admin token, the TLS key and the recordings.
-	for _, d := range []string{dataDir, recDir} {
+// serviceAccount is the account the service runs as: a virtual account
+// Windows keeps for this service alone, with no password and no rights
+// beyond the folders it is given. The server reads camera replies,
+// uploads and video from the network, so a flaw there must not hand over
+// the whole computer, as it would under LocalSystem, which services
+// installed by earlier releases ran as.
+const serviceAccount = `NT SERVICE\` + serviceName
+
+// folderGrants is the icacls command line that limits a folder to the
+// system, administrators and the service's own account. Only they may
+// read the data folder: it holds the admin token, the TLS key and the
+// recordings. The service may change files but not their permissions.
+func folderGrants(dir string) []string {
+	return []string{dir, "/inheritance:r",
+		"/grant:r", "*S-1-5-18:(OI)(CI)F",
+		"/grant:r", "*S-1-5-32-544:(OI)(CI)F",
+		"/grant:r", serviceAccount + ":(OI)(CI)M"}
+}
+
+// giveFolders gives the data and recordings folders to the service's
+// account. The account exists once the service does, so this comes after
+// the service is created and before it is moved to that account.
+func giveFolders(dirs ...string) error {
+	for _, d := range dirs {
 		if d == "" {
 			continue
 		}
-		if err := runCmd("icacls", d, "/inheritance:r",
-			"/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
+		if err := runCmd("icacls", folderGrants(d)...); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func installService(exe, dataDir, recDir string, args []string) error {
 	args = append(args, "-log", filepath.Join(dataDir, "amaxvms.log"))
 	m, err := mgr.Connect()
 	if err != nil {
@@ -189,25 +212,34 @@ func installService(exe, dataDir, recDir string, args []string) error {
 		Description:      "Records and serves the cameras of Amax VMS.",
 		StartType:        mgr.StartAutomatic,
 		DelayedAutoStart: true,
+		ServiceStartName: serviceAccount,
+		SidType:          windows.SERVICE_SID_TYPE_UNRESTRICTED,
 	}
 	s, err := m.OpenService(serviceName)
-	if err == nil {
+	created := false
+	if err != nil {
+		if s, err = m.CreateService(serviceName, exe, cfg, args...); err != nil {
+			return err
+		}
+		created = true
+	}
+	defer s.Close()
+	if err := giveFolders(dataDir, recDir); err != nil {
+		return err
+	}
+	if !created {
 		// Already installed: update it in place.
 		cur, err := s.Config()
 		if err != nil {
-			s.Close()
 			return err
 		}
 		cur.DisplayName, cur.Description, cur.StartType, cur.DelayedAutoStart = cfg.DisplayName, cfg.Description, cfg.StartType, cfg.DelayedAutoStart
+		cur.ServiceStartName, cur.SidType = cfg.ServiceStartName, cfg.SidType
 		cur.BinaryPathName = commandLine(exe, args)
 		if err := s.UpdateConfig(cur); err != nil {
-			s.Close()
 			return err
 		}
-	} else if s, err = m.CreateService(serviceName, exe, cfg, args...); err != nil {
-		return err
 	}
-	defer s.Close()
 	// Start again after a failure: after 5 s, then 10 s and 60 s.
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
@@ -224,6 +256,31 @@ func installService(exe, dataDir, recDir string, args []string) error {
 		return err
 	}
 	return s.Start()
+}
+
+// leaveLocalSystem moves a service installed by an earlier release, which
+// ran as LocalSystem, to its own account, giving that account its folders
+// first. The installer starts the service this way on an upgrade. A
+// service an administrator moved to another account is left alone, and on
+// any failure the service keeps the account it had.
+func leaveLocalSystem(s *mgr.Service) error {
+	cur, err := s.Config()
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(cur.ServiceStartName, "LocalSystem") {
+		return nil
+	}
+	words, err := windows.DecomposeCommandLine(cur.BinaryPathName)
+	if err != nil || len(words) == 0 {
+		return fmt.Errorf("can't read the service's command line: %v", err)
+	}
+	c := parseServiceArgs(words[0], words[1:])
+	if err := giveFolders(c.DataDir, c.RecordingsDir); err != nil {
+		return err
+	}
+	cur.ServiceStartName, cur.SidType = serviceAccount, windows.SERVICE_SID_TYPE_UNRESTRICTED
+	return s.UpdateConfig(cur)
 }
 
 func removeService() error {
@@ -328,6 +385,9 @@ func (systemService) Control(action string) error {
 			return nil
 		}
 		if action == "start" || action == "restart" {
+			if err := leaveLocalSystem(s); err != nil {
+				fmt.Fprintf(os.Stderr, "The service still runs as LocalSystem: %v\n", err)
+			}
 			return s.Start()
 		}
 		return nil
@@ -376,4 +436,12 @@ func (systemService) Logs(dataDir string, lines int) (string, error) {
 	return tailFile(filepath.Join(dataDir, "amaxvms.log"), lines)
 }
 
+// Own has nothing to do on Windows: files the tool writes in the data
+// folder take its permissions, which give the service's account its use.
 func (systemService) Own(string) error { return nil }
+
+// grantFolderHint says how to give a folder the server can't write to
+// the service's account.
+func grantFolderHint(dir string) string {
+	return fmt.Sprintf("The server runs as %s: make the folder in a command prompt opened with Run as administrator and give it to that account with\n  mkdir \"%s\"\n  icacls \"%s\" /grant \"%s:(OI)(CI)M\"\nthen try again", serviceAccount, dir, dir, serviceAccount)
+}

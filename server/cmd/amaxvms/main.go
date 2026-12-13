@@ -641,8 +641,10 @@ func chooseRecordings(dataDir, dir string) error {
 		return fmt.Errorf("give the recordings folder's full path, such as %s", exampleFolder())
 	}
 	err := media.ChooseRecordingsDir(dataDir, dir)
-	if err != nil && runtime.GOOS == "linux" && errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("%w. The server runs as the amaxvms user: make the folder and give it to that user with\n  sudo mkdir -p '%s' && sudo chown amaxvms: '%s'\nthen try again", err, dir, dir)
+	if err != nil && errors.Is(err, os.ErrPermission) {
+		if hint := grantFolderHint(dir); hint != "" {
+			return fmt.Errorf("%w. %s", err, hint)
+		}
 	}
 	return err
 }

@@ -180,6 +180,12 @@ func (systemService) Own(path string) error {
 	return runCmd("chown", "-R", serviceUser+":"+serviceUser, path)
 }
 
+// grantFolderHint says how to give a folder the server can't write to
+// the service's account.
+func grantFolderHint(dir string) string {
+	return fmt.Sprintf("The server runs as the %[1]s user: make the folder and give it to that user with\n  sudo mkdir -p '%[2]s' && sudo chown %[1]s: '%[2]s'\nthen try again", serviceUser, dir)
+}
+
 // unitExec reads the program and arguments from a unit's ExecStart.
 func unitExec(unit string) (string, []string, error) {
 	for _, line := range strings.Split(unit, "\n") {
