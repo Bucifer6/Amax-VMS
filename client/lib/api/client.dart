@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -125,13 +126,19 @@ abstract interface class VmsSource {
   Future<MediaInfo> mediaInfo();
   Stream<VmsEvent> events();
 
-  /// Alarms that started between [after] and [before], newest first.
+  /// Alarms that started between [after] and [before], newest first, or
+  /// with [byPriority] the most urgent first. [minPriority] (1 to 4) and
+  /// [state] (an [AlarmState]'s wire name) narrow them down on servers
+  /// from 0.19; older servers ignore them.
   Future<List<Alarm>> alarms({
     int? cameraId,
     DateTime? after,
     DateTime? before,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   });
 
   /// Records that the user has seen an alarm (operators and admins).
@@ -174,6 +181,40 @@ abstract interface class AlarmResponseSource {
 
   /// Acknowledges the alarm, keeping [note] with it when not empty.
   Future<Alarm> acknowledgeWithNote(int id, String note);
+}
+
+/// Handling alarms through to the end: resolving them with an outcome,
+/// snoozing them, forwarding them to someone else and acknowledging many
+/// at once, by the server's alarm settings. Servers before 0.19 have none
+/// of it.
+abstract interface class AlarmLifecycleSource {
+  /// Closes the alarm with an outcome code from the alarm settings (empty
+  /// for none) and a note, acknowledging it first if nobody has.
+  Future<Alarm> resolveAlarm(
+    int id, {
+    String disposition = '',
+    String note = '',
+  });
+
+  /// Sets the alarm aside for 1 to 480 minutes; 0 brings it back now.
+  Future<Alarm> snoozeAlarm(int id, int minutes, {String note = ''});
+
+  /// Hands the alarm to another operator or admin, who then has it.
+  Future<Alarm> forwardAlarm(int id, String to, {String note = ''});
+
+  /// Who the alarm can be forwarded to: enabled operators and admins,
+  /// other than the user, who can see its camera.
+  Future<List<ForwardTarget>> forwardTargets(int id);
+
+  /// Acknowledges many alarms at once, keeping [note] with each.
+  Future<AckResult> acknowledgeAlarms(List<int> ids, {String note = ''});
+
+  /// The alarm settings of the server that [alarmId] is on, or of the
+  /// home server for 0.
+  Future<AlarmSettings> alarmSettings({int alarmId = 0});
+
+  /// Saves the alarm settings (admins); returns them as saved.
+  Future<AlarmSettings> saveAlarmSettings(AlarmSettings settings);
 }
 
 /// The footage search over people and vehicles the server has seen.
@@ -613,6 +654,7 @@ class ApiClient
         AdminSource,
         TwoFactorSource,
         AlarmResponseSource,
+        AlarmLifecycleSource,
         CameraDeviceSource,
         CameraLensSource,
         SetupSource,
@@ -1407,12 +1449,18 @@ class ApiClient
     DateTime? before,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   }) async {
     final q = {
       if (cameraId != null) 'camera': '$cameraId',
       if (after != null) 'after': after.toUtc().toIso8601String(),
       if (before != null) 'before': before.toUtc().toIso8601String(),
       if (unacked) 'unacked': 'true',
+      if (byPriority) 'sort': 'priority',
+      if (minPriority > 1) 'priority_min': '${min(minPriority, 4)}',
+      if (state.isNotEmpty) 'state': state,
       'limit': '$limit',
     };
     final j = await _request(
@@ -1536,6 +1584,92 @@ class ApiClient
   Future<Alarm> acknowledgeWithNote(int id, String note) async =>
       Alarm.fromJson(
         await _request('POST', '/api/v1/alarms/$id/ack', body: {'note': note})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Alarm> resolveAlarm(
+    int id, {
+    String disposition = '',
+    String note = '',
+  }) async => Alarm.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/alarms/$id/resolve',
+      body: {
+        if (disposition.isNotEmpty) 'disposition': disposition,
+        if (note.trim().isNotEmpty) 'note': note.trim(),
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Alarm> snoozeAlarm(int id, int minutes, {String note = ''}) async =>
+      Alarm.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/alarms/$id/snooze',
+          body: {
+            'minutes': minutes,
+            if (note.trim().isNotEmpty) 'note': note.trim(),
+          },
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Alarm> forwardAlarm(int id, String to, {String note = ''}) async =>
+      Alarm.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/alarms/$id/forward',
+          body: {'to': to, if (note.trim().isNotEmpty) 'note': note.trim()},
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<List<ForwardTarget>> forwardTargets(int id) async {
+    final j = await _request('GET', '/api/v1/alarms/$id/forward');
+    return [
+      if (j is Map && j['users'] is List)
+        for (final u in j['users'] as List)
+          if (u is Map) ForwardTarget.fromJson(u.cast<String, dynamic>()),
+    ].where((t) => t.username.isNotEmpty).toList();
+  }
+
+  /// The most alarms the server acknowledges in one request.
+  static const ackBatch = 200;
+
+  @override
+  Future<AckResult> acknowledgeAlarms(List<int> ids, {String note = ''}) async {
+    final acknowledged = <int>[], skipped = <int>[];
+    final unique = ids.toSet().toList();
+    for (var i = 0; i < unique.length; i += ackBatch) {
+      final r = AckResult.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/alarms/ack',
+          body: {
+            'ids': unique.sublist(i, min(i + ackBatch, unique.length)),
+            if (note.trim().isNotEmpty) 'note': note.trim(),
+          },
+        ) as Map<String, dynamic>,
+      );
+      acknowledged.addAll(r.acknowledged);
+      skipped.addAll(r.skipped);
+    }
+    return AckResult(acknowledged: acknowledged, skipped: skipped);
+  }
+
+  @override
+  Future<AlarmSettings> alarmSettings({int alarmId = 0}) async =>
+      AlarmSettings.fromJson(
+        await _request('GET', '/api/v1/alarm-settings') as Map<String, dynamic>,
+      );
+
+  @override
+  Future<AlarmSettings> saveAlarmSettings(AlarmSettings settings) async =>
+      AlarmSettings.fromJson(
+        await _request('PUT', '/api/v1/alarm-settings', body: settings.toJson())
             as Map<String, dynamic>,
       );
 

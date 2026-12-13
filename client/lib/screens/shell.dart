@@ -174,6 +174,7 @@ class _HomeShellState extends State<HomeShell> {
     _noticeSeen = widget.board.noticeVersion;
     _alertSeen = widget.board.alertVersion;
     _alarmPopupSeen = widget.board.alarmPopupVersion;
+    _forwardSeen = widget.board.forwardedVersion;
     _chrome = _chromeOf(widget.board);
     widget.board.addListener(_onBoard);
   }
@@ -290,6 +291,39 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  int _forwardSeen = 0;
+
+  /// Tells the user when someone forwards an alarm to them, with a button
+  /// that opens it.
+  void _onForward() {
+    final board = widget.board;
+    if (board.forwardedVersion == _forwardSeen || !mounted) return;
+    _forwardSeen = board.forwardedVersion;
+    final f = board.forwarded;
+    if (f == null || !f.isFor(widget.user.username)) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          '${f.by.isEmpty ? 'Someone' : f.by} forwarded an alarm to you',
+        ),
+        duration: const Duration(seconds: 20),
+        showCloseIcon: true,
+        action: SnackBarAction(
+          label: 'Open',
+          onPressed: () => openAlarm(
+            context,
+            board: board,
+            user: widget.user,
+            actions: widget.actions,
+            alarmId: f.alarmId,
+          ),
+        ),
+      ),
+    );
+  }
+
   int _noticeSeen = 0;
 
   /// Plays the alert sound or opens the saved view a rule asked for.
@@ -333,6 +367,7 @@ class _HomeShellState extends State<HomeShell> {
       _noticeSeen = widget.board.noticeVersion;
       _alertSeen = widget.board.alertVersion;
       _alarmPopupSeen = widget.board.alarmPopupVersion;
+      _forwardSeen = widget.board.forwardedVersion;
       _chrome = _chromeOf(widget.board);
     }
   }
@@ -351,6 +386,7 @@ class _HomeShellState extends State<HomeShell> {
     _onNotice();
     _onAlert();
     _onAlarmPopup();
+    _onForward();
     final board = widget.board;
     if (board.popupVersion == _popupSeen || !mounted) return;
     _popupSeen = board.popupVersion;

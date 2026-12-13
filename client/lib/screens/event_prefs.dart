@@ -4,6 +4,7 @@ import '../api/client.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/priority.dart';
 import '../ui/theme.dart';
 
 IconData eventLevelIcon(EventLevel l) => switch (l) {
@@ -89,6 +90,7 @@ class _MyEventPrefsPageState extends State<MyEventPrefsPage> {
         value: draft,
         cameras: board.cameras,
         extraKinds: {for (final a in board.alarms) a.kind},
+        priorityOf: board.priorityOf,
         intro: canSave
             ? 'Using: ${board.prefsOrigin.label}. Every event is still '
                   'recorded and can be found in Search and Alarms.'
@@ -111,9 +113,13 @@ class EventPrefsEditor extends StatelessWidget {
     this.extraKinds = const {},
     this.intro = '',
     this.header,
+    this.priorityOf = eventPriority,
   });
 
   final EventPrefs value;
+
+  /// Each kind's priority on the server, as its alarm settings set it.
+  final int Function(String kind) priorityOf;
   final List<Camera> cameras;
 
   /// Null makes the editor read-only.
@@ -225,7 +231,8 @@ class EventPrefsEditor extends StatelessWidget {
                 _KindRow(
                   kind: k,
                   level: value.levelFor(k),
-                  muted: eventPriority(k) < value.minPriority,
+                  priority: priorityOf(k),
+                  muted: priorityOf(k) < value.minPriority,
                   onChanged: edit == null
                       ? null
                       : (l) => edit(value.withKind(k, l)),
@@ -274,10 +281,12 @@ class _KindRow extends StatelessWidget {
     required this.kind,
     required this.level,
     required this.onChanged,
+    required this.priority,
     this.muted = false,
   });
 
   final String kind;
+  final int priority;
   final EventLevel level;
   final ValueChanged<EventLevel>? onChanged;
 
@@ -287,7 +296,7 @@ class _KindRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final p = eventPriority(kind);
+    final p = priority;
     return LayoutBuilder(
       builder: (context, box) {
         final narrow = box.maxWidth < 560;
@@ -440,17 +449,10 @@ class _CameraScope extends StatelessWidget {
   }
 }
 
-/// The colour that marks an event's priority: red for critical, amber
-/// for high, Amax gold for normal and grey for low.
-Color priorityColor(BuildContext context, int priority) => switch (priority) {
-  >= 4 => StateColors.read(context).alarm,
-  3 => faultColor(context),
-  2 =>
-    Theme.of(context).brightness == Brightness.dark
-        ? AmaxBrand.goldLight
-        : AmaxBrand.goldDeep,
-  _ => StateColors.read(context).offline,
-};
+/// The colour that marks an event's priority: the alarm red for
+/// critical, amber for high, Amax navy for normal and grey for low.
+Color priorityColor(BuildContext context, int priority) =>
+    PriorityColors.read(context).of(priority);
 
 /// Admins' defaults per role: what a viewer, operator or admin sees until
 /// they choose for themselves.

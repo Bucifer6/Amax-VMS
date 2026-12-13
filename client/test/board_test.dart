@@ -98,13 +98,30 @@ class FakeSource implements VmsSource {
     DateTime? before,
     bool unacked = false,
     int limit = 200,
-  }) async => [
-    for (final a in alarmList)
-      if ((!unacked || a.acked == null) &&
-          (before == null || a.started.isBefore(before)) &&
-          (cameraId == null || a.cameraId == cameraId))
-        a,
-  ];
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
+  }) async {
+    final list = [
+      for (final a in alarmList)
+        if ((!unacked || a.acked == null) &&
+            (before == null || a.started.isBefore(before)) &&
+            (cameraId == null || a.cameraId == cameraId) &&
+            a.priority >= minPriority &&
+            // As the server: waiting takes in alarms someone has in hand.
+            (state.isEmpty ||
+                a.state.wire == state ||
+                state == 'waiting' && a.state == AlarmState.inHand))
+          a,
+    ];
+    if (byPriority) {
+      list.sort((a, b) {
+        final p = b.priority.compareTo(a.priority);
+        return p != 0 ? p : b.started.compareTo(a.started);
+      });
+    }
+    return list;
+  }
 
   @override
   Future<Alarm> acknowledge(int alarmId) async {
@@ -472,6 +489,9 @@ class SlowSource extends FakeSource {
     DateTime? before,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   }) async {
     final then = await super.alarms(
       cameraId: cameraId,

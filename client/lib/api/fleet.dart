@@ -122,6 +122,7 @@ class FleetSource
         ActionSource,
         LiveBoxSource,
         AlarmResponseSource,
+        AlarmLifecycleSource,
         EventPrefsSource,
         PtzSource,
         CameraDeviceSource,
@@ -317,6 +318,9 @@ class FleetSource
     DateTime? before,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   }) async {
     if (cameraId != null) {
       final s = siteOf(cameraId);
@@ -327,6 +331,9 @@ class FleetSource
           before: before,
           unacked: unacked,
           limit: limit,
+          byPriority: byPriority,
+          minPriority: minPriority,
+          state: state,
         ))
           s.alarm(a),
       ];
@@ -337,12 +344,19 @@ class FleetSource
         before: before,
         unacked: unacked,
         limit: limit,
+        byPriority: byPriority,
+        minPriority: minPriority,
+        state: state,
       ),
     );
     final merged = [
       for (final (s, list) in all)
         for (final a in list) s.alarm(a),
-    ]..sort((a, b) => b.started.compareTo(a.started));
+    ];
+    merged.sort((a, b) {
+      final p = byPriority ? b.priority.compareTo(a.priority) : 0;
+      return p != 0 ? p : b.started.compareTo(a.started);
+    });
     return merged.take(limit).toList();
   }
 
@@ -523,6 +537,90 @@ class FleetSource
       await _as<AlarmResponseSource>(s).acknowledgeWithNote(s.local(id), note),
     );
   }
+
+  // ---- AlarmLifecycleSource: each alarm's own server handles it ----
+
+  @override
+  Future<Alarm> resolveAlarm(
+    int id, {
+    String disposition = '',
+    String note = '',
+  }) async {
+    final s = siteOf(id);
+    return s.alarm(
+      await _as<AlarmLifecycleSource>(s)
+          .resolveAlarm(s.local(id), disposition: disposition, note: note),
+    );
+  }
+
+  @override
+  Future<Alarm> snoozeAlarm(int id, int minutes, {String note = ''}) async {
+    final s = siteOf(id);
+    return s.alarm(
+      await _as<AlarmLifecycleSource>(s)
+          .snoozeAlarm(s.local(id), minutes, note: note),
+    );
+  }
+
+  @override
+  Future<Alarm> forwardAlarm(int id, String to, {String note = ''}) async {
+    final s = siteOf(id);
+    return s.alarm(
+      await _as<AlarmLifecycleSource>(s)
+          .forwardAlarm(s.local(id), to, note: note),
+    );
+  }
+
+  @override
+  Future<List<ForwardTarget>> forwardTargets(int id) {
+    final s = siteOf(id);
+    return _as<AlarmLifecycleSource>(s).forwardTargets(s.local(id));
+  }
+
+  /// Sends each server its own alarms. The alarms of a server that fails
+  /// or is too old count as skipped, unless every server fails.
+  @override
+  Future<AckResult> acknowledgeAlarms(List<int> ids, {String note = ''}) async {
+    final bySite = <FleetSite, List<int>>{};
+    final skipped = <int>[];
+    for (final id in ids) {
+      final s = sites.where((s) => s.owns(id)).firstOrNull;
+      if (s == null) {
+        skipped.add(id);
+      } else {
+        bySite.putIfAbsent(s, () => []).add(id);
+      }
+    }
+    final acknowledged = <int>[];
+    Object? first;
+    var answered = 0;
+    for (final MapEntry(key: s, value: mine) in bySite.entries) {
+      try {
+        final r = await _as<AlarmLifecycleSource>(
+          s,
+        ).acknowledgeAlarms([for (final id in mine) s.local(id)], note: note);
+        answered++;
+        acknowledged.addAll(r.acknowledged.map(s.global));
+        skipped.addAll(r.skipped.map(s.global));
+      } catch (e) {
+        first ??= e;
+        skipped.addAll(mine);
+      }
+    }
+    if (answered == 0 && first != null) throw first;
+    return AckResult(acknowledged: acknowledged, skipped: skipped);
+  }
+
+  @override
+  Future<AlarmSettings> alarmSettings({int alarmId = 0}) {
+    final s = alarmId == 0 ? home : siteOf(alarmId);
+    return _as<AlarmLifecycleSource>(s).alarmSettings();
+  }
+
+  /// Saved on the home server, as Server settings are.
+  @override
+  Future<AlarmSettings> saveAlarmSettings(AlarmSettings settings) =>
+      _as<AlarmLifecycleSource>(home).saveAlarmSettings(settings);
 
   // ---- EventPrefsSource: the home server keeps the user's choices ----
 

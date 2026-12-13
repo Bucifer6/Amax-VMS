@@ -4,6 +4,8 @@ library;
 import 'dart:math' show max;
 import 'dart:ui' show Offset, Rect;
 
+import 'event_prefs.dart' show eventPriority;
+
 class User {
   const User({
     required this.id,
@@ -927,6 +929,17 @@ class Alarm {
     this.ruleId = 0,
     this.notes = const [],
     this.plan = const [],
+    this._priority = 0,
+    this.resolved,
+    this.resolvedBy = '',
+    this.disposition = '',
+    this.snoozedUntil,
+    this.snoozedBy = '',
+    this.escalated,
+    this.escalations = 0,
+    this.forwardedTo = '',
+    this.history = const [],
+    this.lifecycle = false,
   });
 
   final int id;
@@ -958,11 +971,69 @@ class Alarm {
   final List<AlarmNote> notes;
   final List<String> plan;
 
+  /// The priority the server gave it, 0 when it gave none.
+  final int _priority;
+
+  /// How urgent it is, 1 (low) to 4 (critical). The server sets it when
+  /// the alarm starts; servers before 0.19 send none, so the kind's usual
+  /// priority stands in.
+  int get priority =>
+      _priority > 0 ? (_priority > 4 ? 4 : _priority) : eventPriority(kind);
+
+  /// When someone resolved it, who, and the outcome code they chose
+  /// (empty for none).
+  final DateTime? resolved;
+  final String resolvedBy;
+  final String disposition;
+
+  /// While snoozed: when it comes back by itself, and who snoozed it.
+  final DateTime? snoozedUntil;
+  final String snoozedBy;
+
+  /// When it last escalated for waiting too long, and how many times.
+  final DateTime? escalated;
+  final int escalations;
+
+  /// Who it was forwarded to, while they still hold it.
+  final String forwardedTo;
+
+  /// Everything done to it, oldest first: taken, let go, acknowledged,
+  /// resolved, snoozed, forwarded, escalated and notes. Only a single
+  /// alarm read from a 0.19 or later server carries it.
+  final List<AlarmNote> history;
+
+  /// Whether its server can resolve, snooze and forward alarms (0.19 and
+  /// later).
+  final bool lifecycle;
+
   bool get active => ended == null;
 
   /// Motion and analytics detections are shown but need no
   /// acknowledgement; tampering and inputs do.
   bool get needsAck => !isActivityKind(kind) && acked == null;
+
+  /// Snoozed now: set aside for a while, not yet acknowledged.
+  bool get snoozed {
+    final until = snoozedUntil;
+    return until != null &&
+        acked == null &&
+        resolved == null &&
+        until.isAfter(DateTime.now());
+  }
+
+  /// Waiting in the queue: it needs acknowledging and isn't snoozed.
+  bool get waiting => needsAck && !snoozed;
+
+  /// Where it is in its handling now, as the server judges it.
+  AlarmState get state => resolved != null
+      ? AlarmState.resolved
+      : acked != null
+      ? AlarmState.acknowledged
+      : snoozed
+      ? AlarmState.snoozed
+      : claimedBy.isNotEmpty
+      ? AlarmState.inHand
+      : AlarmState.waiting;
 
   /// The same alarm under other ids, as the app shows alarms from
   /// several servers together.
@@ -980,6 +1051,17 @@ class Alarm {
     ruleId: ruleId,
     notes: notes,
     plan: plan,
+    priority: _priority,
+    resolved: resolved,
+    resolvedBy: resolvedBy,
+    disposition: disposition,
+    snoozedUntil: snoozedUntil,
+    snoozedBy: snoozedBy,
+    escalated: escalated,
+    escalations: escalations,
+    forwardedTo: forwardedTo,
+    history: history,
+    lifecycle: lifecycle,
   );
 
   Alarm copyWith({
@@ -988,7 +1070,20 @@ class Alarm {
     String? ackedBy,
     DateTime? Function()? claimed,
     String? claimedBy,
+    int? ruleId,
     List<AlarmNote>? notes,
+    List<String>? plan,
+    int? priority,
+    DateTime? resolved,
+    String? resolvedBy,
+    String? disposition,
+    DateTime? Function()? snoozedUntil,
+    String? snoozedBy,
+    DateTime? escalated,
+    int? escalations,
+    String? forwardedTo,
+    List<AlarmNote>? history,
+    bool? lifecycle,
   }) => Alarm(
     id: id,
     cameraId: cameraId,
@@ -1000,13 +1095,44 @@ class Alarm {
     ackedBy: ackedBy ?? this.ackedBy,
     claimed: claimed != null ? claimed() : this.claimed,
     claimedBy: claimedBy ?? this.claimedBy,
-    ruleId: ruleId,
+    ruleId: ruleId ?? this.ruleId,
     notes: notes ?? this.notes,
-    plan: plan,
+    plan: plan ?? this.plan,
+    priority: priority ?? _priority,
+    resolved: resolved ?? this.resolved,
+    resolvedBy: resolvedBy ?? this.resolvedBy,
+    disposition: disposition ?? this.disposition,
+    snoozedUntil: snoozedUntil != null ? snoozedUntil() : this.snoozedUntil,
+    snoozedBy: snoozedBy ?? this.snoozedBy,
+    escalated: escalated ?? this.escalated,
+    escalations: escalations ?? this.escalations,
+    forwardedTo: forwardedTo ?? this.forwardedTo,
+    history: history ?? this.history,
+    lifecycle: lifecycle ?? this.lifecycle,
+  );
+
+  /// This alarm's live state with the notes, history and plan of [detail],
+  /// the same alarm as last read on its own.
+  Alarm withDetail(Alarm detail) => copyWith(
+    ruleId: detail.ruleId,
+    notes: detail.notes,
+    plan: detail.plan,
+    history: detail.history,
+    lifecycle: lifecycle || detail.lifecycle,
   );
 
   static DateTime? _time(Object? v) =>
       v is String ? DateTime.tryParse(v)?.toLocal() : null;
+
+  static String _text(Object? v) => v is String ? v : '';
+
+  static int _int(Object? v) => v is num ? v.toInt() : 0;
+
+  static List<AlarmNote> _entries(Object? v) => [
+    if (v is List)
+      for (final n in v)
+        if (n is Map) AlarmNote.fromJson(n.cast<String, dynamic>()),
+  ];
 
   factory Alarm.fromJson(Map<String, dynamic> j) => Alarm(
     id: (j['id'] as num?)?.toInt() ?? 0,
@@ -1020,27 +1146,68 @@ class Alarm {
     claimed: _time(j['claimed_at']),
     claimedBy: j['claimed_by'] as String? ?? '',
     ruleId: (j['rule_id'] as num?)?.toInt() ?? 0,
-    notes: [
-      for (final n in j['notes'] as List? ?? const [])
-        AlarmNote.fromJson(n as Map<String, dynamic>),
+    notes: _entries(j['notes']),
+    plan: [
+      for (final p in j['plan'] as List? ?? const [])
+        if (p is String) p,
     ],
-    plan: [for (final p in j['plan'] as List? ?? const []) p as String],
+    priority: _int(j['priority']),
+    resolved: _time(j['resolved_at']),
+    resolvedBy: _text(j['resolved_by']),
+    disposition: _text(j['disposition']),
+    snoozedUntil: _time(j['snoozed_until']),
+    snoozedBy: _text(j['snoozed_by']),
+    escalated: _time(j['escalated_at']),
+    escalations: _int(j['escalations']),
+    forwardedTo: _text(j['forwarded_to']),
+    history: _entries(j['history']),
+    // Servers from 0.19 always send both; older ones neither.
+    lifecycle: j['state'] is String || j['priority'] is num,
   );
 }
 
-/// Something an operator wrote about an alarm.
+/// Where an alarm is in its handling, in the order it gets there.
+enum AlarmState {
+  waiting('waiting', 'Waiting'),
+  inHand('in_hand', 'In hand'),
+  snoozed('snoozed', 'Snoozed'),
+  acknowledged('acknowledged', 'Acknowledged'),
+  resolved('resolved', 'Resolved');
+
+  const AlarmState(this.wire, this.label);
+  final String wire, label;
+}
+
+/// One step in an alarm's handling, or something an operator wrote
+/// about it.
 class AlarmNote {
   const AlarmNote({
     required this.id,
     required this.at,
     required this.by,
     required this.text,
+    this.action = 'note',
+    this.detail = '',
   });
 
   final int id;
   final DateTime at;
+
+  /// Who did it: a username, empty for the server itself, or "rule: name"
+  /// when a rule acknowledged the alarm.
   final String by;
+
+  /// What they wrote; empty when nothing.
   final String text;
+
+  /// claimed, released, acknowledged, resolved, snoozed, forwarded,
+  /// escalated or note.
+  final String action;
+
+  /// More about the step: the outcome code of resolved, the minutes of
+  /// snoozed ("0" when brought back early), who it was forwarded to, or
+  /// the escalation's count.
+  final String detail;
 
   factory AlarmNote.fromJson(Map<String, dynamic> j) => AlarmNote(
     id: (j['id'] as num?)?.toInt() ?? 0,
@@ -1049,6 +1216,250 @@ class AlarmNote {
         DateTime.now(),
     by: j['by'] as String? ?? '',
     text: j['text'] as String? ?? '',
+    action: switch (j['action']) {
+      final String a when a.isNotEmpty => a,
+      _ => 'note',
+    },
+    detail: switch (j['detail']) {
+      final String d => d,
+      final num n => '$n',
+      _ => '',
+    },
+  );
+}
+
+/// An outcome an alarm can be resolved with: a short code kept with the
+/// alarm, and the words operators pick it by.
+class Disposition {
+  const Disposition(this.code, this.label);
+
+  final String code, label;
+
+  @override
+  bool operator ==(Object other) =>
+      other is Disposition && other.code == code && other.label == label;
+
+  @override
+  int get hashCode => Object.hash(code, label);
+}
+
+/// How the server handles alarms: each kind's priority, the outcomes
+/// operators resolve alarms with, and how soon unattended alarms escalate.
+/// Servers before 0.19 have none of it.
+class AlarmSettings {
+  const AlarmSettings({
+    this.priorities = const {},
+    this.dispositions = const [],
+    this.requireDisposition = false,
+    this.escalation = defaultEscalation,
+    this.defaultPriorities = const {},
+    this.fallbackPriority = 2,
+  });
+
+  /// The admin's own priority for some kinds, 1 to 4.
+  final Map<String, int> priorities;
+
+  /// The outcomes, in the order operators see them.
+  final List<Disposition> dispositions;
+
+  /// Whether resolving an alarm needs an outcome.
+  final bool requireDisposition;
+
+  /// Minutes an alarm of each priority (1 to 4) waits before it escalates;
+  /// 0 never escalates.
+  final Map<int, int> escalation;
+
+  /// The server's built-in priorities of kinds that aren't normal, and the
+  /// priority of every other kind.
+  final Map<String, int> defaultPriorities;
+  final int fallbackPriority;
+
+  static const defaultEscalation = {1: 0, 2: 15, 3: 5, 4: 2};
+
+  /// The most outcomes the server keeps.
+  static const maxDispositions = 30;
+
+  /// The longest wait the server accepts before escalating, in minutes.
+  static const maxEscalationMinutes = 1440;
+
+  /// The priority a new alarm of [kind] gets.
+  int priorityOf(String kind) =>
+      priorities[kind] ??
+      defaultPriorities[kind] ??
+      (defaultPriorities.isEmpty ? eventPriority(kind) : fallbackPriority);
+
+  /// The priority of [kind] with no override of the admin's.
+  int builtInPriorityOf(String kind) =>
+      defaultPriorities[kind] ??
+      (defaultPriorities.isEmpty ? eventPriority(kind) : fallbackPriority);
+
+  /// The words for an outcome code, or the code itself if it is no longer
+  /// in the list.
+  String labelOf(String code) {
+    for (final d in dispositions) {
+      if (d.code == code) return d.label;
+    }
+    return code;
+  }
+
+  /// Why the server would refuse these settings, in plain words, or null.
+  String? get problem {
+    if (dispositions.length > maxDispositions) {
+      return 'Keep to $maxDispositions outcomes or fewer.';
+    }
+    final codes = <String>{};
+    for (final d in dispositions) {
+      if (!dispositionCode.hasMatch(d.code)) {
+        return 'The code "${d.code}" can only have lower-case letters, '
+            'digits and _, up to 32 of them.';
+      }
+      if (!codes.add(d.code)) return 'Two outcomes have the code "${d.code}".';
+      final label = d.label.trim();
+      if (label.isEmpty) return 'Every outcome needs a name.';
+      if (label.length > 100) {
+        return 'Keep the name "${label.substring(0, 20)}..." to 100 '
+            'characters.';
+      }
+    }
+    if (requireDisposition && dispositions.isEmpty) {
+      return 'Add an outcome, or stop asking for one when resolving.';
+    }
+    for (final e in escalation.entries) {
+      if (e.value < 0 || e.value > maxEscalationMinutes) {
+        return 'Escalate after 0 to $maxEscalationMinutes minutes.';
+      }
+    }
+    for (final e in priorities.entries) {
+      if (e.value < 1 || e.value > 4) {
+        return 'The priority of "${e.key}" must be low, normal, high or '
+            'critical.';
+      }
+    }
+    return null;
+  }
+
+  /// What an outcome code may be.
+  static final dispositionCode = RegExp(r'^[a-z0-9_]{1,32}$');
+
+  AlarmSettings copyWith({
+    Map<String, int>? priorities,
+    List<Disposition>? dispositions,
+    bool? requireDisposition,
+    Map<int, int>? escalation,
+  }) => AlarmSettings(
+    priorities: priorities ?? this.priorities,
+    dispositions: dispositions ?? this.dispositions,
+    requireDisposition: requireDisposition ?? this.requireDisposition,
+    escalation: escalation ?? this.escalation,
+    defaultPriorities: defaultPriorities,
+    fallbackPriority: fallbackPriority,
+  );
+
+  static Map<String, int> _priorities(Object? v) => {
+    if (v is Map)
+      for (final e in v.entries)
+        if (e.value is num && (e.value as num).toInt() >= 1)
+          '${e.key}': (e.value as num).toInt().clamp(1, 4),
+  };
+
+  factory AlarmSettings.fromJson(Map<String, dynamic> j) {
+    final esc = j['escalation'];
+    return AlarmSettings(
+      priorities: _priorities(j['priorities']),
+      dispositions: [
+        if (j['dispositions'] is List)
+          for (final d in j['dispositions'] as List)
+            if (d is Map && d['code'] is String)
+              Disposition(
+                d['code'] as String,
+                d['label'] is String && (d['label'] as String).isNotEmpty
+                    ? d['label'] as String
+                    : d['code'] as String,
+              ),
+      ],
+      requireDisposition: j['require_disposition'] == true,
+      escalation: {
+        ...defaultEscalation,
+        if (esc is Map)
+          for (final e in esc.entries)
+            if (int.tryParse('${e.key}') case final p?
+                when p >= 1 && p <= 4 && e.value is num)
+              p: (e.value as num).toInt(),
+      },
+      defaultPriorities: _priorities(j['default_priorities']),
+      fallbackPriority: switch (j['fallback_priority']) {
+        final num n when n >= 1 && n <= 4 => n.toInt(),
+        _ => 2,
+      },
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'priorities': priorities,
+    'dispositions': [
+      for (final d in dispositions) {'code': d.code, 'label': d.label.trim()},
+    ],
+    'require_disposition': requireDisposition,
+    'escalation': {for (final e in escalation.entries) '${e.key}': e.value},
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is AlarmSettings &&
+      other.requireDisposition == requireDisposition &&
+      _sameMap(other.priorities, priorities) &&
+      _sameMap(other.escalation, escalation) &&
+      _sameList(other.dispositions, dispositions);
+
+  @override
+  int get hashCode =>
+      Object.hash(requireDisposition, priorities.length, dispositions.length);
+}
+
+bool _sameMap<K, V>(Map<K, V> a, Map<K, V> b) =>
+    a.length == b.length &&
+    a.entries.every((e) => b.containsKey(e.key) && b[e.key] == e.value);
+
+bool _sameList<T>(List<T> a, List<T> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// Someone an alarm can be forwarded to.
+class ForwardTarget {
+  const ForwardTarget({required this.username, this.role = ''});
+
+  final String username;
+
+  /// operator or admin.
+  final String role;
+
+  factory ForwardTarget.fromJson(Map<String, dynamic> j) => ForwardTarget(
+    username: j['username'] is String ? j['username'] as String : '',
+    role: j['role'] is String ? j['role'] as String : '',
+  );
+}
+
+/// What acknowledging many alarms at once did: the alarms acknowledged,
+/// and those left alone because they were already acknowledged, gone, or
+/// on a camera the user can't see.
+class AckResult {
+  const AckResult({this.acknowledged = const [], this.skipped = const []});
+
+  final List<int> acknowledged, skipped;
+
+  static List<int> _ids(Object? v) => [
+    if (v is List)
+      for (final i in v)
+        if (i is num) i.toInt(),
+  ];
+
+  factory AckResult.fromJson(Map<String, dynamic> j) => AckResult(
+    acknowledged: _ids(j['acknowledged']),
+    skipped: _ids(j['skipped']),
   );
 }
 

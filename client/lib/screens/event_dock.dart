@@ -1,8 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/priority.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'event_prefs.dart';
@@ -43,12 +43,23 @@ class _EventDockState extends State<EventDock> {
     final all = waitingOnly ? board.unacknowledged : board.alarms;
     final shown = showHidden ? all : all.where(board.shows).toList();
     final hidden = all.length - all.where(board.shows).length;
-    final items = <(DateTime, Widget)>[
-      for (final a in shown) (a.started, _AlarmRow(alarm: a, dock: widget)),
-      if (!waitingOnly)
-        for (final h in board.health)
-          (h.at, _HealthRow(event: h, board: board)),
-    ]..sort((a, b) => b.$1.compareTo(a.$1));
+    // Waiting alarms go most urgent first, as in the queue; recent events
+    // newest first.
+    final items =
+        <(int, DateTime, Widget)>[
+          for (final a in shown)
+            (
+              waitingOnly ? a.priority : 0,
+              a.started,
+              _AlarmRow(alarm: a, dock: widget),
+            ),
+          if (!waitingOnly)
+            for (final h in board.health)
+              (0, h.at, _HealthRow(event: h, board: board)),
+        ]..sort((a, b) {
+          final p = b.$1.compareTo(a.$1);
+          return p != 0 ? p : b.$2.compareTo(a.$2);
+        });
     return Material(
       color: theme.colorScheme.surfaceContainerLow,
       child: Column(
@@ -116,7 +127,7 @@ class _EventDockState extends State<EventDock> {
                 : ListView.separated(
                     itemCount: items.length,
                     separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, i) => items[i].$2,
+                    itemBuilder: (context, i) => items[i].$3,
                   ),
           ),
           const Divider(height: 1),
@@ -186,15 +197,21 @@ class _HiddenBar extends StatelessWidget {
 class _EventRow extends StatelessWidget {
   const _EventRow({
     required this.kind,
+    required this.priority,
     required this.title,
     required this.subtitle,
     this.icon,
     this.dim = false,
     this.waiting = false,
+    this.badge = false,
     this.onTap,
   });
 
   final String kind, title, subtitle;
+
+  /// 1 (low) to 4 (critical), shown as a badge with [badge].
+  final int priority;
+  final bool badge;
   final IconData? icon;
   final bool dim, waiting;
   final VoidCallback? onTap;
@@ -202,7 +219,7 @@ class _EventRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = priorityColor(context, eventPriority(kind));
+    final color = priorityColor(context, priority);
     return Opacity(
       opacity: dim ? 0.55 : 1,
       child: InkWell(
@@ -238,6 +255,10 @@ class _EventRow extends StatelessWidget {
                               style: theme.textTheme.labelLarge,
                             ),
                           ),
+                          if (badge) ...[
+                            const SizedBox(width: 6),
+                            PriorityBadge(priority, dense: true),
+                          ],
                           if (waiting) ...[
                             const SizedBox(width: 6),
                             Container(
@@ -301,6 +322,8 @@ class _AlarmRow extends StatelessWidget {
           ].where((s) => s.isNotEmpty).join(' · ');
     return _EventRow(
       kind: a.kind,
+      priority: a.priority,
+      badge: true,
       title: alarmKindLabel(a.kind),
       subtitle: [
         if (where.isNotEmpty) where,
@@ -325,6 +348,7 @@ class _HealthRow extends StatelessWidget {
     final name = board.tile(event.cameraId)?.name ?? 'Camera ${event.cameraId}';
     return _EventRow(
       kind: event.online ? 'online' : 'offline',
+      priority: board.priorityOf('offline'),
       icon: event.online
           ? Icons.videocam_outlined
           : Icons.videocam_off_outlined,

@@ -251,6 +251,9 @@ class _Source
     DateTime? before,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   }) async => [
     for (final a in alarmList)
       if ((!unacked || a.acked == null) &&

@@ -4,6 +4,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
+import 'priority.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -120,8 +121,17 @@ class TileAlarmOverlay extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
                   child: Row(
                     children: [
-                      const Icon(Icons.warning, color: Colors.white, size: 18),
-                      const SizedBox(width: 6),
+                      if (a != null && roomy) ...[
+                        PriorityBadge(a.priority, dense: true),
+                        const SizedBox(width: 6),
+                      ] else ...[
+                        const Icon(
+                          Icons.warning,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       Expanded(
                         child: Text(
                           roomy
@@ -215,6 +225,11 @@ class AlarmPopupDialog extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: PriorityBadge(a.priority),
+                  ),
+                  const SizedBox(height: 8),
                   if (popup.message.isNotEmpty)
                     Text(
                       popup.message,

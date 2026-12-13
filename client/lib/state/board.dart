@@ -102,6 +102,24 @@ class AlarmPopup {
   final String message, rule;
 }
 
+/// Someone handing an alarm to another operator.
+class ForwardNotice {
+  const ForwardNotice({
+    required this.alarmId,
+    required this.by,
+    required this.to,
+  });
+
+  final int alarmId;
+
+  /// Who forwarded it, and who to.
+  final String by, to;
+
+  /// Whether it went to [username] (usernames match whatever their case).
+  bool isFor(String username) =>
+      to.isNotEmpty && to.toLowerCase() == username.toLowerCase();
+}
+
 /// An event the user asked to hear about or have brought up on screen.
 class EventAlert {
   const EventAlert({
@@ -238,20 +256,55 @@ class Board extends ChangeNotifier {
 
   final Map<int, Camera> _byId = {};
 
-  /// How an event of [kind] on [cameraId] reaches this user.
-  EventLevel levelOf(String kind, int cameraId) => prefs.levelOf(
-    kind,
-    cameraId: cameraId,
-    group: _byId[cameraId]?.group ?? '',
-  );
+  /// How an event of [kind] on [cameraId] reaches this user. [priority]
+  /// is the event's own; without it, the kind's priority on this server.
+  EventLevel levelOf(String kind, int cameraId, {int? priority}) =>
+      prefs.levelOf(
+        kind,
+        cameraId: cameraId,
+        group: _byId[cameraId]?.group ?? '',
+        priority: priority ?? priorityOf(kind),
+      );
 
-  bool shows(Alarm a) => levelOf(a.kind, a.cameraId).visible;
+  bool shows(Alarm a) =>
+      levelOf(a.kind, a.cameraId, priority: a.priority).visible;
 
   /// Recent alarms this user chose to see, newest first.
   List<Alarm> get shownAlarms => alarms.where(shows).toList();
 
   /// Alarms waiting for acknowledgement that this user chose to see.
   List<Alarm> get shownWaiting => unacknowledged.where(shows).toList();
+
+  /// Snoozed alarms that this user chose to see.
+  List<Alarm> get shownSnoozed => snoozed.where(shows).toList();
+
+  /// How the server handles alarms: priorities, outcomes and escalation.
+  /// Null until loaded, and for servers before 0.19.
+  AlarmSettings? alarmSettings;
+
+  /// The priority a new alarm of [kind] gets on this server.
+  int priorityOf(String kind) =>
+      alarmSettings?.priorityOf(kind) ?? eventPriority(kind);
+
+  /// Resolving, snoozing, forwarding and acknowledging many at once, when
+  /// the server has them.
+  AlarmLifecycleSource? get lifecycle =>
+      source is AlarmLifecycleSource ? source as AlarmLifecycleSource : null;
+
+  Future<void> _loadAlarmSettings() async {
+    final l = lifecycle;
+    if (l == null) return;
+    try {
+      alarmSettings = await l.alarmSettings();
+    } catch (_) {
+      // An older server: priorities are the kinds' usual ones.
+    }
+  }
+
+  /// The latest alarm someone forwarded, and a count that goes up with
+  /// each, so the app can tell the person it went to.
+  ForwardNotice? forwarded;
+  int forwardedVersion = 0;
 
   /// Cameras going offline and back, newest first.
   final List<HealthEvent> health = [];
@@ -291,11 +344,48 @@ class Board extends ChangeNotifier {
   List<Alarm> get alarms =>
       _alarms.values.toList()..sort((a, b) => b.started.compareTo(a.started));
 
-  /// Alarms waiting for someone to acknowledge them, newest first.
   /// The alarm with this id, if the board holds it.
   Alarm? alarm(int id) => _alarms[id];
 
-  List<Alarm> get unacknowledged => alarms.where((a) => a.needsAck).toList();
+  /// Alarms waiting for someone to acknowledge them, newest first.
+  /// Snoozed alarms are left out until they come back.
+  List<Alarm> get unacknowledged => alarms.where((a) => a.waiting).toList();
+
+  /// Alarms set aside for a while, newest first.
+  List<Alarm> get snoozed =>
+      alarms.where((a) => a.needsAck && a.snoozed).toList();
+
+  /// Goes up each time something happens to an alarm (it is taken,
+  /// noted, acknowledged, resolved, snoozed, forwarded or escalated), so
+  /// a page showing it reads its history again.
+  int historyVersion(int alarmId) => _history[alarmId] ?? 0;
+  final Map<int, int> _history = {};
+
+  void _changed(int alarmId) =>
+      _history[alarmId] = (_history[alarmId] ?? 0) + 1;
+
+  /// Brings snoozed alarms back on screen when their time is up; the
+  /// server says nothing when that happens.
+  Timer? _wake;
+  DateTime? _wakeAt;
+
+  void _scheduleWake() {
+    DateTime? next;
+    for (final a in _alarms.values) {
+      final until = a.snoozedUntil;
+      if (until == null || !a.snoozed) continue;
+      if (next == null || until.isBefore(next)) next = until;
+    }
+    if (next == _wakeAt) return;
+    _wake?.cancel();
+    _wake = null;
+    _wakeAt = next;
+    if (next == null || _disposed) return;
+    _wake = Timer(next.difference(DateTime.now()), () {
+      _wakeAt = null;
+      _notify();
+    });
+  }
 
   StreamSubscription<VmsEvent>? _sub;
   Timer? _retry;
@@ -335,7 +425,7 @@ class Board extends ChangeNotifier {
     for (final a in _alarms.values) {
       if (!(a.active || a.needsAck) || !shows(a)) continue;
       if (a.active && isActivityKind(a.kind)) motion.add(a.cameraId);
-      if (a.needsAck) waiting[a.cameraId] = (waiting[a.cameraId] ?? 0) + 1;
+      if (a.waiting) waiting[a.cameraId] = (waiting[a.cameraId] ?? 0) + 1;
     }
     DateTime? next;
     final list = <CameraTile>[];
@@ -466,7 +556,7 @@ class Board extends ChangeNotifier {
     } catch (e) {
       error = errorText(e);
     }
-    await Future.wait([_loadAlarms(), _loadPrefs()]);
+    await Future.wait([_loadAlarms(), _loadPrefs(), _loadAlarmSettings()]);
     final t = tileActions;
     if (t != null) {
       try {
@@ -487,7 +577,8 @@ class Board extends ChangeNotifier {
     try {
       final results = await Future.wait([
         source.alarms(limit: 200),
-        source.alarms(unacked: true, limit: 500),
+        // The most urgent first, so a flood keeps the ones that matter.
+        source.alarms(unacked: true, limit: 500, byPriority: true),
       ]);
       _alarms
         ..clear()
@@ -506,8 +597,7 @@ class Board extends ChangeNotifier {
     final done = r != null && note.trim().isNotEmpty
         ? await r.acknowledgeWithNote(a.id, note.trim())
         : await source.acknowledge(a.id);
-    _alarms[a.id] = done;
-    _notify();
+    _keep(done);
   }
 
   /// Claims, notes and response plans, when the server has them.
@@ -517,12 +607,51 @@ class Board extends ChangeNotifier {
   /// Says the user is dealing with an alarm, or no longer is.
   Future<void> claim(Alarm a, {bool release = false}) async {
     final done = await response!.claimAlarm(a.id, release: release);
-    _alarms[a.id] = done;
+    _keep(done);
+  }
+
+  /// Keeps an alarm as the server returned it after a change.
+  void _keep(Alarm a) {
+    _alarms[a.id] = a;
+    _changed(a.id);
     _notify();
   }
 
-  /// Bumped when someone writes a note, so open alarm pages reload.
-  int notesVersion = 0;
+  /// Closes an alarm with an outcome code (empty for none) and a note.
+  Future<void> resolve(
+    Alarm a, {
+    String disposition = '',
+    String note = '',
+  }) async => _keep(
+    await lifecycle!.resolveAlarm(a.id, disposition: disposition, note: note),
+  );
+
+  /// Sets an alarm aside for [minutes]; 0 brings it back now.
+  Future<void> snooze(Alarm a, int minutes, {String note = ''}) async =>
+      _keep(await lifecycle!.snoozeAlarm(a.id, minutes, note: note));
+
+  /// Hands an alarm to another operator.
+  Future<void> forward(Alarm a, String to, {String note = ''}) async =>
+      _keep(await lifecycle!.forwardAlarm(a.id, to, note: note));
+
+  /// Acknowledges many alarms at once. Those acknowledged leave the queue
+  /// at once; their events then say who did it.
+  Future<AckResult> acknowledgeAll(
+    Iterable<int> ids, {
+    String note = '',
+  }) async {
+    final r = await lifecycle!.acknowledgeAlarms(ids.toList(), note: note);
+    final now = DateTime.now();
+    for (final id in r.acknowledged) {
+      final a = _alarms[id];
+      if (a != null && a.acked == null) {
+        _alarms[id] = a.copyWith(acked: now);
+        _changed(id);
+      }
+    }
+    _notify();
+    return r;
+  }
 
   void _listen() {
     if (_disposed) return;
@@ -621,12 +750,17 @@ class Board extends ChangeNotifier {
       case 'alarm.ended':
       case 'alarm.acknowledged':
       case 'alarm.claimed':
+      case 'alarm.resolved':
+      case 'alarm.snoozed':
+      case 'alarm.forwarded':
+      case 'alarm.escalated':
+      case 'alarm.note':
         _alarmEvent(e, quiet: quiet);
       case _ when quiet:
         // The rest only announce something; nothing to catch up on.
         break;
-      case 'alarm.note':
-        notesVersion++;
+      case 'alarm_settings.changed':
+        _loadAlarmSettings().then((_) => _notify());
       case 'map.changed':
         mapsVersion++;
       case 'door.event':
@@ -678,6 +812,13 @@ class Board extends ChangeNotifier {
     final id = (e.data['alarm_id'] as num?)?.toInt();
     if (id == null) return;
     final was = _alarms[id];
+    if (e.type != 'alarm.started' && e.type != 'alarm.ended') _changed(id);
+    // Servers from 0.19 send each alarm's priority with its events.
+    final priority = e.data['priority'] is num
+        ? (e.data['priority'] as num).toInt()
+        : 0;
+    String text(String key) =>
+        e.data[key] is String ? e.data[key] as String : '';
     switch (e.type) {
       case 'alarm.started':
         final a =
@@ -688,6 +829,9 @@ class Board extends ChangeNotifier {
               kind: e.data['kind'] as String? ?? '',
               source: e.data['source'] as String? ?? '',
               started: e.at.toLocal(),
+              priority: priority,
+              ruleId: (e.data['rule_id'] as num?)?.toInt() ?? 0,
+              lifecycle: priority > 0,
             );
         _alarms[id] = a;
         if (quiet) break;
@@ -710,7 +854,7 @@ class Board extends ChangeNotifier {
             EventAlert(
               kind: a.kind,
               cameraId: a.cameraId,
-              level: levelOf(a.kind, a.cameraId),
+              level: levelOf(a.kind, a.cameraId, priority: a.priority),
               at: a.started,
               source: a.source,
             ),
@@ -729,6 +873,8 @@ class Board extends ChangeNotifier {
                             e.data['started_at'] as String? ?? '',
                           )?.toLocal() ??
                           e.at.toLocal(),
+                      priority: priority,
+                      lifecycle: priority > 0,
                     ))
                 .copyWith(ended: e.at.toLocal());
       case 'alarm.acknowledged':
@@ -744,6 +890,52 @@ class Board extends ChangeNotifier {
           _alarms[id] = was.copyWith(
             claimed: () => by.isEmpty ? null : e.at.toLocal(),
             claimedBy: by,
+            // Taking an alarm, or letting it go, ends a forward.
+            forwardedTo: '',
+          );
+        }
+      case 'alarm.resolved':
+        if (was != null) {
+          _alarms[id] = was.copyWith(
+            acked: was.acked ?? e.at.toLocal(),
+            ackedBy: was.acked == null ? text('by') : null,
+            resolved: e.at.toLocal(),
+            resolvedBy: text('by'),
+            disposition: text('disposition'),
+          );
+        }
+      case 'alarm.snoozed':
+        if (was != null) {
+          final minutes = (e.data['minutes'] as num?)?.toInt() ?? 0;
+          final until =
+              DateTime.tryParse(text('until'))?.toLocal() ??
+              e.at.toLocal().add(Duration(minutes: minutes));
+          _alarms[id] = was.copyWith(
+            snoozedUntil: () => minutes > 0 ? until : null,
+            snoozedBy: minutes > 0 ? text('by') : '',
+          );
+        }
+      case 'alarm.forwarded':
+        final to = text('to');
+        if (was != null && to.isNotEmpty) {
+          _alarms[id] = was.copyWith(
+            forwardedTo: to,
+            claimedBy: to,
+            claimed: () => was.claimed ?? e.at.toLocal(),
+            snoozedUntil: () => null,
+          );
+        }
+        if (!quiet && to.isNotEmpty) {
+          forwarded = ForwardNotice(alarmId: id, by: text('by'), to: to);
+          forwardedVersion++;
+        }
+      case 'alarm.escalated':
+        if (was != null) {
+          _alarms[id] = was.copyWith(
+            escalated: e.at.toLocal(),
+            // The count so far, so catching up never counts one twice.
+            escalations:
+                (e.data['escalations'] as num?)?.toInt() ?? was.escalations + 1,
           );
         }
     }
@@ -758,12 +950,14 @@ class Board extends ChangeNotifier {
 
   void _notify() {
     _tilesChanged();
+    _scheduleWake();
     if (!_disposed) notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _wake?.cancel();
     _retry?.cancel();
     _sub?.cancel();
     super.dispose();

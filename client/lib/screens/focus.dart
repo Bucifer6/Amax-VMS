@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/theme.dart';
@@ -682,7 +681,7 @@ class _AttentionList extends StatelessWidget {
       ),
     );
     Widget row(Alarm a) {
-      final color = priorityColor(context, eventPriority(a.kind));
+      final color = priorityColor(context, a.priority);
       final name = a.cameraId == 0
           ? alarmSourceLabel(a.source)
           : board.tile(a.cameraId)?.name ?? 'Camera ${a.cameraId}';

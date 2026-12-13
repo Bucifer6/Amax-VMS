@@ -29,6 +29,9 @@ class _Response extends FakeSource implements AlarmResponseSource {
     DateTime? before,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   }) async {
     if (before != null) {
       await olderGate?.future;
