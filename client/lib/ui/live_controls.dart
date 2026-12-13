@@ -258,25 +258,24 @@ class _BarButton extends StatelessWidget {
           style: TextButton.styleFrom(
             foregroundColor: color,
             backgroundColor: on ? Colors.white12 : null,
-          ),
+            minimumSize: Size(0, onVideoButtonSize(context, compact: false)),
+          ).merge(onVideoButtonStyle),
           onPressed: onPressed,
           icon: Icon(icon, size: 20),
           label: Text(label!),
         ),
       );
     }
+    final side = onVideoButtonSize(context, compact: compact);
     return IconButton(
       tooltip: tooltip,
       isSelected: on,
       color: color,
       selectedIcon: Icon(icon, color: color),
-      visualDensity: compact ? VisualDensity.compact : null,
+      style: onVideoButtonStyle,
       padding: EdgeInsets.zero,
-      constraints: BoxConstraints.tightFor(
-        width: compact ? 30 : 40,
-        height: compact ? 30 : 40,
-      ),
-      iconSize: compact ? 18 : 22,
+      constraints: BoxConstraints.tightFor(width: side, height: side),
+      iconSize: compact ? 20 : 24,
       onPressed: onPressed,
       icon: Icon(icon),
     );

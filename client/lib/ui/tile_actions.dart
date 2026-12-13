@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../state/board.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 /// How long a tile's Record button can record for, in minutes.
 const recordChoices = [5, 15, 30, 60, 240];
@@ -103,16 +104,20 @@ class TileQuickActions extends StatelessWidget {
       IconData icon,
       VoidCallback onTap, {
       Color? color,
-    }) => IconButton(
-      tooltip: tip,
-      visualDensity: VisualDensity.compact,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-      iconSize: 18,
-      color: color ?? Colors.white,
-      onPressed: onTap,
-      icon: Icon(icon),
-    );
+    }) {
+      final side = onVideoButtonSize(context, compact: true);
+      return IconButton(
+        tooltip: tip,
+        style: onVideoButtonStyle,
+        padding: EdgeInsets.zero,
+        constraints: BoxConstraints.tightFor(width: side, height: side),
+        iconSize: 20,
+        color: color ?? Colors.white,
+        onPressed: onTap,
+        icon: Icon(icon),
+      );
+    }
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

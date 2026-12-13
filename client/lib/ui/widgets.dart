@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
 
 import 'dart:typed_data';
 
@@ -201,7 +202,9 @@ class ChromeVisible extends InheritedWidget {
   bool updateShouldNotify(ChromeVisible old) => old.visible != visible;
 }
 
-/// Shows its child only while [ChromeVisible] says so, fading.
+/// Shows its child only while [ChromeVisible] says so, fading. Hidden,
+/// it takes no clicks or taps, but a screen reader still finds and uses
+/// its buttons, and while one is running they always show.
 class HoverOnly extends StatelessWidget {
   const HoverOnly({super.key, required this.child});
 
@@ -209,21 +212,70 @@ class HoverOnly extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final on = ChromeVisible.of(context);
-    return IgnorePointer(
+    final on =
+        ChromeVisible.of(context) ||
+        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+    return _NoHits(
       ignoring: !on,
       child: AnimatedOpacity(
         opacity: on ? 1 : 0,
         duration: const Duration(milliseconds: 150),
+        alwaysIncludeSemantics: true,
         child: child,
       ),
     );
   }
 }
 
+/// Lets clicks and taps through while [ignoring], unlike [IgnorePointer]
+/// leaving screen reader actions alone.
+class _NoHits extends SingleChildRenderObjectWidget {
+  const _NoHits({required this.ignoring, super.child});
+
+  final bool ignoring;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderNoHits(ignoring);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderNoHits renderObject) {
+    renderObject.ignoring = ignoring;
+  }
+}
+
+class _RenderNoHits extends RenderProxyBox {
+  _RenderNoHits(this.ignoring);
+
+  bool ignoring;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      !ignoring && super.hitTest(result, position: position);
+}
+
+/// The side of a button on the picture: room for a finger on phones and
+/// tablets, smaller for a mouse so a crowded wall keeps its picture.
+double onVideoButtonSize(BuildContext context, {required bool compact}) =>
+    switch (Theme.of(context).platform) {
+      TargetPlatform.android || TargetPlatform.iOS => 44,
+      _ => compact ? 36 : 40,
+    };
+
+/// Buttons on the picture draw a white ring while the keyboard is on
+/// them, so it shows over any video.
+final ButtonStyle onVideoButtonStyle = ButtonStyle(
+  side: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.focused)
+        ? const BorderSide(color: Colors.white, width: 2)
+        : null,
+  ),
+);
+
 /// Live video of one camera with its name and state over the picture.
 /// Used by the view grid and the preview panel. Its buttons show only
-/// while the pointer is over it (or just after a touch).
+/// while the pointer is over it, just after a touch, or while the
+/// keyboard is on one of them.
 class VideoTile extends StatefulWidget {
   const VideoTile({
     super.key,
@@ -252,6 +304,7 @@ class VideoTile extends StatefulWidget {
 class _VideoTileState extends State<VideoTile> {
   bool _hover = false;
   bool _touched = false;
+  bool _focused = false;
   Timer? _touchTimer;
 
   @override
@@ -281,9 +334,14 @@ class _VideoTileState extends State<VideoTile> {
       onExit: (_) => setState(() => _hover = false),
       child: Listener(
         onPointerDown: _touch,
-        child: ChromeVisible(
-          visible: _hover || _touched,
-          child: _build(context, tile, video, selected, labels, menu),
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onFocusChange: (f) => setState(() => _focused = f),
+          child: ChromeVisible(
+            visible: _hover || _touched || _focused,
+            child: _build(context, tile, video, selected, labels, menu),
+          ),
         ),
       ),
     );
