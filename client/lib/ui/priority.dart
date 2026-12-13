@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
@@ -20,7 +18,8 @@ IconData priorityIcon(int priority) => switch (priority) {
   _ => Icons.low_priority,
 };
 
-/// The colour of each priority, light and dark. Critical is the alarm red.
+/// The colour of each priority, light and dark. Critical is the alarm red
+/// and high the fault amber.
 /// Critical and high fill their badge, with white or near-black words on
 /// it; normal and low are outlined in their colour on the surface. Either
 /// way the words reach WCAG AA contrast (4.5:1).
@@ -36,16 +35,25 @@ class PriorityColors extends ThemeExtension<PriorityColors> {
 
   static final light = PriorityColors(
     critical: StateColors.light.alarm,
-    high: const Color(0xFF9A5B00),
+    high: StateColors.light.fault,
     normal: AmaxBrand.navy,
-    low: const Color(0xFF5A6678),
+    low: const Color(0xFF556071),
   );
 
   static final dark = PriorityColors(
     critical: StateColors.dark.alarm,
-    high: const Color(0xFFFFB74D),
+    high: StateColors.dark.fault,
     normal: AmaxBrand.accentLight,
     low: const Color(0xFFA3ADBA),
+  );
+
+  /// Muted blue and grey for normal and low, so the red and amber of
+  /// critical and high stand out in a dimmed room.
+  static final controlRoom = PriorityColors(
+    critical: StateColors.controlRoom.alarm,
+    high: StateColors.controlRoom.fault,
+    normal: StateColors.controlRoom.motion,
+    low: StateColors.controlRoom.normal,
   );
 
   Color of(int priority) => switch (priority) {
@@ -104,12 +112,6 @@ bool priorityFilled(int priority) => priority >= 3;
     text: color,
     border: color,
   );
-}
-
-/// The contrast ratio of two colours, as WCAG works it out: 1 to 21.
-double contrastRatio(Color a, Color b) {
-  final la = a.computeLuminance(), lb = b.computeLuminance();
-  return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
 }
 
 /// How urgent an alarm is: its priority's colour, icon and word together,

@@ -6,8 +6,111 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../state/board.dart';
 import 'priority.dart';
 
+/// The spacing scale. Gaps and padding use these steps so pages line up;
+/// most are multiples of 4.
+abstract final class Space {
+  static const double xxs = 2;
+  static const double xs = 4;
+
+  /// Between an icon and its words.
+  static const double iconGap = 6;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 24;
+  static const double xxl = 32;
+}
+
+/// How round corners are.
+abstract final class Corners {
+  /// Badges and tooltips.
+  static const double small = 6;
+
+  /// Video tiles.
+  static const double tile = 8;
+
+  /// Buttons, fields and list rows.
+  static const double medium = 10;
+
+  /// Cards.
+  static const double large = 12;
+
+  /// Dialogs.
+  static const double dialog = 16;
+
+  /// Pills and chips that are fully round at the ends.
+  static const double pill = 20;
+}
+
+/// The smallest side of anything to click or tap: 24 for a mouse
+/// (WCAG 2.2) and 48 for a finger (Material).
+abstract final class Targets {
+  static const double pointer = 24;
+  static const double touch = 48;
+}
+
+/// How strongly a state colour tints the pill or button behind its
+/// words. The contrast test checks the words still read on it.
+const statusTintAlpha = 0.14;
+
+/// [color] as a pale tint, behind words or an icon in [color].
+Color statusTint(Color color) => color.withValues(alpha: statusTintAlpha);
+
+/// Type styles that the text theme has no slot for.
+abstract final class AmaxType {
+  /// Words typed in a field: a touch larger than body text, so they read
+  /// easily as they are typed.
+  static const field = TextStyle(fontSize: 16);
+
+  /// Codes, keys and addresses, where every character counts.
+  static const code = TextStyle(fontFamily: 'monospace', fontSize: 13);
+}
+
+/// Colours for words, marks and lines drawn over video. The picture is
+/// dark whatever the theme, so these are fixed and light.
+abstract final class VideoColors {
+  /// Behind the tiles of a wall.
+  static const backdrop = Color(0xFF091015);
+
+  /// An empty tile in the view editor.
+  static const emptyTile = Color(0xFF16222B);
+
+  /// Behind the words along a tile's top edge, fading to clear.
+  static const scrim = Color(0xB3000000);
+
+  /// Behind small words on a band over the picture.
+  static const shade = Color(0x99000000);
+
+  /// Panels over the picture, such as the PTZ pad.
+  static const panel = Color(0xFF242424);
+
+  /// Words and icons.
+  static const text = Colors.white;
+
+  /// An error over the picture.
+  static const error = Color(0xFFFFB4AB);
+
+  /// A control that is on, such as sound or a zoom box drawn backwards.
+  static const on = AmaxBrand.accentLight;
+
+  /// A mark or line that has to show on light and dark picture alike.
+  static const mark = AmaxBrand.accent;
+
+  /// The bell on a tile armed for alarms.
+  static const armed = Color(0xFFFFC94D);
+
+  /// Boxes round what analytics found: people, vehicles, motion and
+  /// anything else.
+  static const person = Color(0xFF4CC38A);
+  static const vehicle = Color(0xFF5AB0FF);
+  static const motion = Color(0xFFE5AD4A);
+  static const other = Color(0xFFD38CFF);
+}
+
 /// Colours that carry a meaning, so every screen uses the same ones.
-/// Each is always shown with a word or icon too, never alone.
+/// Each is always shown with a word or icon too, never alone. Every one
+/// reads at WCAG AA (4.5:1) as words on the theme's surfaces and on its
+/// own [statusTint]; test/design_test.dart checks it.
 class StateColors extends ThemeExtension<StateColors> {
   const StateColors({
     required this.alarm,
@@ -15,26 +118,54 @@ class StateColors extends ThemeExtension<StateColors> {
     required this.offline,
     required this.normal,
     required this.recording,
+    required this.fault,
+    required this.selected,
   });
 
   final Color alarm, motion, offline, normal, recording;
 
+  /// A detector, link or device that is not working.
+  final Color fault;
+
+  /// What is picked: a selected tile, card or layout.
+  final Color selected;
+
   static const light = StateColors(
-    alarm: Color(0xFFC62828),
-    motion: Color(0xFF1565C0),
-    offline: Color(0xFF6B7178),
-    normal: Color(0xFF2E7D32),
-    recording: Color(0xFFC62828),
+    alarm: Color(0xFFB32424),
+    motion: Color(0xFF135EB2),
+    offline: Color(0xFF5B6066),
+    normal: Color(0xFF286C2B),
+    recording: Color(0xFFB32424),
+    fault: Color(0xFF8B5200),
+    selected: AmaxBrand.accent,
   );
 
-  // Lighter, softer versions for dark backgrounds.
+  // Lighter, softer versions for dark backgrounds. Also used over video.
   static const dark = StateColors(
     alarm: Color(0xFFEF7A7A),
     motion: Color(0xFF7DB3F0),
     offline: Color(0xFF9AA0A6),
     normal: Color(0xFF81C784),
     recording: Color(0xFFEF7A7A),
+    fault: Color(0xFFFFB74D),
+    selected: AmaxBrand.accent,
   );
+
+  /// For a dimmed control room (ISA-101): what is normal or working,
+  /// recording included, is grey, and colour is kept for what needs
+  /// someone: alarms red, faults amber, offline violet, motion blue.
+  static const controlRoom = StateColors(
+    alarm: Color(0xFFFF6B6B),
+    motion: Color(0xFF8AB4E0),
+    offline: Color(0xFFB7A3D6),
+    normal: Color(0xFF9AA0A8),
+    recording: Color(0xFF9AA0A8),
+    fault: Color(0xFFF2B35B),
+    selected: Color(0xFFD5D9DE),
+  );
+
+  /// The state colours over video, which is dark in every theme.
+  static const video = dark;
 
   Color of(Attention a) => switch (a) {
     Attention.alarm => alarm,
@@ -44,8 +175,11 @@ class StateColors extends ThemeExtension<StateColors> {
     Attention.unknown => offline,
   };
 
-  static StateColors read(BuildContext context) =>
-      Theme.of(context).extension<StateColors>() ?? light;
+  static StateColors read(BuildContext context) {
+    final theme = Theme.of(context);
+    return theme.extension<StateColors>() ??
+        (theme.brightness == Brightness.dark ? dark : light);
+  }
 
   @override
   StateColors copyWith({
@@ -54,12 +188,16 @@ class StateColors extends ThemeExtension<StateColors> {
     Color? offline,
     Color? normal,
     Color? recording,
+    Color? fault,
+    Color? selected,
   }) => StateColors(
     alarm: alarm ?? this.alarm,
     motion: motion ?? this.motion,
     offline: offline ?? this.offline,
     normal: normal ?? this.normal,
     recording: recording ?? this.recording,
+    fault: fault ?? this.fault,
+    selected: selected ?? this.selected,
   );
 
   @override
@@ -71,6 +209,8 @@ class StateColors extends ThemeExtension<StateColors> {
           offline: Color.lerp(offline, other.offline, t)!,
           normal: Color.lerp(normal, other.normal, t)!,
           recording: Color.lerp(recording, other.recording, t)!,
+          fault: Color.lerp(fault, other.fault, t)!,
+          selected: Color.lerp(selected, other.selected, t)!,
         );
 }
 
@@ -94,14 +234,15 @@ IconData attentionIcon(Attention a) => switch (a) {
 /// White or near-black, whichever reads better on [fill].
 Color readableOn(Color fill) {
   const dark = Color(0xFF14171A);
-  double contrast(Color a, Color b) {
-    final la = a.computeLuminance(), lb = b.computeLuminance();
-    return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
-  }
-
-  return contrast(Colors.white, fill) >= contrast(dark, fill)
+  return contrastRatio(Colors.white, fill) >= contrastRatio(dark, fill)
       ? Colors.white
       : dark;
+}
+
+/// The contrast ratio of two colours, as WCAG works it out: 1 to 21.
+double contrastRatio(Color a, Color b) {
+  final la = a.computeLuminance(), lb = b.computeLuminance();
+  return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
 }
 
 /// The part of an alarm's source worth showing: a camera's own video
@@ -137,12 +278,9 @@ String alarmKindLabel(String kind) => switch (kind) {
   _ => pointKinds[kind]?.$1 ?? (kind.isEmpty ? 'Alarm' : kind),
 };
 
-/// Amber for faults (a detector or link that is not working), dark enough
-/// to read on light backgrounds and light enough on dark ones.
-Color faultColor(BuildContext context) =>
-    Theme.of(context).brightness == Brightness.dark
-    ? const Color(0xFFFFB74D)
-    : const Color(0xFF9A5B00);
+/// Amber for faults (a detector or link that is not working), from the
+/// theme's [StateColors].
+Color faultColor(BuildContext context) => StateColors.read(context).fault;
 
 /// What a point from a panel or other system can be: its label and icon.
 const pointKinds = <String, (String, IconData)>{
@@ -221,13 +359,18 @@ class AmaxBrand {
   static const charcoal = ink;
 }
 
-ThemeData buildTheme(Brightness brightness) {
-  final dark = brightness == Brightness.dark;
+/// The app's theme. [controlRoom] gives the dark control room look
+/// whatever [brightness] says.
+ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
+  final room = controlRoom;
+  final dark = room || brightness == Brightness.dark;
   final base = ColorScheme.fromSeed(
-    seedColor: AmaxBrand.navy,
-    brightness: brightness,
+    seedColor: room ? const Color(0xFF5F6670) : AmaxBrand.navy,
+    brightness: dark ? Brightness.dark : Brightness.light,
   );
-  final scheme = dark
+  final scheme = room
+      ? _controlRoomScheme(base)
+      : dark
       ? base.copyWith(
           primary: AmaxBrand.accentLight,
           onPrimary: const Color(0xFF00264D),
@@ -250,7 +393,7 @@ ThemeData buildTheme(Brightness brightness) {
           surfaceContainer: const Color(0xFF15253C),
           surfaceContainerHigh: const Color(0xFF1B2D47),
           surfaceContainerHighest: const Color(0xFF233752),
-          outline: const Color(0xFF516582),
+          outline: const Color(0xFF5A7090),
           outlineVariant: const Color(0xFF233752),
           inverseSurface: const Color(0xFFE6ECF5),
           onInverseSurface: AmaxBrand.ink,
@@ -265,36 +408,56 @@ ThemeData buildTheme(Brightness brightness) {
           onSecondary: Colors.white,
           secondaryContainer: const Color(0xFFDDE8F5),
           onSecondaryContainer: const Color(0xFF00264D),
-          tertiary: const Color(0xFF197847),
+          tertiary: const Color(0xFF176D41),
           error: const Color(0xFFB42318),
           onError: Colors.white,
           errorContainer: const Color(0xFFFDE7E4),
           onErrorContainer: const Color(0xFF7A1A12),
           surface: AmaxBrand.offWhite,
           onSurface: AmaxBrand.ink,
-          onSurfaceVariant: const Color(0xFF5A6678),
+          onSurfaceVariant: const Color(0xFF556071),
           surfaceContainerLowest: Colors.white,
           surfaceContainerLow: Colors.white,
           surfaceContainer: const Color(0xFFEDF1F7),
           surfaceContainerHigh: const Color(0xFFE6EBF3),
           surfaceContainerHighest: const Color(0xFFDDE4EE),
-          outline: const Color(0xFFA3B1C5),
+          outline: const Color(0xFF768BA8),
           outlineVariant: const Color(0xFFDCE3ED),
           inverseSurface: AmaxBrand.ink,
           onInverseSurface: AmaxBrand.offWhite,
           inversePrimary: AmaxBrand.accentLight,
         );
-  final radius = BorderRadius.circular(10);
+  final radius = BorderRadius.circular(Corners.medium);
+  final states = room
+      ? StateColors.controlRoom
+      : dark
+      ? StateColors.dark
+      : StateColors.light;
+  final priorities = room
+      ? PriorityColors.controlRoom
+      : dark
+      ? PriorityColors.dark
+      : PriorityColors.light;
+  // The side menu: Amax navy, or near-black grey in the control room.
+  final rail = room
+      ? const Color(0xFF111315)
+      : dark
+      ? const Color(0xFF0E2747)
+      : AmaxBrand.rail;
+  final railText = room ? const Color(0xFF9AA0A8) : AmaxBrand.railText;
+  final railSelected = room ? const Color(0xFFE3E6EA) : Colors.white;
+  const buttonText = TextStyle(
+    fontFamily: AmaxBrand.font,
+    fontWeight: FontWeight.w600,
+    fontSize: 14,
+  );
   var theme = ThemeData(
     colorScheme: scheme,
     useMaterial3: true,
     fontFamily: AmaxBrand.font,
     visualDensity: VisualDensity.standard,
     scaffoldBackgroundColor: scheme.surface,
-    extensions: [
-      dark ? StateColors.dark : StateColors.light,
-      dark ? PriorityColors.dark : PriorityColors.light,
-    ],
+    extensions: [states, priorities],
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant,
       space: 1,
@@ -321,29 +484,26 @@ ThemeData buildTheme(Brightness brightness) {
       color: scheme.surfaceContainerLow,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(Corners.large),
         side: BorderSide(color: scheme.outlineVariant),
       ),
     ),
     navigationRailTheme: NavigationRailThemeData(
-      backgroundColor: dark ? const Color(0xFF0E2747) : AmaxBrand.rail,
+      backgroundColor: rail,
       labelType: NavigationRailLabelType.all,
-      indicatorColor: Colors.white.withValues(alpha: 0.16),
+      indicatorColor: railSelected.withValues(alpha: room ? 0.12 : 0.16),
       indicatorShape: RoundedRectangleBorder(borderRadius: radius),
-      selectedIconTheme: const IconThemeData(color: Colors.white, size: 24),
-      unselectedIconTheme: const IconThemeData(
-        color: AmaxBrand.railText,
-        size: 24,
-      ),
-      selectedLabelTextStyle: const TextStyle(
+      selectedIconTheme: IconThemeData(color: railSelected, size: 24),
+      unselectedIconTheme: IconThemeData(color: railText, size: 24),
+      selectedLabelTextStyle: TextStyle(
         fontFamily: AmaxBrand.font,
-        color: Colors.white,
+        color: railSelected,
         fontSize: 12,
         fontWeight: FontWeight.w600,
       ),
-      unselectedLabelTextStyle: const TextStyle(
+      unselectedLabelTextStyle: TextStyle(
         fontFamily: AmaxBrand.font,
-        color: AmaxBrand.railText,
+        color: railText,
         fontSize: 12,
         fontWeight: FontWeight.w500,
       ),
@@ -370,11 +530,7 @@ ThemeData buildTheme(Brightness brightness) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         shape: RoundedRectangleBorder(borderRadius: radius),
-        textStyle: const TextStyle(
-          fontFamily: AmaxBrand.font,
-          fontWeight: FontWeight.w600,
-          fontSize: 14,
-        ),
+        textStyle: buttonText,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -382,21 +538,13 @@ ThemeData buildTheme(Brightness brightness) {
         shape: RoundedRectangleBorder(borderRadius: radius),
         side: BorderSide(color: scheme.outline),
         foregroundColor: scheme.onSurface,
-        textStyle: const TextStyle(
-          fontFamily: AmaxBrand.font,
-          fontWeight: FontWeight.w600,
-          fontSize: 14,
-        ),
+        textStyle: buttonText,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         foregroundColor: scheme.primary,
-        textStyle: const TextStyle(
-          fontFamily: AmaxBrand.font,
-          fontWeight: FontWeight.w600,
-          fontSize: 14,
-        ),
+        textStyle: buttonText,
       ),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
@@ -408,7 +556,9 @@ ThemeData buildTheme(Brightness brightness) {
       ),
     ),
     chipTheme: ChipThemeData(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Corners.tile),
+      ),
       side: BorderSide(color: scheme.outlineVariant),
     ),
     tabBarTheme: TabBarThemeData(
@@ -430,14 +580,18 @@ ThemeData buildTheme(Brightness brightness) {
     listTileTheme: ListTileThemeData(
       shape: RoundedRectangleBorder(borderRadius: radius),
       selectedColor: scheme.onSurface,
-      selectedTileColor: dark
+      selectedTileColor: room
+          ? states.selected.withValues(alpha: 0.12)
+          : dark
           ? AmaxBrand.accent.withValues(alpha: 0.18)
           : scheme.secondaryContainer.withValues(alpha: 0.8),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: scheme.surfaceContainerLow,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Corners.dialog),
+      ),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: scheme.surfaceContainerLow,
@@ -451,17 +605,17 @@ ThemeData buildTheme(Brightness brightness) {
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: radius),
     ),
-    progressIndicatorTheme: ProgressIndicatorThemeData(
-      color: dark ? AmaxBrand.accentLight : AmaxBrand.navy,
-    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(color: scheme.primary),
     floatingActionButtonTheme: FloatingActionButtonThemeData(
       backgroundColor: scheme.primary,
       foregroundColor: scheme.onPrimary,
     ),
     tooltipTheme: TooltipThemeData(
       decoration: BoxDecoration(
-        color: AmaxBrand.ink.withValues(alpha: 0.94),
-        borderRadius: BorderRadius.circular(6),
+        color: (room ? const Color(0xFF34383D) : AmaxBrand.ink).withValues(
+          alpha: 0.94,
+        ),
+        borderRadius: BorderRadius.circular(Corners.small),
       ),
       textStyle: const TextStyle(
         fontFamily: AmaxBrand.font,
@@ -485,24 +639,83 @@ ThemeData buildTheme(Brightness brightness) {
   return theme;
 }
 
-/// The theme the user picked: follow the system, light or dark.
-class ThemeChoice extends ValueNotifier<ThemeMode> {
-  ThemeChoice([super.value = ThemeMode.system]);
+/// The control room look (ISA-101): low-luminance neutral greys, soft
+/// off-white words so a dimmed room keeps its night vision, and no
+/// colour in the chrome, so the colour that remains means something is
+/// wrong.
+ColorScheme _controlRoomScheme(ColorScheme base) => base.copyWith(
+  primary: const Color(0xFFB4BEC9),
+  onPrimary: const Color(0xFF16181B),
+  primaryContainer: const Color(0xFF33393F),
+  onPrimaryContainer: const Color(0xFFDDE1E6),
+  secondary: const Color(0xFFA9B0B8),
+  onSecondary: const Color(0xFF16181B),
+  secondaryContainer: const Color(0xFF2C3136),
+  onSecondaryContainer: const Color(0xFFDDE1E6),
+  tertiary: const Color(0xFFA9B0B8),
+  onTertiary: const Color(0xFF16181B),
+  error: const Color(0xFFF28B82),
+  onError: const Color(0xFF3B0A06),
+  errorContainer: const Color(0xFF5C1A14),
+  onErrorContainer: const Color(0xFFFFDAD4),
+  surface: const Color(0xFF16181B),
+  onSurface: const Color(0xFFC8CCD1),
+  onSurfaceVariant: const Color(0xFF9CA2AA),
+  surfaceContainerLowest: const Color(0xFF0F1113),
+  surfaceContainerLow: const Color(0xFF1B1E21),
+  surfaceContainer: const Color(0xFF202326),
+  surfaceContainerHigh: const Color(0xFF26292D),
+  surfaceContainerHighest: const Color(0xFF2E3236),
+  outline: const Color(0xFF6A7179),
+  outlineVariant: const Color(0xFF2E3236),
+  inverseSurface: const Color(0xFFC8CCD1),
+  onInverseSurface: const Color(0xFF16181B),
+  inversePrimary: const Color(0xFF3E4650),
+);
+
+/// The looks to pick from in the account menu.
+enum ThemeLook {
+  system('Match system theme'),
+  light('Light theme'),
+  dark('Dark theme'),
+
+  /// Dark greys for a dimmed control room, with colour kept for alarms,
+  /// faults and other states that need someone (ISA-101).
+  controlRoom('Control room theme');
+
+  const ThemeLook(this.label);
+
+  final String label;
+
+  /// Whether the app draws light or dark.
+  ThemeMode get mode => switch (this) {
+    ThemeLook.system => ThemeMode.system,
+    ThemeLook.light => ThemeMode.light,
+    ThemeLook.dark || ThemeLook.controlRoom => ThemeMode.dark,
+  };
+
+  /// The theme the app uses when it draws dark.
+  ThemeData darkTheme() =>
+      buildTheme(Brightness.dark, controlRoom: this == ThemeLook.controlRoom);
+}
+
+/// The theme the user picked: follow the system, light, dark or the
+/// control room look. Kept on this computer.
+class ThemeChoice extends ValueNotifier<ThemeLook> {
+  ThemeChoice([super.value = ThemeLook.system]);
 
   static const _key = 'ui.theme';
 
   static Future<ThemeChoice> load() async {
     final p = await SharedPreferences.getInstance();
-    return ThemeChoice(switch (p.getString(_key)) {
-      'light' => ThemeMode.light,
-      'dark' => ThemeMode.dark,
-      _ => ThemeMode.system,
-    });
+    return ThemeChoice(
+      ThemeLook.values.asNameMap()[p.getString(_key)] ?? ThemeLook.system,
+    );
   }
 
-  Future<void> set(ThemeMode mode) async {
-    value = mode;
+  Future<void> set(ThemeLook look) async {
+    value = look;
     final p = await SharedPreferences.getInstance();
-    await p.setString(_key, mode.name);
+    await p.setString(_key, look.name);
   }
 }

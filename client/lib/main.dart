@@ -295,12 +295,12 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     final ws = _ws;
     return ValueListenableBuilder(
       valueListenable: widget.theme,
-      builder: (context, mode, _) => MaterialApp(
+      builder: (context, look, _) => MaterialApp(
         scaffoldMessengerKey: _messenger,
         title: 'Amax VMS',
         theme: buildTheme(Brightness.light),
-        darkTheme: buildTheme(Brightness.dark),
-        themeMode: mode,
+        darkTheme: look.darkTheme(),
+        themeMode: look.mode,
         home: ws == null
             ? _start()
             : _shell(ws, onLogout: _logout, onServers: _openServers),

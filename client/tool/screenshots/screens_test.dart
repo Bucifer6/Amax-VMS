@@ -1197,7 +1197,7 @@ void main() {
           views: views,
           user: _john,
           theme: ThemeChoice(
-            brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
+            brightness == Brightness.dark ? ThemeLook.dark : ThemeLook.light,
           ),
           onLogout: () {},
           onServers: serverName == null ? null : () {},

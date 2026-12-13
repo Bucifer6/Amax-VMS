@@ -340,7 +340,7 @@ void main() {
             views: views,
             user: user!,
             theme: ThemeChoice(
-              brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
+              brightness == Brightness.dark ? ThemeLook.dark : ThemeLook.light,
             ),
             onLogout: () {},
             actions: VmsActions(

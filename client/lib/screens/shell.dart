@@ -442,7 +442,15 @@ class _HomeShellState extends State<HomeShell> {
         detail: dark ? 'To the light theme' : 'To the dark theme',
         icon: dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
         keywords: 'light dark colours colors',
-        run: () => widget.theme.set(dark ? ThemeMode.light : ThemeMode.dark),
+        run: () => widget.theme.set(dark ? ThemeLook.light : ThemeLook.dark),
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Use the control room theme',
+        detail: 'Dark greys for a dimmed room',
+        icon: Icons.nightlight_outlined,
+        keywords: 'theme dark night colours colors isa',
+        run: () => widget.theme.set(ThemeLook.controlRoom),
       ),
       PaletteCommand(
         group: 'Actions',
@@ -1366,7 +1374,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
       ValueListenableBuilder(
         valueListenable: widget.theme,
-        builder: (context, mode, _) => PopupMenuButton<String>(
+        builder: (context, look, _) => PopupMenuButton<String>(
           tooltip: 'Account and settings',
           icon: _Avatar(name: widget.user.username),
           onSelected: (v) => switch (v) {
@@ -1383,9 +1391,10 @@ class _HomeShellState extends State<HomeShell> {
             'reports' => _openReports(context),
             'health' => _openHealth(context),
             'events' => openEventPrefs(context, widget.board),
-            'system' => widget.theme.set(ThemeMode.system),
-            'light' => widget.theme.set(ThemeMode.light),
-            'dark' => widget.theme.set(ThemeMode.dark),
+            'theme:system' => widget.theme.set(ThemeLook.system),
+            'theme:light' => widget.theme.set(ThemeLook.light),
+            'theme:dark' => widget.theme.set(ThemeLook.dark),
+            'theme:controlRoom' => widget.theme.set(ThemeLook.controlRoom),
             'data-saver' => dataSaver.set(!dataSaver.value),
             'boxes' => OverlayPrefs.instance.setBoxes(
               !OverlayPrefs.instance.boxes,
@@ -1400,15 +1409,11 @@ class _HomeShellState extends State<HomeShell> {
               child: Text('${widget.user.username} (${widget.user.role})'),
             ),
             const PopupMenuDivider(),
-            for (final (value, label) in [
-              ('system', 'Match system theme'),
-              ('light', 'Light theme'),
-              ('dark', 'Dark theme'),
-            ])
+            for (final l in ThemeLook.values)
               CheckedPopupMenuItem(
-                value: value,
-                checked: mode.name == value,
-                child: Text(label),
+                value: 'theme:${l.name}',
+                checked: look == l,
+                child: Text(l.label),
               ),
             PopupMenuItem(
               value: 'live-engine',

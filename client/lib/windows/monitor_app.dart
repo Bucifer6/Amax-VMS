@@ -109,12 +109,12 @@ class _MonitorAppState extends State<MonitorApp> {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: widget.theme,
-    builder: (context, mode, _) => MaterialApp(
+    builder: (context, look, _) => MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Amax VMS',
       theme: buildTheme(Brightness.light),
-      darkTheme: buildTheme(Brightness.dark),
-      themeMode: mode,
+      darkTheme: look.darkTheme(),
+      themeMode: look.mode,
       home: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.f11): _toggleFull,

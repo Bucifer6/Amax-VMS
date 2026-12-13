@@ -7,6 +7,7 @@ import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'board_test.dart' show FakeSource;
 
@@ -485,6 +486,55 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('full:cam1_hi'), findsOneWidget);
+  });
+
+  testWidgets('the account menu switches to the control room theme', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    final choice = ThemeChoice();
+    await tester.pumpWidget(
+      ValueListenableBuilder(
+        valueListenable: choice,
+        builder: (context, look, _) => MaterialApp(
+          theme: buildTheme(Brightness.light),
+          darkTheme: look.darkTheme(),
+          themeMode: look.mode,
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: admin,
+            theme: choice,
+            onLogout: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Account and settings'));
+    await tester.pumpAndSettle();
+    for (final look in ThemeLook.values) {
+      expect(find.text(look.label), findsOneWidget);
+    }
+    final item = find.ancestor(
+      of: find.text('Control room theme'),
+      matching: find.byType(CheckedPopupMenuItem<String>),
+    );
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(choice.value, ThemeLook.controlRoom);
+    final page = tester.element(find.byType(HomeShell));
+    expect(Theme.of(page).brightness, Brightness.dark);
+    expect(StateColors.read(page), StateColors.controlRoom);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('ui.theme'), 'controlRoom');
+
+    await tester.tap(find.byTooltip('Account and settings'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckedPopupMenuItem<String>>(item).checked, isTrue);
+    board.dispose();
   });
 }
 
