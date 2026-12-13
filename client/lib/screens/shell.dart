@@ -8,10 +8,13 @@ import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
-import '../ui/alarm_tile.dart';
+import '../ui/alarm_tile.dart' hide alarmTitle;
 import '../ui/brand.dart';
 import '../state/data_saver.dart';
 import '../state/overlays.dart';
+import '../ui/command_palette.dart';
+import '../ui/keyboard.dart';
+import '../ui/priority.dart';
 import '../ui/theme.dart';
 import '../ui/two_factor.dart';
 import '../ui/verify_export.dart';
@@ -162,7 +165,375 @@ class _HomeShellState extends State<HomeShell> {
     if (widget.maps != null) _Page.maps,
   ];
 
-  void _go(_Page p) => setState(() => _current = p);
+  void _go(_Page p) {
+    // The keyboard leaves whatever had it on the old page, such as the
+    // camera search, which stays in place hidden under other pages.
+    if (p != _current) _keys.requestFocus();
+    setState(() => _current = p);
+  }
+
+  /// The keyboard: the app's shortcuts work while the shell, or anything
+  /// in it, has it.
+  final _keys = KeyFocusNode(debugLabel: 'App keys', skipTraversal: true);
+  final _live = LiveCommands();
+  final _alarms = AlarmCommands();
+
+  /// Whether the last layout had room for the Live page's view grid.
+  bool _wide = false;
+  ModalRoute<Object?>? _route;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  /// Takes the keyboard back when it falls out of the app, as when the
+  /// alarm card that had it leaves the queue, so the keys keep working.
+  /// Windows opened over the shell keep it.
+  void _keepKeys() {
+    if (!mounted || _keys.hasFocus) return;
+    final route = _route;
+    if (route != null && !route.isCurrent) return;
+    final f = FocusManager.instance.primaryFocus;
+    if (f == null || f is FocusScopeNode) _keys.requestFocus();
+  }
+
+  /// Whether the Live page's view grid shows, for the tile keys.
+  bool get _onGrid =>
+      _current == _Page.live &&
+      _wide &&
+      _review == null &&
+      !_chrome.loading &&
+      !_chrome.failed &&
+      !_chrome.empty;
+
+  /// The keys for the page that is open.
+  Map<ShortcutActivator, Intent> get _shortcuts => {
+    ...globalShortcuts,
+    if (_current == _Page.live) ...liveShortcuts,
+    if (_current == _Page.alarms) ...alarmShortcuts,
+  };
+
+  late final Map<Type, Action<Intent>> _keyActions = {
+    PaletteIntent: KeyAction<PaletteIntent>((_) => _openPalette()),
+    ShortcutsIntent: KeyAction<ShortcutsIntent>((_) => _showShortcuts()),
+    PageIntent: KeyAction<PageIntent>(
+      (i) => _go(_pages[i.index]),
+      enabled: (i) => i.index < _pages.length,
+    ),
+    LeaveFieldIntent: KeyAction<LeaveFieldIntent>(
+      (_) => _keys.requestFocus(),
+      enabled: (_) => isTyping(),
+    ),
+    MoveTileIntent: KeyAction<MoveTileIntent>((i) {
+      final views = widget.views;
+      views.selectCell(
+        nextTile(views.current.layout.tiles, views.selectedCell, i.direction),
+      );
+    }, enabled: (_) => _onGrid),
+    SelectTileIntent: KeyAction<SelectTileIntent>(
+      (i) => widget.views.selectCell(i.index),
+      enabled: (i) =>
+          _onGrid && i.index < widget.views.current.layout.tiles.length,
+    ),
+    OpenTileIntent: KeyAction<OpenTileIntent>(
+      (_) => _openTile(),
+      enabled: (_) => _onGrid,
+    ),
+    FullScreenIntent: KeyAction<FullScreenIntent>(
+      (_) => _live.fullScreen(),
+      enabled: (_) => _onGrid,
+    ),
+    LayoutIntent: KeyAction<LayoutIntent>(
+      (i) => widget.views.setColumns(i.side),
+      enabled: (_) => _onGrid,
+    ),
+    TileRecordingsIntent: KeyAction<TileRecordingsIntent>(
+      (_) => _tileRecordings(),
+      enabled: (_) => _onGrid,
+    ),
+    FindCameraIntent: KeyAction<FindCameraIntent>(
+      (_) => _live.findCamera(),
+      enabled: (_) => _current == _Page.live && !_chrome.empty,
+    ),
+    MoveAlarmIntent: KeyAction<MoveAlarmIntent>(
+      (i) => _alarms.move(i.step),
+      enabled: (_) => _current == _Page.alarms,
+    ),
+    AlarmIntent: KeyAction<AlarmIntent>(
+      (i) => pressAlarmKey(context, _alarms, i.command),
+      enabled: (_) => _current == _Page.alarms,
+    ),
+    TickAlarmIntent: KeyAction<TickAlarmIntent>(
+      (_) => _alarms.tick(),
+      enabled: (_) => _current == _Page.alarms && _alarms.canTick,
+    ),
+    OpenAlarmIntent: KeyAction<OpenAlarmIntent>(
+      (_) => _alarms.open(),
+      enabled: (_) => _current == _Page.alarms && _alarms.canOpen,
+    ),
+  };
+
+  /// Says something short, in place of what was said before.
+  void _say(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+
+  /// The camera the selected tile shows, if it has one this app knows.
+  int? get _tileCamera {
+    final view = widget.views.current;
+    final cell = widget.views.selectedCell;
+    final id = view.alarms[cell]?.cameraId ?? view.cells[cell];
+    return id != null && widget.board.tile(id) != null ? id : null;
+  }
+
+  String get _noCamera =>
+      'Tile ${widget.views.selectedCell + 1} has no camera. Pick one from '
+      'the camera list.';
+
+  void _openTile() {
+    final id = _tileCamera;
+    if (id == null) return _say(_noCamera);
+    openCamera(context, widget.board, widget.user, _desktopActions(), id);
+  }
+
+  void _tileRecordings() {
+    final id = _tileCamera;
+    if (id == null) return _say(_noCamera);
+    final tile = widget.board.tile(id)!;
+    final stream = widget.board.media.fullStream(id);
+    final recordings = _desktopActions().recordings;
+    if (stream == null || recordings == null) {
+      return _say('Recordings of ${tile.name} can\'t be played here.');
+    }
+    recordings(context, tile.camera, stream);
+  }
+
+  void _showShortcuts() =>
+      showShortcutsSheet(context, pages: [for (final p in _pages) p.title]);
+
+  void _openPalette() => showCommandPalette(
+    context,
+    _commands(context),
+    emptyNote: widget.board.loading
+        ? 'Cameras and alarms are still loading.'
+        : '',
+  );
+
+  /// Shows the view full screen, from any page.
+  void _openWall() {
+    if (_review != null) setState(() => _review = null);
+    _go(_Page.live);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _live.fullScreen();
+    });
+  }
+
+  /// Opens an alarm: beside the queue on the Alarms page, or on its own
+  /// page in a narrow window.
+  void _showAlarm(int id) {
+    _alarms.show(id);
+    _go(_Page.alarms);
+  }
+
+  /// Back to the live view grid, for a command that changes it.
+  void _toGrid() {
+    if (_review != null) setState(() => _review = null);
+    _go(_Page.live);
+  }
+
+  /// Everything the command palette offers, by group, for this user and
+  /// what is on screen. Cameras and alarms are only those the board holds,
+  /// which are the ones the server lets this user see.
+  List<PaletteCommand> _commands(BuildContext context) {
+    final board = widget.board;
+    final views = widget.views;
+    final user = widget.user;
+    final grid = _wide && !_chrome.empty;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final alarm = _current == _Page.alarms ? _alarms.openAlarm : null;
+    final ticked = _current == _Page.alarms ? _alarms.ticked : 0;
+    return [
+      for (final (i, p) in _pages.indexed)
+        PaletteCommand(
+          group: 'Pages',
+          label: 'Go to ${p.title}',
+          icon: p.icon,
+          keys: i < pageKeyCount ? [pageKey, '${i + 1}'] : const [],
+          keywords: 'open page',
+          run: () => _go(p),
+        ),
+      if (ticked > 0)
+        PaletteCommand(
+          group: 'Actions',
+          label: ticked == 1
+              ? 'Acknowledge 1 ticked alarm'
+              : 'Acknowledge $ticked ticked alarms',
+          icon: Icons.done_all,
+          keys: const ['A'],
+          run: _alarms.acknowledgeTicked,
+        ),
+      if (alarm != null)
+        for (final c in AlarmCommand.values)
+          if (_alarms.title(c) case final title?)
+            PaletteCommand(
+              group: 'Actions',
+              label: title,
+              detail: alarmTitle(board, alarm),
+              icon: switch (c) {
+                AlarmCommand.acknowledge => Icons.done,
+                AlarmCommand.resolve => Icons.verified_outlined,
+                AlarmCommand.snooze => Icons.snooze,
+                AlarmCommand.claim => Icons.front_hand_outlined,
+                AlarmCommand.play => Icons.play_arrow,
+              },
+              keys: [c.key],
+              keywords: 'alarm',
+              run: () => pressAlarmKey(this.context, _alarms, c),
+            ),
+      if (grid)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Toggle full screen',
+          icon: Icons.fullscreen,
+          keys: const ['F11'],
+          keywords: 'video wall',
+          run: _openWall,
+        ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Switch theme',
+        detail: dark ? 'To the light theme' : 'To the dark theme',
+        icon: dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+        keywords: 'light dark colours colors',
+        run: () => widget.theme.set(dark ? ThemeMode.light : ThemeMode.dark),
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Show keyboard shortcuts',
+        icon: Icons.keyboard_outlined,
+        keys: const ['?'],
+        keywords: 'keys help',
+        run: _showShortcuts,
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Refresh',
+        icon: Icons.refresh,
+        keywords: 'reload cameras alarms',
+        run: board.refresh,
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Choose the events I see',
+        icon: Icons.tune,
+        keywords: 'notifications priority sounds',
+        run: () => openEventPrefs(this.context, board),
+      ),
+      if (user.canAcknowledge && widget.exports != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Check an exported clip',
+          icon: Icons.verified_user_outlined,
+          keywords: 'export verify hash evidence',
+          run: () => showDialog<void>(
+            context: this.context,
+            builder: (_) => VerifyExportDialog(source: widget.exports!),
+          ),
+        ),
+      if (user.isAdmin && widget.admin != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open server settings',
+          icon: Icons.settings_outlined,
+          keywords: 'admin users rules alarm handling audit',
+          run: () => _openSettings(this.context),
+        ),
+      if (user.isAdmin && widget.actions.addCamera != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Add camera',
+          icon: Icons.add,
+          keywords: 'new',
+          run: () => widget.actions.addCamera!(this.context),
+        ),
+      if (widget.onNewWindow != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open view in new window',
+          icon: Icons.open_in_new,
+          keywords: 'monitor screen',
+          run: widget.onNewWindow!,
+        ),
+      if (widget.onChangePassword != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Change my password',
+          icon: Icons.password,
+          keywords: 'account',
+          run: () => _changePassword(this.context),
+        ),
+      for (final a in board.alarms.take(8))
+        PaletteCommand(
+          group: 'Recent alarms',
+          label: alarmTitle(board, a),
+          detail:
+              '${priorityLabel(a.priority)} · ${a.state.label} · '
+              '${formatWhen(context, a.started)}',
+          icon: alarmKindIcon(a.kind),
+          keywords: 'alarm ${a.kind}',
+          run: () => _showAlarm(a.id),
+        ),
+      if (grid)
+        for (final (i, v) in views.views.indexed)
+          PaletteCommand(
+            group: 'Views',
+            label: 'Switch to view ${v.name}',
+            detail: i == views.selected
+                ? 'Open now'
+                : '${v.cells.length} ${v.cells.length == 1 ? 'tile' : 'tiles'}',
+            icon: Icons.dashboard_outlined,
+            keywords: 'layout wall',
+            run: () {
+              views.select(i);
+              _toGrid();
+            },
+          ),
+      for (final t in board.tiles) ...[
+        PaletteCommand(
+          group: 'Cameras',
+          label: 'Open camera ${t.name}',
+          detail: [
+            if (t.camera.group.isNotEmpty)
+              t.camera.group.split('/').join(' \u203A '),
+            if (t.online == false) 'Offline',
+          ].join(' · '),
+          icon: Icons.videocam_outlined,
+          keywords: '${t.camera.manufacturer} ${t.camera.model}',
+          run: () => openCamera(
+            this.context,
+            board,
+            user,
+            grid ? _desktopActions() : widget.actions,
+            t.camera.id,
+          ),
+        ),
+        if (grid)
+          PaletteCommand(
+            group: 'Cameras',
+            label: 'Show ${t.name} in selected tile',
+            detail: 'Tile ${views.selectedCell + 1} of ${views.current.name}',
+            icon: Icons.input,
+            keywords: 'place put',
+            run: () {
+              views.place(views.selectedCell, t.camera.id);
+              _toGrid();
+            },
+          ),
+      ],
+    ];
+  }
 
   int _popupSeen = 0;
   Route<void>? _popupRoute;
@@ -177,6 +548,7 @@ class _HomeShellState extends State<HomeShell> {
     _forwardSeen = widget.board.forwardedVersion;
     _chrome = _chromeOf(widget.board);
     widget.board.addListener(_onBoard);
+    FocusManager.instance.addListener(_keepKeys);
   }
 
   /// What the bars and page switch show from the board. The shell builds
@@ -375,6 +747,9 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     widget.board.removeListener(_onBoard);
+    FocusManager.instance.removeListener(_keepKeys);
+    _keys.dispose();
+    _shortcutManager.dispose();
     super.dispose();
   }
 
@@ -435,13 +810,33 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  /// Maps the keys to their intents, through the shell's own focus node.
+  final _shortcutManager = KeyMap();
+
   @override
   Widget build(BuildContext context) {
+    _shortcutManager.shortcuts = _shortcuts;
+    return Actions(
+      actions: _keyActions,
+      // It only holds the keyboard for the shortcuts: screen readers see
+      // the pages, not it.
+      child: Focus(
+        focusNode: _keys,
+        autofocus: true,
+        includeSemantics: false,
+        onKeyEvent: _shortcutManager.onKeyEvent,
+        child: _layout(),
+      ),
+    );
+  }
+
+  Widget _layout() {
     return Builder(
       builder: (context) => LayoutBuilder(
         builder: (context, box) {
           final rail = box.maxWidth >= 600;
           final wide = box.maxWidth >= 900;
+          _wide = wide;
           final waiting = _chrome.waiting;
           final badge = waiting == 0 ? null : '$waiting';
           final pages = _pages;
@@ -583,23 +978,29 @@ class _HomeShellState extends State<HomeShell> {
     // The Live page stays in place while another page shows, so its
     // camera list, scroll position and tours are still there on return.
     // Hidden, its tickers stop, and live video pauses after a moment.
-    final live = Offstage(
-      offstage: !onLive,
-      child: TickerMode(
-        enabled: onLive,
-        child: LivePage(
-          key: _livePage,
-          review: wide ? _review : null,
-          openReview: _openReview,
-          openAlarms: () => _go(_Page.alarms),
-          returnLive: () => setState(() => _review = null),
-          onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
-          board: board,
-          views: widget.views,
-          user: widget.user,
-          actions: actions,
-          wide: wide,
-          maps: widget.maps,
+    // Hidden, nothing in it can have the keyboard either, so its keys
+    // and search box can't take typing meant for the page in front.
+    final live = ExcludeFocus(
+      excluding: !onLive,
+      child: Offstage(
+        offstage: !onLive,
+        child: TickerMode(
+          enabled: onLive,
+          child: LivePage(
+            key: _livePage,
+            commands: _live,
+            review: wide ? _review : null,
+            openReview: _openReview,
+            openAlarms: () => _go(_Page.alarms),
+            returnLive: () => setState(() => _review = null),
+            onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
+            board: board,
+            views: widget.views,
+            user: widget.user,
+            actions: actions,
+            wide: wide,
+            maps: widget.maps,
+          ),
         ),
       ),
     );
@@ -632,6 +1033,7 @@ class _HomeShellState extends State<HomeShell> {
         board: board,
         user: widget.user,
         actions: actions,
+        commands: _alarms,
       ),
       _Page.search => SearchPage(
         board: board,
@@ -810,6 +1212,7 @@ class _HomeShellState extends State<HomeShell> {
               !OverlayPrefs.instance.boxes,
             ),
             'live-engine' => _chooseLiveEngine(context),
+            'keys' => _showShortcuts(),
             _ => null,
           },
           itemBuilder: (_) => [
@@ -858,6 +1261,15 @@ class _HomeShellState extends State<HomeShell> {
             ),
             const PopupMenuDivider(),
             const PopupMenuItem(value: 'events', child: Text('Events I see')),
+            PopupMenuItem(
+              value: 'keys',
+              child: Row(
+                children: [
+                  const Expanded(child: Text('Keyboard shortcuts')),
+                  KeyHint.of(const ['?']),
+                ],
+              ),
+            ),
             if (widget.user.isAdmin && widget.admin != null)
               PopupMenuItem(
                 value: 'settings',

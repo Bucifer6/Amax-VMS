@@ -15,6 +15,7 @@ import '../state/views.dart';
 import '../ui/theme.dart';
 import '../ui/action_buttons.dart';
 import '../ui/alarm_tile.dart';
+import '../ui/keyboard.dart';
 import '../ui/panel_tile.dart';
 import '../ui/tile_items.dart';
 import '../ui/live_controls.dart';
@@ -42,10 +43,14 @@ class LivePage extends StatefulWidget {
     this.openAlarms,
     this.returnLive,
     this.maps,
+    this.commands,
   });
 
   final Board board;
   final Views views;
+
+  /// The keyboard's and command palette's way in; null leaves them out.
+  final LiveCommands? commands;
 
   /// Site maps, for tiles that show one; null leaves maps out.
   final MapSource? maps;
@@ -66,6 +71,21 @@ class LivePage extends StatefulWidget {
   State<LivePage> createState() => _LivePageState();
 }
 
+/// What the shell's keys and command palette ask of the Live page: the
+/// full-screen wall and the camera search. The page answers while it is
+/// built; each returns false when it can't now.
+class LiveCommands {
+  _LivePageState? _page;
+
+  /// Shows the view full screen (F11); only with the view grid, not
+  /// while reviewing recordings.
+  bool fullScreen() => _page?._keyFullScreen() ?? false;
+
+  /// Puts the keyboard in the camera search (/), showing the camera list
+  /// first if it is hidden.
+  bool findCamera() => _page?._keyFindCamera() ?? false;
+}
+
 class _LivePageState extends State<LivePage> {
   bool _showCameras = true;
   bool? _showEvents;
@@ -73,30 +93,66 @@ class _LivePageState extends State<LivePage> {
   DateTime? _position;
 
   @override
+  void initState() {
+    super.initState();
+    widget.commands?._page = this;
+  }
+
+  @override
   void didUpdateWidget(LivePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.review != oldWidget.review) _position = widget.review?.at;
+    if (oldWidget.commands != widget.commands) {
+      if (oldWidget.commands?._page == this) oldWidget.commands!._page = null;
+      widget.commands?._page = this;
+    }
   }
 
   final _search = TextEditingController();
-  final _keys = FocusNode(debugLabel: 'Live page keys');
-  bool _shown = true;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // The page stays in place under other pages; back in front, it takes
-    // the keyboard again, for F11.
-    final shown = TickerMode.valuesOf(context).enabled;
-    if (shown && !_shown) _keys.requestFocus();
-    _shown = shown;
-  }
+  /// The camera search, for the / key.
+  final _find = FocusNode(debugLabel: 'Find a camera');
 
   @override
   void dispose() {
+    if (widget.commands?._page == this) widget.commands!._page = null;
     _search.dispose();
-    _keys.dispose();
+    _find.dispose();
     super.dispose();
+  }
+
+  bool _keyFullScreen() {
+    if (!widget.wide || widget.review != null) return false;
+    _fullScreen(context);
+    return true;
+  }
+
+  bool _keyFindCamera() {
+    var hidden = false;
+    if (widget.wide) {
+      final width = MediaQuery.sizeOf(context).width;
+      final sideBySide = width >= 1320;
+      final events = _showEvents ?? width >= 1450;
+      hidden = !_showCameras || events && !sideBySide;
+      if (hidden) {
+        setState(() {
+          _showCameras = true;
+          if (!sideBySide) _showEvents = false;
+        });
+      }
+    } else if (_mobileEvents) {
+      hidden = true;
+      setState(() => _mobileEvents = false);
+    }
+    if (!hidden) {
+      _find.requestFocus();
+    } else {
+      // Once the search is laid out and showing.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _find.requestFocus();
+      });
+    }
+    return true;
   }
 
   @override
@@ -134,6 +190,7 @@ class _LivePageState extends State<LivePage> {
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
               child: TextField(
                 controller: _search,
+                focusNode: _find,
                 onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   labelText: 'Find a camera',
@@ -164,18 +221,7 @@ class _LivePageState extends State<LivePage> {
     final events = _showEvents ?? width >= 1450;
     final sideBySide = width >= 1320;
     final showExplorer = _showCameras && (!events || sideBySide);
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.f11): () {
-          if (review == null) _fullScreen(context);
-        },
-      },
-      child: Focus(
-        focusNode: _keys,
-        autofocus: true,
-        child: _wide(context, review, events, sideBySide, showExplorer),
-      ),
-    );
+    return _wide(context, review, events, sideBySide, showExplorer);
   }
 
   Widget _wide(
@@ -195,6 +241,7 @@ class _LivePageState extends State<LivePage> {
             width: 256,
             child: CameraList(
               board: board,
+              searchFocus: _find,
               reviewing: review != null,
               onPick: (id) {
                 if (review == null) {
@@ -500,10 +547,14 @@ class CameraList extends StatefulWidget {
     this.footer,
     this.onOpen,
     this.onSettings,
+    this.searchFocus,
   });
 
   final Board board;
   final ValueChanged<int> onPick;
+
+  /// The search box's focus, so the / key can put the keyboard there.
+  final FocusNode? searchFocus;
 
   /// Opens a camera full size, from its right-click menu.
   final ValueChanged<int>? onOpen;
@@ -559,6 +610,7 @@ class _CameraListState extends State<CameraList> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: TextField(
               controller: _search,
+              focusNode: widget.searchFocus,
               onChanged: (_) => setState(() {}),
               style: const TextStyle(fontSize: 16),
               decoration: const InputDecoration(
@@ -1106,6 +1158,92 @@ class ViewGrid extends StatelessWidget {
   }
 }
 
+/// The keyboard on a video tile.
+class _TileNode extends KeyFocusNode {
+  _TileNode() : super(debugLabel: 'Video tile');
+}
+
+/// Lets the keyboard onto a tile: Tab reaches each tile in reading order,
+/// with a white ring round the one that has the keyboard, and that tile
+/// is the selected one. When the arrow or digit keys move the selection
+/// on from a tile with the keyboard, the keyboard follows.
+class _TileFocus extends StatefulWidget {
+  const _TileFocus({
+    required this.selected,
+    required this.onFocused,
+    required this.child,
+  });
+
+  final bool selected;
+  final VoidCallback onFocused;
+  final Widget child;
+
+  @override
+  State<_TileFocus> createState() => _TileFocusState();
+}
+
+class _TileFocusState extends State<_TileFocus> {
+  final _node = _TileNode();
+  bool _focused = false;
+
+  @override
+  void didUpdateWidget(_TileFocus old) {
+    super.didUpdateWidget(old);
+    if (widget.selected &&
+        !old.selected &&
+        !_node.hasFocus &&
+        FocusManager.instance.primaryFocus is _TileNode) {
+      _node.requestFocus();
+    }
+  }
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ring =
+        _focused &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    return Focus(
+      focusNode: _node,
+      onFocusChange: (on) {
+        setState(() => _focused = on);
+        if (on) widget.onFocused();
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          if (ring)
+            // White with a black edge, so it shows on any picture and
+            // apart from the gold of the selected tile.
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(width: 1),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(1),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(3),
+                      border: Border.all(color: Colors.white, width: 3),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Places a widget for each tile of a [TileLayout], sized to the squares
 /// the tile covers.
 class LayoutGrid extends StatelessWidget {
@@ -1156,7 +1294,13 @@ class _Cell extends StatelessWidget {
   final MapSource? maps;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _TileFocus(
+    selected: views.selectedCell == index,
+    onFocused: () => views.selectCell(index),
+    child: _content(context),
+  );
+
+  Widget _content(BuildContext context) {
     // An alarm on the tile shows its camera until acknowledged.
     final alarm = views.current.alarms[index];
     if (alarm != null) return _build(context, alarm.cameraId);

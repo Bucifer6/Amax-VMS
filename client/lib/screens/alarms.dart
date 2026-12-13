@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart' show errorText;
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/keyboard.dart';
 import '../ui/priority.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -22,14 +23,103 @@ class AlarmsPage extends StatefulWidget {
     required this.board,
     required this.user,
     required this.actions,
+    this.commands,
   });
 
   final Board board;
   final User user;
   final VmsActions actions;
 
+  /// The keyboard's and command palette's way in; null leaves them out.
+  final AlarmCommands? commands;
+
   @override
   State<AlarmsPage> createState() => _AlarmsPageState();
+}
+
+/// The keyboard's and the command palette's way into the Alarms page and
+/// the alarm open on it. The page and its alarm panel answer while they
+/// are built; the keys run the panel's own buttons, so they do just what
+/// the buttons do and no more.
+class AlarmCommands {
+  _AlarmsPageState? _page;
+  _AlarmResponsePanelState? _panel;
+
+  /// An alarm asked for before the page was built.
+  int? _pending;
+
+  /// Shows an alarm: beside the queue in a wide window, on its own page
+  /// in a narrow one.
+  void show(int alarmId) {
+    final page = _page;
+    if (page != null && page.mounted) {
+      page._reveal(alarmId);
+    } else {
+      _pending = alarmId;
+    }
+  }
+
+  /// Selects the next ([step] 1) or previous (-1) alarm in the list.
+  bool move(int step) => _page?._move(step) ?? false;
+
+  /// Whether Space can tick the selected alarm now.
+  bool get canTick => _page?._canTick ?? false;
+
+  /// Ticks or unticks the selected alarm.
+  void tick() => _page?._tickSelected();
+
+  /// Whether Enter opens the selected alarm on its own page: only in a
+  /// narrow window, where it isn't open beside the queue.
+  bool get canOpen => _page?._canOpen ?? false;
+
+  /// Opens the selected alarm on its own page.
+  void open() => _page?._openSelected();
+
+  /// How many alarms are ticked in the queue.
+  int get ticked => _page?._tickedNow ?? 0;
+
+  /// Acknowledges the ticked alarms together, asking for a note.
+  void acknowledgeTicked() {
+    final page = _page;
+    if (page != null && page._tickedNow > 0) {
+      page._acknowledgeChecked(page._checked.toList());
+    }
+  }
+
+  /// The alarm open in the panel, if any.
+  Alarm? get openAlarm => _panel?._shown;
+
+  /// What the command palette calls [c] for the open alarm, or null when
+  /// its button isn't there now.
+  String? title(AlarmCommand c) => _panel?._title(c);
+
+  /// Runs a key: A acknowledges the ticked alarms when some are ticked,
+  /// and otherwise each letter presses its button on the open alarm.
+  /// Returns null when it ran, or why it can't.
+  String? press(AlarmCommand c) {
+    if (c == AlarmCommand.acknowledge && ticked > 0) {
+      acknowledgeTicked();
+      return null;
+    }
+    final panel = _panel;
+    if (panel == null || !panel.mounted) {
+      return 'Pick an alarm first. J and K move through the queue.';
+    }
+    return panel._press(c);
+  }
+}
+
+/// Runs an alarm key through [commands], or says why it can't.
+void pressAlarmKey(
+  BuildContext context,
+  AlarmCommands commands,
+  AlarmCommand c,
+) {
+  final why = commands.press(c);
+  if (why == null) return;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(why)));
 }
 
 enum _Show { waiting, all }
@@ -72,20 +162,82 @@ Future<void> openAlarm(
   required VmsActions actions,
   required int alarmId,
 }) {
-  final a = board.alarm(alarmId);
   return Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => Scaffold(
-        appBar: AppBar(title: Text(a == null ? 'Alarm' : alarmTitle(board, a))),
-        body: AlarmResponsePanel(
-          alarmId: alarmId,
-          board: board,
-          user: user,
-          actions: actions,
-        ),
+      builder: (_) => _AlarmPage(
+        alarmId: alarmId,
+        board: board,
+        user: user,
+        actions: actions,
       ),
     ),
   );
+}
+
+/// One alarm on its own page, where its letter keys work as on the
+/// Alarms page.
+class _AlarmPage extends StatefulWidget {
+  const _AlarmPage({
+    required this.alarmId,
+    required this.board,
+    required this.user,
+    required this.actions,
+  });
+
+  final int alarmId;
+  final Board board;
+  final User user;
+  final VmsActions actions;
+
+  @override
+  State<_AlarmPage> createState() => _AlarmPageState();
+}
+
+class _AlarmPageState extends State<_AlarmPage> {
+  final _commands = AlarmCommands();
+  final _keys = KeyFocusNode(
+    debugLabel: 'Alarm page keys',
+    skipTraversal: true,
+  );
+  final _keyMap = KeyMap(shortcuts: alarmCommandShortcuts);
+  late final _keyActions = <Type, Action<Intent>>{
+    AlarmIntent: KeyAction<AlarmIntent>(
+      (i) => pressAlarmKey(context, _commands, i.command),
+    ),
+  };
+
+  @override
+  void dispose() {
+    _keys.dispose();
+    _keyMap.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.board.alarm(widget.alarmId);
+    return Actions(
+      actions: _keyActions,
+      child: Focus(
+        focusNode: _keys,
+        autofocus: true,
+        includeSemantics: false,
+        onKeyEvent: _keyMap.onKeyEvent,
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(a == null ? 'Alarm' : alarmTitle(widget.board, a)),
+          ),
+          body: AlarmResponsePanel(
+            alarmId: widget.alarmId,
+            board: widget.board,
+            user: widget.user,
+            actions: widget.actions,
+            commands: _commands,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _AlarmsPageState extends State<AlarmsPage> {
@@ -116,18 +268,114 @@ class _AlarmsPageState extends State<AlarmsPage> {
   bool _noMore = false;
   String? _olderError;
 
+  /// The alarms as listed, top to bottom, for the keys that move through
+  /// them; and whether the window is wide enough for the panel.
+  List<int> _order = const [];
+  bool _wide = true;
+
+  /// Set while the keyboard moves the selection, so the selected alarm
+  /// shows in a narrow window too and scrolls into view.
+  bool _cursor = false;
+
+  /// An alarm to bring into view, and open in a narrow window, once laid
+  /// out.
+  bool _revealing = false;
+
   @override
   void initState() {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
     });
+    final commands = widget.commands;
+    if (commands != null) {
+      commands._page = this;
+      final pending = commands._pending;
+      commands._pending = null;
+      if (pending != null) _revealNow(pending);
+    }
+  }
+
+  @override
+  void didUpdateWidget(AlarmsPage old) {
+    super.didUpdateWidget(old);
+    if (old.commands != widget.commands) {
+      if (old.commands?._page == this) old.commands!._page = null;
+      widget.commands?._page = this;
+    }
   }
 
   @override
   void dispose() {
     _tick?.cancel();
+    if (widget.commands?._page == this) widget.commands!._page = null;
     super.dispose();
+  }
+
+  /// Selects an alarm and shows it where it is listed: in the history if
+  /// it no longer waits, under Snoozed if it is snoozed.
+  void _revealNow(int id) {
+    final a = widget.board.alarm(id);
+    _selected = id;
+    _cursor = true;
+    _revealing = true;
+    if (a != null && !a.needsAck) _show = _Show.all;
+    if (a != null && a.needsAck && a.snoozed) {
+      _show = _Show.waiting;
+      _showSnoozed = true;
+    }
+  }
+
+  void _reveal(int id) => setState(() => _revealNow(id));
+
+  /// The ticked alarms the queue shows now.
+  int get _tickedNow => _show == _Show.waiting ? _checked.length : 0;
+
+  bool _move(int step) {
+    final order = _order;
+    if (order.isEmpty) return false;
+    final i = _selected == null ? -1 : order.indexOf(_selected!);
+    final next = i < 0
+        ? (step > 0 ? 0 : order.length - 1)
+        : (i + step).clamp(0, order.length - 1);
+    setState(() {
+      _selected = order[next];
+      _cursor = true;
+    });
+    return true;
+  }
+
+  bool get _canTick {
+    final id = _selected;
+    return id != null &&
+        _show == _Show.waiting &&
+        widget.user.canAcknowledge &&
+        widget.board.lifecycle != null &&
+        (widget.board.alarm(id)?.waiting ?? false) &&
+        _order.contains(id);
+  }
+
+  void _tickSelected() {
+    final id = _selected;
+    if (id == null || !_canTick) return;
+    setState(
+      () => _checked.contains(id) ? _checked.remove(id) : _checked.add(id),
+    );
+  }
+
+  bool get _canOpen =>
+      !_wide && _selected != null && _order.contains(_selected);
+
+  void _openSelected() {
+    final id = _selected;
+    if (id == null) return;
+    openAlarm(
+      context,
+      board: widget.board,
+      user: widget.user,
+      actions: widget.actions,
+      alarmId: id,
+    );
   }
 
   bool get _filtered =>
@@ -188,9 +436,13 @@ class _AlarmsPageState extends State<AlarmsPage> {
 
   void _open(BuildContext context, Alarm a, bool wide) {
     if (wide) {
-      setState(() => _selected = a.id);
+      setState(() {
+        _selected = a.id;
+        _cursor = false;
+      });
       return;
     }
+    setState(() => _selected = a.id);
     openAlarm(
       context,
       board: widget.board,
@@ -258,6 +510,17 @@ class _AlarmsPageState extends State<AlarmsPage> {
         return LayoutBuilder(
           builder: (context, box) {
             final wide = box.maxWidth >= 1000;
+            _wide = wide;
+            if (_revealing) {
+              _revealing = false;
+              final id = _selected;
+              // A narrow window has no panel: the alarm opens on its own.
+              if (!wide && id != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _openSelected();
+                });
+              }
+            }
             if (wide &&
                 (_selected == null ||
                     !list.any((a) => a.id == _selected) &&
@@ -296,6 +559,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
                           board: board,
                           user: widget.user,
                           actions: widget.actions,
+                          commands: widget.commands,
                         ),
                 ),
               ],
@@ -421,7 +685,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
           Divider(height: 1, color: theme.colorScheme.outlineVariant),
           Expanded(
             child: board.loading && !board.alarmsLoaded
-                ? const Center(child: CircularProgressIndicator())
+                ? _loading()
                 : onQueue
                 ? _waitingList(context, wide, waiting, snoozed, canTick)
                 : _historyList(context, wide, history),
@@ -437,8 +701,16 @@ class _AlarmsPageState extends State<AlarmsPage> {
         child: AlarmCard(
           alarm: a,
           board: widget.board,
-          selected: wide && a.id == _selected,
+          selected: (wide || _cursor) && a.id == _selected,
+          reveal: _cursor,
           onTap: () => _open(context, a, wide),
+          onFocused: () {
+            if (_selected == a.id) return;
+            setState(() {
+              _selected = a.id;
+              _cursor = !wide;
+            });
+          },
           username: widget.user.username,
           checked: checked,
           onChecked: checked == null
@@ -457,6 +729,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
     bool canTick,
   ) {
     if (waiting.isEmpty && snoozed.isEmpty) {
+      _order = const [];
       return _filtered
           ? _noMatch()
           : const EmptyState(
@@ -470,11 +743,13 @@ class _AlarmsPageState extends State<AlarmsPage> {
     }
     // One heading per priority, then the snoozed alarms, folded away.
     final rows = <Widget Function()>[];
+    final order = <int>[];
     for (final p in const [4, 3, 2, 1]) {
       final these = waiting.where((a) => a.priority == p).toList();
       if (these.isEmpty) continue;
       rows.add(() => _PriorityHeading(priority: p, count: these.length));
       for (final a in these) {
+        order.add(a.id);
         rows.add(
           () => _card(
             context,
@@ -495,10 +770,12 @@ class _AlarmsPageState extends State<AlarmsPage> {
       );
       if (_showSnoozed) {
         for (final a in snoozed) {
+          order.add(a.id);
           rows.add(() => _card(context, a, wide));
         }
       }
     }
+    _order = order;
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       itemCount: rows.length,
@@ -507,6 +784,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
   }
 
   Widget _historyList(BuildContext context, bool wide, List<Alarm> list) {
+    _order = [for (final a in list) a.id];
     if (list.isEmpty && (_noMore || !_filtered)) {
       return _filtered
           ? _noMatch()
@@ -524,6 +802,11 @@ class _AlarmsPageState extends State<AlarmsPage> {
       itemBuilder: (context, i) =>
           i == list.length ? _olderButton() : _card(context, list[i], wide),
     );
+  }
+
+  Widget _loading() {
+    _order = const [];
+    return const Center(child: CircularProgressIndicator());
   }
 
   Widget _noMatch() => EmptyState(
@@ -933,7 +1216,11 @@ List<Widget> alarmStatePills(
 /// One alarm in the queue: a coloured edge and badge for how urgent it
 /// is, what and where, when, and where it is in its handling. With
 /// [onChecked], a tick box picks it to acknowledge with others.
-class AlarmCard extends StatelessWidget {
+///
+/// Tab reaches each card in turn, with a ring round the one that has the
+/// keyboard. When the selection moves on from a card with the keyboard,
+/// the keyboard follows it.
+class AlarmCard extends StatefulWidget {
   const AlarmCard({
     super.key,
     required this.alarm,
@@ -943,6 +1230,8 @@ class AlarmCard extends StatelessWidget {
     this.checked,
     this.onChecked,
     this.username = '',
+    this.onFocused,
+    this.reveal = false,
   });
 
   final Alarm alarm;
@@ -955,9 +1244,70 @@ class AlarmCard extends StatelessWidget {
   final bool? checked;
   final ValueChanged<bool>? onChecked;
 
+  /// Called when the card gets the keyboard.
+  final VoidCallback? onFocused;
+
+  /// Scrolls the card into view when it becomes the selected one.
+  final bool reveal;
+
+  @override
+  State<AlarmCard> createState() => _AlarmCardState();
+}
+
+/// The keyboard on an alarm card.
+class _AlarmRowNode extends KeyFocusNode {
+  _AlarmRowNode() : super(debugLabel: 'Alarm card');
+}
+
+class _AlarmCardState extends State<AlarmCard> {
+  final _node = _AlarmRowNode();
+  bool _focused = false;
+
+  @override
+  void didUpdateWidget(AlarmCard old) {
+    super.didUpdateWidget(old);
+    if (widget.selected && !old.selected) {
+      if (!_node.hasFocus &&
+          FocusManager.instance.primaryFocus is _AlarmRowNode) {
+        _node.requestFocus();
+      }
+      if (widget.reveal) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          Scrollable.ensureVisible(
+            context,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          );
+          Scrollable.ensureVisible(
+            context,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          );
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final AlarmCard(
+      :alarm,
+      :board,
+      :onTap,
+      :selected,
+      :username,
+      :checked,
+      :onChecked,
+    ) = widget;
     final theme = Theme.of(context);
+    final ring =
+        _focused &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
     final a = alarm;
     final edge = PriorityColors.read(context).of(a.priority);
     final when = a.active
@@ -979,13 +1329,26 @@ class AlarmCard extends StatelessWidget {
           : theme.colorScheme.surfaceContainerLowest,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: selected ? AmaxBrand.gold : theme.colorScheme.outlineVariant,
-        ),
+        side: ring
+            ? BorderSide(
+                color: theme.colorScheme.primary,
+                width: 3,
+                strokeAlign: BorderSide.strokeAlignOutside,
+              )
+            : BorderSide(
+                color: selected
+                    ? AmaxBrand.gold
+                    : theme.colorScheme.outlineVariant,
+              ),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        focusNode: _node,
+        onFocusChange: (on) {
+          setState(() => _focused = on);
+          if (on) widget.onFocused?.call();
+        },
         child: IntrinsicHeight(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -999,7 +1362,7 @@ class AlarmCard extends StatelessWidget {
                     child: Checkbox(
                       value: checked ?? false,
                       semanticLabel: 'Select $title',
-                      onChanged: (on) => onChecked!(on ?? false),
+                      onChanged: (on) => onChecked(on ?? false),
                     ),
                   ),
                 )
@@ -1104,12 +1467,16 @@ class AlarmResponsePanel extends StatefulWidget {
     required this.board,
     required this.user,
     required this.actions,
+    this.commands,
   });
 
   final int alarmId;
   final Board board;
   final User user;
   final VmsActions actions;
+
+  /// The keys' way to the panel's buttons; null leaves them out.
+  final AlarmCommands? commands;
 
   @override
   State<AlarmResponsePanel> createState() => _AlarmResponsePanelState();
@@ -1134,18 +1501,172 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
   Future<AlarmSettings>? _settings;
   AlarmSettings? _knownSettings;
 
+  /// Opens the snooze choices for the S key, with the first one focused.
+  final _snoozeMenu = MenuController();
+  final _firstSnooze = FocusNode(debugLabel: 'First snooze choice');
+
   @override
   void initState() {
     super.initState();
     widget.board.addListener(_onBoard);
+    widget.commands?._panel = this;
     _load();
+  }
+
+  @override
+  void didUpdateWidget(AlarmResponsePanel old) {
+    super.didUpdateWidget(old);
+    if (old.commands != widget.commands) {
+      if (old.commands?._panel == this) old.commands!._panel = null;
+      widget.commands?._panel = this;
+    }
   }
 
   @override
   void dispose() {
     widget.board.removeListener(_onBoard);
+    if (widget.commands?._panel == this) widget.commands!._panel = null;
     _note.dispose();
+    _firstSnooze.dispose();
     super.dispose();
+  }
+
+  /// The alarm as shown: the board's live copy with the server's detail.
+  Alarm? get _shown {
+    final live = widget.board.alarm(widget.alarmId);
+    final detail = _detail;
+    return live == null
+        ? detail
+        : detail == null
+        ? live
+        : live.withDetail(detail);
+  }
+
+  /// Which of the panel's buttons show for [a], for this user and server.
+  ({bool claim, bool mine, bool ack, bool resolve, bool setAside, bool play})
+  _can(Alarm a) {
+    final board = widget.board;
+    final user = widget.user;
+    final canWork = user.canAcknowledge && a.acked == null;
+    // Resolving, snoozing and forwarding need a server from 0.19.
+    final handles = user.canAcknowledge && board.lifecycle != null;
+    return (
+      claim: canWork && board.response != null,
+      mine:
+          a.claimedBy.isNotEmpty &&
+          a.claimedBy.toLowerCase() == user.username.toLowerCase(),
+      ack: canWork && a.needsAck,
+      resolve:
+          handles &&
+          a.lifecycle &&
+          a.resolved == null &&
+          !isActivityKind(a.kind),
+      setAside: handles && a.lifecycle && a.needsAck,
+      play:
+          board.tile(a.cameraId) != null &&
+          board.media.fullStream(a.cameraId) != null &&
+          widget.actions.recordings != null,
+    );
+  }
+
+  /// What the command palette calls [c] for the open alarm, or null when
+  /// its button isn't there now.
+  String? _title(AlarmCommand c) {
+    final a = _shown;
+    if (a == null || _busy) return null;
+    final can = _can(a);
+    return switch (c) {
+      AlarmCommand.acknowledge => can.ack ? 'Acknowledge selected alarm' : null,
+      AlarmCommand.resolve => can.resolve ? 'Resolve selected alarm' : null,
+      AlarmCommand.snooze =>
+        !can.setAside
+            ? null
+            : a.snoozed
+            ? 'Bring selected alarm back'
+            : 'Snooze selected alarm',
+      AlarmCommand.claim =>
+        !can.claim
+            ? null
+            : can.mine
+            ? 'Let selected alarm go'
+            : a.claimedBy.isEmpty
+            ? 'Take selected alarm (I\'m on it)'
+            : 'Take over selected alarm',
+      AlarmCommand.play => can.play ? 'Play selected alarm\'s recording' : null,
+    };
+  }
+
+  /// Presses [c]'s button, as the keyboard asks. Returns null when it
+  /// ran, or why it can't.
+  String? _press(AlarmCommand c) {
+    final a = _shown;
+    if (a == null) return 'The alarm is still loading.';
+    if (_busy) return 'Wait for the last step to finish.';
+    if (c != AlarmCommand.play && !widget.user.canAcknowledge) {
+      return 'Your account can see alarms but not handle them.';
+    }
+    final can = _can(a);
+    final old = widget.board.lifecycle == null || !a.lifecycle
+        ? 'This server is too old for that. It needs Amax VMS 0.19 or '
+              'later.'
+        : null;
+    switch (c) {
+      case AlarmCommand.acknowledge:
+        if (!can.ack) {
+          return a.acked != null
+              ? 'This alarm is already acknowledged.'
+              : 'This kind of alarm needs no acknowledging.';
+        }
+        _acknowledge(a);
+      case AlarmCommand.resolve:
+        if (!can.resolve) {
+          return a.resolved != null
+              ? 'This alarm is already resolved.'
+              : old ?? 'This kind of alarm needs no resolving.';
+        }
+        _resolve(a);
+      case AlarmCommand.snooze:
+        if (!can.setAside) {
+          return old ??
+              'Only alarms waiting to be acknowledged can be snoozed.';
+        }
+        if (a.snoozed) {
+          _snooze(a, 0);
+        } else {
+          _snoozeMenu.open();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _snoozeMenu.isOpen) _firstSnooze.requestFocus();
+          });
+        }
+      case AlarmCommand.claim:
+        if (!can.claim) {
+          return a.acked != null
+              ? 'This alarm is already acknowledged.'
+              : 'This server can\'t say who has an alarm.';
+        }
+        _claim(a, release: can.mine);
+      case AlarmCommand.play:
+        if (!can.play) return 'There is no recording to play for this alarm.';
+        _play(a);
+    }
+    return null;
+  }
+
+  void _claim(Alarm a, {required bool release}) => _run(
+    release ? 'Could not let it go' : 'Could not take it',
+    () => widget.board.claim(a, release: release),
+  );
+
+  void _play(Alarm a) {
+    final tile = widget.board.tile(a.cameraId);
+    final stream = widget.board.media.fullStream(a.cameraId);
+    if (tile == null || stream == null) return;
+    widget.actions.recordings?.call(
+      context,
+      tile.camera,
+      stream,
+      at: a.started,
+    );
   }
 
   void _onBoard() {
@@ -1289,13 +1810,7 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
       listenable: widget.board,
       builder: (context, _) {
         final board = widget.board;
-        final live = board.alarm(widget.alarmId);
-        final detail = _detail;
-        final a = live == null
-            ? detail
-            : detail == null
-            ? live
-            : live.withDetail(detail);
+        final a = _shown;
         if (a == null) {
           if (_loadError != null || board.response == null) {
             return EmptyState(
@@ -1362,17 +1877,11 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
     final board = widget.board;
     final user = widget.user;
     final tile = board.tile(a.cameraId);
-    final stream = board.media.fullStream(a.cameraId);
     final color = PriorityColors.read(context).of(a.priority);
-    final canWork = user.canAcknowledge && a.acked == null;
-    final mine =
-        a.claimedBy.isNotEmpty &&
-        a.claimedBy.toLowerCase() == user.username.toLowerCase();
-    // Resolving, snoozing and forwarding need a server from 0.19.
-    final handles = user.canAcknowledge && board.lifecycle != null;
-    final canResolve =
-        handles && a.lifecycle && a.resolved == null && !isActivityKind(a.kind);
-    final canSetAside = handles && a.lifecycle && a.needsAck;
+    final can = _can(a);
+    final mine = can.mine;
+    final canResolve = can.resolve;
+    final canSetAside = can.setAside;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1428,29 +1937,21 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            if (canWork && board.response != null)
+            if (can.claim)
               mine
                   ? OutlinedButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => _run(
-                              'Could not let it go',
-                              () => board.claim(a, release: true),
-                            ),
+                      onPressed: _busy ? null : () => _claim(a, release: true),
                       icon: const Icon(Icons.person_remove_outlined),
                       label: const Text('Let it go'),
                     )
                   : FilledButton.tonalIcon(
-                      onPressed: _busy
-                          ? null
-                          : () =>
-                                _run('Could not take it', () => board.claim(a)),
+                      onPressed: _busy ? null : () => _claim(a, release: false),
                       icon: const Icon(Icons.front_hand_outlined),
                       label: Text(
                         a.claimedBy.isEmpty ? "I'm on it" : 'Take it over',
                       ),
                     ),
-            if (canWork && a.needsAck)
+            if (can.ack)
               FilledButton.icon(
                 onPressed: _busy ? null : () => _acknowledge(a),
                 icon: const Icon(Icons.done),
@@ -1470,9 +1971,11 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
               )
             else if (canSetAside)
               MenuAnchor(
+                controller: _snoozeMenu,
                 menuChildren: [
-                  for (final (m, label) in snoozeChoices)
+                  for (final (i, (m, label)) in snoozeChoices.indexed)
                     MenuItemButton(
+                      focusNode: i == 0 ? _firstSnooze : null,
                       onPressed: () => _snooze(a, m),
                       child: Text(label),
                     ),
@@ -1495,16 +1998,9 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
                 icon: const Icon(Icons.forward_to_inbox),
                 label: const Text('Forward'),
               ),
-            if (tile != null &&
-                stream != null &&
-                widget.actions.recordings != null)
+            if (can.play)
               OutlinedButton.icon(
-                onPressed: () => widget.actions.recordings!(
-                  context,
-                  tile.camera,
-                  stream,
-                  at: a.started,
-                ),
+                onPressed: () => _play(a),
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Play recording'),
               ),
@@ -1862,6 +2358,19 @@ class _NoteField extends StatelessWidget {
   );
 }
 
+/// Lets Ctrl+Enter (Cmd+Enter on a Mac) confirm a dialog from its note
+/// box, where Enter starts a new line. Does nothing while [confirm] is
+/// null, as while a choice is still needed.
+Widget _confirmKeys(VoidCallback? confirm, Widget child) => KeyBindings(
+  bindings: {
+    if (confirm != null) ...{
+      const SingleActivator(LogicalKeyboardKey.enter, control: true): confirm,
+      const SingleActivator(LogicalKeyboardKey.enter, meta: true): confirm,
+    },
+  },
+  child: child,
+);
+
 /// Asks for an optional note before acknowledging one alarm, or [count]
 /// of them; returns null on cancel.
 class _AckDialog extends StatefulWidget {
@@ -1883,7 +2392,10 @@ class _AckDialogState extends State<_AckDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) =>
+      _confirmKeys(() => Navigator.pop(context, _text.text), _dialog(context));
+
+  Widget _dialog(BuildContext context) => AlertDialog(
     title: Text(
       widget.count == 1
           ? 'Acknowledge this alarm?'
@@ -2035,6 +2547,13 @@ class _ResolveDialogState extends State<ResolveDialog> {
         ],
       );
     }
+    final done = ready
+        ? () => Navigator.pop(context, (_choice, _text.text.trim()))
+        : null;
+    return _confirmKeys(done, _dialog(body, done));
+  }
+
+  Widget _dialog(Widget body, VoidCallback? done) {
     return AlertDialog(
       title: const Text('Resolve this alarm'),
       content: SizedBox(width: 440, child: SingleChildScrollView(child: body)),
@@ -2043,12 +2562,7 @@ class _ResolveDialogState extends State<ResolveDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: ready
-              ? () => Navigator.pop(context, (_choice, _text.text.trim()))
-              : null,
-          child: const Text('Resolve'),
-        ),
+        FilledButton(onPressed: done, child: const Text('Resolve')),
       ],
     );
   }
@@ -2085,7 +2599,9 @@ class _SnoozeDialogState extends State<SnoozeDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => _confirmKeys(_done, _dialog(context));
+
+  Widget _dialog(BuildContext context) => AlertDialog(
     title: const Text('Snooze this alarm'),
     content: SizedBox(
       width: 420,
@@ -2225,6 +2741,13 @@ class _ForwardDialogState extends State<ForwardDialog> {
         ],
       );
     }
+    final done = _to.isEmpty
+        ? null
+        : () => Navigator.pop(context, (_to, _text.text.trim()));
+    return _confirmKeys(done, _dialog(body, done));
+  }
+
+  Widget _dialog(Widget body, VoidCallback? done) {
     return AlertDialog(
       title: const Text('Forward this alarm'),
       content: SizedBox(width: 420, child: SingleChildScrollView(child: body)),
@@ -2233,12 +2756,7 @@ class _ForwardDialogState extends State<ForwardDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: _to.isEmpty
-              ? null
-              : () => Navigator.pop(context, (_to, _text.text.trim())),
-          child: const Text('Forward'),
-        ),
+        FilledButton(onPressed: done, child: const Text('Forward')),
       ],
     );
   }
