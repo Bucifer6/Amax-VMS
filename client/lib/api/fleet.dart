@@ -11,6 +11,13 @@ import 'models.dart';
 /// the result stays exact everywhere Dart runs.
 const int siteStride = 1 << 36;
 
+/// Whether an app-wide camera id is the home server's own. The home server
+/// keeps its ids, so they stay below [siteStride]; with one server every
+/// id is. Pages that save camera ids on the home server (maps, doors,
+/// rules, training) offer only these, as the home server can't use the
+/// others.
+bool isHomeId(int id) => id < siteStride;
+
 /// One server the app is signed in to, as part of a [FleetSource].
 class FleetSite {
   FleetSite({

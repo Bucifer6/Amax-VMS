@@ -1,4 +1,5 @@
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/fleet.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/doors.dart';
 import 'package:amax_vms/state/board.dart';
@@ -175,11 +176,14 @@ Future<(Board, FakeDoors)> pumpDoors(
   WidgetTester tester, {
   String role = 'admin',
   void Function(DateTime? at)? played,
+  List<Camera> moreCameras = const [],
 }) async {
   tester.view.physicalSize = const Size(1280, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final board = Board(FakeSource());
+  final source = FakeSource();
+  source.cams = [...source.cams, ...moreCameras];
+  final board = Board(source);
   await board.refresh();
   final doors = FakeDoors();
   await tester.pumpWidget(
@@ -284,6 +288,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('acs_secret'), findsOneWidget);
     expect(find.text('Has not sent anything yet'), findsOneWidget);
+  });
+
+  testWidgets('a door offers only the home server\'s cameras', (tester) async {
+    // In a fleet the board also has the second server's cameras, whose
+    // ids the home server would refuse ("camera … does not exist").
+    await pumpDoors(
+      tester,
+      moreCameras: const [
+        Camera(
+          id: siteStride + 1,
+          name: 'Depot gate',
+          manufacturer: 'Axis',
+          model: 'M',
+          streams: [],
+        ),
+      ],
+    );
+    await tester.tap(find.byTooltip('Door settings').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit door'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(CheckboxListTile, 'Yard'), findsOneWidget);
+    expect(find.text('Depot gate'), findsNothing);
   });
 
   testWidgets('admins connect a 2N with an integration user', (tester) async {

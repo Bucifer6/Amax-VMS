@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/theme.dart';
@@ -113,7 +114,11 @@ class _DoorsPageState extends State<DoorsPage> {
       context: context,
       builder: (_) => DoorDialog(
         door: d,
-        cameras: widget.board.cameras,
+        // Doors belong to the home server, which knows only its own cameras.
+        cameras: [
+          for (final c in widget.board.cameras)
+            if (isHomeId(c.id)) c,
+        ],
         source: widget.source,
       ),
     );
