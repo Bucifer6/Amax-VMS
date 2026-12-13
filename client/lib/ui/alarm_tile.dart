@@ -59,7 +59,7 @@ class ArmedBadge extends StatelessWidget {
               Icon(
                 Icons.notifications_active,
                 size: 14,
-                color: Color(0xFFFFC94D),
+                color: VideoColors.armed,
               ),
               SizedBox(width: 4),
               Text(

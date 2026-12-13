@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../api/client.dart';
 import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
+import '../ui/theme.dart';
 import '../ui/widgets.dart';
 
 String _message(Object e) => errorText(e);
@@ -673,7 +674,7 @@ class _LabelPageState extends State<LabelPage> {
             TextField(
               controller: text,
               autofocus: true,
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               maxLength: 40,
               decoration: const InputDecoration(
                 labelText: 'Name',

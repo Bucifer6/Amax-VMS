@@ -360,12 +360,12 @@ class _VideoTileState extends State<VideoTile> {
     final edge = switch (a) {
       Attention.alarm => colors.alarm,
       Attention.motion => colors.motion,
-      _ => selected ? AmaxBrand.gold : Colors.transparent,
+      _ => selected ? colors.selected : Colors.transparent,
     };
     return DecoratedBox(
       position: DecorationPosition.foreground,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(Corners.tile),
         border: Border.all(
           color: edge,
           width: a == Attention.alarm || a == Attention.motion || selected
@@ -374,7 +374,7 @@ class _VideoTileState extends State<VideoTile> {
         ),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(Corners.tile),
         child: ColoredBox(
           color: Colors.black,
           child: Stack(
@@ -400,7 +400,7 @@ class _VideoTileState extends State<VideoTile> {
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [Color(0xB3000000), Color(0x00000000)],
+                        colors: [VideoColors.scrim, Colors.transparent],
                       ),
                     ),
                     child: Padding(
@@ -442,7 +442,7 @@ class _OverlayState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = StateColors.dark.of(tile.attention);
+    final color = StateColors.video.of(tile.attention);
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Row(

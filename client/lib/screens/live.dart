@@ -299,7 +299,7 @@ class _LivePageState extends State<LivePage> {
                   child: review != null
                       ? _reviewSurface(review)
                       : ColoredBox(
-                          color: const Color(0xff091015),
+                          color: VideoColors.backdrop,
                           child: ViewGrid(
                             board: board,
                             views: views,
@@ -612,7 +612,7 @@ class _CameraListState extends State<CameraList> {
               controller: _search,
               focusNode: widget.searchFocus,
               onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: const InputDecoration(
                 labelText: 'Find a camera',
                 hintText: 'Name, model or group',
@@ -879,7 +879,7 @@ class _ViewBar extends StatelessWidget {
         content: TextField(
           controller: ctl,
           autofocus: true,
-          style: const TextStyle(fontSize: 16),
+          style: AmaxType.field,
           decoration: const InputDecoration(labelText: 'View name'),
           onSubmitted: (v) => Navigator.pop(context, v),
         ),
@@ -1082,7 +1082,11 @@ class _LayoutPicker extends StatelessWidget {
                   ),
                 ),
                 if (l == layout)
-                  const Icon(Icons.check, size: 18, color: AmaxBrand.gold),
+                  Icon(
+                    Icons.check,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
               ],
             ),
           ),
@@ -1689,7 +1693,7 @@ class _TourStepperState extends State<_TourStepper> {
         mainAxisSize: MainAxisSize.min,
         children: [
           const SizedBox(width: 10),
-          const Icon(Icons.autorenew, size: 14, color: AmaxBrand.gold),
+          const Icon(Icons.autorenew, size: 14, color: VideoColors.on),
           const SizedBox(width: 6),
           Text(
             'Tour ${i + 1}/${cams.length}',
@@ -1994,7 +1998,7 @@ class _EmptyCell extends StatelessWidget {
                         : 'Arm for alarms',
                     iconSize: 18,
                     visualDensity: VisualDensity.compact,
-                    color: armed ? AmaxBrand.gold : scheme.onSurfaceVariant,
+                    color: armed ? scheme.primary : scheme.onSurfaceVariant,
                     onPressed: onArm,
                     icon: Icon(
                       armed

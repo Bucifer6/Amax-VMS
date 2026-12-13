@@ -141,7 +141,10 @@ class _ViewEditorState extends State<ViewEditor> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.dashboard_customize, color: AmaxBrand.gold),
+                  Icon(
+                    Icons.dashboard_customize,
+                    color: theme.colorScheme.primary,
+                  ),
                   const SizedBox(width: 10),
                   Text('View editor', style: theme.textTheme.titleLarge),
                   const SizedBox(width: 24),
@@ -222,7 +225,7 @@ class _ViewEditorState extends State<ViewEditor> {
               const SizedBox(height: 8),
               Expanded(
                 child: ColoredBox(
-                  color: const Color(0xff091015),
+                  color: VideoColors.backdrop,
                   child: Padding(
                     padding: const EdgeInsets.all(4),
                     child: LayoutBuilder(
@@ -352,13 +355,14 @@ class _EditorTile extends StatelessWidget {
         : cameras.where((c) => c.id == camera).map((c) => c.name).firstOrNull ??
               'Camera $camera';
     final filled = name != null;
+    final selectedColor = StateColors.read(context).selected;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: picked
-            ? AmaxBrand.gold.withValues(alpha: 0.22)
-            : const Color(0xff16222b),
+            ? selectedColor.withValues(alpha: 0.22)
+            : VideoColors.emptyTile,
         border: Border.all(
-          color: picked ? AmaxBrand.gold : Colors.white24,
+          color: picked ? selectedColor : Colors.white24,
           width: picked ? 2 : 1,
         ),
         borderRadius: BorderRadius.circular(4),
@@ -400,7 +404,7 @@ class _EditorTile extends StatelessWidget {
                           ? Icons.add_circle_outline
                           : Icons.videocam,
                       size: 16,
-                      color: filled ? AmaxBrand.gold : Colors.white54,
+                      color: filled ? selectedColor : Colors.white54,
                     ),
                     const SizedBox(width: 6),
                     Flexible(
@@ -483,7 +487,9 @@ class _PresetButton extends StatelessWidget {
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
             border: Border.all(
-              color: selected ? AmaxBrand.gold : scheme.outlineVariant,
+              color: selected
+                  ? StateColors.read(context).selected
+                  : scheme.outlineVariant,
               width: selected ? 2 : 1,
             ),
             borderRadius: BorderRadius.circular(6),

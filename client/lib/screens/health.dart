@@ -96,8 +96,8 @@ class HealthIndicator extends StatelessWidget {
                 vertical: 6,
               ),
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(20),
+                color: statusTint(color),
+                borderRadius: BorderRadius.circular(Corners.pill),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,

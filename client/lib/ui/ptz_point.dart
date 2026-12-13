@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import 'camera_caps.dart';
+import 'theme.dart';
 import 'zoom.dart';
 
 /// Live video with digital zoom: the mouse wheel (or a pinch) zooms into
@@ -206,7 +207,7 @@ class _PtzVideoState extends State<PtzVideo> {
                               'picture',
                       style: TextStyle(
                         color: _noteIsError && _note != null
-                            ? const Color(0xFFFFB4AB)
+                            ? VideoColors.error
                             : Colors.white,
                         fontSize: 12,
                       ),
@@ -266,8 +267,8 @@ class _PtzVideoState extends State<PtzVideo> {
                     color: Colors.white.withValues(alpha: 0.12),
                     border: Border.all(
                       color: to.dx < from.dx
-                          ? const Color(0xFF8AB4F8)
-                          : const Color(0xFF2F7FD8),
+                          ? VideoColors.on
+                          : VideoColors.mark,
                       width: 2,
                     ),
                   ),
@@ -291,7 +292,7 @@ class _PtzVideoState extends State<PtzVideo> {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     border: Border.fromBorderSide(
-                      BorderSide(color: Color(0xFF2F7FD8), width: 2),
+                      BorderSide(color: VideoColors.mark, width: 2),
                     ),
                   ),
                 ),

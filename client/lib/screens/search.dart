@@ -461,7 +461,7 @@ class _SearchPageState extends State<SearchPage> {
               width: 220,
               child: TextField(
                 controller: _className,
-                style: const TextStyle(fontSize: 16),
+                style: AmaxType.field,
                 maxLength: 40,
                 decoration: const InputDecoration(
                   labelText: 'Name',
@@ -844,7 +844,7 @@ class _SearchPageState extends State<SearchPage> {
                 constraints: const BoxConstraints(maxWidth: 420),
                 child: TextField(
                   controller: _query,
-                  style: const TextStyle(fontSize: 16),
+                  style: AmaxType.field,
                   textInputAction: TextInputAction.search,
                   onSubmitted: (_) {
                     _like = null;

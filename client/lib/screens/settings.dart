@@ -8,6 +8,7 @@ import '../api/clocks.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'alarm_settings.dart';
 import 'audit_log.dart';
@@ -653,7 +654,7 @@ class _UserDialogState extends State<_UserDialog> {
             TextField(
               controller: _name,
               autofocus: true,
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: InputDecoration(
                 labelText: 'Username',
                 errorText: _nameError,
@@ -663,7 +664,7 @@ class _UserDialogState extends State<_UserDialog> {
             TextField(
               controller: _pw,
               obscureText: true,
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: InputDecoration(
                 labelText: 'Password',
                 helperText: 'At least 10 characters. Tell them separately.',
@@ -726,7 +727,7 @@ class _NewPasswordDialogState extends State<_NewPasswordDialog> {
       controller: _pw,
       autofocus: true,
       obscureText: true,
-      style: const TextStyle(fontSize: 16),
+      style: AmaxType.field,
       decoration: InputDecoration(
         labelText: 'New password',
         helperText: 'They are signed out everywhere.',
@@ -975,7 +976,7 @@ class _WebhookDialogState extends State<_WebhookDialog> {
               controller: _url,
               autofocus: true,
               keyboardType: TextInputType.url,
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: InputDecoration(
                 labelText: 'Address',
                 hintText: 'https://example.com/hooks/vms',
@@ -1055,7 +1056,7 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
             controller: c,
             autofocus: first,
             obscureText: true,
-            style: const TextStyle(fontSize: 16),
+            style: AmaxType.field,
             decoration: InputDecoration(labelText: label),
           ),
         );

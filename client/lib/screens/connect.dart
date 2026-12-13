@@ -251,10 +251,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
               'line the server printed when it started:',
             ),
             const SizedBox(height: 12),
-            SelectableText(
-              groups,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-            ),
+            SelectableText(groups, style: AmaxType.code),
           ],
         ),
         actions: [

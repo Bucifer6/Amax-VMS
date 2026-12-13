@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../state/live_audio.dart';
+import '../ui/theme.dart';
 import 'seen.dart';
 
 /// Makes the native peer connection for a stream; tests swap in a fake.
@@ -382,7 +383,7 @@ class _LiveViewState extends State<LiveView> {
                   'stream. The full one is tried again in a minute.',
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: Color(0x99000000),
+                  color: VideoColors.shade,
                   borderRadius: BorderRadius.all(Radius.circular(4)),
                 ),
                 child: Padding(

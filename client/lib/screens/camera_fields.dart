@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
 import '../ui/schedule_editor.dart';
+import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../ui/zones.dart';
 import 'analytics_rules.dart';
@@ -263,7 +264,7 @@ class CameraGeneralFields extends StatelessWidget {
           key: const ValueKey('camera-name'),
           controller: draft.name,
           autofocus: autofocus,
-          style: const TextStyle(fontSize: 16),
+          style: AmaxType.field,
           decoration: InputDecoration(
             labelText: 'Name',
             errorText: draft.error,
@@ -284,7 +285,7 @@ class CameraGeneralFields extends StatelessWidget {
             controller: ctl,
             focusNode: focus,
             onChanged: (v) => draft.group = v,
-            style: const TextStyle(fontSize: 16),
+            style: AmaxType.field,
             decoration: const InputDecoration(
               labelText: 'Group (optional)',
               helperText: 'Use / for areas within a site: Head office/Car park',
@@ -297,7 +298,7 @@ class CameraGeneralFields extends StatelessWidget {
             key: const ValueKey('camera-location'),
             controller: draft.location,
             maxLength: 200,
-            style: const TextStyle(fontSize: 16),
+            style: AmaxType.field,
             decoration: const InputDecoration(
               labelText: 'Location (optional)',
               helperText:

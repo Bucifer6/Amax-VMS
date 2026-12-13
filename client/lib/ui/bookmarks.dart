@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
 import '../state/timeline.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 /// Asks for a bookmark's note. Returns the note, or null if cancelled.
@@ -46,7 +47,7 @@ class _BookmarkNoteDialogState extends State<BookmarkNoteDialog> {
             maxLength: 500,
             minLines: 1,
             maxLines: 4,
-            style: const TextStyle(fontSize: 16),
+            style: AmaxType.field,
             decoration: const InputDecoration(
               labelText: 'Note',
               hintText: 'What happened, such as "Van at the gate"',

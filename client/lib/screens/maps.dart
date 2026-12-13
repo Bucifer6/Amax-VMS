@@ -1336,7 +1336,7 @@ class _NameDialogState extends State<_NameDialog> {
     content: TextField(
       controller: _ctl,
       autofocus: true,
-      style: const TextStyle(fontSize: 16),
+      style: AmaxType.field,
       decoration: const InputDecoration(labelText: 'Name'),
       onSubmitted: (v) => Navigator.pop(context, v),
     ),

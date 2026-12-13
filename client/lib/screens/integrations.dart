@@ -621,7 +621,7 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
             Expanded(
               child: TextField(
                 controller: p.match,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                style: AmaxType.code,
                 decoration: InputDecoration(labelText: 'Pattern ${n + 1}'),
               ),
             ),

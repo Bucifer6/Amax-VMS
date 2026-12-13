@@ -901,7 +901,7 @@ class _Kpi extends StatelessWidget {
         decoration: BoxDecoration(
           color: c == null
               ? theme.colorScheme.surfaceContainerHigh
-              : c.withValues(alpha: 0.12),
+              : statusTint(c),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(color: c ?? theme.colorScheme.outlineVariant),
         ),

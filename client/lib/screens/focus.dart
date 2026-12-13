@@ -427,8 +427,8 @@ class _AreaHeading extends StatelessWidget {
             width: 4,
             height: 16,
             decoration: BoxDecoration(
-              color: AmaxBrand.gold,
-              borderRadius: BorderRadius.circular(2),
+              color: Theme.of(context).colorScheme.primary,
+              borderRadius: BorderRadius.circular(Space.xxs),
             ),
           ),
           const SizedBox(width: 8),

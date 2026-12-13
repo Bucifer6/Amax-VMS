@@ -1197,9 +1197,7 @@ List<Widget> alarmStatePills(
 }) {
   final theme = Theme.of(context);
   final colors = StateColors.read(context);
-  final gold = theme.brightness == Brightness.dark
-      ? AmaxBrand.goldLight
-      : AmaxBrand.goldDeep;
+  final gold = theme.colorScheme.primary;
   final time = MaterialLocalizations.of(context);
   String clock(DateTime t) => time.formatTimeOfDay(
     TimeOfDay.fromDateTime(t),
@@ -1377,7 +1375,7 @@ class _AlarmCardState extends State<AlarmCard> {
     return Material(
       color: selected
           ? (theme.brightness == Brightness.dark
-                ? AmaxBrand.gold.withValues(alpha: 0.14)
+                ? statusTint(StateColors.read(context).selected)
                 : theme.colorScheme.secondaryContainer.withValues(alpha: 0.6))
           : theme.colorScheme.surfaceContainerLowest,
       shape: RoundedRectangleBorder(
@@ -1390,7 +1388,7 @@ class _AlarmCardState extends State<AlarmCard> {
               )
             : BorderSide(
                 color: selected
-                    ? AmaxBrand.gold
+                    ? StateColors.read(context).selected
                     : theme.colorScheme.outlineVariant,
               ),
       ),
@@ -1482,10 +1480,10 @@ class _Pill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    padding: const EdgeInsets.symmetric(horizontal: Space.sm, vertical: 3),
     decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.13),
-      borderRadius: BorderRadius.circular(20),
+      color: statusTint(color),
+      borderRadius: BorderRadius.circular(Corners.pill),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
@@ -1970,7 +1968,7 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
           children: [
             CircleAvatar(
               radius: 22,
-              backgroundColor: color.withValues(alpha: 0.15),
+              backgroundColor: statusTint(color),
               child: Icon(alarmKindIcon(a.kind), color: color),
             ),
             const SizedBox(width: 14),
@@ -2399,9 +2397,7 @@ class _Panel extends StatelessWidget {
                     style: theme.textTheme.labelMedium?.copyWith(
                       letterSpacing: 1.2,
                       fontWeight: FontWeight.w700,
-                      color: theme.brightness == Brightness.dark
-                          ? AmaxBrand.goldLight
-                          : AmaxBrand.goldDeep,
+                      color: theme.colorScheme.primary,
                     ),
                   ),
                 ),

@@ -8,6 +8,7 @@ import '../api/clocks.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
+import '../ui/theme.dart';
 import '../ui/ptz.dart';
 import '../ui/widgets.dart';
 import 'camera_clocks.dart' show driftText;
@@ -903,7 +904,7 @@ class _NetworkTabState extends State<_NetworkTab> {
       key: key,
       controller: c,
       enabled: enabled && !_busy,
-      style: const TextStyle(fontSize: 16),
+      style: AmaxType.field,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(labelText: label, helperText: helper),
     ),

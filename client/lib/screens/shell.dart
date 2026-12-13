@@ -1345,7 +1345,7 @@ class _HomeShellState extends State<HomeShell> {
           padding: const EdgeInsets.only(right: 8),
           child: FilledButton.tonalIcon(
             style: FilledButton.styleFrom(
-              backgroundColor: colors.alarm.withValues(alpha: 0.14),
+              backgroundColor: statusTint(colors.alarm),
               foregroundColor: colors.alarm,
             ),
             onPressed: () => _go(_Page.alarms),
@@ -1677,8 +1677,8 @@ class _LiveChip extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 6),
       padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
+        color: statusTint(color),
+        borderRadius: BorderRadius.circular(Corners.pill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
