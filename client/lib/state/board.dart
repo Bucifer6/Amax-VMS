@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -132,15 +133,31 @@ class HealthEvent {
 }
 
 class Board extends ChangeNotifier {
-  Board(this.source, {this.retryDelay = const Duration(seconds: 5)});
+  Board(
+    this.source, {
+    this.retryDelay = const Duration(seconds: 5),
+    this.maxRetryDelay = const Duration(minutes: 1),
+    double Function()? jitter,
+  }) : _jitter = jitter ?? Random().nextDouble;
 
   final VmsSource source;
+
+  /// How long to wait before reconnecting live events the first time;
+  /// each failure in a row doubles it, up to [maxRetryDelay].
   final Duration retryDelay;
+  final Duration maxRetryDelay;
+
+  /// A number from 0 to 1 that spreads reconnects out, so many apps that
+  /// lost the server at once don't all come back at the same moment.
+  final double Function() _jitter;
 
   List<Camera> _cameras = const [];
 
   /// Every camera the user can see, as last loaded.
   List<Camera> get cameras => _cameras;
+
+  /// Goes up each time the camera list loads.
+  int camerasVersion = 0;
   final Map<String, StreamStatus> _status = {};
   bool _mediaAvailable = false;
 
@@ -177,7 +194,13 @@ class Board extends ChangeNotifier {
 
   /// Which events this user wants to see, hear or have brought up, as
   /// kept on the server (or the standard default for older servers).
-  EventPrefs prefs = builtInEventPrefs;
+  EventPrefs get prefs => _prefs;
+  set prefs(EventPrefs p) {
+    _prefs = p;
+    _tilesChanged();
+  }
+
+  EventPrefs _prefs = builtInEventPrefs;
   PrefsOrigin prefsOrigin = PrefsOrigin.builtIn;
   EventPrefs prefsDefault = builtInEventPrefs;
 
@@ -278,37 +301,72 @@ class Board extends ChangeNotifier {
   Timer? _retry;
   bool _disposed = false;
 
-  List<CameraTile> get tiles {
-    final open = _alarms.values.where(
-      (a) => (a.active || a.needsAck) && shows(a),
-    );
-    return [
-      for (final c in _cameras)
-        CameraTile(
-          c,
-          online: _mediaAvailable ? _online(c.id) : null,
-          recording: _status.values.any(
-            (s) => s.cameraId == c.id && s.recording,
-          ),
-          motion: open.any(
-            (a) => a.cameraId == c.id && isActivityKind(a.kind) && a.active,
-          ),
-          alarms: open.where((a) => a.cameraId == c.id && a.needsAck).length,
-          recordingUntil: _manualFor(c.id),
-        ),
-    ];
+  // Every camera's tile, worked out once after each change rather than on
+  // each look-up: a wall of 64 tiles over 500 cameras asks many times a
+  // frame during an alarm burst.
+  List<CameraTile>? _tileList;
+  Map<int, CameraTile> _tileById = const {};
+
+  /// When the next recording on demand stops, so tiles are worked out
+  /// again then.
+  DateTime? _tilesUntil;
+
+  void _tilesChanged() => _tileList = null;
+
+  /// Every camera with its live state, in the server's order.
+  List<CameraTile> get tiles => _tiles();
+
+  CameraTile? tile(int cameraId) {
+    _tiles();
+    return _tileById[cameraId];
   }
 
-  CameraTile? tile(int cameraId) =>
-      tiles.where((t) => t.camera.id == cameraId).firstOrNull;
+  List<CameraTile> _tiles() {
+    final now = DateTime.now();
+    final until = _tilesUntil;
+    final have = _tileList;
+    if (have != null && (until == null || now.isBefore(until))) return have;
+    final online = <int>{}, recording = <int>{}, motion = <int>{};
+    for (final s in _status.values) {
+      if (s.online) online.add(s.cameraId);
+      if (s.recording) recording.add(s.cameraId);
+    }
+    final waiting = <int, int>{};
+    for (final a in _alarms.values) {
+      if (!(a.active || a.needsAck) || !shows(a)) continue;
+      if (a.active && isActivityKind(a.kind)) motion.add(a.cameraId);
+      if (a.needsAck) waiting[a.cameraId] = (waiting[a.cameraId] ?? 0) + 1;
+    }
+    DateTime? next;
+    final list = <CameraTile>[];
+    for (final c in _cameras) {
+      final stops = _manual[c.id];
+      final manual = stops != null && stops.isAfter(now) ? stops : null;
+      if (manual != null && (next == null || manual.isBefore(next))) {
+        next = manual;
+      }
+      list.add(
+        CameraTile(
+          c,
+          online: _mediaAvailable ? online.contains(c.id) : null,
+          recording: recording.contains(c.id),
+          motion: motion.contains(c.id),
+          alarms: waiting[c.id] ?? 0,
+          recordingUntil: manual,
+        ),
+      );
+    }
+    final byId = <int, CameraTile>{};
+    for (final t in list) {
+      byId.putIfAbsent(t.camera.id, () => t);
+    }
+    _tileById = byId;
+    _tilesUntil = next;
+    return _tileList = List.unmodifiable(list);
+  }
 
   /// Recording on demand, by camera, with when it stops.
   final Map<int, DateTime> _manual = {};
-
-  DateTime? _manualFor(int id) {
-    final until = _manual[id];
-    return until != null && until.isAfter(DateTime.now()) ? until : null;
-  }
 
   /// Quick tile actions, when the server has them.
   TileActionSource? get tileActions =>
@@ -348,7 +406,42 @@ class Board extends ChangeNotifier {
     _listen();
   }
 
-  Future<void> refresh() async {
+  Future<void>? _refreshing;
+  Future<void>? _refreshAgain;
+
+  /// Live events that arrived while a refresh was loading. The refresh's
+  /// lists may be older than they are, so they are applied again on top.
+  final List<VmsEvent> _sinceLoad = [];
+
+  /// Reloads cameras, status, alarms and choices from the server. One
+  /// refresh runs at a time: asking while one loads runs one more after
+  /// it, which the callers share.
+  Future<void> refresh() {
+    final running = _refreshing;
+    if (running != null) {
+      return _refreshAgain ??= running.then((_) {
+        _refreshAgain = null;
+        return refresh();
+      });
+    }
+    _sinceLoad.clear();
+    final f = _load().whenComplete(() {
+      _refreshing = null;
+      _sinceLoad.clear();
+    });
+    return _refreshing = f;
+  }
+
+  /// Applies the state changes of events that arrived during the load
+  /// again, over lists that may be older than they are.
+  void _catchUp() {
+    for (final e in _sinceLoad) {
+      _applyState(e);
+    }
+    _tilesChanged();
+  }
+
+  Future<void> _load() async {
     try {
       final results = await Future.wait([
         source.cameras(),
@@ -356,6 +449,7 @@ class Board extends ChangeNotifier {
         source.mediaInfo(),
       ]);
       _cameras = results[0] as List<Camera>;
+      camerasVersion++;
       _byId
         ..clear()
         ..addEntries(_cameras.map((c) => MapEntry(c.id, c)));
@@ -368,6 +462,7 @@ class Board extends ChangeNotifier {
           st.streams.map((s) => MapEntry('${s.cameraId}:${s.role}', s)),
         );
       error = null;
+      _catchUp();
     } catch (e) {
       error = errorText(e);
     }
@@ -379,6 +474,7 @@ class Board extends ChangeNotifier {
         _manual
           ..clear()
           ..addAll(m);
+        _catchUp();
       } catch (_) {
         // An older server records only by schedule.
       }
@@ -397,6 +493,7 @@ class Board extends ChangeNotifier {
         ..clear()
         ..addEntries(results.expand((l) => l).map((a) => MapEntry(a.id, a)));
       alarmsLoaded = true;
+      _catchUp();
     } catch (_) {
       // An older server has no alarms; the rest of the board still works.
     }
@@ -433,6 +530,7 @@ class Board extends ChangeNotifier {
       (e) {
         if (!live) {
           live = true;
+          _drops = 0;
           _notify();
         }
         apply(e);
@@ -443,12 +541,25 @@ class Board extends ChangeNotifier {
     );
   }
 
+  /// Times in a row live events failed without an event coming through.
+  int _drops = 0;
+
+  /// How long to wait before reconnecting after [drops] failures in a
+  /// row: [retryDelay], doubling each time up to [maxRetryDelay], give or
+  /// take a fifth.
+  @visibleForTesting
+  Duration reconnectDelay(int drops) {
+    final base = retryDelay * (1 << min(drops, 10));
+    final capped = base > maxRetryDelay ? maxRetryDelay : base;
+    return capped * (0.8 + 0.4 * _jitter());
+  }
+
   void _reconnect() {
     live = false;
     _notify();
     _sub = null;
     if (_disposed) return;
-    _retry = Timer(retryDelay, () async {
+    _retry = Timer(reconnectDelay(_drops++), () async {
       // Catch up on anything missed while disconnected.
       await refresh();
       _listen();
@@ -459,6 +570,16 @@ class Board extends ChangeNotifier {
   void apply(VmsEvent e) {
     recent.insert(0, e);
     if (recent.length > 50) recent.removeLast();
+    if (_refreshing != null) _sinceLoad.add(e);
+    _applyState(e, quiet: false);
+    _tilesChanged();
+    _notify();
+  }
+
+  /// Updates cameras' and alarms' state from one event. With [quiet], as
+  /// when catching up after a refresh, nothing is announced again: no
+  /// health entry, sound, pop-up or tile alarm.
+  void _applyState(VmsEvent e, {bool quiet = true}) {
     final role = e.data['role'] as String? ?? '';
     final key = '${e.cameraId}:$role';
     final was = _status[key];
@@ -474,18 +595,17 @@ class Board extends ChangeNotifier {
       case 'camera.added':
       case 'camera.removed':
       case 'camera.changed':
-        refresh();
-        return;
+        if (!quiet) refresh();
       case 'camera.online':
         final before = _online(e.cameraId);
         _status[key] = update(online: true);
-        if (!before && health.any((h) => h.cameraId == e.cameraId)) {
+        if (!quiet && !before && health.any((h) => h.cameraId == e.cameraId)) {
           _health(e, true);
         }
       case 'camera.offline':
         final before = _online(e.cameraId);
         _status[key] = update(online: false);
-        if (before && !_online(e.cameraId)) _health(e, false);
+        if (!quiet && before && !_online(e.cameraId)) _health(e, false);
       case 'recording.started':
         _status[key] = update(recording: true);
       case 'recording.stopped':
@@ -501,7 +621,10 @@ class Board extends ChangeNotifier {
       case 'alarm.ended':
       case 'alarm.acknowledged':
       case 'alarm.claimed':
-        _alarmEvent(e);
+        _alarmEvent(e, quiet: quiet);
+      case _ when quiet:
+        // The rest only announce something; nothing to catch up on.
+        break;
       case 'alarm.note':
         notesVersion++;
       case 'map.changed':
@@ -529,7 +652,6 @@ class Board extends ChangeNotifier {
           popupVersion++;
         }
     }
-    _notify();
   }
 
   void _health(VmsEvent e, bool online) {
@@ -552,7 +674,7 @@ class Board extends ChangeNotifier {
     }
   }
 
-  void _alarmEvent(VmsEvent e) {
+  void _alarmEvent(VmsEvent e, {required bool quiet}) {
     final id = (e.data['alarm_id'] as num?)?.toInt();
     if (id == null) return;
     final was = _alarms[id];
@@ -568,8 +690,9 @@ class Board extends ChangeNotifier {
               started: e.at.toLocal(),
             );
         _alarms[id] = a;
+        if (quiet) break;
         if (was == null && a.needsAck && shows(a)) {
-          if (a.cameraId != 0 && tile(a.cameraId) != null) {
+          if (a.cameraId != 0 && _byId.containsKey(a.cameraId)) {
             tileAlarm = a;
             tileAlarmVersion++;
           }
@@ -634,6 +757,7 @@ class Board extends ChangeNotifier {
   }
 
   void _notify() {
+    _tilesChanged();
     if (!_disposed) notifyListeners();
   }
 

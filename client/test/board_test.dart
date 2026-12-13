@@ -320,6 +320,111 @@ void main() {
     expect(board.prefsOrigin, PrefsOrigin.role);
     board.dispose();
   });
+
+  test('tiles are worked out once per change and found by id', () async {
+    final src = FakeSource();
+    final board = Board(src);
+    await board.start();
+    final first = board.tiles;
+    expect(identical(board.tiles, first), isTrue, reason: 'nothing changed');
+    expect(board.tile(2), same(first[1]));
+    expect(board.tile(9), isNull);
+    expect(() => first.add(first.first), throwsUnsupportedError);
+
+    src.feed.add(ev('camera.online', 2));
+    await Future<void>.delayed(Duration.zero);
+    expect(identical(board.tiles, first), isFalse);
+    expect(board.tile(2)!.online, isTrue);
+    board.dispose();
+  });
+
+  test('a recording on demand leaves its tile when it ends', () async {
+    final src = FakeSource();
+    final board = Board(src);
+    await board.start();
+    final until = DateTime.now().add(const Duration(milliseconds: 60));
+    board.apply(
+      VmsEvent(
+        id: 'm',
+        type: 'recording.manual',
+        at: DateTime.now(),
+        cameraId: 1,
+        data: {'until': until.toUtc().toIso8601String()},
+      ),
+    );
+    expect(board.tile(1)!.recordingUntil, isNotNull);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(board.tile(1)!.recordingUntil, isNull, reason: 'no event needed');
+    board.dispose();
+  });
+
+  test('events that arrive while a refresh loads are kept', () async {
+    final src = SlowSource();
+    final board = Board(src);
+    await board.start();
+    src.hold = Completer<void>();
+    final loading = board.refresh();
+    // While the older lists are on their way, an alarm comes up and a
+    // camera goes offline.
+    src.feed.add(alarmEv('alarm.started', 1, 5, 'tamper'));
+    src.feed.add(ev('camera.offline', 1));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.tile(1)!.online, isFalse);
+    src.hold!.complete();
+    await loading;
+    expect(board.alarmById(5), isNotNull, reason: 'not wiped by the lists');
+    expect(board.unacknowledged.map((a) => a.id), [5]);
+    expect(board.tile(1)!.online, isFalse);
+    expect(board.tile(1)!.alarms, 1);
+    // It still sounded once only.
+    expect(board.alertVersion, 1);
+    board.dispose();
+  });
+
+  test('refreshes run one at a time; callers share the next one', () async {
+    final src = SlowSource();
+    final board = Board(src);
+    await board.start();
+    expect(src.cameraLoads, 1);
+    src.hold = Completer<void>();
+    final a = board.refresh();
+    final b = board.refresh();
+    final c = board.refresh();
+    await Future<void>.delayed(Duration.zero);
+    expect(src.cameraLoads, 2, reason: 'the others wait for this one');
+    src.hold!.complete();
+    await Future.wait([a, b, c]);
+    expect(src.cameraLoads, 3, reason: 'one more for the ones that waited');
+    board.dispose();
+  });
+
+  test('live events come back sooner after one drop than after many', () {
+    final board = Board(
+      FakeSource(),
+      retryDelay: const Duration(seconds: 1),
+      maxRetryDelay: const Duration(seconds: 10),
+      jitter: () => 0.5,
+    );
+    expect(
+      [for (var i = 0; i < 6; i++) board.reconnectDelay(i).inSeconds],
+      [1, 2, 4, 8, 10, 10],
+    );
+    final early = Board(
+      FakeSource(),
+      retryDelay: const Duration(seconds: 10),
+      jitter: () => 0,
+    );
+    final late = Board(
+      FakeSource(),
+      retryDelay: const Duration(seconds: 10),
+      jitter: () => 1,
+    );
+    expect(early.reconnectDelay(0), const Duration(seconds: 8));
+    expect(late.reconnectDelay(0), const Duration(seconds: 12));
+    board.dispose();
+    early.dispose();
+    late.dispose();
+  });
 }
 
 class PrefsSource extends FakeSource implements EventPrefsSource {
@@ -353,4 +458,36 @@ class PrefsSource extends FakeSource implements EventPrefsSource {
     Map<String, EventPrefs> roles, {
     bool resetUsers = false,
   }) async => {};
+}
+
+/// A server whose alarm list can be held back, to answer late with what
+/// it had when asked.
+class SlowSource extends FakeSource {
+  Completer<void>? hold;
+
+  @override
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    bool unacked = false,
+    int limit = 200,
+  }) async {
+    final then = await super.alarms(
+      cameraId: cameraId,
+      after: after,
+      before: before,
+      unacked: unacked,
+      limit: limit,
+    );
+    await hold?.future;
+    return then;
+  }
+
+  @override
+  Future<List<Camera>> cameras() async {
+    final then = await super.cameras();
+    await hold?.future;
+    return then;
+  }
 }

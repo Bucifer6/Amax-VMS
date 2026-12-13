@@ -55,10 +55,7 @@ class Workspace {
         ]),
       );
     }
-    // Views that mix servers are kept apart from each server's own.
-    final store = ViewStore(
-      fleet == null ? home.client.base.authority : 'fleet.${home.entry.slot}',
-    );
+    final store = ViewStore(viewStoreAddress(sessions));
     final saved = await store.load();
     Future<void> save(String v) async {
       if (!readOnlyViews) await store.save(v);
@@ -66,17 +63,10 @@ class Workspace {
 
     final board = Board(fleet ?? home.client);
     await board.start();
-    final ids = {for (final t in board.tiles) t.camera.id};
     final views =
         (saved == null ? null : Views.decode(saved, onSave: save)) ??
-        Views.starter(ids.toList(), onSave: save);
-    views.prune(ids);
-    // Cameras removed later leave the views too.
-    board.addListener(() {
-      if (!board.loading && board.error == null) {
-        views.prune({for (final t in board.tiles) t.camera.id});
-      }
-    });
+        Views.starter([for (final c in board.cameras) c.id], onSave: save);
+    keepViewsInStep(board, views, fleet: fleet);
     // New alarms come up on live tiles until acknowledged.
     AlarmTiles(board, views);
     return Workspace._(sessions, board, views, fleet);
@@ -112,6 +102,44 @@ class Workspace {
     board.dispose();
     views.dispose();
   }
+}
+
+/// Where a sign-in's views are kept on this device, the same each time
+/// for the same servers. Views that mix servers are kept apart from each
+/// server's own. Through a relay the app reaches the server on a new local
+/// port each time, so the relay address's site ID names it instead.
+String viewStoreAddress(List<Session> sessions) {
+  final home = sessions.first;
+  if (sessions.length > 1) return 'fleet.${home.entry.slot}';
+  final relay = RelayAddress.parse(home.entry.address);
+  if (relay != null) return 'relay.${relay.siteId}';
+  return home.client.base.authority;
+}
+
+/// Takes cameras that were removed out of the saved views, each time the
+/// camera list loads. Nothing is taken out when the list did not load, and
+/// in a [fleet] cameras of a server that did not answer stay: they come
+/// back when it does, rather than being lost while it restarts.
+void keepViewsInStep(Board board, Views views, {FleetSource? fleet}) {
+  int? seen;
+  bool unanswered(int id) {
+    for (final s in fleet?.sites ?? const <FleetSite>[]) {
+      if (s.owns(id)) return s.error != null;
+    }
+    return false;
+  }
+
+  void prune() {
+    if (board.loading || board.error != null) return;
+    if (board.camerasVersion == seen) return;
+    seen = board.camerasVersion;
+    views.prune({
+      for (final c in board.cameras) c.id,
+    }, unsure: fleet == null ? null : unanswered);
+  }
+
+  prune();
+  board.addListener(prune);
 }
 
 /// What the Live page and tiles do, with calls about each camera sent to
@@ -210,7 +238,7 @@ VmsActions workspaceActions(Workspace ws) {
       await board.refresh();
     },
     ptz: ws.fleet ?? home,
-    buttons: home,
+    buttons: ws.fleet ?? home,
     snapshot: (camera) {
       final r = ws.route(camera.id);
       return r.client.snapshot(r.id);

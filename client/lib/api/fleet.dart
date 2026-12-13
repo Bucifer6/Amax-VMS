@@ -54,6 +54,14 @@ class FleetSite {
   Camera camera(Camera c) => c.onSite(global(c.id), name);
   Alarm alarm(Alarm a) => a.withIds(global(a.id), global(a.cameraId));
 
+  /// A button with app-wide ids. Buttons from servers other than home
+  /// carry the server's name, as two servers may both have an "Open gate".
+  ActionButton button(ActionButton b) => ActionButton(
+    id: global(b.id),
+    name: offset == 0 ? b.name : '$name: ${b.name}',
+    cameras: [for (final c in b.cameras) global(c)],
+  );
+
   StreamPath stream(StreamPath s) => StreamPath(
     cameraId: global(s.cameraId),
     role: s.role,
@@ -95,6 +103,7 @@ class FleetSource
     implements
         VmsSource,
         TileActionSource,
+        ActionSource,
         LiveBoxSource,
         AlarmResponseSource,
         EventPrefsSource,
@@ -356,6 +365,51 @@ class FleetSource
       await _as<TileActionSource>(s).raiseAlarm(s.local(cameraId), note: note),
     );
   }
+
+  // ---- ActionSource: each button runs on its own server ----
+
+  /// Every server's action buttons, with app-wide ids.
+  @override
+  Future<List<ActionButton>> buttons() async => [
+    for (final (s, list) in await _all((s) => _as<ActionSource>(s).buttons()))
+      for (final b in list) s.button(b),
+  ];
+
+  /// Presses a button on the server it belongs to, with that server's own
+  /// ids. A site-wide button pressed on a tile of another server's camera
+  /// runs without a camera: its server cannot act on that camera.
+  @override
+  Future<void> pressButton(int id, {int cameraId = 0}) {
+    final s = siteOf(id);
+    return _as<ActionSource>(s).pressButton(
+      s.local(id),
+      cameraId: s.owns(cameraId) ? s.local(cameraId) : 0,
+    );
+  }
+
+  /// External data comes from the home server.
+  @override
+  Future<List<DataRecord>> data({
+    String query = '',
+    int? sourceId,
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    int? beforeId,
+    int limit = 200,
+  }) => _as<ActionSource>(home).data(
+    query: query,
+    sourceId: sourceId,
+    cameraId: cameraId,
+    after: after,
+    before: before,
+    beforeId: beforeId,
+    limit: limit,
+  );
+
+  @override
+  Future<List<DataSource>> dataSources() =>
+      _as<ActionSource>(home).dataSources();
 
   // ---- LiveBoxSource ----
 

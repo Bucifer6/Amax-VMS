@@ -9,9 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'board_test.dart' show FakeSource, alarmEv;
 
-/// A server with tile actions and PTZ, recording which ids it was asked
-/// about.
-class SiteSource extends FakeSource implements TileActionSource, PtzSource {
+/// A server with tile actions, PTZ and action buttons, recording which
+/// ids it was asked about.
+class SiteSource extends FakeSource
+    implements TileActionSource, PtzSource, ActionSource {
   SiteSource(String prefix) {
     cams = [
       Camera(
@@ -62,6 +63,16 @@ class SiteSource extends FakeSource implements TileActionSource, PtzSource {
     asked.add('ptz $cameraId');
     return const PtzInfo(supported: true);
   }
+
+  @override
+  Future<List<ActionButton>> buttons() async => const [
+    ActionButton(id: 4, name: 'Open gate', cameras: [2]),
+    ActionButton(id: 5, name: 'Lock down'),
+  ];
+
+  @override
+  Future<void> pressButton(int id, {int cameraId = 0}) async =>
+      asked.add('press $id on $cameraId');
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
@@ -154,6 +165,26 @@ void main() {
     expect(raised.id, 3 * siteStride + 7);
     final manual = await fleet.manualRecordings();
     expect(manual.keys, unorderedEquals([2, 3 * siteStride + 2]));
+  });
+
+  test('action buttons are pressed on their own server', () async {
+    final list = await fleet.buttons();
+    expect(
+      [for (final x in list) x.name],
+      ['Open gate', 'Lock down', 'Depot: Open gate', 'Depot: Lock down'],
+    );
+    final gate = list[2];
+    expect(gate.id, 3 * siteStride + 4);
+    expect(gate.cameras, [3 * siteStride + 2]);
+    // On a tile of the depot's yard camera.
+    await fleet.pressButton(gate.id, cameraId: 3 * siteStride + 2);
+    expect(b.asked, ['press 4 on 2']);
+    expect(a.asked, isEmpty);
+    // The head office's site-wide button, on that same tile, runs without
+    // a camera: the head office cannot act on the depot's cameras.
+    await fleet.pressButton(5, cameraId: 3 * siteStride + 2);
+    await fleet.pressButton(5, cameraId: 1);
+    expect(a.asked, ['press 5 on 0', 'press 5 on 1']);
   });
 
   test('alarms merge newest first and acknowledge on their server', () async {

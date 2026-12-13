@@ -67,4 +67,122 @@ void main() {
     v.setColumns(1);
     expect(v.current.tours, isEmpty);
   });
+
+  test('deleting the open view keeps the selected tile on the next one', () {
+    final v = Views([
+      CameraView(name: 'Wall', columns: 4),
+      CameraView(name: 'Gate', columns: 2, cells: [5, null, null, null]),
+    ]);
+    v.selectCell(12);
+    final gone = v.remove(0)!;
+    expect(gone.name, 'Wall');
+    expect(v.current.name, 'Gate');
+    expect(v.selectedCell, inInclusiveRange(0, 3));
+    expect(v.current.cells[v.selectedCell], anyOf(isNull, 5));
+    // Even a tile picked before a smaller layout stays in range.
+    v.selectedCell = 9;
+    expect(v.selectedCell, 3);
+  });
+
+  test('deleting a view before the open one keeps the same view open', () {
+    final v = Views([
+      CameraView(name: 'A'),
+      CameraView(name: 'B'),
+      CameraView(name: 'C'),
+    ])..select(2);
+    v.remove(0);
+    expect(v.current.name, 'C');
+    v.remove(1);
+    expect(v.current.name, 'B', reason: 'the open view went: the next opens');
+  });
+
+  test('a deleted view comes back where it was', () {
+    String? saved;
+    final v = Views([
+      CameraView(name: 'A'),
+      CameraView(name: 'B', cells: [3]),
+      CameraView(name: 'C'),
+    ], onSave: (s) => saved = s);
+    final gone = v.remove(1)!;
+    expect(v.views.map((x) => x.name), ['A', 'C']);
+    v.restore(1, gone);
+    expect(v.views.map((x) => x.name), ['A', 'B', 'C']);
+    expect(v.current.name, 'B');
+    expect(Views.decode(saved!)!.views[1].cells.first, 3);
+  });
+
+  test('deleting a view still returns from an alarm view to the right one', () {
+    final v = Views([
+      CameraView(name: 'A'),
+      CameraView(name: 'Site', columns: 1, cells: [1]),
+      CameraView(name: 'D'),
+    ])..select(1);
+    v.routeAlarm(alarmId: 1, cameraId: 1);
+    expect(v.current.name, alarmViewName);
+    v.remove(0);
+    v.keepAlarms((_) => false);
+    expect(v.current.name, 'Site');
+  });
+
+  test('an edit goes to the view edited, even if another opened since', () {
+    final v = Views([
+      CameraView(name: 'Site', columns: 2, cells: [1, 2, null, null]),
+    ]);
+    final editing = v.current;
+    final draft = editing.copy('Gatehouse')..cells[2] = 3;
+    // An alarm opens an alarm view while the editor is open.
+    v.current.cells
+      ..[2] = 4
+      ..[3] = 5;
+    v.routeAlarm(alarmId: 9, cameraId: 1);
+    expect(v.current.forAlarms, isTrue);
+    v.replaceView(editing, draft);
+    expect(v.views.map((x) => x.name), ['Gatehouse', alarmViewName]);
+    expect(v.views.first.cells, [1, 2, 3, null]);
+    expect(v.views.last.alarms.values.single.alarmId, 9);
+    expect(v.current.forAlarms, isTrue, reason: 'the alarm view stays open');
+  });
+
+  test(
+    'an edit keeps alarms that came up meanwhile, not ones acknowledged',
+    () {
+      final v = Views([
+        CameraView(name: 'Site', columns: 2, cells: [1, 2, null, null]),
+      ]);
+      v.routeAlarm(alarmId: 1, cameraId: 1);
+      final draft = v.current.copy('Site');
+      expect(draft.alarms.values.single.alarmId, 1);
+      // Meanwhile alarm 1 is acknowledged and alarm 2 comes up.
+      v.keepAlarms((a) => a.alarmId != 1);
+      v.routeAlarm(alarmId: 2, cameraId: 2);
+      v.replaceCurrent(draft);
+      expect([for (final a in v.current.alarms.values) a.alarmId], [2]);
+    },
+  );
+
+  test('an edit of a view that closed meanwhile is kept as a new view', () {
+    final v = Views([
+      CameraView(name: 'Site', columns: 1, cells: [1]),
+    ]);
+    v.routeAlarm(alarmId: 1, cameraId: 1);
+    final editing = v.current;
+    final draft = editing.copy('My alarms');
+    v.keepAlarms((_) => false);
+    expect(v.views, hasLength(1));
+    v.replaceView(editing, draft);
+    expect(v.views.map((x) => x.name), ['Site', 'My alarms']);
+    expect(v.current.forAlarms, isFalse);
+  });
+
+  test('cameras on a server that did not answer stay in views', () {
+    final v = Views([
+      CameraView(name: 'Fleet', columns: 2, cells: [1, 101, 102, null]),
+    ]);
+    v.setTour(3, const CameraTour(cameras: [1, 101, 2]));
+    v.prune({1}, unsure: (id) => id > 100);
+    expect(v.current.cells, [1, 101, 102, 1]);
+    expect(v.current.tours[3]!.cameras, [1, 101]);
+    v.prune({1});
+    expect(v.current.cells, [1, null, null, 1]);
+  });
 }
