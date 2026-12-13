@@ -198,19 +198,55 @@ type label struct {
 	text    string
 }
 
-// walk calls out for every line segment and label, after block inserts.
-func (d *Drawing) walk(ents []entity, t xf, depth int, segs *[]seg, labels *[]label) {
-	if depth > 8 || len(*segs) > 5_000_000 {
-		return
+// ErrTooComplex is returned for a drawing that would take too much memory
+// or time to draw, such as a small file whose blocks insert each other
+// many times over.
+var ErrTooComplex = errors.New("dxf: the drawing is too complex")
+
+// What drawing one file may take. A real floor plan of the largest file
+// accepted (15 MB) stays well inside these; a crafted one is stopped
+// after about a second's work instead of running the server out of
+// memory.
+const (
+	maxVisits = 2_000_000   // entities walked, counting each block insert's again
+	maxSegs   = 4_000_000   // line segments
+	maxLabels = 50_000      // labels drawn; more are left out
+	maxInk    = 200_000_000 // pixel steps drawing the lines
+)
+
+// walker collects the segments and labels of a drawing within the limits.
+type walker struct {
+	d      *Drawing
+	segs   []seg
+	labels []label
+	visits int
+}
+
+// walk adds every line segment and label of ents, after block inserts.
+func (w *walker) walk(ents []entity, t xf, depth int) error {
+	if depth > 8 {
+		return nil
 	}
+	full := false
 	add := func(x1, y1, x2, y2 float64) {
+		if len(w.segs) >= maxSegs {
+			full = true
+			return
+		}
 		ax, ay := t.apply(x1, y1)
 		bx, by := t.apply(x2, y2)
-		*segs = append(*segs, seg{ax, ay, bx, by})
+		w.segs = append(w.segs, seg{ax, ay, bx, by})
 	}
 	arc := func(cx, cy, r, from, to float64) {
-		if r <= 0 {
+		if r <= 0 || math.IsNaN(from) || math.IsNaN(to) || math.IsInf(from, 0) || math.IsInf(to, 0) {
 			return
+		}
+		// Within one turn, so a huge angle can't make thousands of
+		// pieces or, past what a float can add 360 to, never end.
+		if to-from < 360 {
+			from, to = math.Mod(from, 360), math.Mod(to, 360)
+		} else {
+			from, to = 0, 360
 		}
 		for to <= from {
 			to += 360
@@ -225,6 +261,12 @@ func (d *Drawing) walk(ents []entity, t xf, depth int, segs *[]seg, labels *[]la
 		}
 	}
 	for i := 0; i < len(ents); i++ {
+		if full {
+			return ErrTooComplex
+		}
+		if w.visits++; w.visits > maxVisits {
+			return ErrTooComplex
+		}
 		e := &ents[i]
 		switch e.typ {
 		case "LINE":
@@ -279,10 +321,13 @@ func (d *Drawing) walk(ents []entity, t xf, depth int, segs *[]seg, labels *[]la
 			if text == "" {
 				continue
 			}
+			if len(w.labels) == maxLabels {
+				continue
+			}
 			x, y := t.apply(e.f(10), e.f(20))
-			*labels = append(*labels, label{x, y, e.fOr(40, 1) * t.scale(), text})
+			w.labels = append(w.labels, label{x, y, e.fOr(40, 1) * t.scale(), text})
 		case "INSERT":
-			b := d.blocks[e.s(2)]
+			b := w.d.blocks[e.s(2)]
 			if b == nil {
 				continue
 			}
@@ -294,9 +339,15 @@ func (d *Drawing) walk(ents []entity, t xf, depth int, segs *[]seg, labels *[]la
 			in := xf{1, 0, -b.baseX, 0, 1, -b.baseY}.
 				then(xf{sx, 0, 0, 0, sy, 0}).
 				then(xf{cos, -sin, e.f(10), sin, cos, e.f(20)})
-			d.walk(b.ents, in.then(t), depth+1, segs, labels)
+			if err := w.walk(b.ents, in.then(t), depth+1); err != nil {
+				return err
+			}
 		}
 	}
+	if full {
+		return ErrTooComplex
+	}
+	return nil
 }
 
 // cleanMText drops MTEXT formatting codes such as \P (new paragraph) and
@@ -329,9 +380,11 @@ func cleanMText(s string) string {
 // Render draws the drawing at most maxSide pixels on its longer side,
 // black on white.
 func (d *Drawing) Render(maxSide int) (image.Image, error) {
-	var segs []seg
-	var labels []label
-	d.walk(d.ents, identity, 0, &segs, &labels)
+	wk := walker{d: d}
+	if err := wk.walk(d.ents, identity, 0); err != nil {
+		return nil, err
+	}
+	segs, labels := wk.segs, wk.labels
 	if len(segs) == 0 {
 		return nil, errors.New("dxf: the drawing has no lines")
 	}
@@ -351,10 +404,13 @@ func (d *Drawing) Render(maxSide int) (image.Image, error) {
 	px := func(x, y float64) (float64, float64) {
 		return (x-minX)*scale + 20, float64(H) - ((y-minY)*scale + 20)
 	}
+	ink := 0
 	for _, s := range segs {
 		x1, y1 := px(s.x1, s.y1)
 		x2, y2 := px(s.x2, s.y2)
-		line(img, x1, y1, x2, y2)
+		if ink += line(img, x1, y1, x2, y2); ink > maxInk {
+			return nil, ErrTooComplex
+		}
 	}
 	f, err := opentype.Parse(goregular.TTF)
 	if err != nil {
@@ -411,8 +467,9 @@ func bounds(segs []seg) (minX, minY, maxX, maxY float64) {
 	return
 }
 
-// line draws an antialiased line one pixel wide (Xiaolin Wu).
-func line(img *image.Gray, x0, y0, x1, y1 float64) {
+// line draws an antialiased line one pixel wide (Xiaolin Wu), and returns
+// how many steps that took.
+func line(img *image.Gray, x0, y0, x1, y1 float64) int {
 	plot := func(x, y int, c float64) {
 		if !(image.Point{x, y}.In(img.Rect)) {
 			return
@@ -430,8 +487,8 @@ func line(img *image.Gray, x0, y0, x1, y1 float64) {
 	}
 	// Clip very long lines to the picture so a stray point costs nothing.
 	limit := float64(max(img.Rect.Dx(), img.Rect.Dy()) + 10)
-	if x1-x0 > 4*limit {
-		return
+	if !(x1-x0 <= 4*limit) {
+		return 0
 	}
 	dx, dy := x1-x0, y1-y0
 	grad := 1.0
@@ -439,7 +496,9 @@ func line(img *image.Gray, x0, y0, x1, y1 float64) {
 		grad = dy / dx
 	}
 	y := y0 + grad*(math.Round(x0)-x0)
+	steps := 0
 	for x := int(math.Round(x0)); x <= int(math.Round(x1)); x++ {
+		steps++
 		fl := math.Floor(y)
 		frac := y - fl
 		if steep {
@@ -451,4 +510,5 @@ func line(img *image.Gray, x0, y0, x1, y1 float64) {
 		}
 		y += grad
 	}
+	return steps
 }
