@@ -152,7 +152,7 @@ func forViewers(typ string) bool {
 		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
 		AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged,
 		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass,
-		IncidentCreated, IncidentChanged, IncidentClosed:
+		IncidentCreated, IncidentChanged, IncidentClosed, events.Resync:
 		return true
 	}
 	return false
@@ -234,6 +234,7 @@ func (s *Server) addWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "webhook.add", "webhook "+strconv.FormatInt(hook.ID, 10)+" "+hook.URL)
+	s.webhooksChanged()
 	// The secret is in this response only; it is never shown again.
 	writeJSON(w, http.StatusCreated, hook)
 }
@@ -254,6 +255,7 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "webhook.update", fmt.Sprintf("webhook %d enabled=%t", id, *req.Enabled))
+	s.webhooksChanged()
 	hook, err := s.Store.Webhook(r.Context(), id, false)
 	if !s.webhookResult(w, "get webhook", err) {
 		return
@@ -270,6 +272,7 @@ func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "webhook.delete", "webhook "+strconv.FormatInt(id, 10))
+	s.webhooksChanged()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -294,6 +297,13 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"delivered": true})
+}
+
+// webhooksChanged tells the dispatcher to read the webhooks again.
+func (s *Server) webhooksChanged() {
+	if s.Webhooks != nil {
+		s.Webhooks.Changed()
+	}
 }
 
 func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bool {

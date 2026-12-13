@@ -243,8 +243,8 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
 | `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. The app draws PDF plans itself and sends the first page as a PNG |
 | `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; operators also get health and media server events; admins also get security events |
-| `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
-| `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
+| `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only. Each has `last_success_at`, `last_failure_at`, `last_error`, `pending` and `failed` |
+| `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook and drops the events waiting for it |
 | `DELETE /api/v1/webhooks/{id}` | admin | Remove a webhook |
 | `POST /api/v1/webhooks/{id}/test` | admin | Send a `webhook.test` event now and report the result |
 | `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/{id}`, `DELETE /api/v1/rules/{id}` | admin | List, add, change or delete rules: `name`, `description`, `enabled`, `when`, `actions`, `cooldown` and the response `plan`. See [Rules](#rules) |
@@ -447,8 +447,11 @@ Someone limited to some cameras sees the problems and counts of their cameras, t
 | `health.resolved` | A problem `health.problem` announced has cleared: the same fields, without `data.detail` |
 | `storage.pruned` | The recordings disk was nearly full, so the oldest recordings were deleted early. `data.files`, `data.bytes`, `data.free`. Admins only |
 | `webhook.test` | The test button was pressed |
+| `events.resync` | Sent only to live clients (the app, and MQTT publishing), never to webhooks or rules: this client fell behind and missed `data.missed` events, so it should read alarms and other state again. Everyone gets it |
 
-A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all. Each delivery is a JSON `POST` of the event, retried twice (after 5 and 30 seconds) if the receiver doesn't answer 2xx. These headers come with it:
+Rules and webhooks get every event, even a burst of hundreds at once (a network switch restarting takes many cameras offline together): events wait in a queue for them rather than being missed. A live client that can't keep up misses events instead of slowing the server down, and then gets `events.resync`. Missed events are logged.
+
+A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all. Each delivery is a JSON `POST` of the event. Deliveries are saved before they are sent, so they survive the receiver being down and the server restarting, and each webhook gets its events in order. One the receiver doesn't answer with 2xx is tried again after 5 seconds, 30 seconds, 2, 10 and 30 minutes, then every hour, and given up after a day. Up to 10,000 events wait for each webhook; past that the oldest are dropped. The webhook list shows how each one is doing: `last_success_at`, `last_failure_at`, `last_error`, `pending` (events waiting) and `failed` (events given up). Turning a webhook off drops what is waiting for it. These headers come with each delivery:
 
 | Header | Value |
 | --- | --- |

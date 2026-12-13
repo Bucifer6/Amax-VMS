@@ -528,7 +528,7 @@ func TestAlarmEventsCarryPriority(t *testing.T) {
 	if strings.Join(actions, ",") != "claimed,note,acknowledged" || len(a.Notes) != 2 {
 		t.Fatalf("history: %s", body)
 	}
-	for _, typ := range []string{AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged} {
+	for _, typ := range []string{AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged, events.Resync} {
 		if !forViewers(typ) {
 			t.Errorf("%s is not sent to viewers", typ)
 		}

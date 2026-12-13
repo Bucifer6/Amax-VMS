@@ -138,7 +138,10 @@ const OnlyRule = "only_rule"
 
 // Run handles events, and starts timed rules, until ctx ends.
 func (e *Engine) Run(ctx context.Context) {
-	ch, stop := e.Bus.Subscribe(256)
+	// Every event must reach the rules, however many come at once (a
+	// switch restarting takes many cameras offline together), so they
+	// wait in a queue rather than being missed.
+	ch, stop := e.Bus.SubscribeQueue("rules", 10000)
 	defer stop()
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()

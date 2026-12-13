@@ -244,6 +244,11 @@ func Open(dataDir string) (*Store, error) {
 		{"access_systems", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"access_systems", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
 		{"access_systems", "disabled", "INTEGER NOT NULL DEFAULT 0"},
+		// How each webhook's deliveries are going.
+		{"webhooks", "last_success_at", "INTEGER"},
+		{"webhooks", "last_failure_at", "INTEGER"},
+		{"webhooks", "last_error", "TEXT NOT NULL DEFAULT ''"},
+		{"webhooks", "failed", "INTEGER NOT NULL DEFAULT 0"},
 		// When the newest event recorded from a connected system happened,
 		// so the server can catch up from there after an outage.
 		{"access_systems", "event_cursor", "INTEGER"},
