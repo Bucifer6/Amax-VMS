@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/fleet.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/training.dart';
 import 'package:amax_vms/ui/theme.dart';
@@ -46,8 +47,14 @@ class FakeTraining implements TrainingSource {
     return p;
   }
 
+  /// Pictures that fail to load.
+  bool broken = false;
+
   @override
-  Future<Uint8List> trainingPicture(int id) async => _png;
+  Future<Uint8List> trainingPicture(int id) async {
+    if (broken) throw const ApiException(404, 'the picture is gone');
+    return _png;
+  }
 
   @override
   Future<TrainingPicture> setTrainingBoxes(
@@ -161,5 +168,78 @@ void main() {
     expect(find.textContaining('Also finds forklift, hard hat'), findsOne);
     expect(find.textContaining('found 83%'), findsOne);
     expect(find.text('Remove'), findsOneWidget);
+  });
+
+  Future<FakeTraining> pumpTraining(
+    WidgetTester tester, {
+    List<Camera> cameras = _cams,
+    bool broken = false,
+  }) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final f = FakeTraining()
+      ..broken = broken
+      ..pictures.add(
+        const TrainingPicture(id: 1, cameraId: 1, width: 400, height: 300),
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: TrainingPage(source: f, cameras: cameras),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return f;
+  }
+
+  testWidgets('pictures come only from the home server\'s cameras', (
+    tester,
+  ) async {
+    await pumpTraining(
+      tester,
+      cameras: [
+        ..._cams,
+        const Camera(
+          id: siteStride + 1,
+          name: 'Depot',
+          manufacturer: '',
+          model: '',
+          streams: [],
+        ),
+      ],
+    );
+    await tester.tap(find.text('Take a picture'));
+    await tester.pumpAndSettle();
+    expect(find.text('Loading bay'), findsOneWidget);
+    expect(find.text('Depot'), findsNothing);
+  });
+
+  testWidgets('deleting a picture asks first', (tester) async {
+    final f = await pumpTraining(tester);
+    await tester.tap(find.text('Yard · no boxes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Delete picture'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete this picture?'), findsOneWidget);
+    await tester.tap(find.text('Keep picture'));
+    await tester.pumpAndSettle();
+    expect(f.pictures, hasLength(1));
+
+    await tester.tap(find.byTooltip('Delete picture'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete picture'));
+    await tester.pumpAndSettle();
+    expect(f.pictures, isEmpty);
+    expect(find.text('No pictures yet'), findsOneWidget);
+  });
+
+  testWidgets('a picture that does not load says so', (tester) async {
+    await pumpTraining(tester, broken: true);
+    expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+    await tester.tap(find.text('Yard · no boxes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load the picture'), findsOneWidget);
+    expect(find.text('the picture is gone'), findsOneWidget);
   });
 }

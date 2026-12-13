@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../api/client.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../ui/widgets.dart';
 
@@ -207,7 +208,11 @@ class _TrainingPageState extends State<TrainingPage> {
       _pictures[id] ??= widget.source.trainingPicture(id);
 
   Future<void> _take() async {
-    final cams = [...widget.cameras]..sort((a, b) => a.name.compareTo(b.name));
+    // Pictures are taken by the home server, from its own cameras.
+    final cams = [
+      for (final c in widget.cameras)
+        if (isHomeId(c.id)) c,
+    ]..sort((a, b) => a.name.compareTo(b.name));
     final cam = await showDialog<Camera>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -419,6 +424,13 @@ class _TrainingPageState extends State<TrainingPage> {
                                               image: snap.data!,
                                               picture: p,
                                               boxes: p.boxes,
+                                            )
+                                          : snap.hasError
+                                          ? Icon(
+                                              Icons.broken_image_outlined,
+                                              color: theme.colorScheme.outline,
+                                              semanticLabel:
+                                                  'Picture not loaded',
                                             )
                                           : const SizedBox.expand(),
                                     ),
@@ -718,6 +730,26 @@ class _LabelPageState extends State<LabelPage> {
   }
 
   Future<void> _deletePicture() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete this picture?'),
+        content: const Text(
+          'It and its boxes leave the training set. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep picture'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete picture'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
     try {
       await widget.source.deleteTrainingPicture(widget.picture.id);
       if (mounted) Navigator.pop(context);
@@ -814,6 +846,13 @@ class _LabelPageState extends State<LabelPage> {
                 child: FutureBuilder<Uint8List>(
                   future: widget.image,
                   builder: (context, snap) {
+                    if (snap.hasError) {
+                      return EmptyState(
+                        icon: Icons.broken_image_outlined,
+                        title: 'Could not load the picture',
+                        message: _message(snap.error!),
+                      );
+                    }
                     if (!snap.hasData) {
                       return const Center(child: CircularProgressIndicator());
                     }
