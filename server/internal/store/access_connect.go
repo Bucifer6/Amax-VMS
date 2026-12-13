@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"slices"
@@ -119,8 +120,12 @@ type AccessSystemUpdate struct {
 	ResetCertificate bool
 }
 
-// UpdateAccessSystem changes a system and returns it. A new address
-// forgets the pinned certificate.
+// ErrPasswordForNewAddress means a connected system's address changed
+// without its password being entered again.
+var ErrPasswordForNewAddress = fmt.Errorf("%w: %s", ErrBadDoor, "the address has changed, so enter the integration user's password again")
+
+// UpdateAccessSystem changes a system and returns it. A new address needs
+// the password again and forgets the pinned certificate.
 func (s *Store) UpdateAccessSystem(ctx context.Context, id int64, u AccessSystemUpdate) (AccessSystem, error) {
 	list, err := s.readAccessSystems(ctx, true, `WHERE id = ?`, id)
 	if err != nil {
@@ -141,6 +146,7 @@ func (s *Store) UpdateAccessSystem(ctx context.Context, id int64, u AccessSystem
 	if u.ResetCertificate {
 		a.Fingerprint = ""
 	}
+	newAddress := false
 	if u.Connection != nil {
 		if !a.Connected() {
 			return AccessSystem{}, badDoor("this system sends its events with a token; it has no connection to change")
@@ -156,7 +162,15 @@ func (s *Store) UpdateAccessSystem(ctx context.Context, id int64, u AccessSystem
 			return AccessSystem{}, err
 		}
 		if c.Address != a.Address {
+			// The saved password is only ever sent to the address it was
+			// entered for, so a new address needs it typed again.
+			if c.Password == nil || *c.Password == "" {
+				return AccessSystem{}, ErrPasswordForNewAddress
+			}
+			// A new address may be another system, with its own
+			// certificate and events.
 			a.Fingerprint = ""
+			newAddress = true
 		}
 		a.Address, a.Username, a.ClientID = c.Address, c.Username, c.ClientID
 		if c.Password != nil && *c.Password != "" {
@@ -170,8 +184,9 @@ func (s *Store) UpdateAccessSystem(ctx context.Context, id int64, u AccessSystem
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE access_systems SET name = ?, address = ?, username = ?, password_enc = ?,
-		client_id = ?, tls_fingerprint = ?, disabled = ? WHERE id = ?`,
-		a.Name, a.Address, a.Username, enc, a.ClientID, a.Fingerprint, a.Disabled, id); err != nil {
+		client_id = ?, tls_fingerprint = ?, disabled = ?,
+		event_cursor = CASE WHEN ? THEN NULL ELSE event_cursor END WHERE id = ?`,
+		a.Name, a.Address, a.Username, enc, a.ClientID, a.Fingerprint, a.Disabled, newAddress, id); err != nil {
 		return AccessSystem{}, err
 	}
 	return s.AccessSystem(ctx, id)
@@ -187,6 +202,14 @@ func (s *Store) ConnectedAccessSystems(ctx context.Context) ([]AccessSystem, err
 func (s *Store) SetAccessFingerprint(ctx context.Context, id int64, fingerprint string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE access_systems SET tls_fingerprint = ? WHERE id = ? AND tls_fingerprint = ''`,
 		strings.ToLower(fingerprint), id)
+	return err
+}
+
+// SetAccessEventCursor notes when the newest event recorded from a system
+// happened. It never moves back.
+func (s *Store) SetAccessEventCursor(ctx context.Context, id int64, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE access_systems SET event_cursor = MAX(COALESCE(event_cursor, 0), ?) WHERE id = ?`,
+		at.UTC().UnixMilli(), id)
 	return err
 }
 

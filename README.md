@@ -704,14 +704,19 @@ system, and the admin adds it in **Doors > Access control systems >
 Connect a 2N, Paxton Net2 or ACM system** (kind, address, user, password;
 **Test** shows what the server finds before saving). The server finds the
 doors, follows the events as they happen, reconnects by itself, and
-operators get **Unlock** on doors the system lets it open. The password is
-stored encrypted; the system's HTTPS certificate is trusted the first time
-and pinned (**Trust new certificate** after replacing the device).
+operators get **Unlock** on doors the system lets it open. After a lost
+connection or a restart it catches up on the events of up to the last hour
+that it missed, from the last event it recorded, and does not report any
+event twice. The password is stored encrypted and is only ever sent to the
+address it was entered for: changing the address, or testing a saved
+system at another address, needs the password typed again. The system's
+HTTPS certificate is trusted the first time and pinned (**Trust new
+certificate** after replacing the device).
 
 | System | Integration user | Doors | Events | Unlock | Licence |
 |---|---|---|---|---|---|
-| 2N IP intercoms and access units | HTTP API account (Services > HTTP API) with System, Switches, Access Control (Monitoring + Control) and Logging (Monitoring) | each enabled switch | live: card, PIN, mobile key, fingerprint, user granted/rejected, door open/closed, door held, forced | switch trigger | none on 2N OS 2.35+ |
-| Paxton Net2 | Net2 operator, plus the Local API client ID | Net2 doors | polled every 3 s: granted, denied, opened, closed, left open | `commands/door/open` | Net2 Local API licence from Paxton (approved integrators) |
+| 2N IP intercoms and access units | HTTP API account (Services > HTTP API) with System, Switches, Access Control (Monitoring + Control) and Logging (Monitoring) | each enabled switch | live: card, PIN, mobile key, fingerprint, user granted/rejected, door open/closed, door held, forced; missed ones from the device's log | switch trigger | none on 2N OS 2.35+ |
+| Paxton Net2 | Net2 operator, plus the Local API client ID | Net2 doors | polled every 3 s: granted, denied, opened, closed, left open; missed ones from Net2's event list | `commands/door/open` | Net2 Local API licence from Paxton (approved integrators) |
 | Avigilon ACM | identity with remote (REST) access and REST rights | ACM doors | not yet: ACM sends events through its XML collaboration licence | not yet | ACM REST API licence |
 
 A new door is linked to any camera at the same address (a 2N intercom's
@@ -737,10 +742,12 @@ without saving.
    `event` is one of `granted`, `denied`, `forced`, `held`, `opened`,
    `closed`. `at` (RFC 3339) is optional; the default is now. A door the
    server hasn't seen is added at its first event.
-3. The admin links each door to its cameras (**Edit door**). Then `forced`,
+3. The admin links each door to its cameras (**Edit door**). `forced`,
    `held` and `denied` become alarms on those cameras (kinds `door_forced`,
    `door_held`, `access_denied`), so they show in Alarms and Search, keep
-   their video under "keep only events", and can start rules.
+   their video under "keep only events", and can start rules. At a door
+   with no camera yet, they are alarms with no camera, so a forced fire
+   exit still reaches the operators.
 4. Optional: an **unlock address** the server calls with POST to open the
    door, from the access control system's own API. Operators then get an
    **Unlock** button; each unlock is recorded with who did it. The address

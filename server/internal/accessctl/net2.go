@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -34,6 +35,8 @@ type net2 struct {
 	expires time.Time
 	// names maps door names to ids, for events that name the door only.
 	names map[string]string
+	// every is how often to ask for events; 0 means every 3 seconds.
+	every time.Duration
 }
 
 func (n *net2) signIn(ctx context.Context) (string, error) {
@@ -166,21 +169,48 @@ type net2Event struct {
 	UserName    string      `json:"userName"`
 }
 
+// net2PageSize is how many events the server asks Net2 for at a time.
+const net2PageSize = 500
+
+// net2Slack is how far before the newest event the server asks Net2 for
+// events again, as events can arrive late.
+const net2Slack = 30 * time.Second
+
 // Events polls Net2's event list every few seconds; Net2's live feed is
 // SignalR, which needs more than plain HTTP.
-func (n *net2) Events(ctx context.Context, emit func(Event)) error {
+//
+// Each poll asks for the events from a little before the newest event yet
+// seen. That point only ever moves forward, and seen remembers what was
+// reported inside the window, so an event is reported once however often
+// it is listed.
+func (n *net2) Events(ctx context.Context, since time.Time, emit func(Event)) error {
 	if n.names == nil {
 		if _, err := n.Doors(ctx); err != nil {
 			return err
 		}
 	}
-	since := time.Now().UTC().Add(-time.Minute)
+	every := n.every
+	if every <= 0 {
+		every = 3 * time.Second
+	}
+	now := time.Now().UTC()
+	// newest is the newest event time seen so far. With nothing to catch
+	// up on, the first poll looks back a minute without reporting what it
+	// finds: those events are older than the connection.
+	from, catchUp := catchUpFrom(since, now)
+	newest := now.Add(-time.Minute)
+	if catchUp {
+		newest = from
+	}
+	first := !catchUp
 	seen := map[string]time.Time{}
-	first := true
+	var forgotten time.Time // seen holds no event older than this
 	for ctx.Err() == nil {
 		now := time.Now().UTC()
-		q := url.Values{"startDate": {since.Format(time.RFC3339)}, "endDate": {now.Add(time.Minute).Format(time.RFC3339)},
-			"pageSize": {"500"}}
+		before := newest
+		start := newest.Add(-net2Slack)
+		q := url.Values{"startDate": {start.Format(time.RFC3339)}, "endDate": {now.Add(time.Minute).Format(time.RFC3339)},
+			"pageSize": {strconv.Itoa(net2PageSize)}}
 		var raw json.RawMessage
 		if err := n.call(ctx, http.MethodGet, "/api/v1/events?"+q.Encode(), nil, &raw); err != nil {
 			if ctx.Err() != nil {
@@ -192,22 +222,21 @@ func (n *net2) Events(ctx context.Context, emit func(Event)) error {
 		if err != nil {
 			return err
 		}
-		latest := since
 		for _, e := range list {
 			key := e.ID.String()
 			at := parseNet2Time(e.EventTime, now)
 			if key == "" {
 				key = e.EventTime + "|" + strconv.Itoa(e.EventType) + "|" + e.DeviceName
 			}
-			if _, dup := seen[key]; dup {
+			// Events from before what seen remembers could be reported a
+			// second time, and events up to since were reported before.
+			if _, dup := seen[key]; dup || at.Before(forgotten) || (catchUp && !at.After(from)) {
 				continue
 			}
 			seen[key] = at
-			if at.After(latest) {
-				latest = at
+			if at.After(newest) {
+				newest = at
 			}
-			// The first look catches up on the last minute without
-			// reporting it: those events are older than the connection.
 			if first {
 				continue
 			}
@@ -216,15 +245,21 @@ func (n *net2) Events(ctx context.Context, emit func(Event)) error {
 			}
 		}
 		first = false
-		// Ask again from a little before the newest event, as events can
-		// arrive late; seen stops them being reported twice.
-		since = latest.Add(-30 * time.Second)
+		// Forget events that the next window no longer covers.
+		forgotten = newest.Add(-net2Slack - time.Minute)
 		for k, t := range seen {
-			if t.Before(since.Add(-time.Minute)) {
+			if t.Before(forgotten) {
 				delete(seen, k)
 			}
 		}
-		if !sleep(ctx, 3*time.Second) {
+		// Net2 lists at most a page of events. A full page means more may
+		// be waiting, so ask again at once from the newest of them, as long
+		// as that moves on.
+		if len(list) >= net2PageSize && newest.After(before) {
+			slog.Info("access system: Net2 listed a full page of events; asking for the rest")
+			continue
+		}
+		if !sleep(ctx, every) {
 			return nil
 		}
 	}

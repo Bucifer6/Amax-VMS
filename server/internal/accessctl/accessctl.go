@@ -42,10 +42,31 @@ type Connector interface {
 	// Doors lists the system's doors.
 	Doors(ctx context.Context) ([]store.SystemDoor, error)
 	// Events sends the system's events to emit as they happen, until ctx
-	// ends or the connection fails.
-	Events(ctx context.Context, emit func(Event)) error
+	// ends or the connection fails. since is when the last event the
+	// server recorded from the system happened: the connector first
+	// reports what happened after it while the server was not connected,
+	// going back at most MaxCatchUp. A zero since reports new events only.
+	Events(ctx context.Context, since time.Time, emit func(Event)) error
 	// Open opens a door for a moment, as a valid card would.
 	Open(ctx context.Context, door string) error
+}
+
+// MaxCatchUp is how far back a connector looks for events it missed while
+// the server was not connected. Older events are not reported: an alarm
+// for a door forced hours ago would only be noise by now.
+const MaxCatchUp = time.Hour
+
+// catchUpFrom returns when a connector should report missed events from,
+// given the last event the server recorded, and whether there is anything
+// to catch up on.
+func catchUpFrom(since, now time.Time) (time.Time, bool) {
+	if since.IsZero() {
+		return time.Time{}, false
+	}
+	if oldest := now.Add(-MaxCatchUp); since.Before(oldest) {
+		return oldest, true
+	}
+	return since, true
 }
 
 // ErrCannotOpen means the system does not let the server open doors.

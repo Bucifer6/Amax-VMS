@@ -40,6 +40,9 @@ type AccessSystem struct {
 	Fingerprint string `json:"tls_fingerprint,omitempty"`
 	// Disabled stops the server connecting to the system.
 	Disabled bool `json:"disabled,omitempty"`
+	// EventCursor is when the newest event recorded from a connected
+	// system happened (in the system's clock); zero if none was.
+	EventCursor time.Time `json:"-"`
 }
 
 // Access system kinds.
@@ -225,7 +228,7 @@ func (s *Store) accessSystems(ctx context.Context, where string, args ...any) ([
 // readAccessSystems reads systems; withSecrets decrypts their passwords.
 func (s *Store) readAccessSystems(ctx context.Context, withSecrets bool, where string, args ...any) ([]AccessSystem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, last_seen, created_at, kind, address, username, password_enc,
-		client_id, tls_fingerprint, disabled FROM access_systems `+where, args...)
+		client_id, tls_fingerprint, disabled, event_cursor FROM access_systems `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +236,15 @@ func (s *Store) readAccessSystems(ctx context.Context, withSecrets bool, where s
 	out := []AccessSystem{}
 	for rows.Next() {
 		var a AccessSystem
-		var seen sql.NullInt64
+		var seen, cursor sql.NullInt64
 		var created int64
 		var pass string
 		if err := rows.Scan(&a.ID, &a.Name, &seen, &created, &a.Kind, &a.Address, &a.Username, &pass,
-			&a.ClientID, &a.Fingerprint, &a.Disabled); err != nil {
+			&a.ClientID, &a.Fingerprint, &a.Disabled, &cursor); err != nil {
 			return nil, err
+		}
+		if cursor.Valid {
+			a.EventCursor = time.UnixMilli(cursor.Int64).UTC()
 		}
 		if seen.Valid {
 			t := time.UnixMilli(seen.Int64).UTC()

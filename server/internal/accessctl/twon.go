@@ -168,7 +168,7 @@ type twoNEvent struct {
 	Params  map[string]any `json:"params"`
 }
 
-func (t *twoN) Events(ctx context.Context, emit func(Event)) error {
+func (t *twoN) Events(ctx context.Context, since time.Time, emit func(Event)) error {
 	var caps struct {
 		Events []string `json:"events"`
 	}
@@ -189,7 +189,15 @@ func (t *twoN) Events(ctx context.Context, emit func(Event)) error {
 	var sub struct {
 		ID json.Number `json:"id"`
 	}
-	if err := t.call(ctx, "/api/log/subscribe", url.Values{"filter": {strings.Join(want, ",")}, "duration": {"120"}}, &sub); err != nil {
+	q := url.Values{"filter": {strings.Join(want, ",")}, "duration": {"120"}}
+	// include=-N also hands over the events of the last N seconds that
+	// the device still has in its log: those that happened while the
+	// server was not connected.
+	from, catchUp := catchUpFrom(since, time.Now())
+	if catchUp {
+		q.Set("include", "-"+strconv.Itoa(int(time.Since(from).Seconds())+1))
+	}
+	if err := t.call(ctx, "/api/log/subscribe", q, &sub); err != nil {
 		return err
 	}
 	id := sub.ID.String()
@@ -215,7 +223,9 @@ func (t *twoN) Events(ctx context.Context, emit func(Event)) error {
 			return err
 		}
 		for _, e := range res.Events {
-			if ev, ok := m.event(e); ok {
+			// The catch-up starts a second early, as the log counts whole
+			// seconds; what the server already has is not reported again.
+			if ev, ok := m.event(e); ok && (!catchUp || ev.At.After(from)) {
 				emit(ev)
 			}
 		}

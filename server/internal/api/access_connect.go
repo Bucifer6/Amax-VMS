@@ -132,6 +132,7 @@ func (s *Server) testAccessSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	sys := store.AccessSystem{Name: deref(req.Name), Kind: req.Kind, Username: strings.TrimSpace(deref(req.Username)),
 		Password: deref(req.Password), ClientID: strings.TrimSpace(deref(req.ClientID))}
+	savedAddress := ""
 	if req.ID > 0 {
 		list, err := s.Store.ConnectedAccessSystems(r.Context())
 		if err != nil {
@@ -141,7 +142,7 @@ func (s *Server) testAccessSystem(w http.ResponseWriter, r *http.Request) {
 		found := false
 		for _, a := range list {
 			if a.ID == req.ID {
-				found = true
+				found, savedAddress = true, a.Address
 				if sys.Password == "" {
 					sys.Password = a.Password
 				}
@@ -173,7 +174,14 @@ func (s *Server) testAccessSystem(w http.ResponseWriter, r *http.Request) {
 		if s.doorError(w, "test access system", err) {
 			return
 		}
-		if req.ID > 0 && sys.Address != "" && addr != sys.Address {
+		if savedAddress != "" && addr != savedAddress {
+			// The saved password is only ever sent to the address it was
+			// entered for: a test against another one needs it again.
+			if req.Password == nil || *req.Password == "" {
+				s.audit(r, "", "access.system.test.refused", fmt.Sprintf("system %d saved password not sent to %s", req.ID, addr))
+				s.doorError(w, "test access system", store.ErrPasswordForNewAddress)
+				return
+			}
 			sys.Fingerprint = ""
 		}
 		sys.Address = addr

@@ -432,8 +432,14 @@ func (s *Server) recordDoorEvent(ctx context.Context, d store.Door, e *store.Doo
 	if kind == "" {
 		return nil
 	}
-	// A door event is a moment, so its alarm starts and ends at once.
-	for _, cam := range d.Cameras {
+	// A door event is a moment, so its alarm starts and ends at once. A
+	// door with no camera still raises its alarm, with no camera, as a
+	// point does: a forced fire exit must reach the operators.
+	cams := d.Cameras
+	if len(cams) == 0 {
+		cams = []int64{0}
+	}
+	for _, cam := range cams {
 		a, isNew, err := s.Store.StartAlarm(ctx, cam, kind, d.Name, e.At)
 		if err != nil {
 			return err

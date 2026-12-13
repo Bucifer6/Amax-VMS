@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ type fake2N struct {
 	events   [][]map[string]any // batches handed out by successive pulls
 	ctrl     []string
 	filter   string
+	include  string
 	unsubbed bool
 }
 
@@ -66,6 +68,7 @@ func (f *fake2N) handler(t *testing.T) http.Handler {
 			ok(w, map[string]any{"events": []string{"CardEntered", "CodeEntered", "UserAuthenticated", "UserRejected", "DoorStateChanged", "KeyPressed"}})
 		case "/api/log/subscribe":
 			f.filter = r.URL.Query().Get("filter")
+			f.include = r.URL.Query().Get("include")
 			ok(w, map[string]any{"id": 2121013117})
 		case "/api/log/pull":
 			if r.URL.Query().Get("id") != "2121013117" {
@@ -128,7 +131,7 @@ func TestTwoN(t *testing.T) {
 	evCtx, stop := context.WithCancel(ctx)
 	done := make(chan error)
 	go func() {
-		done <- c.Events(evCtx, func(e Event) {
+		done <- c.Events(evCtx, time.Time{}, func(e Event) {
 			got = append(got, e)
 			if len(got) == 5 {
 				stop()
@@ -215,6 +218,11 @@ func TestNet2(t *testing.T) {
 			json.NewDecoder(r.Body).Decode(&b)
 			opened = append(opened, fmt.Sprint(b["DoorId"]))
 		case "/api/v1/events":
+			from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("startDate"))
+			to, _ := time.Parse(time.RFC3339, r.URL.Query().Get("endDate"))
+			if from.Before(start.Add(-2*time.Minute)) || to.Before(start) {
+				t.Errorf("window %s", r.URL.RawQuery)
+			}
 			local := func(d time.Duration) string { return start.Add(d).Local().Format("2006-01-02T15:04:05") }
 			list := []map[string]any{
 				{"id": 1, "eventTime": local(-50 * time.Second), "eventType": 20, "deviceName": "Front Door", "firstName": "Old", "surname": "Event"},
@@ -253,7 +261,7 @@ func TestNet2(t *testing.T) {
 	var got []Event
 	evCtx, stop := context.WithCancel(ctx)
 	go func() { <-time.After(12 * time.Second); stop() }()
-	c.c.Events(evCtx, func(e Event) {
+	c.c.Events(evCtx, time.Time{}, func(e Event) {
 		got = append(got, e)
 		if len(got) == 3 {
 			stop()
@@ -270,6 +278,199 @@ func TestNet2(t *testing.T) {
 	if len(got) != 3 || got[0].Kind != store.DoorGranted || got[0].Person != "John Doe" || got[0].Door != "6612345" ||
 		got[1].Kind != store.DoorDenied || got[1].Door != "7012345" || got[2].Kind != store.DoorHeld || got[2].Door != "7012345" {
 		t.Errorf("events %+v", got)
+	}
+}
+
+// TestTwoNCatchUp checks that after an outage the server asks the 2N for
+// the events still in its log, and reports only those it has not got.
+func TestTwoNCatchUp(t *testing.T) {
+	now := time.Now().Unix()
+	f := &fake2N{events: [][]map[string]any{{
+		{"id": 1, "utcTime": now - 20, "event": "UserRejected", "params": map[string]any{"name": "Old"}},
+		{"id": 2, "utcTime": now - 10, "event": "UserRejected", "params": map[string]any{"name": "Recorded"}},
+		{"id": 3, "utcTime": now - 5, "event": "UserRejected", "params": map[string]any{"name": "Missed"}},
+	}}}
+	srv := httptest.NewTLSServer(f.handler(t))
+	defer srv.Close()
+	c, _, err := New(store.AccessSystem{Kind: store.Access2N, Name: "Gate", Address: srv.URL, Username: "api", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var got []Event
+	c.Events(ctx, time.Unix(now-10, 0), func(e Event) {
+		got = append(got, e)
+		cancel()
+	})
+	if len(got) != 1 || got[0].Person != "Missed" {
+		t.Errorf("events %+v", got)
+	}
+	include := func() string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.include
+	}
+	if inc := include(); !strings.HasPrefix(inc, "-") {
+		t.Errorf("include %q, want the last 10 seconds or so", inc)
+	} else if n, _ := strconv.Atoi(inc[1:]); n < 10 || n > 15 {
+		t.Errorf("include %q, want the last 10 seconds or so", inc)
+	}
+	// With nothing recorded yet, only new events are asked for.
+	ctx, cancel = context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	c.Events(ctx, time.Time{}, func(Event) {})
+	if inc := include(); inc != "" {
+		t.Errorf("include %q with nothing to catch up on", inc)
+	}
+}
+
+// fakeNet2 is a Net2 Local API that lists its events as Net2 does: those
+// between startDate and endDate, oldest first, at most pageSize of them.
+type fakeNet2 struct {
+	mu     sync.Mutex
+	events []map[string]any
+	times  []time.Time
+	starts []time.Time
+}
+
+func (f *fakeNet2) add(id int, at time.Time, typ int, door int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, map[string]any{"id": id, "eventTime": at.Local().Format("2006-01-02T15:04:05"), "eventType": typ, "doorId": door})
+	f.times = append(f.times, at.Truncate(time.Second))
+}
+
+func (f *fakeNet2) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/authorization/tokens":
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 1800})
+		case "/api/v1/doors":
+			json.NewEncoder(w).Encode([]map[string]any{{"id": 1, "name": "Front Door"}, {"id": 2, "name": "Store room"}})
+		case "/api/v1/events":
+			q := r.URL.Query()
+			from, err1 := time.Parse(time.RFC3339, q.Get("startDate"))
+			to, err2 := time.Parse(time.RFC3339, q.Get("endDate"))
+			size, err3 := strconv.Atoi(q.Get("pageSize"))
+			if err1 != nil || err2 != nil || err3 != nil {
+				t.Errorf("events query %s", r.URL.RawQuery)
+			}
+			f.starts = append(f.starts, from)
+			list := []map[string]any{}
+			for i, e := range f.events {
+				if !f.times[i].Before(from) && !f.times[i].After(to) && len(list) < size {
+					list = append(list, e)
+				}
+			}
+			json.NewEncoder(w).Encode(list)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+// TestNet2IdlePolls checks that polling a quiet Net2 never reports an old
+// event as new, and that the window it asks for never moves back.
+func TestNet2IdlePolls(t *testing.T) {
+	f := &fakeNet2{}
+	now := time.Now()
+	f.add(1, now.Add(-3*time.Minute), 93, 2)  // held, before the connection
+	f.add(2, now.Add(-50*time.Second), 20, 1) // granted, before the connection
+	srv := httptest.NewTLSServer(f.handler(t))
+	defer srv.Close()
+	c := mustNew(t, store.AccessSystem{Kind: store.AccessNet2, Address: srv.URL, Username: "op", Password: "pw", ClientID: "cid"})
+	c.c.(*net2).every = 10 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var got []Event
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.c.Events(ctx, time.Time{}, func(e Event) {
+			mu.Lock()
+			got = append(got, e)
+			mu.Unlock()
+		})
+	}()
+	polls := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.starts)
+	}
+	for polls() < 30 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.add(3, time.Now(), 93, 1) // held, new
+	for n := polls(); polls() < n+30; {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0].Door != "1" || got[0].Kind != store.DoorHeld {
+		t.Errorf("events %+v, want only the new one", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := 1; i < len(f.starts); i++ {
+		if f.starts[i].Before(f.starts[i-1]) {
+			t.Fatalf("poll %d asked from %s, before %s", i, f.starts[i], f.starts[i-1])
+		}
+	}
+	if first := f.starts[0]; first.Before(now.Add(-2 * time.Minute)) {
+		t.Errorf("first poll asked from %s", first)
+	}
+}
+
+// TestNet2CatchUp checks that after an outage the server reports what it
+// missed, every page of it, and nothing it already had.
+func TestNet2CatchUp(t *testing.T) {
+	f := &fakeNet2{}
+	now := time.Now().Truncate(time.Second)
+	recorded := now.Add(-20 * time.Minute)
+	f.add(1, now.Add(-2*time.Hour), 93, 1) // too old to report
+	f.add(2, recorded, 93, 1)              // the last event recorded
+	for i := range 700 {                   // missed: more than a page
+		f.add(10+i, recorded.Add(time.Duration(i+1)*time.Second), 20, 2)
+	}
+	srv := httptest.NewTLSServer(f.handler(t))
+	defer srv.Close()
+	c := mustNew(t, store.AccessSystem{Kind: store.AccessNet2, Address: srv.URL, Username: "op", Password: "pw", ClientID: "cid"})
+	c.c.(*net2).every = 10 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var got []Event
+	c.c.Events(ctx, recorded, func(e Event) {
+		got = append(got, e)
+		if len(got) == 700 {
+			time.AfterFunc(200*time.Millisecond, cancel)
+		}
+	})
+	if len(got) != 700 {
+		t.Fatalf("got %d events, want 700", len(got))
+	}
+	for i, e := range got {
+		if e.Door != "2" || !e.At.Equal(recorded.Add(time.Duration(i+1)*time.Second)) {
+			t.Fatalf("event %d %+v", i, e)
+		}
+	}
+	// A server that was off for longer catches up on the last hour only.
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	got = nil
+	c.c.Events(ctx, now.Add(-3*time.Hour), func(e Event) {
+		got = append(got, e)
+		if len(got) == 701 {
+			time.AfterFunc(200*time.Millisecond, cancel)
+		}
+	})
+	if len(got) != 701 || !got[0].At.Equal(recorded) {
+		t.Errorf("got %d events from %v, want 701 from the last hour", len(got), got[0].At)
 	}
 }
 

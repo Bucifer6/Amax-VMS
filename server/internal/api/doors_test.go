@@ -211,3 +211,39 @@ func nextEvent(t *testing.T, ch <-chan events.Event) events.Event {
 		return events.Event{}
 	}
 }
+
+// TestDoorWithoutCameraRaisesAlarm checks that a door with no linked
+// camera, such as a fire exit a connector has just added, still raises an
+// alarm operators can acknowledge.
+func TestDoorWithoutCameraRaisesAlarm(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{}
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	sub, unsub := s.Bus.Subscribe(64)
+	defer unsub()
+
+	_, body := doAs(t, ts, token, "POST", "/api/v1/access/systems", map[string]string{"name": "Main ACS"})
+	var sys store.AccessSystem
+	json.Unmarshal(body, &sys)
+	if res, body := doAs(t, ts, sys.Token, "POST", "/api/v1/access/events", map[string]any{"door": "9", "door_name": "Fire exit", "event": "forced"}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("forced: %d %s", res.StatusCode, body)
+	}
+	var started events.Event
+	for range 3 {
+		if e := nextEvent(t, sub); e.Type == alarmStarted {
+			started = e
+		}
+	}
+	if started.Type != alarmStarted || started.CameraID != 0 || started.Data["source"] != "Fire exit" || started.Data["door_id"] == nil {
+		t.Errorf("alarm event: %+v", started)
+	}
+	alarms, _ := s.Store.Alarms(ctx, store.AlarmFilter{Before: time.Now().Add(time.Minute)})
+	if len(alarms) != 1 || alarms[0].Kind != "door_forced" || alarms[0].CameraID != 0 || alarms[0].Source != "Fire exit" || alarms[0].Ended == nil {
+		t.Fatalf("alarms: %+v", alarms)
+	}
+	if res, body := doAs(t, ts, token, "POST", fmt.Sprintf("/api/v1/alarms/%d/ack", alarms[0].ID), nil); res.StatusCode != http.StatusOK {
+		t.Errorf("ack: %d %s", res.StatusCode, body)
+	}
+}
