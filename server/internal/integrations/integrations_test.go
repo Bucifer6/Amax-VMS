@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -189,8 +190,9 @@ func fakeBroker(t *testing.T, ln net.Listener, done chan<- string, retain bool) 
 		return
 	}
 	_, rest, _ := readString(body)
+	clean := rest[1]&0x02 != 0
 	rest = rest[4:] // level, flags, keep-alive
-	_, rest, _ = readString(rest)
+	id, rest, _ := readString(rest)
 	user, rest, _ := readString(rest)
 	pass, _, _ := readString(rest)
 	if user != "vms" || pass != "pw" {
@@ -206,6 +208,17 @@ func fakeBroker(t *testing.T, ln net.Listener, done chan<- string, retain bool) 
 	}
 	topic, _, _ := readString(body[2:])
 	c.write(mqttSuback, 0, []byte{0, 1, 1})
+	// A retained camera snapshot too big to use is skipped, but still
+	// acknowledged, and the link stays up.
+	big := appendString(nil, "site/snapshot")
+	big = binary.BigEndian.AppendUint16(big, 6)
+	big = append(big, make([]byte, mqttMaxPacket+1000)...)
+	c.write(mqttPublish, 0x03, big)
+	typ, _, body, _ = c.read()
+	if typ != mqttPuback || binary.BigEndian.Uint16(body) != 6 {
+		done <- "no puback for the big message"
+		return
+	}
 	msg := appendString(nil, "site/door1")
 	msg = binary.BigEndian.AppendUint16(msg, 7)
 	msg = append(msg, "ON"...)
@@ -219,7 +232,7 @@ func fakeBroker(t *testing.T, ln net.Listener, done chan<- string, retain bool) 
 		done <- "no puback"
 		return
 	}
-	done <- "ok " + topic
+	done <- fmt.Sprintf("ok %s %s clean=%v", topic, id, clean)
 	time.Sleep(time.Second)
 }
 
@@ -232,7 +245,7 @@ func TestMQTTSubscribe(t *testing.T) {
 	done := make(chan string, 1)
 	go fakeBroker(t, ln, done, false)
 	col := &collect{ch: make(chan struct{}, 16)}
-	fs := &fakeStore{list: []store.Integration{{ID: 2, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true,
+	fs := &fakeStore{list: []store.Integration{{ID: 2, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true, Created: time.UnixMilli(1700000000000),
 		Config: store.IntegrationConfig{Address: ln.Addr().String(), Username: "vms", Password: "pw", Topics: []string{"site/#"}}}}}
 	m := &Manager{
 		Store: fs,
@@ -251,7 +264,9 @@ func TestMQTTSubscribe(t *testing.T) {
 	}
 	select {
 	case r := <-done:
-		if r != "ok site/#" {
+		// The broker keeps the session for the same client id, so QoS 1
+		// messages sent while the server is away are not lost.
+		if r != "ok site/# amaxvms-2-loyw3v28 clean=false" {
 			t.Fatal(r)
 		}
 	case <-time.After(5 * time.Second):

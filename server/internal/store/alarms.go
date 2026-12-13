@@ -407,29 +407,34 @@ func (s *Store) StartAlarmPriority(ctx context.Context, cameraID int64, kind, so
 	return a, true, tx.Commit()
 }
 
-// EndAlarm closes the open alarm, if there is one, and returns it.
+// EndAlarm closes the open alarm, if there is one, and returns it. It
+// finds and closes it in one transaction, so it cannot miss an alarm
+// that StartAlarm opens at the same moment.
 func (s *Store) EndAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (Alarm, bool, error) {
-	var id, started int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, started_at FROM alarms WHERE camera_id = ? AND kind = ? AND source = ? AND ended_at IS NULL`,
-		cameraID, kind, source).Scan(&id, &started)
-	if err == sql.ErrNoRows {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Alarm{}, false, err
+	}
+	defer tx.Rollback()
+	at = at.UTC().Truncate(time.Millisecond)
+	var id, ended int64
+	err = tx.QueryRowContext(ctx, `UPDATE alarms SET ended_at = MAX(started_at, ?)
+		WHERE camera_id = ? AND kind = ? AND source = ? AND ended_at IS NULL RETURNING id, ended_at`,
+		at.UnixMilli(), cameraID, kind, source).Scan(&id, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Alarm{}, false, nil
 	}
 	if err != nil {
 		return Alarm{}, false, err
 	}
-	at = at.UTC().Truncate(time.Millisecond)
-	if at.UnixMilli() < started {
-		at = time.UnixMilli(started).UTC()
-	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE alarms SET ended_at = ? WHERE id = ?`, at.UnixMilli(), id); err != nil {
-		return Alarm{}, false, err
-	}
 	// An incident that took the alarm while it was going keeps its video
 	// to the end.
-	if _, err := s.db.ExecContext(ctx, `UPDATE bookmarks SET end_at = ?
+	if _, err := tx.ExecContext(ctx, `UPDATE bookmarks SET end_at = ?
 		WHERE id IN (SELECT bookmark_id FROM incident_items WHERE type = 'alarm' AND ref_id = ? AND bookmark_id != 0) AND start_at < ? AND (end_at IS NULL OR end_at < ?)`,
-		at.UnixMilli(), id, at.UnixMilli(), at.UnixMilli()); err != nil {
+		ended, id, ended, ended); err != nil {
+		return Alarm{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Alarm{}, false, err
 	}
 	a, err := s.Alarm(ctx, id)

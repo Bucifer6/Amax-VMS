@@ -247,7 +247,7 @@ func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg
 				})
 			}, func() { m.connected(in.ID, nil) })
 		case store.IntegrationMQTT:
-			err = runMQTT(ctx, in, m.Bus, out, emit, func() { m.heard(ctx, in.ID) }, func() { m.connected(in.ID, nil) })
+			err = runMQTT(ctx, in, m.Bus, out, emit, func() { m.heard(ctx, in.ID) }, func() { m.connected(in.ID, nil) }, log)
 		default:
 			return
 		}

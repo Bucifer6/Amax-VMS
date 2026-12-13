@@ -3,11 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,5 +213,117 @@ func TestRulesSettingPointsCannotLoop(t *testing.T) {
 	// The change by hand, then one by each rule in the chain.
 	if n != 1+rules.MaxRuleHops {
 		t.Errorf("%d point changes, want %d", n, 1+rules.MaxRuleHops)
+	}
+}
+
+// TestChangedPointEndsItsAlarms checks that renaming, relinking or
+// deleting an active point leaves no alarm open once the point is back to
+// normal or gone.
+func TestChangedPointEndsItsAlarms(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	cam := store.Camera{Name: "Kitchen", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	if err := s.Store.AddCamera(ctx, &cam); err != nil {
+		t.Fatal(err)
+	}
+	in, err := s.Store.AddIntegration(ctx, store.Integration{Type: store.IntegrationHTTP, Name: "BMS", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(state string) {
+		t.Helper()
+		if err := s.applyPoint(ctx, in.ID, integrations.Update{Key: "z1", Kind: "smoke", State: state, At: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func() []string {
+		t.Helper()
+		list, err := s.Store.Alarms(ctx, store.AlarmFilter{Before: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range list {
+			if a.Ended == nil {
+				out = append(out, fmt.Sprintf("%d %s %s", a.CameraID, a.Kind, a.Source))
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	set(store.PointActive)
+	pts, _ := s.Store.Points(ctx, in.ID)
+	p := pts[0]
+	if got := open(); fmt.Sprint(got) != fmt.Sprintf("[0 smoke %s]", p.Name) {
+		t.Fatalf("open %v", got)
+	}
+	// Renamed and linked to the camera while active: the alarm follows.
+	res, body := doAs(t, ts, token, "PUT", "/api/v1/points/"+itoa(p.ID), map[string]any{"name": "Kitchen smoke", "kind": "smoke", "cameras": []int64{cam.ID}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("update: %d %s", res.StatusCode, body)
+	}
+	if got := open(); fmt.Sprint(got) != fmt.Sprintf("[%d smoke Kitchen smoke]", cam.ID) {
+		t.Fatalf("after the change, open %v", got)
+	}
+	// Changing nothing about its alarms keeps the same one.
+	before, _ := s.Store.Alarms(ctx, store.AlarmFilter{Before: time.Now().Add(time.Minute)})
+	doAs(t, ts, token, "PUT", "/api/v1/points/"+itoa(p.ID), map[string]any{"name": "Kitchen smoke", "kind": "smoke", "cameras": []int64{cam.ID}})
+	if after, _ := s.Store.Alarms(ctx, store.AlarmFilter{Before: time.Now().Add(time.Minute)}); len(after) != len(before) {
+		t.Errorf("%d alarms after saving the same, want %d", len(after), len(before))
+	}
+	set(store.PointNormal)
+	if got := open(); len(got) != 0 {
+		t.Errorf("open after normal: %v", got)
+	}
+	// A point deleted while active ends its alarm.
+	set(store.PointActive)
+	if res, _ := doAs(t, ts, token, "DELETE", "/api/v1/points/"+itoa(p.ID), nil); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete: %d", res.StatusCode)
+	}
+	if got := open(); len(got) != 0 {
+		t.Errorf("open after delete: %v", got)
+	}
+}
+
+// TestPointChangesAtOnceAgree checks that changes to one point arriving
+// at once leave its alarms matching its final state.
+func TestPointChangesAtOnceAgree(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	in, err := s.Store.AddIntegration(ctx, store.Integration{Type: store.IntegrationHTTP, Name: "Panel", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 5 {
+		var wg sync.WaitGroup
+		for i := range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				state := store.PointActive
+				if i%2 == 1 {
+					state = store.PointNormal
+				}
+				if err := s.applyPoint(ctx, in.ID, integrations.Update{Key: "z1", Kind: "intruder", State: state, At: time.Now().UTC()}); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		pts, _ := s.Store.Points(ctx, in.ID)
+		list, _ := s.Store.Alarms(ctx, store.AlarmFilter{Before: time.Now().Add(time.Minute)})
+		open := 0
+		for _, a := range list {
+			if a.Ended == nil {
+				open++
+			}
+		}
+		if want := map[bool]int{true: 1, false: 0}[pts[0].State == store.PointActive]; open != want {
+			t.Fatalf("round %d: point %s with %d open alarms", round, pts[0].State, open)
+		}
 	}
 }

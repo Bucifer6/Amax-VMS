@@ -192,9 +192,18 @@ func (s *Server) updatePoint(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
+	s.pointsMu.Lock()
+	defer s.pointsMu.Unlock()
+	old, err := s.Store.Point(r.Context(), id)
+	if s.integrationError(w, "update point", err) {
+		return
+	}
 	p, err := s.Store.UpdatePoint(r.Context(), id, req.Name, req.Kind, req.Cameras)
 	if s.integrationError(w, "update point", err) {
 		return
+	}
+	if err := s.movePointAlarms(r.Context(), old, p, time.Now().UTC()); err != nil {
+		s.Log.Warn("integrations: cannot move a changed point's alarms", "point", id, "err", err)
 	}
 	s.audit(r, "", "point.update", fmt.Sprintf("point %d %q", p.ID, p.Name))
 	writeJSON(w, http.StatusOK, p)
@@ -205,8 +214,18 @@ func (s *Server) deletePoint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.pointsMu.Lock()
+	defer s.pointsMu.Unlock()
+	old, err := s.Store.Point(r.Context(), id)
+	if s.integrationError(w, "delete point", err) {
+		return
+	}
 	if s.integrationError(w, "delete point", s.Store.DeletePoint(r.Context(), id)) {
 		return
+	}
+	// A point that is gone can't return to normal, so its alarms end now.
+	if err := s.movePointAlarms(r.Context(), old, store.Point{}, time.Now().UTC()); err != nil {
+		s.Log.Warn("integrations: cannot end a deleted point's alarms", "point", id, "err", err)
 	}
 	s.audit(r, "", "point.delete", fmt.Sprintf("point %d", id))
 	w.WriteHeader(http.StatusNoContent)
@@ -310,6 +329,8 @@ func (s *Server) PointSink(ctx context.Context, integrationID int64, u integrati
 // applyPoint saves a change, tells clients, and raises or ends the point's
 // alarm on its cameras (or with no camera, when it has none).
 func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrations.Update) error {
+	s.pointsMu.Lock()
+	defer s.pointsMu.Unlock()
 	var changed []store.Point
 	if u.Reset {
 		list, err := s.Store.ResetPoints(ctx, integrationID, u.At)
@@ -337,23 +358,76 @@ func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrat
 			data[rules.RuleHops] = hops
 		}
 		s.publishAt(PointChanged, 0, p.Changed, data)
-		cams := p.Cameras
-		if len(cams) == 0 {
-			cams = []int64{0}
-		}
-		// An active point raises an alarm of its kind; a fault raises a
-		// "fault" alarm. Each ends when the point leaves that state.
-		alarms := map[string]bool{p.Kind: p.State == store.PointActive}
-		if p.Kind == "fault" {
-			alarms[p.Kind] = p.State != store.PointNormal
-		} else {
-			alarms["fault"] = p.State == store.PointFault
-		}
-		for _, cam := range cams {
-			for kind, on := range alarms {
+		for _, cam := range pointCameras(p) {
+			for kind, on := range pointAlarmKinds(p) {
 				if err := s.pointAlarm(ctx, cam, kind, p, on); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// pointCameras are the cameras a point's alarms are on: its own, or none.
+func pointCameras(p store.Point) []int64 {
+	if len(p.Cameras) == 0 {
+		return []int64{0}
+	}
+	return p.Cameras
+}
+
+// pointAlarmKinds says which alarms a point in its state has on. An
+// active point raises an alarm of its kind; a fault raises a "fault"
+// alarm. Each ends when the point leaves that state.
+func pointAlarmKinds(p store.Point) map[string]bool {
+	alarms := map[string]bool{p.Kind: p.State == store.PointActive}
+	if p.Kind == "fault" {
+		alarms[p.Kind] = p.State != store.PointNormal
+	} else {
+		alarms["fault"] = p.State == store.PointFault
+	}
+	return alarms
+}
+
+// movePointAlarms follows an admin's change to a point: its open alarms
+// are found by camera, kind and the point's name, so a new name, kind or
+// cameras ends those under the old ones and starts them under the new
+// ones. Otherwise they would stay open once the point is back to normal.
+// A zero p is a deleted point, whose alarms all end. Call with pointsMu.
+func (s *Server) movePointAlarms(ctx context.Context, old, p store.Point, now time.Time) error {
+	type key struct {
+		cam  int64
+		kind string
+	}
+	on := func(p store.Point) map[key]bool {
+		out := map[key]bool{}
+		if p.ID == 0 {
+			return out
+		}
+		for _, cam := range pointCameras(p) {
+			for kind, active := range pointAlarmKinds(p) {
+				if active {
+					out[key{cam, kind}] = true
+				}
+			}
+		}
+		return out
+	}
+	was, is := on(old), on(p)
+	same := old.Name == p.Name
+	old.Changed, p.Changed = now, now
+	for k := range was {
+		if !(same && is[k]) {
+			if err := s.pointAlarm(ctx, k.cam, k.kind, old, false); err != nil {
+				return err
+			}
+		}
+	}
+	for k := range is {
+		if !(same && was[k]) {
+			if err := s.pointAlarm(ctx, k.cam, k.kind, p, true); err != nil {
+				return err
 			}
 		}
 	}

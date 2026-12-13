@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,17 +26,21 @@ import (
 // and publish at QoS 0, so no third-party library is needed.
 
 const (
-	mqttConnect     = 1
-	mqttConnack     = 2
-	mqttPublish     = 3
-	mqttPuback      = 4
-	mqttSubscribe   = 8
-	mqttSuback      = 9
-	mqttPingreq     = 12
-	mqttPingresp    = 13
-	mqttDisconnect  = 14
-	mqttKeepAlive   = 60 * time.Second
-	mqttMaxPacket   = 256 << 10
+	mqttConnect    = 1
+	mqttConnack    = 2
+	mqttPublish    = 3
+	mqttPuback     = 4
+	mqttSubscribe  = 8
+	mqttSuback     = 9
+	mqttPingreq    = 12
+	mqttPingresp   = 13
+	mqttDisconnect = 14
+	mqttKeepAlive  = 60 * time.Second
+	mqttMaxPacket  = 256 << 10
+	// mqttTooBig is what read returns for a PUBLISH over mqttMaxPacket:
+	// its topic and packet id without the payload. MQTT packet types go
+	// up to 15, so it is never a real one.
+	mqttTooBig      = 16
 	mqttWaitConnack = 10 * time.Second
 )
 
@@ -92,7 +98,33 @@ func (c *mqttConn) read() (typ, flags byte, body []byte, err error) {
 		}
 	}
 	if n > mqttMaxPacket {
-		return 0, 0, nil, fmt.Errorf("mqtt: packet of %d bytes is too big", n)
+		if h>>4 != mqttPublish {
+			return 0, 0, nil, fmt.Errorf("mqtt: packet of %d bytes is too big", n)
+		}
+		// A message too big to use, such as a camera snapshot on a
+		// wildcard topic, is skipped rather than dropping the link: the
+		// broker would send it again on every reconnect if it is
+		// retained. Its topic and packet id are kept, to acknowledge it.
+		keep := 2
+		if h&0x06 != 0 {
+			keep += 2 // QoS 1 or 2: a packet id follows the topic
+		}
+		head := make([]byte, 2)
+		if _, err := io.ReadFull(c.r, head); err != nil {
+			return 0, 0, nil, err
+		}
+		keep += int(binary.BigEndian.Uint16(head))
+		if keep > n {
+			return 0, 0, nil, errors.New("mqtt: short packet")
+		}
+		body = append(head, make([]byte, keep-2)...)
+		if _, err := io.ReadFull(c.r, body[2:]); err != nil {
+			return 0, 0, nil, err
+		}
+		if _, err := io.CopyN(io.Discard, c.r, int64(n-keep)); err != nil {
+			return 0, 0, nil, err
+		}
+		return mqttTooBig, h & 0x0f, body, nil
 	}
 	body = make([]byte, n)
 	if _, err := io.ReadFull(c.r, body); err != nil {
@@ -112,8 +144,11 @@ func readString(b []byte) (string, []byte, error) {
 	return string(b[2 : 2+n]), b[2+n:], nil
 }
 
-// mqttDial connects and signs in.
-func mqttDial(ctx context.Context, cfg store.IntegrationConfig) (*mqttConn, error) {
+// mqttDial connects and signs in. With a client id, the broker keeps the
+// session while the server is away (clean session off), so the QoS 1
+// messages that came meanwhile are handed over on reconnecting; without
+// one, it is a fresh session with a random id.
+func mqttDial(ctx context.Context, cfg store.IntegrationConfig, clientID string) (*mqttConn, error) {
 	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	var (
 		conn net.Conn
@@ -130,10 +165,14 @@ func mqttDial(ctx context.Context, cfg store.IntegrationConfig) (*mqttConn, erro
 		return nil, err
 	}
 	c := &mqttConn{conn: conn, r: bufio.NewReader(conn)}
-	var id [6]byte
-	_, _ = rand.Read(id[:])
+	flags := byte(0) // the broker keeps the session
+	if clientID == "" {
+		var id [6]byte
+		_, _ = rand.Read(id[:])
+		clientID = "amaxvms-" + hex.EncodeToString(id[:])
+		flags = 0x02 // clean session
+	}
 	body := appendString(nil, "MQTT")
-	flags := byte(0x02) // clean session
 	if cfg.Username != "" {
 		flags |= 0x80
 		if cfg.Password != "" {
@@ -142,7 +181,7 @@ func mqttDial(ctx context.Context, cfg store.IntegrationConfig) (*mqttConn, erro
 	}
 	body = append(body, 4, flags)
 	body = binary.BigEndian.AppendUint16(body, uint16(mqttKeepAlive/time.Second))
-	body = appendString(body, "amaxvms-"+hex.EncodeToString(id[:]))
+	body = appendString(body, clientID)
 	if cfg.Username != "" {
 		body = appendString(body, cfg.Username)
 		if cfg.Password != "" {
@@ -189,6 +228,16 @@ func (c *mqttConn) publish(topic string, payload []byte) error {
 	return c.write(mqttPublish, 0, append(body, payload...))
 }
 
+// mqttClientID names the server's session for an integration on the
+// broker. It stays the same across reconnects and restarts, so the broker
+// keeps the session, and differs between servers and integrations.
+func mqttClientID(in store.Integration) string {
+	if in.Created.IsZero() {
+		return fmt.Sprintf("amaxvms-%d", in.ID)
+	}
+	return fmt.Sprintf("amaxvms-%d-%s", in.ID, strconv.FormatInt(in.Created.UnixMilli(), 36))
+}
+
 // UpdateFromMessage reads an MQTT message as a point change: the topic is
 // the point, and the payload is a state word ("ON", "1", "alarm") or JSON
 // such as {"state": "active", "text": "Smoke in kitchen", "kind": "smoke"}.
@@ -215,8 +264,8 @@ func UpdateFromMessage(topic string, payload []byte) Update {
 // runMQTT subscribes to the integration's topics and, with a publish
 // prefix, sends the server's events. heard is called for each message
 // that comes in on the topics.
-func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-chan outMsg, emit func(Update), heard, up func()) error {
-	c, err := mqttDial(ctx, in.Config)
+func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-chan outMsg, emit func(Update), heard, up func(), log *slog.Logger) error {
+	c, err := mqttDial(ctx, in.Config, mqttClientID(in))
 	if err != nil {
 		return err
 	}
@@ -267,6 +316,7 @@ func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-c
 			}
 		}
 	}()
+	tooBig := map[string]bool{} // topics already logged as too big
 	for {
 		// The broker answers pings, so silence for two keep-alives means
 		// the link is gone.
@@ -284,6 +334,20 @@ func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-c
 				if rc == 0x80 {
 					return errors.New("mqtt: the broker refused a topic")
 				}
+			}
+		case mqttTooBig:
+			topic, rest, err := readString(body)
+			if err != nil {
+				return err
+			}
+			if (flags>>1)&3 > 0 && len(rest) >= 2 {
+				if err := c.write(mqttPuback, 0, rest[:2]); err != nil {
+					return err
+				}
+			}
+			if !tooBig[topic] && len(tooBig) < 100 {
+				tooBig[topic] = true
+				log.Warn("integration: skipped an MQTT message too big to use", "topic", topic, "limit_bytes", mqttMaxPacket)
 			}
 		case mqttPublish:
 			topic, rest, err := readString(body)

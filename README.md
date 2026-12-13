@@ -784,13 +784,19 @@ these alarms like any other. Points appear as `point.changed` events.
   optional). Each topic is a point; payloads `ON`/`OFF`, `1`/`0`, `alarm`,
   `fault` or JSON `{"state": "active", "text": "...", "kind": "smoke"}` set
   it. With a publish prefix, every server event is also sent to
-  `<prefix>/<event type>` as JSON.
+  `<prefix>/<event type>` as JSON. The server keeps one session on the
+  broker for each integration (client id `amaxvms-<id>-...`, clean session
+  off), so messages sent with QoS 1 while it was disconnected or restarting
+  are handed over when it is back. A message over 256 KB, such as a camera
+  snapshot on a wildcard topic, is skipped and logged once per topic.
 - **HTTP**: other systems call `POST /api/v1/points/events` with
   `Authorization: Bearer int_...` and `{"point": "...", "state": "active"}`
   or `{"reset": true}`.
 
 New points are named after their key; name them, set what they are and link
-cameras by tapping them in the list.
+cameras by tapping them in the list. Renaming a point that is not normal,
+changing its kind or its cameras, ends its alarms and starts them again
+under what it is now; deleting it ends them.
 
 **Expect a message every** (`config.silent_minutes`, 1 to 10080 minutes, or
 0 for no check) suits a panel or system that sends something regularly,
