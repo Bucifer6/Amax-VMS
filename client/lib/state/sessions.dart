@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
@@ -44,6 +46,24 @@ class Sessions extends ChangeNotifier {
   final bool persist;
 
   final Map<int, Session> _bySlot = {};
+  final Map<int, StreamSubscription<void>> _watching = {};
+
+  /// The server whose sign-in ended by itself (it expired, or the user
+  /// was signed out elsewhere) since the app last looked, so it can say
+  /// so; the app sets it back to null once it has.
+  ServerEntry? ended;
+
+  /// Signs out of a server as soon as it turns the session down.
+  void _watch(Session s) {
+    final slot = s.entry.slot;
+    _watching.remove(slot)?.cancel();
+    _watching[slot] = s.client.onSessionEnded.listen((_) {
+      final now = _bySlot[slot];
+      if (now == null || now.client != s.client) return;
+      ended = now.entry;
+      signOut(slot);
+    });
+  }
 
   /// The servers signed in to, in slot order (home first).
   List<Session> get signedIn =>
@@ -82,6 +102,7 @@ class Sessions extends ChangeNotifier {
     if (old != null && old.client != client) old.client.close();
     final s = Session(e, client, user);
     _bySlot[e.slot] = s;
+    _watch(s);
     notifyListeners();
     return s;
   }
@@ -138,6 +159,7 @@ class Sessions extends ChangeNotifier {
   /// Signs out of one server.
   Future<void> signOut(int slot) async {
     final s = _bySlot.remove(slot);
+    _watching.remove(slot)?.cancel();
     notifyListeners();
     await _close(s);
   }
@@ -146,6 +168,10 @@ class Sessions extends ChangeNotifier {
   Future<void> signOutAll() async {
     final all = _bySlot.values.toList();
     _bySlot.clear();
+    for (final w in _watching.values) {
+      w.cancel();
+    }
+    _watching.clear();
     notifyListeners();
     await Future.wait(all.map(_close));
   }

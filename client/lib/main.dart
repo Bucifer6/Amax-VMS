@@ -32,6 +32,7 @@ Future<void> main() async {
   final monitor = await _monitorArgs();
   if (monitor != null) {
     final (controller, args) = monitor;
+    await keepSettingsInMemory();
     final place =
         await MonitorPlace.load(args.id) ??
         MonitorPlace(id: args.id, view: args.view);
@@ -93,9 +94,31 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       [for (final s in _sessions.signedIn) '${s.entry.slot}:${s.entry.label}']
           .join(',');
 
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+
   /// Signing in to or out of a server while the app is open shows the
   /// new set of servers.
   void _sessionsChanged() {
+    final gone = _sessions.ended;
+    if (gone != null) {
+      // A sign-in ran out or was ended elsewhere. Extra windows use the
+      // same sign-ins, so they close; they open again on the next one.
+      _sessions.ended = null;
+      _restored = false;
+      unawaited(Monitors.closeAll());
+      _messenger.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(
+            _sessions.signedIn.isEmpty
+                ? 'Your sign-in has ended. Sign in again to carry on.'
+                : 'Your sign-in to ${gone.label} has ended. Sign in to it '
+                      'again from the server list.',
+          ),
+          duration: const Duration(seconds: 30),
+          showCloseIcon: true,
+        ),
+      );
+    }
     final ws = _ws;
     if (ws == null || ws.signature == _signature) return;
     if (_sessions.signedIn.isEmpty) {
@@ -262,6 +285,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     return ValueListenableBuilder(
       valueListenable: widget.theme,
       builder: (context, mode, _) => MaterialApp(
+        scaffoldMessengerKey: _messenger,
         title: 'Amax VMS',
         theme: buildTheme(Brightness.light),
         darkTheme: buildTheme(Brightness.dark),

@@ -191,6 +191,34 @@ void main() {
     c.close();
   });
 
+  test('a session the server turns down is noted once', () async {
+    final c = ApiClient(base, pinnedFingerprint: testFingerprint);
+    var told = 0;
+    c.onSessionEnded.listen((_) => told++);
+    // A wrong password at sign-in is not an ended session.
+    await expectLater(c.login('john', 'wrong'), throwsA(isA<ApiException>()));
+    await c.login('john', 'right');
+    expect(c.sessionEnded, isFalse);
+    c.token = 'revoked';
+    await expectLater(c.cameras(), throwsA(isA<ApiException>()));
+    await expectLater(c.cameras(), throwsA(isA<ApiException>()));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.sessionEnded, isTrue);
+    expect(told, 1);
+    // The media server's refusal doesn't say why, so it says both.
+    await expectLater(
+      c.whepOffer(server.port, 'cam1_lo', 'x'),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.message,
+          'message',
+          contains('busy'),
+        ),
+      ),
+    );
+    c.close();
+  });
+
   test(
     'recordings list and clips go through the local proxy with the login',
     () async {

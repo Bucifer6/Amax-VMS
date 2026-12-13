@@ -76,6 +76,22 @@ void main() {
     expect(s.signedIn.map((x) => x.entry.slot), [1]);
   });
 
+  test('a sign-in that ends signs out of that server only', () async {
+    final s = sessions(const [
+      ServerEntry(slot: 0, name: 'Head office', address: '10.0.0.1'),
+      ServerEntry(slot: 1, name: 'Depot', address: '10.0.0.2'),
+    ]);
+    await s.signInAll('john', 'right');
+    final depot = s.session(1)!.client;
+    var changes = 0;
+    s.addListener(() => changes++);
+    depot.markSessionEnded();
+    await Future<void>.delayed(Duration.zero);
+    expect(s.signedIn.map((x) => x.entry.slot), [0]);
+    expect(s.ended?.label, 'Depot');
+    expect(changes, greaterThan(0));
+  });
+
   testWidgets('the server list signs in to all and opens them together', (
     tester,
   ) async {

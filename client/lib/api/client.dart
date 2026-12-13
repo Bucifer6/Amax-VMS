@@ -652,6 +652,27 @@ class ApiClient
   final HttpClient _http;
   String? _lastRejected;
 
+  /// True once the server turned the session token down: it expired, or
+  /// the user was signed out elsewhere. [onSessionEnded] says so once, so
+  /// the app can ask the user to sign in again.
+  bool sessionEnded = false;
+  final _ended = StreamController<void>.broadcast();
+  Stream<void> get onSessionEnded => _ended.stream;
+
+  /// Notes a 401 from the API. Signing in and out answer 401 for other
+  /// reasons, and without a token there is no session to end.
+  void _refused(String path) {
+    if (token == null || path.startsWith('/api/v1/auth/')) return;
+    markSessionEnded();
+  }
+
+  /// Notes that the server turned the session down; says so once.
+  void markSessionEnded() {
+    if (sessionEnded) return;
+    sessionEnded = true;
+    if (!_ended.isClosed) _ended.add(null);
+  }
+
   Future<dynamic> _request(String method, String path, {Object? body}) async {
     try {
       final req = await _http.openUrl(method, base.resolve(path));
@@ -673,6 +694,7 @@ class ApiClient
         if (json is Map && json['two_factor_required'] == true) {
           throw TwoFactorRequired(res.statusCode, msg);
         }
+        if (res.statusCode == 401) _refused(path);
         throw ApiException(res.statusCode, msg);
       }
       return json;
@@ -1357,6 +1379,7 @@ class ApiClient
     final res = await req.close();
     if (res.statusCode != 200) {
       await res.drain<void>();
+      if (res.statusCode == 401) _refused('/api/v1/events');
       throw ApiException(res.statusCode, 'Live events are not available.');
     }
     await for (final m in parseSse(res)) {
@@ -2336,7 +2359,12 @@ class ApiClient
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode != HttpStatus.created) {
         throw ApiException(res.statusCode, switch (res.statusCode) {
-          401 || 403 => 'Not allowed to watch this camera.',
+          // The media server turns a stream down the same way when the
+          // server is too busy and when the sign-in has ended.
+          401 =>
+            'The server turned this stream down. It may be busy, or your '
+                'sign-in may have ended.',
+          403 => 'Not allowed to watch this camera.',
           404 => 'The camera stream is not available yet.',
           _ => 'The media server answered ${res.statusCode}.',
         });
@@ -2434,6 +2462,7 @@ class ApiClient
   void close() {
     _http.close(force: true);
     tunnel?.close();
+    _ended.close();
   }
 }
 

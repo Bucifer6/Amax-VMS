@@ -5,7 +5,9 @@ import 'dart:io';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../api/client.dart';
@@ -19,6 +21,21 @@ import '../state/sessions.dart';
 /// Desktop only.
 bool get monitorsSupported =>
     !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+/// Keeps an extra window's settings in memory only. Each window runs its
+/// own copy of the app, and on Windows and Linux each copy reads the
+/// settings file once and writes the whole of it back on any change. An
+/// extra window saving anything there would put back its older copy of
+/// the main window's views. So the main window alone writes settings;
+/// what an extra window changes lasts while it is open.
+Future<void> keepSettingsInMemory() async {
+  final shared = SharedPreferencesStorePlatform.instance;
+  final now = await shared.getAll();
+  SharedPreferencesStorePlatform.instance =
+      InMemorySharedPreferencesStore.withData(now);
+  // Read again from the copy, so the app's settings object uses it too.
+  await (await SharedPreferences.getInstance()).reload();
+}
 
 /// One signed-in server, handed to a new window. The session token stays
 /// in memory: it goes from one window to another in the same app and is
@@ -122,7 +139,23 @@ class MonitorPlace {
   final Rect? bounds;
   final bool fullScreen;
 
+  /// Where places were kept before they had files of their own.
   static const prefix = 'monitor.';
+
+  /// The folder the places are kept in, one small file per window, so
+  /// windows saving at once don't overwrite each other or the main
+  /// window's settings. Replaced in tests.
+  static Future<Directory> Function() folder = () async => Directory(
+    '${(await getApplicationSupportDirectory()).path}'
+    '${Platform.pathSeparator}monitors',
+  );
+
+  /// Window ids are made by the app; anything else is not a file name.
+  static bool _valid(String id) => RegExp(r'^[a-z0-9]{1,32}$').hasMatch(id);
+
+  static Future<File?> _file(String id) async => _valid(id)
+      ? File('${(await folder()).path}${Platform.pathSeparator}$id.json')
+      : null;
 
   MonitorPlace copyWith({String? view, Rect? bounds, bool? fullScreen}) =>
       MonitorPlace(
@@ -155,23 +188,23 @@ class MonitorPlace {
     );
   }
 
-  /// Each window keeps its own key, so windows saving at once don't
-  /// overwrite each other.
+  /// Saves the place in the window's own file, written whole and then
+  /// moved into place, so a half-written file is never read.
   Future<void> save() async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('$prefix$id', jsonEncode(toJson()));
+    final f = await _file(id);
+    if (f == null) return;
+    await f.parent.create(recursive: true);
+    final part = File('${f.path}.part');
+    await part.writeAsString(jsonEncode(toJson()), flush: true);
+    await part.rename(f.path);
   }
 
   Future<void> forget() async {
-    final p = await SharedPreferences.getInstance();
-    await p.remove('$prefix$id');
+    final f = await _file(id);
+    if (f != null && await f.exists()) await f.delete();
   }
 
-  static Future<MonitorPlace?> load(String id) async {
-    final p = await SharedPreferences.getInstance();
-    await p.reload();
-    final text = p.getString('$prefix$id');
-    if (text == null) return null;
+  static MonitorPlace? _read(String id, String text) {
     try {
       return MonitorPlace.fromJson(
         id,
@@ -179,17 +212,47 @@ class MonitorPlace {
       );
     } on FormatException {
       return null;
+    } on TypeError {
+      return null;
     }
   }
 
-  /// Every window that was open when the app last closed.
+  static Future<MonitorPlace?> load(String id) async {
+    final f = await _file(id);
+    if (f != null && await f.exists()) return _read(id, await f.readAsString());
+    // Saved by an older version, in the settings.
+    final text = (await SharedPreferences.getInstance()).getString(
+      '$prefix$id',
+    );
+    return text == null ? null : _read(id, text);
+  }
+
+  /// Every window that was open when the app last closed. Run by the main
+  /// window, which also moves places an older version kept in the
+  /// settings into files.
   static Future<List<MonitorPlace>> all() async {
     final p = await SharedPreferences.getInstance();
-    await p.reload();
-    return [
-      for (final k in p.getKeys().where((k) => k.startsWith(prefix)))
-        ?(await load(k.substring(prefix.length))),
-    ];
+    for (final k in p.getKeys().where((k) => k.startsWith(prefix)).toList()) {
+      final id = k.substring(prefix.length);
+      final text = p.getString(k);
+      final place = text == null ? null : _read(id, text);
+      final f = await _file(id);
+      if (place != null && f != null && !await f.exists()) await place.save();
+      await p.remove(k);
+    }
+    final dir = await folder();
+    if (!await dir.exists()) return [];
+    final out = <MonitorPlace>[];
+    await for (final e in dir.list()) {
+      final name = e.uri.pathSegments.last;
+      if (e is! File || !name.endsWith('.json')) continue;
+      final id = name.substring(0, name.length - 5);
+      if (!_valid(id)) continue;
+      final place = _read(id, await e.readAsString());
+      if (place != null) out.add(place);
+    }
+    out.sort((a, b) => a.id.compareTo(b.id));
+    return out;
   }
 }
 
