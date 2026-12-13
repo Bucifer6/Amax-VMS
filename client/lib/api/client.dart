@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import 'audit.dart';
 import 'clocks.dart';
 import 'event_prefs.dart';
+import 'health.dart';
 import 'models.dart';
 import 'mp4_clock.dart';
 import 'reports.dart';
@@ -452,6 +453,13 @@ abstract interface class ReportSource {
   Future<CsvFile> alarmReportCsv(ReportQuery query);
 }
 
+/// A server's health overview, for operators and admins: its problems
+/// and parts, over the cameras the user sees. Servers before 0.19 have
+/// none (see [olderServer]).
+abstract interface class HealthSource {
+  Future<HealthOverview> healthOverview();
+}
+
 /// The audit log, searched and paged, for admins. Servers before 0.19
 /// send only their newest entries and ignore the filters; they have no
 /// audit settings (see [olderServer]).
@@ -795,6 +803,7 @@ class ApiClient
         ExportSource,
         IncidentSource,
         ReportSource,
+        HealthSource,
         AuditSource,
         AdminSource,
         TwoFactorSource,
@@ -1576,6 +1585,15 @@ class ApiClient
   @override
   Future<CsvFile> alarmReportCsv(ReportQuery query) =>
       _csv('/api/v1/reports/alarms.csv', query.toQuery(), 'alarms.csv');
+
+  @override
+  Future<HealthOverview> healthOverview() async {
+    final j = await _request('GET', '/api/v1/health/overview');
+    if (j is! Map) {
+      throw const FormatException('The health overview is not a JSON object.');
+    }
+    return HealthOverview.fromJson(j.cast<String, dynamic>());
+  }
 
   @override
   Future<SearchModelStatus> searchModel() async => SearchModelStatus.fromJson(

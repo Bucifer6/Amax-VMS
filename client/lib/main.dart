@@ -237,6 +237,8 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         incidents: client,
         // Reports, like incidents, count the home server's alarms.
         reports: client,
+        // System health is the home server's, like reports.
+        health: client,
       ),
     );
   }

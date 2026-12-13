@@ -12,6 +12,7 @@ import '../state/views.dart';
 import '../ui/alarm_tile.dart' hide alarmTitle;
 import '../ui/brand.dart';
 import '../state/data_saver.dart';
+import '../state/health.dart';
 import '../state/overlays.dart';
 import '../ui/command_palette.dart';
 import '../ui/keyboard.dart';
@@ -26,6 +27,7 @@ import 'cameras.dart';
 import 'doors.dart';
 import 'event_prefs.dart';
 import 'focus.dart';
+import 'health.dart';
 import 'incidents.dart';
 import 'live.dart';
 import 'maps.dart';
@@ -54,6 +56,7 @@ class HomeShell extends StatefulWidget {
     this.exports,
     this.incidents,
     this.reports,
+    this.health,
     this.onServers,
     this.onNewWindow,
     this.serverName,
@@ -86,6 +89,10 @@ class HomeShell extends StatefulWidget {
   /// The home server's alarm reports, offered to operators and admins;
   /// null hides them.
   final ReportSource? reports;
+
+  /// The home server's system health, shown to operators and admins in
+  /// the top bar and on its own page; null hides it.
+  final HealthSource? health;
 
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
@@ -489,6 +496,14 @@ class _HomeShellState extends State<HomeShell> {
           keywords: 'report kpi statistics false alarm rate response csv',
           run: () => _openReports(this.context),
         ),
+      if (_health != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open system health',
+          icon: Icons.monitor_heart_outlined,
+          keywords: 'status problems offline storage disk certificate backup',
+          run: () => _openHealth(this.context),
+        ),
       if (user.isAdmin && widget.admin != null)
         PaletteCommand(
           group: 'Actions',
@@ -597,7 +612,15 @@ class _HomeShellState extends State<HomeShell> {
     _chrome = _chromeOf(widget.board);
     widget.board.addListener(_onBoard);
     FocusManager.instance.addListener(_keepKeys);
+    final health = widget.health;
+    if (health != null && widget.user.canAcknowledge) {
+      _health = HealthWatch(health, widget.board)..refresh();
+    }
   }
+
+  /// The home server's health, for operators and admins; null for viewers
+  /// and when it isn't offered.
+  HealthWatch? _health;
 
   /// What the bars and page switch show from the board. The shell builds
   /// again only when this changes, not with every live event: each page
@@ -829,6 +852,7 @@ class _HomeShellState extends State<HomeShell> {
   void dispose() {
     widget.board.removeListener(_onBoard);
     FocusManager.instance.removeListener(_keepKeys);
+    _health?.dispose();
     _keys.dispose();
     _shortcutManager.dispose();
     super.dispose();
@@ -1325,6 +1349,12 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
         ),
+      if (_health case final health?)
+        HealthIndicator(
+          watch: health,
+          compact: !roomy,
+          onTap: () => _openHealth(context),
+        ),
       Tooltip(
         message: live ? 'Live updates on' : 'Reconnecting for live updates',
         child: _LiveChip(live: live, compact: !roomy),
@@ -1351,6 +1381,7 @@ class _HomeShellState extends State<HomeShell> {
             ),
             'settings' => _openSettings(context),
             'reports' => _openReports(context),
+            'health' => _openHealth(context),
             'events' => openEventPrefs(context, widget.board),
             'system' => widget.theme.set(ThemeMode.system),
             'light' => widget.theme.set(ThemeMode.light),
@@ -1420,6 +1451,11 @@ class _HomeShellState extends State<HomeShell> {
             ),
             if (_canReport)
               const PopupMenuItem(value: 'reports', child: Text('Reports')),
+            if (_health != null)
+              const PopupMenuItem(
+                value: 'health',
+                child: Text('System health'),
+              ),
             if (widget.user.isAdmin && widget.admin != null)
               PopupMenuItem(
                 value: 'settings',
@@ -1485,11 +1521,53 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  /// Opens System health: the home server's problems and parts, with ways
+  /// to cameras for everyone who may see it, and to integration, access
+  /// and backup settings for admins.
+  void _openHealth(BuildContext context) {
+    final health = _health;
+    if (health == null) return;
+    final admin = widget.user.isAdmin ? widget.admin : null;
+    final doors = widget.user.isAdmin ? widget.doors : null;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HealthPage(
+          watch: health,
+          serverName: widget.serverName,
+          openCamera: (context, id) => openCamera(
+            context,
+            widget.board,
+            widget.user,
+            _desktopActions(),
+            id,
+          ),
+          openIntegrations: admin == null
+              ? null
+              : (context) =>
+                    _openSettings(context, tab: SettingsTab.integrations),
+          openAccessSystems: doors == null
+              ? null
+              : (context) => showDialog<void>(
+                  context: context,
+                  builder: (_) => AccessSystemsDialog(source: doors),
+                ),
+          openBackup: admin is SetupSource
+              ? (context) => _openSettings(context, tab: SettingsTab.backup)
+              : null,
+        ),
+      ),
+    );
+  }
+
   /// Server settings at the foot of the side menu, for admins.
 
-  void _openSettings(BuildContext context) => Navigator.of(context).push(
+  void _openSettings(
+    BuildContext context, {
+    SettingsTab tab = SettingsTab.setup,
+  }) => Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => SettingsPage(
+        initialTab: tab,
         source: widget.admin!,
         me: widget.user,
         board: widget.board,

@@ -44,6 +44,7 @@ Future<void> run(ApiClient c) async {
   await t('audit', () => c.auditPage(const AuditQuery()));
   await t('audit settings', c.auditSettings);
   await t('alarm report', () => c.alarmReport(const ReportQuery()));
+  await t('health overview', c.healthOverview);
   await t('integrations', c.integrations);
   await t('system', c.systemInfo);
   await t('maps', c.maps);

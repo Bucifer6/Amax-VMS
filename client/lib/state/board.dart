@@ -259,6 +259,11 @@ class Board extends ChangeNotifier {
   int incidentsVersion = 0;
   IncidentNotice? incident;
 
+  /// Goes up when the server says a health problem started or cleared, or
+  /// the media server stopped or came back, and after live events come
+  /// back, so the health indicator and page check again.
+  int healthVersion = 0;
+
   /// Goes up when an admin changes how long the audit log is kept, so an
   /// open Audit log shows it; [auditRetentionDays] is the new setting (0
   /// keeps entries forever). Only admins get the event.
@@ -762,9 +767,10 @@ class Board extends ChangeNotifier {
     if (_disposed) return;
     _retry = Timer(reconnectDelay(_drops++), () async {
       // Catch up on anything missed while disconnected; the refresh tells
-      // the Incidents page to reload too.
+      // the Incidents page and system health to reload too.
       incident = null;
       incidentsVersion++;
+      healthVersion++;
       await refresh();
       _listen();
     });
@@ -847,6 +853,8 @@ class Board extends ChangeNotifier {
       case 'incident.created' || 'incident.changed' || 'incident.closed':
         incident = IncidentNotice.fromEvent(e);
         incidentsVersion++;
+      case 'health.problem' || 'health.resolved' || 'media.down' || 'media.up':
+        healthVersion++;
       case 'point.changed':
         final p = Point.fromJson(e.data);
         if (p.id != 0) pointUpdates[p.id] = p;

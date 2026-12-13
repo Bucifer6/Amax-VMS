@@ -21,6 +21,10 @@ import 'setup.dart';
 import 'streaming.dart';
 import 'training.dart';
 
+/// A tab Server settings can open on, for pages that send admins to fix
+/// something there.
+enum SettingsTab { setup, integrations, backup }
+
 /// Server settings for admins: a Setup page of tiles, then devices,
 /// users, rules, alarm handling, email groups, integrations, webhooks,
 /// backups and the audit log.
@@ -35,11 +39,15 @@ class SettingsPage extends StatelessWidget {
     this.online,
     this.onCameraSettings,
     this.board,
+    this.initialTab = SettingsTab.setup,
   });
 
   /// Live events, for tabs that follow changes other admins make; null
   /// leaves that out.
   final Board? board;
+
+  /// The tab it opens on; Setup when that tab isn't offered.
+  final SettingsTab initialTab;
 
   /// Opens a camera's settings page; null hides the button.
   final void Function(BuildContext context, Camera camera)? onCameraSettings;
@@ -262,6 +270,11 @@ class SettingsPage extends StatelessWidget {
 
     return DefaultTabController(
       length: tabs.length,
+      initialIndex: switch (initialTab) {
+        SettingsTab.setup => 0,
+        SettingsTab.integrations => integrations,
+        SettingsTab.backup => backup ?? 0,
+      },
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Server settings'),
@@ -749,6 +762,8 @@ const webhookFamilies = {
   'map.*': 'Site maps changed',
   'storage.*': 'Disk nearly full, oldest recordings deleted',
   'bookmark.*': 'Bookmarks added or removed',
+  'health.*': 'System health: problems found and cleared',
+  'media.*': 'Media server stopped or back',
 };
 
 /// Lists webhooks; admins add, pause, test and remove them.

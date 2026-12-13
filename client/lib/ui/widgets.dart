@@ -527,6 +527,16 @@ String formatWhen(BuildContext context, DateTime t) {
   return sameDay ? time : '${loc.formatShortMonthDay(t)}, $time';
 }
 
+/// How long before [now] [t] was, in words: "just now", "5 min ago",
+/// "3 h ago", "2 days ago".
+String formatAgo(DateTime t, DateTime now) {
+  final d = now.difference(t);
+  if (d.inMinutes < 1) return 'just now';
+  if (d.inMinutes < 60) return '${d.inMinutes} min ago';
+  if (d.inHours < 48) return '${d.inHours} h ago';
+  return '${d.inDays} days ago';
+}
+
 /// A size in bytes as people read it: "820 MB", "1.4 GB", "2.1 TB".
 String formatBytes(int bytes) {
   const units = ['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'];
