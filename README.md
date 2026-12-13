@@ -135,13 +135,15 @@ Passwords are hashed with bcrypt. Changing a password or disabling a user ends t
 
 ## API
 
-All endpoints except health and login need `Authorization: Bearer <token>`. The role needed is shown for each.
+All endpoints except health, setup, login and the ones other systems send to with a token of their own need `Authorization: Bearer <token>`. The role needed is shown for each. Every route the server answers is in these tables (and in the sections they link to); a test fails when one is missing or its role differs.
 
 A request's headers must arrive within 10 seconds, and its body must keep coming: it has a minute to start and must then average at least 4 KB a second, so a large upload on a slow link has the time it needs. A client that sends more slowly is cut off, and a connection left idle between requests is closed after 2 minutes, so slow or silent clients can't hold connections open until the server runs out. Event streams and exports are not limited, as they send for as long as they last.
 
 | Method and path | Role | What it does |
 | --- | --- | --- |
 | `GET /api/v1/health` | none | Server status and version |
+| `GET /api/v1/setup` | none | Whether the server still needs first-run setup: `{"needed", "this_computer"}`, and while it does, `host`, `version`, the recordings folder (`recordings`, `recordings_fixed`) and the computer's disks (`volumes`). See [First-run setup](#first-run-setup) |
+| `POST /api/v1/setup` `{"username", "password", "recordings", "code"}` | none | Makes the first admin and signs in: answers 201 with `token`, `expires_at`, `user` and `restarting` (true when a new recordings folder needs a restart). From another computer, or through a proxy, `code` is the setup code (403 with `"code_needed": true` without it); 409 once the server is set up |
 | `POST /api/v1/auth/login` | none | Log in: `{"username", "password"}`, plus `"code"` from the authenticator app for users with two-factor sign-in (without it the answer is 401 with `"two_factor_required": true`). 429 with `Retry-After` after 5 failures from an address in 15 minutes; 503 with `Retry-After` when the server is too busy checking other sign-ins |
 | `POST /api/v1/auth/logout` | viewer | End this session |
 | `GET /api/v1/me` | viewer | Who am I |
@@ -150,15 +152,37 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `POST /api/v1/me/two-factor/enable` `{"code"}` | viewer | Turn two-factor sign-in on with a code from the app |
 | `POST /api/v1/me/two-factor/disable` `{"code"}` | viewer | Turn it off with a current code |
 | `GET /api/v1/me/event-prefs` | viewer | Which events this user sees: `prefs` (`kinds` map of kind to `log`/`show`/`sound`/`popup`, `other`, `cameras`, `groups`, `min_priority` 0-4), `source` (`mine`, `role` or `built-in`) and `role_default` |
-| `PUT /api/v1/me/event-prefs` | viewer | Save this user's own choices; `DELETE` goes back to the role default |
+| `PUT /api/v1/me/event-prefs`, `DELETE /api/v1/me/event-prefs` | viewer | Save this user's own choices; `DELETE` forgets them and goes back to the role default |
 | `GET/PUT /api/v1/event-prefs/defaults` `{"roles":{"operator":{...}},"reset_users":false}` | admin | Defaults per role; `reset_users` also clears the choices users of those roles made |
 | `GET /api/v1/cameras` | viewer | Lists cameras and their streams. Below admin, each camera leaves out what would let someone reach it around the server: `username`, `device_url`, `tls_fingerprint`, `firmware`, `serial`, and each stream's `rtsp_url` and `tls_fingerprint`. Viewers and operators watch through the server's own streams. A camera whose stored password can't be read has `"password_unreadable": true` (enter its password again) |
 | `GET /api/v1/cameras/{id}` | viewer | One camera, with the same fields as in the list |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
+| `POST /api/v1/cameras/scan` `{"range": "192.168.1.0/24"}` | admin | Looks for ONVIF cameras in an address range (the forms first-run setup takes), for cameras the network-wide search doesn't reach |
+| `POST /api/v1/cameras/recording-defaults` `{"cameras": [1, 2]}` | admin | Puts cameras (all of them when none are listed) on the defaults new cameras get: record on motion, with the server's own motion detection on, and keep only the main stream. Video already recorded is kept |
 | `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door", "group": "Head office/Car park"}` (name and group optional). The server reads its model and streams over ONVIF |
 | `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}`, `{"retention_days": 7}` `{"keep_all_days": 2}` (keep all video 2 days, then only the minutes around alarms, motion, detections and bookmarks) and `{"record_schedule": {"days": [1,2,3,4,5], "from": "18:00", "to": "07:00"}}` (record only then; `null` for always) |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
+| `GET /api/v1/cameras/{id}/snapshot` | viewer | A still picture from the camera (JPEG), for drawing zones or saving a picture; 502 when the camera can't give one |
+| `GET /api/v1/cameras/{id}/settings` | admin | The camera's own settings, read over ONVIF: `picture` and `picture_options`, `streams` (each encoder with its options), `lens` for a motorised lens, and its `web_page`. A part the camera can't give has `picture_error` or `streams_error` instead |
+| `PUT /api/v1/cameras/{id}/settings/picture` | admin | Change picture settings (`brightness`, `contrast`, `saturation`, `sharpness`, `ir_cut`, `wdr`, `wdr_level`, `backlight`, `exposure`, `focus`, `white_balance`, `stabilization`, `defog`, `tone`, `noise_reduction`) within the options the camera gives; 400 for a value outside them |
+| `PUT /api/v1/cameras/{id}/settings/streams/{token}` `{"width", "height", "frame_rate", "bitrate_kbps", "gop", "quality"}` | admin | Change one of the camera's encoders within its options; 404 for a stream the camera doesn't have |
+| `POST /api/v1/cameras/{id}/settings/focus` `{"action": "near"}` | admin | Move a motorised lens' focus: `near` or `far` until `stop`, or `auto` to focus once |
+| `PUT /api/v1/cameras/{id}/settings/orientation` `{"rotate": "ON", "degree": 180}` | admin | Turn the camera's picture, with a mode and angle from the lens' `rotate_modes` and `degrees` |
+| `PUT /api/v1/cameras/{id}/settings/ir-lamp` `{"state": "Auto"}` | admin | Switch the IR lamp `On`, `Off` or `Auto` |
+| `GET /api/v1/cameras/{id}/device` | admin | The device's `address`, whether the server reaches it over HTTPS (`secure`), and its network cards (`network`); `error` when it can't be asked |
+| `POST /api/v1/cameras/{id}/reboot` | admin | Restarts the camera: `{"status": "restarting"}` |
+| `GET /api/v1/cameras/{id}/network` | admin | The camera's network settings (`settings`: `dhcp`, `address`, `prefix`, `gateway`, `dns_from_dhcp`, `dns`, `http_port`, `https_port`, `rtsp_port`), and `move` while the server looks for it after a change |
+| `PUT /api/v1/cameras/{id}/network` | admin | Change them, with the same fields. The server follows the camera to its new address; 409 while it is still looking after the last change, 400 for an address another camera has |
+| `PUT /api/v1/cameras/{id}/privacy` `{"zones": [{"name", "points"}]}` | admin | Set privacy zones. The camera is asked to hide them itself; when it can't, they are saved anyway, the app covers them, and the answer says why |
+| `POST /api/v1/cameras/{id}/password` `{"password"}` | admin | Change the password on the camera itself (8 to 64 characters) and the one the server keeps |
+| `POST /api/v1/cameras/{id}/replace` `{"address", "username", "password"}` | admin | Move the camera onto another device, such as a new camera fitted in place of a broken one, keeping its name, settings and recordings; also how a changed address or password is entered. 409 when another camera uses that device, 422 when it refuses the login |
+| `POST /api/v1/cameras/{id}/encryption` `{"video": true}` | admin | Check the camera again and use HTTPS and RTSPS where it can; `false` moves its video back to plain RTSP. See [Encryption on every link](#encryption-on-every-link) |
+| `GET /api/v1/cameras/{id}/relays`, `POST /api/v1/cameras/{id}/relays/{token}` `{"active": true, "seconds": 5}` | operator | List the camera's outputs, or switch one on, off, or on for 1 to 600 seconds |
+| `POST /api/v1/cameras/{id}/record` `{"minutes": 30}` | operator | Record a camera now, for 1 to 480 minutes (asking again lengthens it), or stop with `{"stop": true}`; answers `{"until"}` |
+| `POST /api/v1/cameras/{id}/alarm` `{"note"}` | operator | Raise an alarm on the camera by hand, with an optional note; it waits in Alarms to be acknowledged |
+| `GET /api/v1/recording/manual` | viewer | The cameras you can see that are recording on demand (by an operator or a rule), with when each stops: `{"cameras": {"3": "2026-12-11T10:00:00Z"}}` |
+| `GET /api/v1/analytics/live` | viewer | What the server's analytics outlined on each camera's latest picture in the last few seconds (people, vehicles and what moved), for drawing over live video: `{"cameras": {...}}` |
 | `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}`, and optionally `"camera_access"` (saved with the account; a bad list gets 400 and adds no one) |
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled`; `{"two_factor": false}` turns off a user's two-factor sign-in (for a lost phone) |
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
@@ -169,6 +193,9 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
 | `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
+| `GET /api/v1/streaming`, `PUT /api/v1/streaming` `{"max_outbound_mbps", "max_streams_per_user", "max_viewers_per_stream"}` | admin | Live video limits; `GET` also shows the live load and how cameras are reached. See [Many viewers at once](#many-viewers-at-once) |
+| `GET /api/v1/system/log?lines=500&filter=onvif` | admin | The newest lines of the server's log, with the media server's: `lines` (default 500, at most 3000), and `filter` keeps lines containing that text, case ignored |
+| `GET /api/v1/remote`, `PUT /api/v1/remote` `{"address", "join_key", "clear_join_key"}` | admin | Remote access: the relay `address`, `join_key_set`, `site_id`, `status` and any `error`. An empty `join_key` keeps the saved one. See [Remote access](#remote-access) |
 | `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&priority_min=3&state=waiting&kind=fire,smoke&sort=priority&limit=200` | viewer | Alarm history (detections, motion, tamper, inputs), newest first. `priority_min` (1 to 4) keeps that priority and above. `state` is `waiting` (everything still to acknowledge that isn't snoozed, in hand or not), `in_hand`, `snoozed`, `acknowledged` or `resolved`. `kind` is a list separated by commas. `sort=priority` puts the most urgent first, then the newest. Each alarm has its `priority` (1 low to 4 critical) and `state`, and, when they apply, `claimed_by`, `forwarded_to`, `acked_at`, `acked_by`, `resolved_at`, `resolved_by`, `disposition`, `snoozed_until`, `snoozed_by`, `escalated_at` and `escalations`. See [Alarm handling](#alarm-handling) |
 | `GET /api/v1/alarms/{id}` | viewer | One alarm with its `history` (every entry: `at`, `by`, `action`, `text` and `detail`), its `notes` (the entries with text) and the response `plan` of the rule that raised it |
 | `POST /api/v1/alarms/{id}/ack` `{"note"}` | operator | Acknowledge an alarm, with an optional note |
@@ -199,6 +226,35 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
 | `DELETE /api/v1/webhooks/{id}` | admin | Remove a webhook |
 | `POST /api/v1/webhooks/{id}/test` | admin | Send a `webhook.test` event now and report the result |
+| `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/{id}`, `DELETE /api/v1/rules/{id}` | admin | List, add, change or delete rules: `name`, `description`, `enabled`, `when`, `actions`, `cooldown` and the response `plan`. See [Rules](#rules) |
+| `GET /api/v1/buttons` | viewer | The rule buttons you may press. See [Rules: buttons, times and actions](#rules-buttons-times-and-actions) |
+| `POST /api/v1/buttons/{id}/press` `{"camera_id"}` | operator | Run a button's rule, for the tile it was pressed on (optional; one of the button's cameras) |
+| `GET /api/v1/mail`, `PUT /api/v1/mail` | admin | The email server: `host`, `port`, `security`, `username`, `from`, and `password`, which is never sent back (`password_set` says there is one; `clear_password` removes it) |
+| `POST /api/v1/mail/test` `{"to"}` | admin | Send a test email with the saved settings: `{"ok"}`, with `error` when it failed |
+| `GET /api/v1/email-groups`, `PUT /api/v1/email-groups` `{"groups": [{"name", "to"}]}` | admin | Email groups rules can send to; `PUT` replaces them all |
+| `GET /api/v1/recording-templates`, `PUT /api/v1/recording-templates` `{"templates": [{"name", "windows"}]}` | admin | Recording schedules cameras can share; `PUT` replaces them all and applies them to the cameras that use them |
+| `GET /api/v1/access/systems`, `POST /api/v1/access/systems` | admin | List or add access control systems. See [Access control](#access-control) |
+| `POST /api/v1/access/systems/test` | admin | Connect to a system once, without saving, and show the doors found |
+| `PATCH /api/v1/access/systems/{id}`, `DELETE /api/v1/access/systems/{id}` | admin | Change a system (`name`, `address`, `username`, `password`, `client_id`, `disabled`, `trust_new_certificate`) or remove it |
+| `POST /api/v1/access/systems/{id}/token` | admin | A new token for a system that sends events, replacing the old one (shown once); 409 for a system the server connects to |
+| `POST /api/v1/access/events` | none | An event from an access control system, signed in with `Authorization: Bearer acs_...`: `{"door", "door_name", "event", "person", "credential", "at"}` |
+| `GET /api/v1/doors` | viewer | The doors you can see, each with its last event |
+| `GET /api/v1/doors/events?door=1&kind=forced&person=...&after=...&before=...&limit=100` | viewer | Door events, newest first; `kind` can be given more than once |
+| `PATCH /api/v1/doors/{id}` `{"name", "cameras", "unlock_url"}` | admin | Rename a door, link it to cameras, or set its unlock address (stored encrypted and never shown) |
+| `DELETE /api/v1/doors/{id}` | admin | Remove a door |
+| `POST /api/v1/doors/{id}/unlock` | operator | Open a door through its access control system; recorded with who did it. 409 for a door with no unlock address |
+| `GET /api/v1/integrations`, `POST /api/v1/integrations` | admin | List or add integrations: `type` (`serial`, `mqtt` or `http`), `name`, `enabled` and `config`; an HTTP integration's `token` is in the answer once. See [Integrations](#integrations) |
+| `GET /api/v1/integrations/presets` | admin | Starting settings, such as fire panel line patterns |
+| `POST /api/v1/integrations/test-line` `{"patterns", "kind", "line"}` | admin | What the patterns make of one panel line: `{"matched": false}`, or `{"matched": true}` with the `point`, `state` and `kind` it found (or `"reset": true`) |
+| `PUT /api/v1/integrations/{id}`, `DELETE /api/v1/integrations/{id}` | admin | Change an integration (`clear_password` removes a saved password) or remove it |
+| `POST /api/v1/integrations/{id}/token` | admin | A new token for an HTTP integration, replacing the old one (shown once) |
+| `GET /api/v1/points` | viewer | The points you can see (those linked to your cameras), with `state`, `kind`, `cameras` and when each changed |
+| `PUT /api/v1/points/{id}` `{"name", "kind", "cameras"}` | admin | Name a point, say what it is and link it to cameras |
+| `DELETE /api/v1/points/{id}` | admin | Remove a point |
+| `POST /api/v1/points/events` | none | A point change from another system, signed in with `Authorization: Bearer int_...`: `{"point", "state", "text", "kind"}`, or `{"reset": true}` |
+| `GET /api/v1/data?q=...&source=...&camera=...&after=...&before=...&before_id=...&limit=100` | viewer | Search external data, newest first (only records of cameras you can see). See [External data](#external-data) |
+| `GET /api/v1/data/sources` | viewer | The systems that send data (`id`, `name`), for the search filter |
+| `POST /api/v1/data` | none | A record from another system, signed in with its HTTP integration's `Authorization: Bearer int_...`: `{"text", "fields", "camera" or "cameras", "at"}` |
 
 Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together. A server that finds `amaxvms.db` with cameras or users in it but no `secret.key` beside it stops with a message, rather than make a new key that can't read the passwords: put the key back (or restore a settings backup), or move `amaxvms.db` away to start afresh. If one camera's password still can't be read, the other cameras carry on and that camera is marked to have its password entered again.
 
