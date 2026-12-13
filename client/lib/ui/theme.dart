@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../state/board.dart';
+import 'priority.dart';
 
 /// Colours that carry a meaning, so every screen uses the same ones.
 /// Each is always shown with a word or icon too, never alone.
@@ -290,7 +291,10 @@ ThemeData buildTheme(Brightness brightness) {
     fontFamily: AmaxBrand.font,
     visualDensity: VisualDensity.standard,
     scaffoldBackgroundColor: scheme.surface,
-    extensions: [dark ? StateColors.dark : StateColors.light],
+    extensions: [
+      dark ? StateColors.dark : StateColors.light,
+      dark ? PriorityColors.dark : PriorityColors.light,
+    ],
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant,
       space: 1,
