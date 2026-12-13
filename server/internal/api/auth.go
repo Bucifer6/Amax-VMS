@@ -84,7 +84,13 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// auditTimeout bounds writing one audit entry.
+const auditTimeout = 5 * time.Second
+
 // audit records an action by the request's user. Failures are logged only.
+// The entry is written even when the client has gone (net/http cancels
+// the request's context then), so an export cut off half-way is still
+// recorded.
 func (s *Server) audit(r *http.Request, actor, action, target string) {
 	if s.Store == nil {
 		return
@@ -92,7 +98,9 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 	if actor == "" {
 		actor = who(r).Name
 	}
-	if err := s.Store.Audit(r.Context(), actor, action, target, clientIP(r)); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), auditTimeout)
+	defer cancel()
+	if err := s.Store.Audit(ctx, actor, action, target, clientIP(r)); err != nil {
 		s.Log.Error("cannot write audit log", "err", err)
 	}
 	// Rules can follow what users do. The event goes to admins only.
@@ -102,10 +110,17 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 }
 
 // loginLimiter slows password guessing: after 5 failures from one IP in
-// 15 minutes, further attempts from it are refused until the window passes.
+// 15 minutes, further attempts from it are refused until the window
+// passes. An attempt holds its place while its password is checked, so
+// requests sent together can't all get past the limit: with 5 checks
+// already under way, the next waits for one of them to finish.
 type loginLimiter struct {
 	mu   sync.Mutex
 	fail map[string][]time.Time
+	// busy counts each IP's attempts being checked now.
+	busy map[string]int
+	// freed is closed, and replaced, whenever an attempt finishes.
+	freed chan struct{}
 }
 
 const (
@@ -113,13 +128,69 @@ const (
 	loginMaxFails = 5
 )
 
+// loginWait is the longest an attempt waits for others from its address
+// to finish.
+var loginWait = 10 * time.Second
+
 func (l *loginLimiter) blocked(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.recent(ip, now)) >= loginMaxFails
 }
 
-func (l *loginLimiter) failed(ip string, now time.Time) {
+// begin reserves an attempt for ip, waiting while the address's attempts
+// under way could use up what it has left. It reports false when the
+// address is blocked, or still would have to wait after loginWait; a
+// true answer must be followed by done once the check is over.
+func (l *loginLimiter) begin(ctx context.Context, ip string) bool {
+	timer := time.NewTimer(loginWait)
+	defer timer.Stop()
+	for {
+		l.mu.Lock()
+		fails := len(l.recent(ip, time.Now()))
+		if fails >= loginMaxFails {
+			l.mu.Unlock()
+			return false
+		}
+		if fails+l.busy[ip] < loginMaxFails {
+			if l.busy == nil {
+				l.busy = map[string]int{}
+			}
+			l.busy[ip]++
+			l.mu.Unlock()
+			return true
+		}
+		if l.freed == nil {
+			l.freed = make(chan struct{})
+		}
+		freed := l.freed
+		l.mu.Unlock()
+		select {
+		case <-freed:
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// done ends an attempt begin reserved. Call failed first if it failed.
+func (l *loginLimiter) done(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.busy[ip]--; l.busy[ip] <= 0 {
+		delete(l.busy, ip)
+	}
+	if l.freed != nil {
+		close(l.freed)
+		l.freed = nil
+	}
+}
+
+// failed records a failure from ip. It reports whether this failure is
+// the one that blocks the address.
+func (l *loginLimiter) failed(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.fail == nil {
@@ -133,6 +204,18 @@ func (l *loginLimiter) failed(ip string, now time.Time) {
 		}
 	}
 	l.fail[ip] = append(l.recent(ip, now), now)
+	return len(l.fail[ip]) == loginMaxFails
+}
+
+// retryAfter is how long until ip may try again.
+func (l *loginLimiter) retryAfter(ip string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	recent := l.recent(ip, now)
+	if len(recent) < loginMaxFails {
+		return time.Second
+	}
+	return recent[len(recent)-loginMaxFails].Add(loginWindow).Sub(now)
 }
 
 func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
@@ -150,12 +233,28 @@ func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
 	return keep
 }
 
+// tooManyAttempts answers a request from an address with too many
+// failed attempts, saying when to try again.
+func (s *Server) tooManyAttempts(w http.ResponseWriter, ip, msg string) {
+	wait := s.limiter.retryAfter(ip, time.Now())
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": msg})
+}
+
+// serverBusy answers a sign-in the server has no time to check now,
+// because many are being checked already.
+func serverBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": store.ErrBusy.Error()})
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed logins; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed logins; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -173,21 +272,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
 		return
 	}
+	if errors.Is(err, store.ErrBusy) {
+		serverBusy(w)
+		return
+	}
 	if errors.Is(err, store.ErrBadCode) {
-		s.limiter.failed(ip, time.Now())
+		blocks := s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "two-factor code")
 		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
-		if s.limiter.blocked(ip, time.Now()) {
+		if blocks {
 			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
 		}
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
 		return
 	}
 	if errors.Is(err, store.ErrBadLogin) {
-		s.limiter.failed(ip, time.Now())
+		blocks := s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "")
 		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
-		if s.limiter.blocked(ip, time.Now()) {
+		if blocks {
 			// Sent once, when this failure is the one that blocks the address.
 			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
 		}
@@ -229,10 +332,11 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Current string `json:"current"`
 		New     string `json:"new"`
@@ -246,6 +350,10 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.Store.CheckPassword(r.Context(), p.Name, req.Current)
+	if errors.Is(err, store.ErrBusy) {
+		serverBusy(w)
+		return
+	}
 	if errors.Is(err, store.ErrBadLogin) {
 		s.limiter.failed(ip, time.Now())
 		s.audit(r, "", "password.change_failed", "")
@@ -289,22 +397,19 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	setAccess, access, err := decodeAccess(req.Access)
+	_, access, err := decodeAccess(req.Access)
 	if !s.userError(w, err) {
 		return
 	}
-	u, err := s.Store.AddUser(r.Context(), req.Username, req.Password, req.Role)
+	// The access list is saved with the account, so a bad one can't leave
+	// an account behind that sees every camera.
+	u, err := s.Store.AddUserWithAccess(r.Context(), req.Username, req.Password, req.Role, access)
 	if errors.Is(err, store.ErrUsernameTaken) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
 	if !s.userError(w, err) {
 		return
-	}
-	if setAccess && access != nil {
-		if u, err = s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{SetAccess: true, Access: access}); !s.userError(w, err) {
-			return
-		}
 	}
 	s.audit(r, "", "user.add", u.Username+" ("+string(u.Role)+")"+accessNote(u.Access))
 	writeJSON(w, http.StatusCreated, u)
@@ -484,10 +589,11 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -495,7 +601,10 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	if _, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password); errors.Is(err, store.ErrBadLogin) {
+	if _, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password); errors.Is(err, store.ErrBusy) {
+		serverBusy(w)
+		return
+	} else if errors.Is(err, store.ErrBadLogin) {
 		s.limiter.failed(ip, time.Now())
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your password is wrong"})
 		return
@@ -530,10 +639,11 @@ func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action st
 		return
 	}
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Code string `json:"code"`
 	}

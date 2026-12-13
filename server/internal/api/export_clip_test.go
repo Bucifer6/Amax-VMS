@@ -119,3 +119,54 @@ func TestFileSafe(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// An export the client stops half-way is still in the audit log: the
+// footage partly left the system. Before, the entry was written with the
+// request's context, which net/http had cancelled when the client went,
+// so it was dropped.
+func TestExportCutOffIsAudited(t *testing.T) {
+	api := newCameraAPI(t)
+	media := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A long clip: chunks until the server stops asking.
+		chunk := []byte(strings.Repeat("x", 32<<10))
+		for r.Context().Err() == nil {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			time.Sleep(5 * time.Millisecond)
+		}
+	}))
+	t.Cleanup(media.Close)
+	api.PlaybackURL, api.PlaybackClient = media.URL, media.Client()
+	ts := httptest.NewTLSServer(api.Handler())
+	t.Cleanup(ts.Close)
+	if res, body := do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.5", "username": "admin", "password": "right"}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("add camera: %d %s", res.StatusCode, body)
+	}
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "op", "password": "operator password 1", "role": "operator"})
+	op := loginAs(t, ts, "op", "operator password 1")
+
+	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	req, _ := http.NewRequest("GET", ts.URL+"/api/v1/cameras/1/export?start="+start.Format(time.RFC3339)+"&end="+start.Add(time.Hour).Format(time.RFC3339), nil)
+	req.Header.Set("Authorization", "Bearer "+op)
+	res, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := res.Body.Read(make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close() // the client goes away
+	ts.Client().CloseIdleConnections()
+
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		log, _ := api.Store.AuditLog(context.Background(), 5)
+		for _, e := range log {
+			if e.Action == "export.incomplete" && e.Actor == "op" {
+				return
+			}
+		}
+	}
+	t.Fatal("an export cut off half-way left no audit entry")
+}

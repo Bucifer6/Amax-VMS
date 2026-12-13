@@ -255,7 +255,7 @@ func (s *Server) integrationFromToken(w http.ResponseWriter, r *http.Request, wh
 	ip := clientIP(r)
 	now := time.Now()
 	if s.limiter.blocked(ip, now) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again later"})
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again later")
 		return store.Integration{}, false
 	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")

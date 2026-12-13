@@ -142,3 +142,52 @@ func TestScanRange(t *testing.T) {
 		t.Fatalf("too big a range: %d", res.StatusCode)
 	}
 }
+
+// A reverse proxy on the server computer makes every request come from
+// a loopback address. Requests it passes on say so in a forwarding
+// header, and must still need the setup code.
+func TestSetupThroughALocalProxyNeedsTheCode(t *testing.T) {
+	_, h := newSetupServer(t)
+	for _, header := range []string{"Forwarded", "X-Forwarded-For", "X-Real-IP", "Via"} {
+		t.Run(header, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/api/v1/setup", nil)
+			r.RemoteAddr = "127.0.0.1:5000"
+			r.Header.Set(header, "203.0.113.9")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var info SetupInfo
+			json.Unmarshal(w.Body.Bytes(), &info)
+			if info.ThisComputer {
+				t.Errorf("a proxied request counts as this computer: %s", w.Body)
+			}
+			r = httptest.NewRequest("POST", "/api/v1/setup", strings.NewReader(`{"username":"eve","password":"a-long-password"}`))
+			r.RemoteAddr = "127.0.0.1:5000"
+			r.Header.Set(header, "203.0.113.9")
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "code_needed") {
+				t.Errorf("a proxied setup without the code: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+// A setup refused for its username must change nothing, not even the
+// recordings folder: before, the folder was saved first, so the next
+// start recorded there although setup never finished.
+func TestRefusedSetupKeepsTheRecordingsFolder(t *testing.T) {
+	s, h := newSetupServer(t)
+	chosen := ""
+	s.ChooseRecordings = func(dir string) error { chosen = dir; return nil }
+	for _, body := range []string{
+		`{"username":"john smith","password":"a-long-password","recordings":"/mnt/video/amaxvms-recordings"}`,
+		`{"username":"john","password":"short","recordings":"/mnt/video/amaxvms-recordings"}`,
+	} {
+		if w := setupCall(h, "POST", "127.0.0.1:5000", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s, want 400", body, w.Code, w.Body)
+		}
+	}
+	if chosen != "" {
+		t.Errorf("a refused setup saved the recordings folder %q", chosen)
+	}
+}

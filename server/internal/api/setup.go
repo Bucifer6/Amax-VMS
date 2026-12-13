@@ -44,10 +44,20 @@ type SetupInfo struct {
 
 // fromThisComputer reports whether a request came from the server
 // computer itself. Requests through the relay never do (their address is
-// never loopback).
+// never loopback). Nor do requests a reverse proxy on this computer
+// passes on, which say so in a forwarding header: for them the loopback
+// address is the proxy's, and the person may be anywhere.
 func fromThisComputer(r *http.Request) bool {
 	ip := net.ParseIP(clientIP(r))
-	return ip != nil && ip.IsLoopback()
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Via"} {
+		if r.Header.Get(h) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) setupNeeded(ctx context.Context) (bool, error) {
@@ -75,10 +85,11 @@ func (s *Server) setupInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) runSetup(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many wrong setup codes; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many wrong setup codes; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -114,8 +125,10 @@ func (s *Server) runSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this server is already set up; sign in instead"})
 		return
 	}
-	if len(req.Password) < 10 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrWeakPassword.Error()})
+	// The account is checked before the recordings folder is saved, so a
+	// refused setup changes nothing.
+	if err := store.CheckNewUser(req.Username, req.Password); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	rec := strings.TrimSpace(req.Recordings)

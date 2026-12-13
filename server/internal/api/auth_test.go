@@ -2,12 +2,17 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
 func doAs(t *testing.T, ts *httptest.Server, tok, method, path string, body any) (*http.Response, []byte) {
@@ -137,6 +142,104 @@ func TestLoginLimiter(t *testing.T) {
 	res, _ := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": "john", "password": "admin password 1"})
 	if res.StatusCode != http.StatusTooManyRequests {
 		t.Errorf("after %d failures: %d, want 429", loginMaxFails, res.StatusCode)
+	}
+}
+
+// Wrong passwords sent all at once must not get past the limit: before,
+// every request checked the limit before any had failed, so 57 of 60
+// parallel guesses from one address had their password checked.
+func TestLoginLimiterHoldsAgainstParallelGuesses(t *testing.T) {
+	ts := newCameraServer(t)
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "john", "password": "admin password 1", "role": "admin"})
+	const guesses = 40
+	codes := make(chan int, guesses)
+	var wg sync.WaitGroup
+	for range guesses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, _ := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": "john", "password": "nope"})
+			codes <- res.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	checked := 0
+	for c := range codes {
+		switch c {
+		case http.StatusUnauthorized:
+			checked++
+		case http.StatusTooManyRequests:
+		default:
+			t.Errorf("unexpected answer %d", c)
+		}
+	}
+	if checked > loginMaxFails {
+		t.Errorf("%d of %d parallel guesses had their password checked, want at most %d", checked, guesses, loginMaxFails)
+	}
+	res, _ := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": "john", "password": "admin password 1"})
+	if res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
+		t.Errorf("after the guesses: %d, Retry-After %q; want 429 with a Retry-After", res.StatusCode, res.Header.Get("Retry-After"))
+	}
+}
+
+// An attempt holds its place while it is checked: with as many under
+// way as the address has left, the next waits, and is refused once they
+// all fail.
+func TestLoginLimiterReservesAttempts(t *testing.T) {
+	defer func(d time.Duration) { loginWait = d }(loginWait)
+	loginWait = 50 * time.Millisecond
+	var l loginLimiter
+	ctx := context.Background()
+	for i := range loginMaxFails {
+		if !l.begin(ctx, "10.0.0.9") {
+			t.Fatalf("attempt %d refused", i)
+		}
+	}
+	if l.begin(ctx, "10.0.0.9") {
+		t.Fatal("a sixth attempt went ahead while five were being checked")
+	}
+	if !l.begin(ctx, "10.0.0.10") {
+		t.Fatal("another address had to wait")
+	}
+	l.done("10.0.0.10")
+
+	// One finishes well: a waiting attempt goes ahead.
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		l.done("10.0.0.9")
+	}()
+	if !l.begin(ctx, "10.0.0.9") {
+		t.Fatal("a waiting attempt was refused when a place came free")
+	}
+	// All five fail: the address is blocked, and the fifth failure says so.
+	for i := range loginMaxFails {
+		if blocks := l.failed("10.0.0.9", time.Now()); blocks != (i == loginMaxFails-1) {
+			t.Errorf("failure %d: blocks %v", i, blocks)
+		}
+		l.done("10.0.0.9")
+	}
+	if l.begin(ctx, "10.0.0.9") {
+		t.Fatal("a blocked address went ahead")
+	}
+	if wait := l.retryAfter("10.0.0.9", time.Now()); wait < loginWindow-time.Minute || wait > loginWindow {
+		t.Errorf("retry after %v, want about %v", wait, loginWindow)
+	}
+}
+
+// When the server is already checking as many passwords as it allows,
+// a sign-in is told to try again soon rather than queue without end.
+func TestLoginWhenBusy(t *testing.T) {
+	ts := newCameraServer(t)
+	doAs(t, ts, token, "POST", "/api/v1/users", map[string]string{"username": "john", "password": "admin password 1", "role": "admin"})
+	release := store.HoldPasswordChecksForTests()
+	res, body := doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": "john", "password": "admin password 1"})
+	release()
+	if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") == "" {
+		t.Errorf("busy: %d %s, want 503 with a Retry-After", res.StatusCode, body)
+	}
+	if tok := loginAs(t, ts, "john", "admin password 1"); tok == "" {
+		t.Error("no sign-in once the server had time again")
 	}
 }
 
