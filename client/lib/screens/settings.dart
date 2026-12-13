@@ -8,6 +8,7 @@ import '../api/clocks.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../ui/widgets.dart';
+import 'alarm_settings.dart';
 import 'camera_clocks.dart';
 import 'event_prefs.dart';
 import 'integrations.dart';
@@ -19,8 +20,8 @@ import 'streaming.dart';
 import 'training.dart';
 
 /// Server settings for admins: a Setup page of tiles, then devices,
-/// users, rules, email groups, integrations, webhooks, backups and the
-/// audit log.
+/// users, rules, alarm handling, email groups, integrations, webhooks,
+/// backups and the audit log.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
@@ -123,6 +124,14 @@ class SettingsPage extends StatelessWidget {
       'Rules',
       RulesTab(source: source, cameras: cameras, ptz: ptz, setup: s),
     );
+    final alarmSource = source;
+    final alarmHandling = alarmSource is AlarmLifecycleSource
+        ? add(
+            Icons.notification_important_outlined,
+            'Alarm handling',
+            AlarmSettingsTab(source: alarmSource as AlarmLifecycleSource),
+          )
+        : null;
     final email = s == null
         ? null
         : add(Icons.group_outlined, 'Email groups', EmailGroupsTab(setup: s));
@@ -224,6 +233,13 @@ class SettingsPage extends StatelessWidget {
         'Rules',
         'When something happens, tell people or act on it',
       ),
+      if (alarmHandling != null)
+        SetupTile(
+          alarmHandling,
+          Icons.notification_important_outlined,
+          'Alarm handling',
+          'Priorities, outcomes and when unattended alarms escalate',
+        ),
       SetupTile(
         webhooks,
         Icons.webhook,
