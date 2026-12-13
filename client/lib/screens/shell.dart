@@ -25,6 +25,7 @@ import 'cameras.dart';
 import 'doors.dart';
 import 'event_prefs.dart';
 import 'focus.dart';
+import 'incidents.dart';
 import 'live.dart';
 import 'maps.dart';
 import 'search.dart';
@@ -49,6 +50,7 @@ class HomeShell extends StatefulWidget {
     this.twoFactor,
     this.doors,
     this.exports,
+    this.incidents,
     this.onServers,
     this.onNewWindow,
     this.serverName,
@@ -74,6 +76,9 @@ class HomeShell extends StatefulWidget {
 
   /// Doors of access control systems; null hides the Doors page.
   final DoorSource? doors;
+
+  /// The home server's incidents; null hides the Incidents page.
+  final IncidentSource? incidents;
 
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
@@ -109,6 +114,7 @@ enum _Page {
   live('Live', Icons.grid_view_outlined, Icons.grid_view),
   focus('Focus', Icons.radar_outlined, Icons.radar),
   alarms('Alarms', Icons.notifications_outlined, Icons.notifications),
+  incidents('Incidents', Icons.folder_shared_outlined, Icons.folder_shared),
   search('Search', Icons.manage_search_outlined, Icons.manage_search),
   doors('Doors', Icons.door_front_door_outlined, Icons.door_front_door),
   maps('Maps', Icons.map_outlined, Icons.map);
@@ -160,6 +166,7 @@ class _HomeShellState extends State<HomeShell> {
     _Page.live,
     _Page.focus,
     _Page.alarms,
+    if (widget.incidents != null) _Page.incidents,
     if (widget.bookmarks != null) _Page.search,
     if (widget.doors != null) _Page.doors,
     if (widget.maps != null) _Page.maps,
@@ -177,6 +184,7 @@ class _HomeShellState extends State<HomeShell> {
   final _keys = KeyFocusNode(debugLabel: 'App keys', skipTraversal: true);
   final _live = LiveCommands();
   final _alarms = AlarmCommands();
+  final _incidents = IncidentCommands();
 
   /// Whether the last layout had room for the Live page's view grid.
   bool _wide = false;
@@ -337,6 +345,19 @@ class _HomeShellState extends State<HomeShell> {
     _go(_Page.alarms);
   }
 
+  /// Where operators add alarms, bookmarks and video to incidents; null
+  /// for viewers, who can't.
+  IncidentSource? get _addsToIncidents =>
+      widget.user.canAcknowledge ? widget.incidents : null;
+
+  /// Opens an incident: beside the list on the Incidents page, or on its
+  /// own page in a narrow window.
+  void _showIncident(int id) {
+    if (widget.incidents == null) return;
+    _incidents.show(id);
+    _go(_Page.incidents);
+  }
+
   /// Back to the live view grid, for a command that changes it.
   void _toGrid() {
     if (_review != null) setState(() => _review = null);
@@ -442,6 +463,17 @@ class _HomeShellState extends State<HomeShell> {
             builder: (_) => VerifyExportDialog(source: widget.exports!),
           ),
         ),
+      if (_addsToIncidents != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'New incident',
+          icon: Icons.create_new_folder_outlined,
+          keywords: 'incident case investigation open',
+          run: () {
+            _incidents.create();
+            _go(_Page.incidents);
+          },
+        ),
       if (user.isAdmin && widget.admin != null)
         PaletteCommand(
           group: 'Actions',
@@ -546,6 +578,7 @@ class _HomeShellState extends State<HomeShell> {
     _alertSeen = widget.board.alertVersion;
     _alarmPopupSeen = widget.board.alarmPopupVersion;
     _forwardSeen = widget.board.forwardedVersion;
+    _incidentSeen = widget.board.incidentsVersion;
     _chrome = _chromeOf(widget.board);
     widget.board.addListener(_onBoard);
     FocusManager.instance.addListener(_keepKeys);
@@ -690,10 +723,42 @@ class _HomeShellState extends State<HomeShell> {
             user: widget.user,
             actions: widget.actions,
             alarmId: f.alarmId,
+            incidents: _addsToIncidents,
+            openIncident: _showIncident,
           ),
         ),
       ),
     );
+  }
+
+  int _incidentSeen = 0;
+
+  /// Tells the user when someone else makes them the owner of an
+  /// incident, with a button that opens it.
+  void _onIncident() {
+    final board = widget.board;
+    if (board.incidentsVersion == _incidentSeen || !mounted) return;
+    _incidentSeen = board.incidentsVersion;
+    final n = board.incident;
+    if (n == null || widget.incidents == null) return;
+    if (n.deleted || !n.madeOwner(widget.user.username)) return;
+    final by = n.by.isEmpty ? 'Someone' : n.by;
+    final title = n.title.isEmpty ? '' : ': ${n.title}';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            '$by made you the owner of incident #${n.incidentId}$title',
+          ),
+          duration: const Duration(seconds: 20),
+          showCloseIcon: true,
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => _showIncident(n.incidentId),
+          ),
+        ),
+      );
   }
 
   int _noticeSeen = 0;
@@ -740,6 +805,7 @@ class _HomeShellState extends State<HomeShell> {
       _alertSeen = widget.board.alertVersion;
       _alarmPopupSeen = widget.board.alarmPopupVersion;
       _forwardSeen = widget.board.forwardedVersion;
+      _incidentSeen = widget.board.incidentsVersion;
       _chrome = _chromeOf(widget.board);
     }
   }
@@ -762,6 +828,7 @@ class _HomeShellState extends State<HomeShell> {
     _onAlert();
     _onAlarmPopup();
     _onForward();
+    _onIncident();
     final board = widget.board;
     if (board.popupVersion == _popupSeen || !mounted) return;
     _popupSeen = board.popupVersion;
@@ -798,6 +865,50 @@ class _HomeShellState extends State<HomeShell> {
         ),
       );
     }
+  }
+
+  /// The most places a phone's bottom bar has. With more pages, its last
+  /// place is a More button that lists the rest.
+  static const _barPlaces = 5;
+
+  /// The pages in a phone's bottom bar, and those under More. When they
+  /// don't all fit, Incidents goes after Search, so it is the one that
+  /// moves under More and Search keeps its place.
+  (List<_Page>, List<_Page>) _phoneBar(List<_Page> pages) {
+    if (pages.length <= _barPlaces) return (pages, const []);
+    final order = [
+      for (final p in pages)
+        if (p != _Page.incidents) p,
+    ];
+    if (pages.contains(_Page.incidents)) {
+      final search = order.indexOf(_Page.search);
+      final at = search < 0 ? order.indexOf(_Page.alarms) + 1 : search + 1;
+      order.insert(at, _Page.incidents);
+    }
+    return (order.sublist(0, _barPlaces - 1), order.sublist(_barPlaces - 1));
+  }
+
+  /// Lists the pages that don't fit in a phone's bottom bar.
+  Future<void> _openMore(BuildContext context, List<_Page> more) async {
+    final picked = await showModalBottomSheet<_Page>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final p in more)
+              ListTile(
+                leading: Icon(p == _current ? p.selectedIcon : p.icon),
+                title: Text(p.title),
+                selected: p == _current,
+                onTap: () => Navigator.pop(context, p),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) _go(picked);
   }
 
   Widget _icon(_Page p, bool selected, String? badge) {
@@ -841,7 +952,6 @@ class _HomeShellState extends State<HomeShell> {
           final badge = waiting == 0 ? null : '$waiting';
           final pages = _pages;
           if (!pages.contains(_current)) _current = _Page.live;
-          final index = pages.indexOf(_current);
           final body = _body(wide);
           final appBar = AppBar(
             toolbarHeight: 64,
@@ -917,18 +1027,27 @@ class _HomeShellState extends State<HomeShell> {
               floatingActionButton: fab,
             );
           }
+          final (bar, more) = _phoneBar(pages);
+          final inMore = more.contains(_current);
           return Scaffold(
             appBar: appBar,
             body: body,
             bottomNavigationBar: NavigationBar(
-              selectedIndex: index,
-              onDestinationSelected: (i) => _go(pages[i]),
+              selectedIndex: inMore ? bar.length : bar.indexOf(_current),
+              onDestinationSelected: (i) =>
+                  i < bar.length ? _go(bar[i]) : _openMore(context, more),
               destinations: [
-                for (final p in pages)
+                for (final p in bar)
                   NavigationDestination(
                     icon: _icon(p, false, badge),
                     selectedIcon: _icon(p, true, badge),
                     label: p.title,
+                  ),
+                if (more.isNotEmpty)
+                  NavigationDestination(
+                    icon: const Icon(Icons.more_horiz),
+                    label: 'More',
+                    tooltip: 'More pages',
                   ),
               ],
             ),
@@ -1034,6 +1153,16 @@ class _HomeShellState extends State<HomeShell> {
         user: widget.user,
         actions: actions,
         commands: _alarms,
+        incidents: _addsToIncidents,
+        openIncident: _showIncident,
+      ),
+      _Page.incidents => IncidentsPage(
+        board: board,
+        user: widget.user,
+        source: widget.incidents!,
+        actions: actions,
+        wide: wide,
+        commands: _incidents,
       ),
       _Page.search => SearchPage(
         board: board,
@@ -1042,6 +1171,8 @@ class _HomeShellState extends State<HomeShell> {
         data: widget.actions.buttons,
         canTeach: widget.user.isAdmin,
         actions: widget.actions,
+        incidents: _addsToIncidents,
+        openIncident: _showIncident,
       ),
       _Page.doors => DoorsPage(
         board: board,

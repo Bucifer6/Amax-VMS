@@ -13,6 +13,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
 import '../ui/bookmarks.dart';
+import '../ui/incident_dialogs.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../ui/zoom.dart';
@@ -37,7 +38,13 @@ class PlaybackPage extends StatefulWidget {
     this.userName = '',
     this.isAdmin = false,
     this.privacy = const [],
+    this.incidents,
   });
+
+  /// Where clips, bookmarks and exports of this camera are added to
+  /// incidents; null leaves out Add to incident. Only for operators, and
+  /// only for the home server's cameras.
+  final IncidentSource? incidents;
 
   /// Areas to cover, for cameras that can't hide them themselves.
   final List<Zone> privacy;
@@ -237,7 +244,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final theme = Theme.of(context);
     String describe() {
       if (a == null && b == null) {
-        return 'Set the start and end of a clip to export it.';
+        return widget.incidents == null
+            ? 'Set the start and end of a clip to export it.'
+            : 'Set the start and end of a clip to export it or add it to an '
+                  'incident.';
       }
       if (a == null || b == null) {
         return a != null ? 'Starts ${clock(a)}' : 'Ends ${clock(b!)}';
@@ -290,9 +300,56 @@ class _PlaybackPageState extends State<PlaybackPage> {
           icon: const Icon(Icons.download),
           label: const Text('Export clip'),
         ),
+        if (widget.incidents != null)
+          OutlinedButton.icon(
+            onPressed: a != null && b != null
+                ? () => _clipToIncident(a, b)
+                : null,
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: const Text('Add to incident'),
+          ),
       ],
     );
   }
+
+  /// Adds the clip between the start and end to an incident, which keeps
+  /// its video with a bookmark of its own.
+  Future<void> _clipToIncident(DateTime from, DateTime to) async {
+    final length = to.difference(from);
+    if (length < const Duration(seconds: 1)) {
+      _snack('A clip must be at least 1 second long. Move the start or end.');
+      return;
+    }
+    if (length > const Duration(hours: 24)) {
+      _snack(
+        'An incident keeps clips of up to 24 hours. Move the start or end.',
+      );
+      return;
+    }
+    final got = await addToIncident(
+      context,
+      source: widget.incidents!,
+      item: NewIncidentItem.clip(widget.stream.cameraId, from, to),
+      title: 'Clip of ${widget.title}',
+    );
+    // The incident keeps the clip's video with a bookmark: show it.
+    if (got != null && got.problem == null) await _reloadBookmarks();
+  }
+
+  Future<void> _bookmarkToIncident(Bookmark b) => addToIncident(
+    context,
+    source: widget.incidents!,
+    item: NewIncidentItem.bookmark(b.id),
+    title: b.note.isEmpty ? 'Bookmark on ${widget.title}' : b.note,
+  );
+
+  Future<void> _exportToIncident(String sha256) => addToIncident(
+    context,
+    source: widget.incidents!,
+    item: NewIncidentItem.export(sha256),
+    what: 'the exported clip',
+    title: 'Clip of ${widget.title}',
+  );
 
   Future<void> _export(DateTime from, DateTime to) async {
     if (to.difference(from) > const Duration(hours: 2)) {
@@ -385,6 +442,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
               : errorText(error),
         ),
         actions: [
+          if (error == null && hash != null && widget.incidents != null)
+            TextButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _exportToIncident(hash!);
+              },
+              icon: const Icon(Icons.create_new_folder_outlined),
+              label: const Text('Add to incident'),
+            ),
           FilledButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Done'),
@@ -446,6 +512,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
           child: BookmarkList(
             bookmarks: _bookmarks,
             onOpen: (b) => Navigator.pop(context, b),
+            onAddToIncident: widget.incidents == null
+                ? null
+                : (b) {
+                    Navigator.pop(context);
+                    _bookmarkToIncident(b);
+                  },
             canRemove: _canRemove,
             onRemove: (b) async {
               if (!await confirmRemoveBookmark(context, b)) return;

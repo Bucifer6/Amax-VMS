@@ -168,6 +168,10 @@ VmsActions workspaceActions(Workspace ws) {
       bookmarks: r.client,
       userName: r.user.username,
       isAdmin: r.user.isAdmin,
+      // Incidents are the home server's, so they hold only its cameras.
+      incidents: r.user.canAcknowledge && isHomeId(stream.cameraId)
+          ? home
+          : null,
       loadAlarms: (from, to) =>
           r.client.alarms(cameraId: r.id, after: from, before: to, limit: 1000),
     );

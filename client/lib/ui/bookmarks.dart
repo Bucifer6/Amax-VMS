@@ -104,14 +104,37 @@ class BookmarkList extends StatelessWidget {
     required this.onOpen,
     this.canRemove,
     this.onRemove,
+    this.onAddToIncident,
   });
 
   final List<Bookmark> bookmarks;
   final ValueChanged<Bookmark> onOpen;
 
+  /// Adds a bookmark to an incident; null leaves the button out.
+  final ValueChanged<Bookmark>? onAddToIncident;
+
   /// Whether the user may remove a bookmark; null lets nobody.
   final bool Function(Bookmark)? canRemove;
   final ValueChanged<Bookmark>? onRemove;
+
+  Widget? _buttons(Bookmark b) {
+    final buttons = [
+      if (onAddToIncident != null)
+        IconButton(
+          tooltip: 'Add to incident',
+          icon: const Icon(Icons.create_new_folder_outlined),
+          onPressed: () => onAddToIncident!(b),
+        ),
+      if (onRemove != null && (canRemove?.call(b) ?? false))
+        IconButton(
+          tooltip: 'Remove bookmark',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: () => onRemove!(b),
+        ),
+    ];
+    if (buttons.length < 2) return buttons.firstOrNull;
+    return Row(mainAxisSize: MainAxisSize.min, children: buttons);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -136,13 +159,7 @@ class BookmarkList extends StatelessWidget {
               ].join(' · '),
             ),
             onTap: () => onOpen(b),
-            trailing: onRemove != null && (canRemove?.call(b) ?? false)
-                ? IconButton(
-                    tooltip: 'Remove bookmark',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => onRemove!(b),
-                  )
-                : null,
+            trailing: _buttons(b),
           ),
       ],
     );

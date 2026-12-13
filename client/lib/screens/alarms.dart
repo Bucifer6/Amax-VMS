@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../api/client.dart' show errorText;
+import '../api/client.dart' show IncidentSource, errorText;
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/incident_dialogs.dart';
 import '../ui/keyboard.dart';
 import '../ui/priority.dart';
 import '../ui/theme.dart';
@@ -24,6 +26,8 @@ class AlarmsPage extends StatefulWidget {
     required this.user,
     required this.actions,
     this.commands,
+    this.incidents,
+    this.openIncident,
   });
 
   final Board board;
@@ -32,6 +36,13 @@ class AlarmsPage extends StatefulWidget {
 
   /// The keyboard's and command palette's way in; null leaves them out.
   final AlarmCommands? commands;
+
+  /// Where alarms are added to incidents; null leaves out Add to
+  /// incident.
+  final IncidentSource? incidents;
+
+  /// Shows an incident, after an alarm was added to it.
+  final ValueChanged<int>? openIncident;
 
   @override
   State<AlarmsPage> createState() => _AlarmsPageState();
@@ -161,6 +172,8 @@ Future<void> openAlarm(
   required User user,
   required VmsActions actions,
   required int alarmId,
+  IncidentSource? incidents,
+  ValueChanged<int>? openIncident,
 }) {
   return Navigator.of(context).push(
     MaterialPageRoute<void>(
@@ -169,6 +182,8 @@ Future<void> openAlarm(
         board: board,
         user: user,
         actions: actions,
+        incidents: incidents,
+        openIncident: openIncident,
       ),
     ),
   );
@@ -182,12 +197,16 @@ class _AlarmPage extends StatefulWidget {
     required this.board,
     required this.user,
     required this.actions,
+    this.incidents,
+    this.openIncident,
   });
 
   final int alarmId;
   final Board board;
   final User user;
   final VmsActions actions;
+  final IncidentSource? incidents;
+  final ValueChanged<int>? openIncident;
 
   @override
   State<_AlarmPage> createState() => _AlarmPageState();
@@ -233,6 +252,13 @@ class _AlarmPageState extends State<_AlarmPage> {
             user: widget.user,
             actions: widget.actions,
             commands: _commands,
+            incidents: widget.incidents,
+            openIncident: widget.openIncident == null
+                ? null
+                : (id) {
+                    Navigator.of(context).pop();
+                    widget.openIncident!(id);
+                  },
           ),
         ),
       ),
@@ -375,6 +401,8 @@ class _AlarmsPageState extends State<AlarmsPage> {
       user: widget.user,
       actions: widget.actions,
       alarmId: id,
+      incidents: widget.incidents,
+      openIncident: widget.openIncident,
     );
   }
 
@@ -449,6 +477,8 @@ class _AlarmsPageState extends State<AlarmsPage> {
       user: widget.user,
       actions: widget.actions,
       alarmId: a.id,
+      incidents: widget.incidents,
+      openIncident: widget.openIncident,
     );
   }
 
@@ -560,6 +590,8 @@ class _AlarmsPageState extends State<AlarmsPage> {
                           user: widget.user,
                           actions: widget.actions,
                           commands: widget.commands,
+                          incidents: widget.incidents,
+                          openIncident: widget.openIncident,
                         ),
                 ),
               ],
@@ -1468,6 +1500,8 @@ class AlarmResponsePanel extends StatefulWidget {
     required this.user,
     required this.actions,
     this.commands,
+    this.incidents,
+    this.openIncident,
   });
 
   final int alarmId;
@@ -1477,6 +1511,13 @@ class AlarmResponsePanel extends StatefulWidget {
 
   /// The keys' way to the panel's buttons; null leaves them out.
   final AlarmCommands? commands;
+
+  /// Where the alarm can be added to an incident; null leaves out Add to
+  /// incident.
+  final IncidentSource? incidents;
+
+  /// Shows an incident the alarm was added to.
+  final ValueChanged<int>? openIncident;
 
   @override
   State<AlarmResponsePanel> createState() => _AlarmResponsePanelState();
@@ -1790,6 +1831,24 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
     );
   }
 
+  /// Operators add alarms to the home server's incidents: alarms from
+  /// other servers have ids the home server does not know.
+  bool _canAddToIncident(Alarm a) =>
+      widget.incidents != null &&
+      widget.user.canAcknowledge &&
+      a.id > 0 &&
+      isHomeId(a.id);
+
+  Future<void> _addToIncident(Alarm a) => addToIncident(
+    context,
+    source: widget.incidents!,
+    item: NewIncidentItem.alarm(a.id),
+    what: 'the alarm',
+    title: alarmTitle(widget.board, a),
+    priority: a.priority,
+    onOpen: widget.openIncident,
+  );
+
   Future<void> _forward(Alarm a) async {
     final got = await showDialog<(String, String)>(
       context: context,
@@ -1997,6 +2056,12 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
                 onPressed: _busy ? null : () => _forward(a),
                 icon: const Icon(Icons.forward_to_inbox),
                 label: const Text('Forward'),
+              ),
+            if (_canAddToIncident(a))
+              OutlinedButton.icon(
+                onPressed: () => _addToIncident(a),
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: const Text('Add to incident'),
               ),
             if (can.play)
               OutlinedButton.icon(

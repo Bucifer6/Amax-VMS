@@ -3,8 +3,10 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/incident_dialogs.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 
@@ -93,7 +95,16 @@ class SearchPage extends StatefulWidget {
     this.objects,
     this.data,
     this.canTeach = false,
+    this.incidents,
+    this.openIncident,
   });
+
+  /// Where results are added to incidents; null leaves out Add to
+  /// incident.
+  final IncidentSource? incidents;
+
+  /// Shows an incident, after a result was added to it.
+  final ValueChanged<int>? openIncident;
 
   /// External data sent by other systems (plates, tills…); null hides it.
   final ActionSource? data;
@@ -260,6 +271,54 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _open(SearchHit h) => _play(h.cameraId, h.at);
+
+  /// What a result adds to an incident, or null when it can't go in one:
+  /// incidents hold the home server's alarms and bookmarks only.
+  NewIncidentItem? _incidentItem(SearchHit h) {
+    if (widget.incidents == null || !isHomeId(h.cameraId)) return null;
+    final b = h.bookmark, a = h.alarm;
+    if (b != null && b.id > 0 && isHomeId(b.id)) {
+      return NewIncidentItem.bookmark(b.id);
+    }
+    if (a != null && a.id > 0 && isHomeId(a.id)) {
+      return NewIncidentItem.alarm(a.id);
+    }
+    return null;
+  }
+
+  void _addToIncident(SearchHit h, NewIncidentItem item) {
+    final a = h.alarm;
+    addToIncident(
+      context,
+      source: widget.incidents!,
+      item: item,
+      title: a == null ? h.title : '${h.title} on ${_name(h.cameraId)}',
+      priority: a?.priority ?? 2,
+      onOpen: widget.openIncident,
+    );
+  }
+
+  /// Adds the video of a person or vehicle the analytics saw, from a
+  /// little before it came to a little after it went, as a clip.
+  void _addObjectToIncident(SeenObject o) {
+    final now = DateTime.now();
+    final start = o.started.subtract(const Duration(seconds: 5));
+    var end = o.ended.add(const Duration(seconds: 5));
+    if (end.isAfter(now)) end = now;
+    if (end.difference(start) < const Duration(seconds: 1)) {
+      end = start.add(const Duration(seconds: 1));
+    }
+    if (end.difference(start) > const Duration(hours: 24)) {
+      end = start.add(const Duration(hours: 24));
+    }
+    addToIncident(
+      context,
+      source: widget.incidents!,
+      item: NewIncidentItem.clip(o.cameraId, start, end),
+      title: '${o.description} on ${_name(o.cameraId)}',
+      onOpen: widget.openIncident,
+    );
+  }
 
   void _play(int cameraId, DateTime at) {
     final tile = widget.board.tile(cameraId);
@@ -628,26 +687,44 @@ class _SearchPageState extends State<SearchPage> {
                         ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-                          child: Column(
+                          child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                [o.description, ...names].join(', '),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      [o.description, ...names].join(', '),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodyMedium,
+                                    ),
+                                    Text(
+                                      [
+                                        formatWhen(context, o.started),
+                                        _name(o.cameraId),
+                                        if (_like != null && o.match > 0)
+                                          '${(o.match * 100).round()}% match',
+                                      ].join(' · '),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: muted,
+                                    ),
+                                  ],
+                                ),
                               ),
-                              Text(
-                                [
-                                  formatWhen(context, o.started),
-                                  _name(o.cameraId),
-                                  if (_like != null && o.match > 0)
-                                    '${(o.match * 100).round()}% match',
-                                ].join(' · '),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: muted,
-                              ),
+                              if (widget.incidents != null &&
+                                  !_teaching &&
+                                  isHomeId(o.cameraId))
+                                IconButton(
+                                  tooltip: 'Add to incident',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(
+                                    Icons.create_new_folder_outlined,
+                                  ),
+                                  onPressed: () => _addObjectToIncident(o),
+                                ),
                             ],
                           ),
                         ),
@@ -926,6 +1003,7 @@ class _SearchPageState extends State<SearchPage> {
                     }
                     final h = hits[i - 1];
                     final a = h.alarm;
+                    final item = _incidentItem(h);
                     return ListTile(
                       leading: Icon(
                         a == null ? Icons.bookmark : alarmKindIcon(a.kind),
@@ -939,7 +1017,21 @@ class _SearchPageState extends State<SearchPage> {
                       subtitle: Text(
                         '${formatWhen(context, h.at)} · ${h.detail}',
                       ),
-                      trailing: const Icon(Icons.play_arrow),
+                      trailing: item == null
+                          ? const Icon(Icons.play_arrow)
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Add to incident',
+                                  icon: const Icon(
+                                    Icons.create_new_folder_outlined,
+                                  ),
+                                  onPressed: () => _addToIncident(h, item),
+                                ),
+                                const Icon(Icons.play_arrow),
+                              ],
+                            ),
                       onTap: () => _open(h),
                     );
                   },

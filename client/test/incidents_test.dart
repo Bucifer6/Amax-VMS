@@ -54,6 +54,10 @@ List<Map<String, dynamic>> sampleItems() => [
       'ended_at': '2026-12-13T09:59:30Z',
       'priority': 3,
       'state': 'resolved',
+      'acked_at': '2026-12-13T09:58:30Z',
+      'acked_by': 'sam',
+      'resolved_at': '2026-12-13T09:59:40Z',
+      'resolved_by': 'sam',
       'disposition': 'genuine',
       'notes': [
         {

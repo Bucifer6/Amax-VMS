@@ -232,6 +232,9 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         twoFactor: client,
         doors: client,
         exports: client,
+        // Incidents are the home server's; with several servers they hold
+        // only its alarms and video.
+        incidents: client,
       ),
     );
   }
