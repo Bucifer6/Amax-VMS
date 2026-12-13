@@ -320,6 +320,26 @@ func TestForwardAlarmAPI(t *testing.T) {
 		t.Fatalf("viewer forward: %d", res.StatusCode)
 	}
 
+	// The picker lists only who can take it: not yourself, viewers, the
+	// disabled, or those who can't see the camera.
+	targets := func(tok string, id int64) string {
+		t.Helper()
+		res, body := doAs(t, ts, tok, "GET", fmt.Sprintf("/api/v1/alarms/%d/forward", id), nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("targets: %d %s", res.StatusCode, body)
+		}
+		return string(body)
+	}
+	if got := targets(at.op, id); !strings.Contains(got, `{"users":[{"username":"alex","role":"operator"}]}`) {
+		t.Fatalf("targets for camera A: %s", got)
+	}
+	if res, _ := doAs(t, ts, at.guard, "GET", path, nil); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer targets: %d", res.StatusCode)
+	}
+	if res, _ := doAs(t, ts, at.limited, "GET", path, nil); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("targets of a hidden alarm: %d", res.StatusCode)
+	}
+
 	res, body := doAs(t, ts, at.op, "POST", path, map[string]string{"to": " Alex ", "note": "Please check the gate"})
 	a := decodeAlarm(t, body)
 	if res.StatusCode != http.StatusOK || a.ClaimedBy != "alex" || a.ForwardedTo != "alex" || a.State != store.AlarmInHand {
@@ -338,6 +358,9 @@ func TestForwardAlarmAPI(t *testing.T) {
 
 	// Kim sees camera B, so an alarm there can go to her.
 	b := at.start(t, "Yard", at.camB, "intruder")
+	if got := targets(at.op, b); !strings.Contains(got, `[{"username":"alex","role":"operator"},{"username":"kim","role":"operator"}]`) {
+		t.Fatalf("targets for camera B: %s", got)
+	}
 	if res, body := doAs(t, ts, at.op, "POST", fmt.Sprintf("/api/v1/alarms/%d/forward", b), map[string]string{"to": "kim"}); res.StatusCode != http.StatusOK {
 		t.Fatalf("forward to kim: %d %s", res.StatusCode, body)
 	}

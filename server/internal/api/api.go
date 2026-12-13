@@ -219,6 +219,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/alarms/{id}/notes", s.require(operator, s.addAlarmNote))
 	mux.Handle("POST /api/v1/alarms/{id}/resolve", s.require(operator, s.resolveAlarm))
 	mux.Handle("POST /api/v1/alarms/{id}/snooze", s.require(operator, s.snoozeAlarm))
+	mux.Handle("GET /api/v1/alarms/{id}/forward", s.require(operator, s.forwardTargets))
 	mux.Handle("POST /api/v1/alarms/{id}/forward", s.require(operator, s.forwardAlarm))
 	mux.Handle("GET /api/v1/alarm-settings", s.require(viewer, s.getAlarmSettings))
 	mux.Handle("PUT /api/v1/alarm-settings", s.require(admin, s.putAlarmSettings))

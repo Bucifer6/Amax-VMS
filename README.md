@@ -171,6 +171,7 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `POST /api/v1/alarms/{id}/notes` `{"text"}` | operator | Add a note, up to 2000 characters |
 | `POST /api/v1/alarms/{id}/resolve` `{"disposition": "false_environment", "note": "Fox on the fence"}` | operator | Close the handling of an alarm with an outcome from the alarm settings and an optional note. It acknowledges the alarm too if nobody had |
 | `POST /api/v1/alarms/{id}/snooze` `{"minutes": 15, "note"}` | operator | Hide an unacknowledged alarm from the waiting queue for 1 to 480 minutes; it comes back by itself. `{"minutes": 0}` brings it back now |
+| `GET /api/v1/alarms/{id}/forward` | operator | Who the alarm can be forwarded to: `{"users": [{"username", "role"}]}`, the enabled operators and admins, other than you, who can see its camera |
 | `POST /api/v1/alarms/{id}/forward` `{"to": "alex", "note"}` | operator | Pass an unacknowledged alarm to another operator or admin who can see its camera. It is claimed for them |
 | `GET /api/v1/alarm-settings` | viewer | How alarms are handled: `priorities` (an admin's priority for a kind, 1 to 4), `dispositions` (the outcomes: `code` and `label`), `require_disposition`, and `escalation` (minutes by priority `"1"` to `"4"`, 0 for never), with the built-in `default_priorities` and `fallback_priority` |
 | `PUT /api/v1/alarm-settings` | admin | Change the alarm settings. Fields left out keep their defaults |

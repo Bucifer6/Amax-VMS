@@ -285,24 +285,14 @@ func (s *Server) forwardAlarm(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "forward alarm", err)
 		return
 	}
-	switch {
-	case u.Disabled:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": u.Username + "'s account is disabled"})
-		return
-	case !u.Role.AtLeast(store.RoleOperator):
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": u.Username + " is a viewer and can't handle alarms"})
+	cam, err := s.alarmCamera(r, a)
+	if err != nil {
+		s.internalError(w, "forward alarm", err)
 		return
 	}
-	if target := (principal{Name: u.Username, Role: u.Role, UserID: u.ID, Access: u.Access}); !target.allowsAll() {
-		cam, err := s.Store.Camera(ctx, a.CameraID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.internalError(w, "forward alarm", err)
-			return
-		}
-		if err != nil || !target.mayUse(cam) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": u.Username + " can't see this alarm's camera"})
-			return
-		}
+	if why := forwardRefusal(u, cam); why != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": why})
+		return
 	}
 	a, entry, err := s.Store.ForwardAlarm(ctx, a.ID, user, u.Username, req.Note, time.Now())
 	if s.alarmError(w, "forward alarm", err) {
@@ -313,4 +303,59 @@ func (s *Server) forwardAlarm(w http.ResponseWriter, r *http.Request) {
 	s.publish(AlarmClaimed, a.CameraID, alarmData(a, map[string]any{"by": a.ClaimedBy}))
 	s.publish(AlarmForwarded, a.CameraID, alarmData(a, map[string]any{"by": user, "to": u.Username, "note": entry.Text}))
 	writeJSON(w, http.StatusOK, a)
+}
+
+// alarmCamera loads an alarm's camera, or a zero camera when it has none
+// (or it was removed since).
+func (s *Server) alarmCamera(r *http.Request, a store.Alarm) (store.Camera, error) {
+	cam, err := s.Store.Camera(r.Context(), a.CameraID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Camera{}, nil
+	}
+	return cam, err
+}
+
+// forwardRefusal says why an alarm on cam can't go to u, or "" when it
+// can: they must be enabled, handle alarms and see the camera.
+func forwardRefusal(u store.User, cam store.Camera) string {
+	switch {
+	case u.Disabled:
+		return u.Username + "'s account is disabled"
+	case !u.Role.AtLeast(store.RoleOperator):
+		return u.Username + " is a viewer and can't handle alarms"
+	}
+	if p := (principal{Name: u.Username, Role: u.Role, UserID: u.ID, Access: u.Access}); !p.allowsAll() && (cam.ID == 0 || !p.mayUse(cam)) {
+		return u.Username + " can't see this alarm's camera"
+	}
+	return ""
+}
+
+// forwardTargets lists who the alarm can be forwarded to: enabled
+// operators and admins, other than the user, who can see its camera.
+func (s *Server) forwardTargets(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.alarmFor(w, r)
+	if !ok {
+		return
+	}
+	cam, err := s.alarmCamera(r, a)
+	if err != nil {
+		s.internalError(w, "list forward targets", err)
+		return
+	}
+	users, err := s.Store.Users(r.Context())
+	if err != nil {
+		s.internalError(w, "list forward targets", err)
+		return
+	}
+	type target struct {
+		Username string     `json:"username"`
+		Role     store.Role `json:"role"`
+	}
+	out := []target{}
+	for _, u := range users {
+		if !strings.EqualFold(u.Username, who(r).Name) && forwardRefusal(u, cam) == "" {
+			out = append(out, target{u.Username, u.Role})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
