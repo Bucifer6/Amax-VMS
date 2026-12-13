@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -291,7 +292,7 @@ func (d *Dispatcher) DeliverNow(ctx context.Context, h store.Webhook, e Event) e
 func (d *Dispatcher) post(ctx context.Context, h store.Webhook, eventType, eventID string, body []byte) error {
 	client := d.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = outbound.Client(10 * time.Second)
 	}
 	ts := d.clock().Unix()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL, bytes.NewReader(body))

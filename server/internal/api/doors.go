@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/accessctl"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -236,7 +237,7 @@ func (s *Server) unlockDoor(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("User-Agent", "amaxvms/"+Version)
 	client := s.DoorClient
 	if client == nil {
-		client = http.DefaultClient
+		client = outbound.Client(10 * time.Second)
 	}
 	user := who(r).Name
 	resp, err := client.Do(req)

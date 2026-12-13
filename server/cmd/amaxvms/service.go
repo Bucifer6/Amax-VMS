@@ -35,6 +35,7 @@ func install(args []string) error {
 	retention := fs.Int("retention-days", 30, "days to keep recordings")
 	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk (0: automatic)")
 	recordings := fs.String("recordings", "", "folder for recordings on a disk of their own, such as D:\\AmaxRecordings (default: in the data directory)")
+	allowLocal := fs.Bool("allow-local-calls", false, "let webhooks, rule actions, door unlock addresses and access systems call this computer itself (127.0.0.1)")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -80,6 +81,11 @@ func install(args []string) error {
 	serveArgs := serviceArgs(dataDir, *listen, *retention, *minFreeGB)
 	if recDir != "" {
 		serveArgs = append(serveArgs, "-recordings", recDir)
+	}
+	if *allowLocal {
+		// Written with its value, as the Admin Tool reads every flag the
+		// service is given as taking one.
+		serveArgs = append(serveArgs, "-allow-local-calls=true")
 	}
 	if err := installService(installed, dataDir, recDir, serveArgs); err != nil {
 		return err

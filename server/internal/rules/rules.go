@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -673,7 +674,7 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 	case store.ActionHTTP:
 		client := e.HTTP
 		if client == nil {
-			client = &http.Client{Timeout: 10 * time.Second}
+			client = outbound.Client(10 * time.Second)
 		}
 		vals := e.values(r, cam, ev, kind, what)
 		var body io.Reader
@@ -925,7 +926,7 @@ func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) erro
 	}
 	client := e.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = outbound.Client(10 * time.Second)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.URL, bytes.NewReader(body))
 	if err != nil {

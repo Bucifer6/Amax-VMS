@@ -47,6 +47,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -127,6 +128,7 @@ func serve(ctx context.Context, args []string) error {
 	analyticsEvery := fs.Duration("analytics-interval", time.Second, "time between the pictures the server's own analytics look at, per camera")
 	ntpListen := fs.String("ntp-listen", ":123", "UDP address of the server's NTP service, which cameras set their clocks from (empty: off; cameras then have their clocks set directly)")
 	logFile := fs.String("log", "", "append the log to this file instead of the console, as the service does on Windows and macOS")
+	fs.BoolVar(&outbound.AllowLoopback, "allow-local-calls", false, "let webhooks, rule actions, door unlock addresses and access systems call this computer itself (127.0.0.1), such as a Node-RED on the same computer")
 	fs.Parse(args)
 
 	var out io.Writer = os.Stderr

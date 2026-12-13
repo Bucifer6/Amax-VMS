@@ -108,6 +108,8 @@ func (f *fakeStore) StartAlarmPriority(_ context.Context, cam int64, kind, sourc
 	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at, Priority: priority}, true, nil
 }
 func (f *fakeStore) EndAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
 }
 

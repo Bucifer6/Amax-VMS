@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -84,9 +85,9 @@ func New(sys store.AccessSystem) (Connector, *Pin, error) {
 	h := &httpClient{
 		base: strings.TrimRight(sys.Address, "/"),
 		user: sys.Username, pass: sys.Password,
-		c: &http.Client{Transport: p.transport(), Timeout: 60 * time.Second,
+		c: &http.Client{Transport: outbound.Wrap(p.transport()), Timeout: 60 * time.Second,
 			// Never follow a redirect with credentials somewhere else.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+			CheckRedirect: outbound.NoRedirects},
 	}
 	switch sys.Kind {
 	case store.Access2N:

@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -285,5 +287,18 @@ func TestDeliverNowReportsFailure(t *testing.T) {
 	err := d.DeliverNow(context.Background(), store.Webhook{URL: srv.URL, Secret: "x"}, New(WebhookTest, 0, nil))
 	if err == nil {
 		t.Fatal("expected an error for HTTP 404")
+	}
+}
+
+func TestWebhookCannotReachThisComputer(t *testing.T) {
+	defer func(v bool) { outbound.AllowLoopback = v }(outbound.AllowLoopback)
+	outbound.AllowLoopback = false
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	defer srv.Close()
+	d := &Dispatcher{}
+	err := d.DeliverNow(context.Background(), store.Webhook{URL: srv.URL + "/hook", Secret: "s"}, Event{Type: "test", ID: "1"})
+	if !errors.Is(err, outbound.ErrRefused) || hit {
+		t.Fatalf("got %v, reached %v: a webhook must not call the server's own computer", err, hit)
 	}
 }
