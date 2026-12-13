@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -389,6 +390,13 @@ func serve(ctx context.Context, args []string) error {
 		// RTSPS where they can.
 		go apiServer.SecureCameras(ctx)
 	}
+
+	// The health monitor checks every part of the system every 30
+	// seconds and raises health.problem events for what stays wrong.
+	if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
+		apiServer.CertExpires = leaf.NotAfter
+	}
+	go apiServer.RunHealth(ctx)
 
 	// Headers must come within 10 seconds and bodies keep arriving (the
 	// API's handler sees to that), and a connection left idle between

@@ -202,7 +202,8 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/audit.csv?actor=...&action=...&q=...&after=...&before=...` | admin | The entries the same filters pick as CSV, newest first, at most 100,000 (`X-Truncated: true` when there were more). Audited as `audit.export` |
 | `GET/PUT /api/v1/audit/settings` `{"retention_days": 365}` | admin | How long the audit log is kept: 30 to 3660 days, or 0 to keep it forever (default 365). `GET` also gives `default_retention_days`, `min_retention_days` and `max_retention_days`. Keeping it for less time needs `"password"` (and `"code"`, with two-factor sign-in) unless you signed in within the last 10 minutes; without them the answer is 403 with `"password_required": true` |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
-| `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
+| `GET /api/v1/status` | viewer | Each stream's state (online, recording, viewers) under `streams`, whether the media server is `available` (installed) and `running` (answering), and `checked_at`, when it last answered |
+| `GET /api/v1/health/overview` | operator | Everything wrong with the system in one answer: `status` (`ok`, `warning` or `critical`), `checked_at`, `problems`, and the state of the `cameras`, `storage`, `integrations`, `access_systems`, `media_server`, `certificate`, `last_backup_at`, `ai` and `server`. See [System health](#system-health) |
 | `GET /api/v1/streaming`, `PUT /api/v1/streaming` `{"max_outbound_mbps", "max_streams_per_user", "max_viewers_per_stream"}` | admin | Live video limits; `GET` also shows the live load and how cameras are reached. See [Many viewers at once](#many-viewers-at-once) |
 | `GET /api/v1/system/log?lines=500&filter=onvif` | admin | The newest lines of the server's log, with the media server's: `lines` (default 500, at most 3000), and `filter` keeps lines containing that text, case ignored |
 | `GET /api/v1/remote`, `PUT /api/v1/remote` `{"address", "join_key", "clear_join_key"}` | admin | Remote access: the relay `address`, `join_key_set`, `site_id`, `status` and any `error`. An empty `join_key` keeps the saved one. See [Remote access](#remote-access) |
@@ -241,7 +242,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
 | `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. The app draws PDF plans itself and sends the first page as a PNG |
-| `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
+| `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; operators also get health and media server events; admins also get security events |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
 | `DELETE /api/v1/webhooks/{id}` | admin | Remove a webhook |
@@ -379,13 +380,38 @@ Measured with `cmd/camsim` (8 simulated cameras at 720p, RTSPS) and `tools/loadt
 cd server/tools/loadtest && go run . -server https://<server> -user <name> -token <session token> -paths cam1_lo,cam2_lo -viewers 100 -for 30s
 ```
 
+## System health
+
+**Health** (operators and admins) shows everything wrong with the system in one place, worst first, so a silent failure doesn't go unnoticed until someone needs the video. The server checks every 30 seconds:
+
+| Area | Problem | Severity |
+| --- | --- | --- |
+| `server` | The media server (MediaMTX) is not installed, has stopped answering, or stopped 3 times in 10 minutes | critical |
+| `cameras` | A camera is offline | critical |
+| `recording` | A camera should be recording now (by its schedule, or on demand) but isn't | critical |
+| `storage` | The recordings disk can't be read, or has less than half the free space the server keeps (`-min-free-gb`): deleting the oldest recordings can't keep up, so recording may stop | critical |
+| `storage` | At today's rate the disk can't hold every camera's retention, so the oldest recordings go early | warning |
+| `integrations` | An integration is not connected, or has sent nothing for longer than its **Expect a message every** setting | warning |
+| `access` | The server can't connect to an access control system it should | warning |
+| `time` | A camera's clock was last measured further out than the allowed drift, even in **Measure only** or for a camera whose clock is left alone | warning |
+| `certificate` | The server's certificate has expired (critical), or expires within 30 days | warning |
+| `backup` | The settings were never backed up, or not for 30 days (the app's and the Admin Tool's backups both count) | warning |
+
+While the media server is down, that is one problem: cameras are counted offline but not each listed, and their `camera.offline` and `recording.stopped` events wait until it is back. Cameras that are still not back 15 seconds after it returns get their own.
+
+A problem must last a minute before it is raised, so a camera rebooting or the media server restarting doesn't raise one. Then the server sends a `health.problem` event, which the app shows at once and which can start [rules](#rules), and a `health.resolved` event when it clears. Each problem has a `key` that stays the same while it lasts, such as `camera.offline:3` or `integration.silent:2`. The health page lists only raised problems, with when each began (`since`). Problems are not remembered across a restart: one still there a minute after the server starts is raised again.
+
+Someone limited to some cameras sees the problems and counts of their cameras, the integrations and access systems linked to them (through points and doors), and the problems of the whole server, such as the media server or the disk.
+
+**Integrations and access systems.** Each shows `connected`, `disconnected`, `silent` or `off` (turned off), with when it last sent something (`last_message_at`, `last_event_at`). A serial panel or MQTT broker counts any line or message on its topics (not retained ones, which the broker keeps from before); an HTTP integration any call with its token. An HTTP integration, or an access system that sends events, has no link the server can watch, so it shows connected while it is on. Give an HTTP integration an **Expect a message every** time to notice when it goes quiet.
+
 ## Events and webhooks
 
 | Event | When |
 | --- | --- |
 | `camera.added`, `camera.removed` | A camera is added or removed |
 | `camera.changed` | An admin renamed a camera or moved it to another group |
-| `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
+| `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 3 seconds) |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
 | `recording.manual` | Someone started a camera recording by hand, or stopped it: `data.by` and `data.until` (empty when it stopped). Everyone who can see the camera gets it |
 | `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history. Every alarm event also has `data.priority`, 1 (low) to 4 (critical) |
@@ -404,6 +430,10 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | `incident.closed` | Someone closed an incident. The same fields as `incident.created` |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
+| `media.down` | The media server (MediaMTX) stopped answering 3 checks in a row, so no camera shows live video or records. `data.since` and `data.error`. Every stream is then shown offline and not recording, without a `camera.offline` for each. Operators and admins |
+| `media.up` | The media server answers again: `data.down_since`. Cameras still not back 15 seconds later get their own `camera.offline` or `recording.stopped`. Operators and admins |
+| `health.problem` | A problem on the health page has lasted a minute: `data.key` (stays the same while it lasts, such as `camera.offline:3`), `data.area`, `data.severity` (`critical` or `warning`), `data.title`, `data.detail`, `data.since`, and when they apply `data.integration_id`, `data.access_system_id` and `data.cameras`. The camera is the event's own. Operators and admins; someone limited to some cameras gets those about their cameras and about the whole server. See [System health](#system-health) |
+| `health.resolved` | A problem `health.problem` announced has cleared: the same fields, without `data.detail` |
 | `storage.pruned` | The recordings disk was nearly full, so the oldest recordings were deleted early. `data.files`, `data.bytes`, `data.free`. Admins only |
 | `webhook.test` | The test button was pressed |
 
@@ -489,6 +519,7 @@ When:
 - a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
 - someone fails to sign in;
 - the disk fills up and the oldest recordings are deleted early;
+- a problem on the [health page](#system-health) has lasted a minute (event `health.problem`), in any area or chosen areas (`cameras`, `recording`, `storage`, `integrations`, `access`, `server`, `time`, `certificate`, `backup`), such as emailing the installer when a fire panel goes quiet. An integration's or access system's problem counts as on the cameras linked to it. A problem runs a rule once per cooldown;
 - something [taught to the footage search](#searching-footage-for-people-and-vehicles) is seen, such as a hi-vis vest or a forklift, for anything taught or chosen classes (event `object.class`). It comes a few seconds after the person or vehicle leaves the camera's view, once the search model has looked at its picture, and a bookmark from it starts just before it came into view.
 
 Only while: each condition names a detector or zone and the state it must be in, such as "only while the intruder alarm set point is active". All conditions must hold.
@@ -705,7 +736,10 @@ without saving.
    is stored encrypted and never shown again.
 
 Live clients and webhooks get a `door.event` for each event. Users limited
-to some cameras only see the doors of those cameras.
+to some cameras only see the doors of those cameras. The list of systems
+gives each connected one's `status`, with `last_event_at`, its last door
+event since the server started; the [health page](#system-health) shows
+every system's state and last door event.
 
 ## Integrations
 
@@ -735,6 +769,13 @@ these alarms like any other. Points appear as `point.changed` events.
 
 New points are named after their key; name them, set what they are and link
 cameras by tapping them in the list.
+
+**Expect a message every** (`config.silent_minutes`, 1 to 10080 minutes, or
+0 for no check) suits a panel or system that sends something regularly,
+such as a heartbeat or polling line. When nothing comes for that long, the
+integration shows `silent` and the [health page](#system-health) raises a
+problem. The list of integrations gives `last_message_at`, when it last
+sent anything, kept across restarts (saved at most once a minute).
 
 ### External data
 

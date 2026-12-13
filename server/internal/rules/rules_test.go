@@ -429,6 +429,64 @@ func TestAlarmEscalatedStartsRules(t *testing.T) {
 	}
 }
 
+// A health problem starts rules for its area; each problem has its own
+// cooldown, so a second panel going quiet still sends its message.
+func TestHealthProblemStartsRules(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Gate", Group: "Site A"}},
+		rules: []store.Rule{
+			{ID: 1, Name: "Panels", Enabled: true, Cooldown: 3600,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{store.HealthIntegrations}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+			{ID: 2, Name: "Site A cameras", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Groups: []string{"Site A"}},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}}},
+			{ID: 3, Name: "Doors", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{store.HealthAccess}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+		},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	problem := func(cam int64, area, key, title string) events.Event {
+		return events.New(store.RuleHealthProblem, cam, map[string]any{"area": area, "key": key, "title": title, "severity": "warning"})
+	}
+	e.Handle(ctx, problem(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet"))
+	e.Handle(ctx, problem(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet")) // in its cooldown
+	e.Handle(ctx, problem(0, store.HealthIntegrations, "integration.disconnected:4", "BMS is not connected"))
+	e.Handle(ctx, problem(1, store.HealthCameras, "camera.offline:1", "Gate is offline"))
+	e.Handle(ctx, problem(0, store.HealthStorage, "storage.full", "The recordings disk is full")) // no rule for it
+	// An access system's problem is about the cameras at its doors.
+	doors := problem(0, store.HealthAccess, "access.disconnected:2", "Gate 2N is not connected")
+	doors.Data["cameras"] = []int64{1}
+	e.Handle(ctx, doors)
+	gone := problem(0, store.HealthAccess, "access.disconnected:5", "Old unit is not connected")
+	gone.Data["cameras"] = []int64{99} // removed since
+	e.Handle(ctx, gone)
+	e.Wait()
+	st.mu.Lock()
+	alarms := slices.Clone(st.alarms)
+	bookmarks := slices.Clone(st.bookmarks)
+	st.mu.Unlock()
+	sort.Strings(alarms)
+	if strings.Join(alarms, "|") != "0 rule Doors: Old unit is not connected|0 rule Panels: BMS is not connected|0 rule Panels: Fire panel has gone quiet|1 rule Doors: Gate 2N is not connected" {
+		t.Errorf("alarms = %q", alarms)
+	}
+	sort.Slice(bookmarks, func(i, j int) bool { return bookmarks[i].Note < bookmarks[j].Note })
+	if len(bookmarks) != 2 || bookmarks[0].CameraID != 1 || bookmarks[0].Note != "Gate 2N is not connected" || bookmarks[1].CameraID != 1 || bookmarks[1].Note != "Gate is offline" {
+		t.Errorf("bookmarks = %+v", bookmarks)
+	}
+
+	bad := store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{"Cameras", "panels"}}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), `unknown health area "panels"`) {
+		t.Fatalf("bad area: %v", err)
+	}
+	good := store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{" Storage ", "server"}}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}
+	if err := good.Validate(); err != nil || strings.Join(good.When.Kinds, ",") != "server,storage" {
+		t.Fatalf("areas: %v %v", err, good.When.Kinds)
+	}
+}
+
 func TestMessage(t *testing.T) {
 	m := string(Message("VMS <vms@example.com>", []string{"a@example.com", "b@example.com"}, "Person on Gate\r\nBcc: x@evil", "Line 1\n.dot\n", time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)))
 	for _, want := range []string{

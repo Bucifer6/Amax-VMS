@@ -94,7 +94,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if (!admin && !forViewers(e.Type)) || e.Type == store.RuleUserAction {
+			if (!admin && !forViewers(e.Type) && !(p.Role.AtLeast(store.RoleOperator) && forOperators(e.Type))) || e.Type == store.RuleUserAction {
 				// What users do is in the audit log; apps don't need it live.
 				continue
 			}
@@ -118,6 +118,11 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if (e.Type == IncidentCreated || e.Type == IncidentChanged || e.Type == IncidentClosed) && !incidentAllowed(allowed, e.Data["cameras"]) {
+					continue
+				}
+				// An integration's or access system's health goes to users
+				// who see one of the cameras linked to it.
+				if (e.Type == HealthProblemRaised || e.Type == HealthProblemResolved) && e.Data["cameras"] != nil && !anyAllowed(allowed, e.Data["cameras"]) {
 					continue
 				}
 			}
@@ -154,11 +159,14 @@ func forViewers(typ string) bool {
 }
 
 // status returns each stream's live state, as last seen in MediaMTX.
+// running says whether MediaMTX answers (while it doesn't, every stream
+// is offline and not recording), and checked_at when it last did.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if s.Monitor == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"available": false, "streams": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "running": false, "streams": []any{}})
 		return
 	}
+	state := s.Monitor.State()
 	streams := s.Monitor.Status()
 	if p := who(r); !p.allowsAll() {
 		ids, err := s.restriction(r.Context(), p)
@@ -174,7 +182,11 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		}
 		streams = kept
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": true, "streams": streams})
+	out := map[string]any{"available": true, "running": state.Running, "streams": streams}
+	if !state.CheckedAt.IsZero() {
+		out["checked_at"] = state.CheckedAt.UTC()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {

@@ -131,6 +131,9 @@ type Server struct {
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
 	// from the disk size.
 	MinFree uint64
+	// CertExpires is when the server's TLS certificate expires, for the
+	// health page; zero when not known.
+	CertExpires time.Time
 
 	// MediaAPIUser and MediaAPIPass are the only credentials media-auth
 	// accepts for MediaMTX's local API.
@@ -138,6 +141,7 @@ type Server struct {
 
 	usage usageCache
 	admit admission
+	watch healthMonitor
 
 	setupMu    sync.Mutex
 	limiter    loginLimiter
@@ -206,6 +210,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/point", s.require(operator, s.ptzPoint))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
+	mux.Handle("GET /api/v1/health/overview", s.require(operator, s.healthOverview))
 	mux.Handle("GET /api/v1/analytics/live", s.require(viewer, s.liveBoxes))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))

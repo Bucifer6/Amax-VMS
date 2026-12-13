@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net/http"
@@ -211,8 +212,9 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	if ev.CameraID != 0 {
 		cams = []int64{ev.CameraID}
 	}
-	var door, point int64
+	var door, point, subject int64
 	var removed store.Camera
+	kind, _ := ev.Data["kind"].(string)
 	switch ev.Type {
 	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleAlarmEscalated, store.RuleCameraAdded, store.RuleCameraChanged:
 	case store.RuleCameraOffline, store.RuleCameraOnline, store.RuleRecordingStarted, store.RuleRecordingStopped:
@@ -243,6 +245,18 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	case store.RuleLoginFailed, store.RuleDiskFull, store.RuleObjectClass, store.RuleButton, store.RuleTime:
 	case store.RuleData:
 		cams = toInts(ev.Data["cameras"])
+	case store.RuleHealthProblem:
+		// Kinds pick the area; each problem has its own cooldown.
+		kind, _ = ev.Data["area"].(string)
+		key, _ := ev.Data["key"].(string)
+		h := fnv.New64a()
+		h.Write([]byte(key))
+		subject = int64(h.Sum64() >> 1)
+		if len(cams) == 0 {
+			// An integration's or access system's problem is about the
+			// cameras linked to it.
+			cams = toInts(ev.Data["cameras"])
+		}
 	default:
 		return
 	}
@@ -254,7 +268,6 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	}
 	var loaded []store.Camera
 	loadedOK := false
-	kind, _ := ev.Data["kind"].(string)
 	now := e.now()
 	for _, r := range list {
 		if !r.Enabled || r.When.Event != typ || (only != 0 && r.ID != only) {
@@ -273,7 +286,7 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 				}
 			}
 			loadedOK = true
-			if len(cams) > 0 && len(loaded) == 0 && door == 0 && point == 0 {
+			if len(cams) > 0 && len(loaded) == 0 && door == 0 && point == 0 && subject == 0 {
 				return // camera removed meanwhile
 			}
 		}
@@ -295,7 +308,7 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 				cam = loaded[0]
 			}
 		}
-		if !ok || !e.holds(ctx, r) || !e.due(r, cam.ID, door+point, now) {
+		if !ok || !e.holds(ctx, r) || !e.due(r, cam.ID, door+point+subject, now) {
 			continue
 		}
 		// The rule's response plan goes with the alarm that started it.
@@ -480,6 +493,8 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 			return src + ": " + str("text")
 		}
 		return str("text")
+	case store.RuleHealthProblem:
+		return str("title")
 	case store.RuleObjectClass:
 		what := kind
 		if what != "" {

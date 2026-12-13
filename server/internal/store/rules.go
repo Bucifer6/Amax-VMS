@@ -66,6 +66,10 @@ const (
 	// till receipt, sent by another system; Sources limits the HTTP
 	// integrations it comes from and Match the text it contains.
 	RuleData = "data.received"
+	// RuleHealthProblem is a problem the health check found and that
+	// lasted a minute, such as a camera offline, the media server
+	// stopped or a panel gone quiet; Kinds picks areas (HealthAreas).
+	RuleHealthProblem = "health.problem"
 )
 
 // UserActionKinds are the kinds of user action a rule can pick, for
@@ -114,7 +118,7 @@ var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleAlarmEscalated, Ru
 	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass,
 	RuleCameraAdded, RuleCameraRemoved, RuleCameraChanged, RuleRecordingStarted, RuleRecordingStopped,
 	RuleServerStarted, RuleServerStopping, RuleMailFailed, RuleUserAction,
-	RuleButton, RuleTime, RuleData}
+	RuleButton, RuleTime, RuleData, RuleHealthProblem}
 
 // Rule actions.
 const (
@@ -369,6 +373,13 @@ func (r *Rule) Validate() error {
 		for _, k := range r.When.Kinds {
 			if !slices.Contains(UserActionKinds, k) {
 				return badRule("unknown user action %q", k)
+			}
+		}
+	}
+	if r.When.Event == RuleHealthProblem {
+		for _, k := range r.When.Kinds {
+			if !slices.Contains(HealthAreas, k) {
+				return badRule("unknown health area %q; use %s", k, strings.Join(HealthAreas, ", "))
 			}
 		}
 	}

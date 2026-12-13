@@ -51,6 +51,10 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "settings.backup", fmt.Sprintf("%d cameras, %d users, %d rules", m.Cameras, m.Users, m.Rules))
+	// For the health page, which warns when the last backup is old.
+	if err := s.Store.SetLastBackup(r.Context(), time.Now()); err != nil {
+		s.Log.Warn("cannot save when the settings were backed up", "err", err)
+	}
 	name := "amax-vms-settings-" + time.Now().Format("2006-01-02") + ".amaxbackup"
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
