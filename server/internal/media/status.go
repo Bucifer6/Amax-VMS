@@ -73,7 +73,16 @@ type Monitor struct {
 	down     bool
 	baseline map[string]PathStatus
 	settle   time.Time
+	// offAt and stopAt are when a path was first seen offline, or not
+	// recording, before that is announced (see OfflineHold).
+	offAt, stopAt map[string]time.Time
 }
+
+// OfflineHold is how long a camera must stay offline, or stop
+// recording, before it is announced. A camera back within it (a network
+// blip, MediaMTX reloading a path) raises no event either way, so
+// "camera offline" rules don't fire for every camera at once.
+var OfflineHold = 20 * time.Second
 
 // DownAfter is how many polls in a row must fail before MediaMTX counts
 // as down: 3 polls, about 9 seconds.
@@ -189,7 +198,14 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
 	var list apiPathList
-	if err := m.get(ctx, client, "/v3/paths/list?itemsPerPage=1000", &list); err != nil {
+	if err := m.getAll(ctx, client, "/v3/paths/list", func(raw json.RawMessage) error {
+		var page apiPathList
+		if err := json.Unmarshal(raw, &page.Items); err != nil {
+			return err
+		}
+		list.Items = append(list.Items, page.Items...)
+		return nil
+	}); err != nil {
 		if ctx.Err() == nil {
 			m.failed(err)
 		}
@@ -198,20 +214,21 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	// Who watches what: WebRTC and RTSPS sessions carry the user name.
 	perUser := map[string]int{}
 	for _, kind := range []string{"webrtcsessions", "rtspssessions"} {
-		var sessions struct {
-			Items []struct {
+		_ = m.getAll(ctx, client, "/v3/"+kind+"/list", func(raw json.RawMessage) error {
+			var page []struct {
 				State string `json:"state"`
 				User  string `json:"user"`
-			} `json:"items"`
-		}
-		if err := m.get(ctx, client, "/v3/"+kind+"/list?itemsPerPage=1000", &sessions); err != nil {
-			continue
-		}
-		for _, it := range sessions.Items {
-			if it.State == "read" {
-				perUser[it.User]++
 			}
-		}
+			if err := json.Unmarshal(raw, &page); err != nil {
+				return err
+			}
+			for _, it := range page {
+				if it.State == "read" {
+					perUser[it.User]++
+				}
+			}
+			return nil
+		})
 	}
 
 	now := time.Now()
@@ -267,12 +284,14 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		// they were before MediaMTX stopped.
 		m.settle = now.Add(mediaSettle)
 	}
-	quiet := false
+	quiet, hold := false, OfflineHold
 	if !m.settle.IsZero() {
 		if now.Before(m.settle) {
 			quiet = true
 		} else {
-			prev, m.baseline, m.settle = m.baseline, nil, time.Time{}
+			// Cameras have had mediaSettle to reconnect, which is hold
+			// enough: those still off are announced now.
+			prev, m.baseline, m.settle, hold = m.baseline, nil, time.Time{}, 0
 		}
 	}
 	if prevAt.IsZero() {
@@ -287,25 +306,63 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	if !seeded || quiet || m.Bus == nil {
 		return nil
 	}
-	for name, now := range next {
+	m.mu.Lock()
+	var out []events.Event
+	for name, st := range next {
 		was, known := prev[name]
-		data := map[string]any{"path": name, "role": now.Role}
-		if now.Online != was.Online && (known || now.Online) {
-			typ := events.CameraOffline
-			if now.Online {
-				typ = events.CameraOnline
-			}
-			m.Bus.Publish(events.New(typ, now.CameraID, data))
+		if e, ok := change(st, now, hold, &m.offAt, st.Online, was.Online, known, events.CameraOnline, events.CameraOffline); ok {
+			out = append(out, e)
 		}
-		if now.Recording != was.Recording && (known || now.Recording) {
-			typ := events.RecordingStop
-			if now.Recording {
-				typ = events.RecordingStart
-			}
-			m.Bus.Publish(events.New(typ, now.CameraID, data))
+		if e, ok := change(st, now, hold, &m.stopAt, st.Recording, was.Recording, known, events.RecordingStart, events.RecordingStop); ok {
+			out = append(out, e)
 		}
 	}
+	for _, held := range []map[string]time.Time{m.offAt, m.stopAt} {
+		for name := range held {
+			if _, ok := next[name]; !ok {
+				delete(held, name) // the camera was removed
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, e := range out {
+		m.Bus.Publish(e)
+	}
 	return nil
+}
+
+// change works out the event, if any, for one state of a path (online,
+// or recording): on is the state now, was at the last poll. Going off is
+// held for hold in held; coming back on within it raises nothing.
+func change(st PathStatus, now time.Time, hold time.Duration, held *map[string]time.Time, on, was, known bool, onType, offType string) (events.Event, bool) {
+	if *held == nil {
+		*held = map[string]time.Time{}
+	}
+	name, cam := st.Path, st.CameraID
+	data := map[string]any{"path": name, "role": st.Role}
+	since, holding := (*held)[name]
+	switch {
+	case on && holding:
+		// Back before it was announced as off.
+		delete(*held, name)
+		return events.Event{}, false
+	case on && !was:
+		return events.New(onType, cam, data), true
+	case !on && (was && known || holding):
+		if !holding {
+			since = now
+			(*held)[name] = since
+		}
+		if now.Sub(since) < hold {
+			return events.Event{}, false
+		}
+		delete(*held, name)
+		if !since.Equal(now) {
+			data["since"] = since.UTC()
+		}
+		return events.New(offType, cam, data), true
+	}
+	return events.Event{}, false
 }
 
 // failed counts a poll MediaMTX didn't answer. At DownAfter in a row,
@@ -340,6 +397,38 @@ func (m *Monitor) failed(err error) {
 	if m.Bus != nil {
 		m.Bus.Publish(events.New(events.MediaDown, 0, data))
 	}
+}
+
+// listPageSize is how many items a MediaMTX list answer holds.
+const listPageSize = 1000
+
+// maxPages bounds reading one list, in case an answer's page count is
+// wrong.
+const maxPages = 100
+
+// getAll reads every page of a MediaMTX list and hands each page's items
+// to items. Reading only the first page would leave a large site's
+// cameras past it with no state and no events, and their viewers
+// uncounted.
+func (m *Monitor) getAll(ctx context.Context, client *http.Client, path string, items func(json.RawMessage) error) error {
+	for page := 0; page < maxPages; page++ {
+		var p struct {
+			PageCount int             `json:"pageCount"`
+			Items     json.RawMessage `json:"items"`
+		}
+		if err := m.get(ctx, client, fmt.Sprintf("%s?itemsPerPage=%d&page=%d", path, listPageSize, page), &p); err != nil {
+			return err
+		}
+		if len(p.Items) > 0 {
+			if err := items(p.Items); err != nil {
+				return err
+			}
+		}
+		if page+1 >= p.PageCount {
+			return nil
+		}
+	}
+	return nil
 }
 
 func (m *Monitor) get(ctx context.Context, client *http.Client, path string, out any) error {

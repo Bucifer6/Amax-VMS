@@ -14,6 +14,8 @@ import (
 )
 
 func TestMonitorPublishesChanges(t *testing.T) {
+	defer func(d time.Duration) { OfflineHold = d }(OfflineHold)
+	OfflineHold = 0
 	var online atomic.Bool
 	online.Store(true)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +75,103 @@ func TestMonitorPublishesChanges(t *testing.T) {
 	e := <-ch
 	if e.Type != events.CameraOnline {
 		t.Errorf("want camera.online first, got %s", e.Type)
+	}
+}
+
+// Every MediaMTX reload or short network blip announced each camera
+// offline and recording stopped, then back again seconds later, so
+// "camera offline" rules fired for every camera at once. Now going off
+// is announced only once it has lasted OfflineHold.
+func TestMonitorHoldsOfflineBriefly(t *testing.T) {
+	defer func(d time.Duration) { OfflineHold = d }(OfflineHold)
+	OfflineHold = 200 * time.Millisecond
+	var online atomic.Bool
+	online.Store(true)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v3/paths/list" {
+			w.WriteHeader(404)
+			return
+		}
+		fmt.Fprintf(w, `{"items":[{"name":"cam1_hi","online":%t,"recording":%t}]}`, online.Load(), online.Load())
+	}))
+	defer api.Close()
+	bus := &events.Bus{}
+	ch, stop := bus.Subscribe(16)
+	defer stop()
+	m := &Monitor{APIURL: api.URL, Bus: bus}
+	ctx := context.Background()
+	quiet := func(when string) {
+		t.Helper()
+		select {
+		case e := <-ch:
+			t.Fatalf("%s: %+v", when, e)
+		default:
+		}
+	}
+	m.Poll(ctx)
+
+	// A blip shorter than the hold raises nothing, going or coming back.
+	online.Store(false)
+	m.Poll(ctx)
+	quiet("as soon as it went")
+	if onlineCount(m, 1) {
+		t.Error("the status should show it offline at once")
+	}
+	online.Store(true)
+	m.Poll(ctx)
+	quiet("back within the hold")
+
+	// Off for longer: announced once, with when it went.
+	online.Store(false)
+	m.Poll(ctx)
+	time.Sleep(OfflineHold)
+	m.Poll(ctx)
+	got := map[string]events.Event{}
+	for range 2 {
+		select {
+		case e := <-ch:
+			got[e.Type] = e
+		case <-time.After(time.Second):
+			t.Fatalf("missing event, got %v", got)
+		}
+	}
+	if e, ok := got[events.CameraOffline]; !ok || e.Data["since"] == nil || got[events.RecordingStop].CameraID != 1 {
+		t.Fatalf("events = %+v", got)
+	}
+	m.Poll(ctx)
+	quiet("announced twice")
+	online.Store(true)
+	m.Poll(ctx)
+	if e := <-ch; e.Type != events.CameraOnline && e.Type != events.RecordingStart {
+		t.Errorf("back: %s", e.Type)
+	}
+}
+
+// The monitor read only the first 1000 paths and sessions, so a large
+// site's cameras past them had no state and no events, and viewers were
+// undercounted. Now every page is read.
+func TestMonitorReadsEveryPage(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		switch r.URL.Path {
+		case "/v3/paths/list":
+			fmt.Fprintf(w, `{"pageCount":3,"items":[{"name":"cam%s_hi","online":true,"recording":true}]}`, map[string]string{"0": "1", "1": "2", "2": "3"}[page])
+		case "/v3/webrtcsessions/list":
+			fmt.Fprintf(w, `{"pageCount":2,"items":[{"state":"read","user":"guard"}]}`)
+		default:
+			fmt.Fprint(w, `{"pageCount":0,"items":[]}`)
+		}
+	}))
+	defer api.Close()
+	m := &Monitor{APIURL: api.URL}
+	if err := m.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !onlineCount(m, 3) {
+		t.Errorf("status = %+v, want all three pages", m.Status())
+	}
+	if got := m.Load().PerUser["guard"]; got != 2 {
+		t.Errorf("guard watches %d streams, want 2", got)
 	}
 }
 
