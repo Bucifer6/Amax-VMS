@@ -7,8 +7,10 @@ import '../api/client.dart';
 import '../api/clocks.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
+import '../state/board.dart';
 import '../ui/widgets.dart';
 import 'alarm_settings.dart';
+import 'audit_log.dart';
 import 'camera_clocks.dart';
 import 'event_prefs.dart';
 import 'integrations.dart';
@@ -32,7 +34,12 @@ class SettingsPage extends StatelessWidget {
     this.setup,
     this.online,
     this.onCameraSettings,
+    this.board,
   });
+
+  /// Live events, for tabs that follow changes other admins make; null
+  /// leaves that out.
+  final Board? board;
 
   /// Opens a camera's settings page; null hides the button.
   final void Function(BuildContext context, Camera camera)? onCameraSettings;
@@ -148,11 +155,14 @@ class SettingsPage extends StatelessWidget {
     final backup = s == null
         ? null
         : add(Icons.settings_backup_restore, 'Backup', BackupTab(setup: s));
-    final audit = add(
-      Icons.receipt_long_outlined,
-      'Audit log',
-      AuditTab(source: source),
-    );
+    final auditSource = source;
+    final audit = auditSource is AuditSource
+        ? add(
+            Icons.receipt_long_outlined,
+            'Audit log',
+            AuditLogTab(source: auditSource as AuditSource, board: board),
+          )
+        : null;
 
     groups['Site'] = [
       SetupTile(
@@ -168,12 +178,13 @@ class SettingsPage extends StatelessWidget {
           'Backup and restore',
           'Save every setting to an encrypted file, or load one back',
         ),
-      SetupTile(
-        audit,
-        Icons.receipt_long_outlined,
-        'Audit log',
-        'Who signed in and what they changed',
-      ),
+      if (audit != null)
+        SetupTile(
+          audit,
+          Icons.receipt_long_outlined,
+          'Audit log',
+          'Who signed in, what they changed and what they watched',
+        ),
     ];
     groups['Cameras'] = [
       if (devices != null)
@@ -979,103 +990,6 @@ class _WebhookDialogState extends State<_WebhookDialog> {
       FilledButton(onPressed: _save, child: const Text('Add webhook')),
     ],
   );
-}
-
-/// The newest audit log entries, with a filter.
-class AuditTab extends StatefulWidget {
-  const AuditTab({super.key, required this.source});
-
-  final AdminSource source;
-
-  @override
-  State<AuditTab> createState() => _AuditTabState();
-}
-
-class _AuditTabState extends _Loading<AuditEntry, AuditTab> {
-  final _filter = TextEditingController();
-
-  @override
-  Future<List<AuditEntry>> fetch() => widget.source.auditLog(limit: 500);
-
-  @override
-  void dispose() {
-    _filter.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final wait = status('the audit log');
-    final q = _filter.text.trim().toLowerCase();
-    final shown = items
-        ?.where(
-          (e) =>
-              q.isEmpty ||
-              [
-                e.actor,
-                e.action,
-                e.target,
-                e.ip,
-              ].any((s) => s.toLowerCase().contains(q)),
-        )
-        .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _filter,
-                  onChanged: (_) => setState(() {}),
-                  style: const TextStyle(fontSize: 16),
-                  decoration: const InputDecoration(
-                    labelText: 'Filter',
-                    hintText: 'User, action or camera',
-                    prefixIcon: Icon(Icons.filter_list),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: 'Load newest',
-                onPressed: load,
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child:
-              wait ??
-              (shown!.isEmpty
-                  ? const EmptyState(
-                      icon: Icons.receipt_long_outlined,
-                      title: 'Nothing matches',
-                    )
-                  : ListView.builder(
-                      itemCount: shown.length,
-                      itemBuilder: (context, i) {
-                        final e = shown[i];
-                        return ListTile(
-                          dense: false,
-                          title: Text(
-                            '${e.actor.isEmpty ? 'system' : e.actor}: ${e.action}'
-                            '${e.target.isEmpty ? '' : ', ${e.target}'}',
-                          ),
-                          subtitle: Text(
-                            '${formatWhen(context, e.at)}'
-                            '${e.ip.isEmpty ? '' : ' from ${e.ip}'}',
-                          ),
-                        );
-                      },
-                    )),
-        ),
-      ],
-    );
-  }
 }
 
 /// Asks for the current password and a new one, twice. Returns

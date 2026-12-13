@@ -1778,6 +1778,7 @@ class Webhook {
 /// One line of the audit log: who did what, when, from where.
 class AuditEntry {
   const AuditEntry({
+    this.id = 0,
     required this.at,
     required this.actor,
     required this.action,
@@ -1785,15 +1786,28 @@ class AuditEntry {
     this.ip = '',
   });
 
+  /// Goes up with each entry: the newest has the highest.
+  final int id;
   final DateTime at;
-  final String actor, action, target, ip;
+
+  /// A user name, or "system", "server" (the server's own jobs) or
+  /// "server computer" (the Admin Tool).
+  final String actor;
+
+  /// A dotted name such as "user.add" or "video.live".
+  final String action;
+  final String target, ip;
 
   factory AuditEntry.fromJson(Map<String, dynamic> j) => AuditEntry(
-    at: DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ?? DateTime(0),
-    actor: j['actor'] as String? ?? '',
-    action: j['action'] as String? ?? '',
-    target: j['target'] as String? ?? '',
-    ip: j['ip'] as String? ?? '',
+    id: j['id'] is num ? (j['id'] as num).toInt() : 0,
+    at:
+        DateTime.tryParse(j['at'] is String ? j['at'] as String : '')
+            ?.toLocal() ??
+        DateTime(0),
+    actor: j['actor'] is String ? j['actor'] as String : '',
+    action: j['action'] is String ? j['action'] as String : '',
+    target: j['target'] is String ? j['target'] as String : '',
+    ip: j['ip'] is String ? j['ip'] as String : '',
   );
 }
 

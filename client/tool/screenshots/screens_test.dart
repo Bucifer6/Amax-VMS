@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart'
 import 'dart:async';
 import 'dart:io';
 
+import 'package:amax_vms/api/audit.dart';
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/event_prefs.dart';
 import 'package:amax_vms/api/finder.dart';
@@ -364,7 +365,7 @@ class _Maps implements MapSource {
   Future<SiteMap> uploadMapImage(int id, List<int> image) async => plan.copy();
 }
 
-class _Admin implements AdminSource {
+class _Admin implements AdminSource, AuditSource {
   @override
   Future<List<UserAccount>> users() async => const [
     UserAccount(id: 1, username: 'john', role: 'admin'),
@@ -655,7 +656,27 @@ class _Admin implements AdminSource {
   );
 
   @override
-  Future<List<AuditEntry>> auditLog({int limit = 200}) async {
+  Future<AuditPage> auditPage(
+    AuditQuery query, {
+    int? beforeId,
+    int limit = 200,
+  }) async => AuditPage(entries: _audit().where(query.matches).toList());
+
+  @override
+  Future<CsvFile> auditCsv(AuditQuery query) async =>
+      (fileName: 'audit.csv', bytes: Uint8List(0), truncated: false);
+
+  @override
+  Future<AuditSettings> auditSettings() async => const AuditSettings();
+
+  @override
+  Future<AuditSettings> setAuditSettings(
+    int retentionDays, {
+    String password = '',
+    String code = '',
+  }) async => AuditSettings(retentionDays: retentionDays);
+
+  List<AuditEntry> _audit() {
     var t = _now;
     AuditEntry e(String actor, String action, String target, int minsAgo) {
       t = _now.subtract(Duration(minutes: minsAgo));
@@ -670,12 +691,13 @@ class _Admin implements AdminSource {
 
     return [
       e('sam', 'bookmark.add', 'bookmark 7 on camera 5 (Loading bay)', 37),
-      e('sam', 'alarm.ack', 'alarm 39 on camera 5 (Loading bay)', 38),
+      e('sam', 'video.live', 'camera 5 (Loading bay), stream hi', 36),
+      e('sam', 'alarm.acknowledge', 'alarm 39 on camera 5 (Loading bay)', 38),
       e('priya', 'export', 'camera 2, 14:02 to 14:07, SHA-256 3f9a…c21e', 55),
       e('john', 'camera.update', 'camera 7 (Car park south)', 80),
       e('john', 'user.add', 'priya (operator)', 95),
       e('john', 'login', '', 96),
-      e('contractor', 'login_failed', '', 130),
+      e('contractor', 'login.failed', '', 130),
     ];
   }
 }

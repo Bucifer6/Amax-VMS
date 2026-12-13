@@ -2,6 +2,7 @@
 // server and prints what comes back. Not part of the test suite:
 //   flutter test tool/qa/api_check.dart
 // ignore_for_file: avoid_print
+import 'package:amax_vms/api/audit.dart';
 import 'package:amax_vms/api/client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -39,7 +40,8 @@ Future<void> run(ApiClient c) async {
   await t('users', c.users);
   await t('rules', c.rules);
   await t('webhooks', c.webhooks);
-  await t('audit', () => c.auditLog());
+  await t('audit', () => c.auditPage(const AuditQuery()));
+  await t('audit settings', c.auditSettings);
   await t('integrations', c.integrations);
   await t('system', c.systemInfo);
   await t('maps', c.maps);

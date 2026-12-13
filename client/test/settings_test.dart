@@ -232,17 +232,6 @@ class FakeAdmin implements AdminSource {
 
   @override
   Future<String?> testWebhook(int id) async => 'connection refused';
-
-  @override
-  Future<List<AuditEntry>> auditLog({int limit = 200}) async => [
-    AuditEntry(
-      at: DateTime(2026, 12, 10, 9),
-      actor: 'john',
-      action: 'camera.add',
-      target: 'camera 1 Gate',
-    ),
-    AuditEntry(at: DateTime(2026, 12, 10, 8), actor: 'guard', action: 'login'),
-  ];
 }
 
 const me = User(id: 1, username: 'john', role: 'admin');
@@ -383,20 +372,6 @@ void main() {
     await tester.tap(find.text('Send a test event'));
     await tester.pumpAndSettle();
     expect(find.text('Not delivered: connection refused'), findsOneWidget);
-  });
-
-  testWidgets('audit log filters', (tester) async {
-    await tester.pumpWidget(app(FakeAdmin()));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.widgetWithText(Tab, 'Audit log'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(Tab, 'Audit log'));
-    await tester.pumpAndSettle();
-    expect(find.text('john: camera.add, camera 1 Gate'), findsOneWidget);
-    await tester.enterText(find.widgetWithText(TextField, 'Filter'), 'guard');
-    await tester.pump();
-    expect(find.text('john: camera.add, camera 1 Gate'), findsNothing);
-    expect(find.text('guard: login'), findsOneWidget);
   });
 
   testWidgets('change password checks the new one twice', (tester) async {

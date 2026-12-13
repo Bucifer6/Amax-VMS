@@ -259,6 +259,12 @@ class Board extends ChangeNotifier {
   int incidentsVersion = 0;
   IncidentNotice? incident;
 
+  /// Goes up when an admin changes how long the audit log is kept, so an
+  /// open Audit log shows it; [auditRetentionDays] is the new setting (0
+  /// keeps entries forever). Only admins get the event.
+  int auditSettingsVersion = 0;
+  int? auditRetentionDays;
+
   /// The latest state of each point that changed since the board started,
   /// by point id; maps lay these over the points they loaded.
   final Map<int, Point> pointUpdates = {};
@@ -830,6 +836,10 @@ class Board extends ChangeNotifier {
         break;
       case 'alarm_settings.changed':
         _loadAlarmSettings().then((_) => _notify());
+      case 'audit_settings.changed':
+        final days = e.data['retention_days'];
+        auditRetentionDays = days is num ? days.toInt() : null;
+        auditSettingsVersion++;
       case 'map.changed':
         mapsVersion++;
       case 'door.event':

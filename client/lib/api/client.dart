@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'audit.dart';
 import 'clocks.dart';
 import 'event_prefs.dart';
 import 'models.dart';
@@ -59,6 +60,29 @@ String errorText(Object e) {
 class TwoFactorRequired extends ApiException {
   const TwoFactorRequired(super.statusCode, super.message);
 }
+
+/// The server wants the user's password again (and, with [twoFactor],
+/// the code from their authenticator app) before a change that weakens
+/// what it keeps. Also thrown when they were wrong.
+class PasswordRequired extends ApiException {
+  const PasswordRequired(
+    super.statusCode,
+    super.message, {
+    this.twoFactor = false,
+  });
+
+  final bool twoFactor;
+}
+
+/// The server has no such endpoint: it is older than this app.
+class NotOnServer extends ApiException {
+  const NotOnServer(super.statusCode, super.message);
+}
+
+/// Whether [e] says the server is too old for what was asked: it has no
+/// such endpoint, or none for that method.
+bool olderServer(Object e) =>
+    e is NotOnServer || (e is ApiException && e.statusCode == 405);
 
 /// A new authenticator secret, from [TwoFactorSource.setupTwoFactor].
 typedef TwoFactorSetup = ({String secret, String uri});
@@ -413,6 +437,37 @@ abstract interface class ExportSource {
 /// the HTML page.
 typedef IncidentReport = ({String fileName, Uint8List html});
 
+/// A CSV file from the server: the name it gave it, what it holds, and
+/// whether it was cut short because too much matched.
+typedef CsvFile = ({String fileName, Uint8List bytes, bool truncated});
+
+/// The audit log, searched and paged, for admins. Servers before 0.19
+/// send only their newest entries and ignore the filters; they have no
+/// audit settings (see [olderServer]).
+abstract interface class AuditSource {
+  /// Entries matching [query], newest first: [limit] of them (1 to 1000),
+  /// older than [beforeId] when given.
+  Future<AuditPage> auditPage(AuditQuery query, {int? beforeId, int limit});
+
+  /// Every entry matching [query] (up to 100,000), newest first. The
+  /// server writes each download to the audit log too.
+  Future<CsvFile> auditCsv(AuditQuery query);
+
+  Future<AuditSettings> auditSettings();
+
+  /// Keeps entries [retentionDays] days (0: forever). Keeping them for
+  /// less time can need the user's [password], and [code] with two-factor
+  /// sign-in: [PasswordRequired] says so.
+  Future<AuditSettings> setAuditSettings(
+    int retentionDays, {
+    String password,
+    String code,
+  });
+
+  /// Everyone who can sign in, to pick whose actions to see.
+  Future<List<UserAccount>> users();
+}
+
 /// Incidents: investigations that gather alarms, clips, bookmarks, exports
 /// and notes under one title. Everyone can read those about their cameras;
 /// operators open, change and close them; admins delete them. Servers
@@ -620,7 +675,6 @@ abstract interface class ActionSource {
   Future<List<DataSource>> dataSources();
 }
 
-/// Server settings for admins: users, webhooks and the audit log.
 /// The server's recent log, for administrators.
 abstract interface class ServerLogSource {
   /// Up to [lines] of the newest log lines, oldest first, keeping only
@@ -628,6 +682,7 @@ abstract interface class ServerLogSource {
   Future<List<String>> serverLog({int lines = 500, String filter = ''});
 }
 
+/// Server settings for admins: users, rules, integrations and webhooks.
 abstract interface class AdminSource {
   /// Whether free-text footage search is ready.
   Future<SearchModelStatus> searchModel();
@@ -710,7 +765,6 @@ abstract interface class AdminSource {
 
   /// Sends a test event now; returns null if it was delivered, else why not.
   Future<String?> testWebhook(int id);
-  Future<List<AuditEntry>> auditLog({int limit = 200});
 
   /// Version, disk space and what each camera's recordings take up.
   Future<SystemInfo> systemInfo();
@@ -729,6 +783,7 @@ class ApiClient
         DoorSource,
         ExportSource,
         IncidentSource,
+        AuditSource,
         AdminSource,
         TwoFactorSource,
         AlarmResponseSource,
@@ -827,10 +882,21 @@ class ApiClient
         final msg = json is Map && json['error'] is String
             ? json['error'] as String
             : 'The server answered ${res.statusCode}.';
+        if (json is Map && json['password_required'] == true) {
+          throw PasswordRequired(
+            res.statusCode,
+            msg,
+            twoFactor: json['two_factor_required'] == true,
+          );
+        }
         if (json is Map && json['two_factor_required'] == true) {
           throw TwoFactorRequired(res.statusCode, msg);
         }
         if (res.statusCode == 401) _refused(path);
+        // An older server's "404 page not found" isn't JSON.
+        if (res.statusCode == 404 && json is! Map) {
+          throw NotOnServer(res.statusCode, msg);
+        }
         throw ApiException(res.statusCode, msg);
       }
       return json;
@@ -1432,12 +1498,51 @@ class ApiClient
   }
 
   @override
-  Future<List<AuditEntry>> auditLog({int limit = 200}) async {
-    final j = await _request('GET', '/api/v1/audit?limit=$limit');
-    return [
-      for (final e in (j['entries'] as List? ?? const []))
-        AuditEntry.fromJson(e as Map<String, dynamic>),
-    ];
+  Future<AuditPage> auditPage(
+    AuditQuery query, {
+    int? beforeId,
+    int limit = 200,
+  }) async {
+    final j = await _request(
+      'GET',
+      Uri(
+        path: '/api/v1/audit',
+        queryParameters: query.toQuery(beforeId: beforeId, limit: limit),
+      ).toString(),
+    );
+    return AuditPage.fromJson(j is Map ? j.cast<String, dynamic>() : const {});
+  }
+
+  @override
+  Future<CsvFile> auditCsv(AuditQuery query) =>
+      _csv('/api/v1/audit.csv', query.toQuery(), 'audit.csv');
+
+  @override
+  Future<AuditSettings> auditSettings() async {
+    final j = await _request('GET', '/api/v1/audit/settings');
+    return AuditSettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
+  }
+
+  @override
+  Future<AuditSettings> setAuditSettings(
+    int retentionDays, {
+    String password = '',
+    String code = '',
+  }) async {
+    final j = await _request(
+      'PUT',
+      '/api/v1/audit/settings',
+      body: {
+        'retention_days': retentionDays,
+        if (password.isNotEmpty) 'password': password,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      },
+    );
+    return AuditSettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
   }
 
   @override
@@ -2113,11 +2218,42 @@ class ApiClient
   /// Throws the server's error from an answer read as bytes.
   Never _fail(int status, Uint8List body) {
     String msg = 'The server answered $status.';
+    var json = false;
     try {
       final j = jsonDecode(utf8.decode(body));
-      if (j is Map && j['error'] is String) msg = j['error'] as String;
+      if (j is Map && j['error'] is String) {
+        msg = j['error'] as String;
+        json = true;
+      }
     } catch (_) {}
+    if (status == 404 && !json) throw NotOnServer(status, msg);
     throw ApiException(status, msg);
+  }
+
+  /// Downloads a CSV file, keeping the name the server gave it, or
+  /// [fallback].
+  Future<CsvFile> _csv(
+    String path,
+    Map<String, String> query,
+    String fallback,
+  ) async {
+    final res = await _raw(
+      'GET',
+      Uri(path: path, queryParameters: query.isEmpty ? null : query).toString(),
+    );
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      if (res.statusCode == HttpStatus.unauthorized) _refused(path);
+      _fail(res.statusCode, bytes);
+    }
+    return (
+      fileName: attachmentName(
+        res.headers.value('content-disposition'),
+        fallback,
+      ),
+      bytes: bytes,
+      truncated: res.headers.value('x-truncated') == 'true',
+    );
   }
 
   /// Uploads a new plan image (admins only); returns the updated map.

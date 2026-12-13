@@ -1453,6 +1453,7 @@ class _HomeShellState extends State<HomeShell> {
       builder: (_) => SettingsPage(
         source: widget.admin!,
         me: widget.user,
+        board: widget.board,
         cameras: widget.board.cameras,
         ptz: widget.admin is PtzSource ? widget.admin! as PtzSource : null,
         setup: widget.admin is SetupSource
