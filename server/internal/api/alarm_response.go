@@ -78,7 +78,7 @@ func (s *Server) claimAlarm(w http.ResponseWriter, r *http.Request) {
 	}
 	user := who(r).Name
 	a, err := s.Store.ClaimAlarm(r.Context(), a.ID, user, req.Release, time.Now())
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrAlarmAcked) || errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "the alarm is already acknowledged"})
 		return
 	}

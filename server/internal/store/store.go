@@ -239,17 +239,41 @@ func Open(dataDir string) (*Store, error) {
 		{"access_systems", "tls_fingerprint", "TEXT NOT NULL DEFAULT ''"},
 		{"access_systems", "disabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"doors", "controlled", "INTEGER NOT NULL DEFAULT 0"},
+		// Alarm handling: outcome, snooze, escalation and forwarding.
+		{"alarms", "resolved_at", "INTEGER"},
+		{"alarms", "resolved_by", "TEXT NOT NULL DEFAULT ''"},
+		{"alarms", "disposition", "TEXT NOT NULL DEFAULT ''"},
+		{"alarms", "snoozed_until", "INTEGER"},
+		{"alarms", "snoozed_by", "TEXT NOT NULL DEFAULT ''"},
+		{"alarms", "escalated_at", "INTEGER"},
+		{"alarms", "escalations", "INTEGER NOT NULL DEFAULT 0"},
+		{"alarms", "forwarded_to", "TEXT NOT NULL DEFAULT ''"},
+		// The alarm timeline: what happened (a note, acknowledged,
+		// snoozed...) and its detail.
+		{"alarm_notes", "action", "TEXT NOT NULL DEFAULT 'note'"},
+		{"alarm_notes", "detail", "TEXT NOT NULL DEFAULT ''"},
 	} {
-		if err := addColumn(db, col[0], col[1], col[2]); err != nil {
+		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("upgrade schema: %w", err)
 		}
 	}
+	// Alarm priority: alarms recorded before it get their kind's default,
+	// in the same step, so none is left without one.
+	if err := addColumn(db, "alarms", "priority", "INTEGER NOT NULL DEFAULT 0", backfillPriority()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
+	if _, err := db.Exec(alarmsQueueIndex); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
 	return &Store{db: db, aead: aead, dir: dataDir}, nil
 }
 
-// addColumn adds a column to a table unless it is there already.
-func addColumn(db *sql.DB, table, column, decl string) error {
+// addColumn adds a column to a table unless it is there already, then
+// runs fill, if any, in the same transaction.
+func addColumn(db *sql.DB, table, column, decl, fill string) error {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return err
@@ -268,8 +292,20 @@ func addColumn(db *sql.DB, table, column, decl string) error {
 		return err
 	}
 	rows.Close()
-	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
-	return err
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl); err != nil {
+		return err
+	}
+	if fill != "" {
+		if _, err := tx.Exec(fill); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // MaxGroup is the longest a camera group path may be.

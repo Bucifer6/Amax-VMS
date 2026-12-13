@@ -185,6 +185,15 @@ func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
 	return u, err
 }
 
+// UserByName returns the user with this username, in any case.
+func (s *Store) UserByName(ctx context.Context, username string) (User, error) {
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '', camera_access FROM users WHERE username = ?`, username))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
 type scanner interface{ Scan(...any) error }
 
 func scanUser(row scanner) (User, error) {

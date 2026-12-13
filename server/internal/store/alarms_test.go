@@ -143,13 +143,13 @@ func TestAlarmClaimNotesAndPlan(t *testing.T) {
 	if _, ok, err := s.AckAlarm(ctx, a.ID, "jo", t0.Add(3*time.Minute)); !ok || err != nil {
 		t.Fatalf("ack: %v %v", ok, err)
 	}
-	if _, err := s.ClaimAlarm(ctx, a.ID, "sam", false, t0); err != ErrNotFound {
+	if _, err := s.ClaimAlarm(ctx, a.ID, "sam", false, t0); err != ErrAlarmAcked {
 		t.Fatalf("claim acknowledged alarm: %v", err)
 	}
 	if _, err := s.PruneAlarms(ctx, t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if notes, _ := s.AlarmNotes(ctx, a.ID); len(notes) != 0 {
+	if notes, _ := s.AlarmHistory(ctx, a.ID); len(notes) != 0 {
 		t.Fatalf("notes left after prune: %+v", notes)
 	}
 }
