@@ -913,6 +913,20 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
     });
 
+    testWidgets('another server\'s alarm in a fleet is not offered it', (
+      tester,
+    ) async {
+      await pumpApp(
+        tester,
+        alarms: [waitingAlarm(siteStride + 41, kind: 'tamper', priority: 3)],
+      );
+      await openPage(tester, 'Alarms');
+      await tester.tap(find.text('Tampering on Front').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Acknowledge'), findsWidgets);
+      expect(find.text('Add to incident'), findsNothing);
+    });
+
     testWidgets('viewers are not offered it', (tester) async {
       await pumpApp(tester, user: viewer);
       await openPage(tester, 'Alarms');
@@ -1097,6 +1111,15 @@ void main() {
       expect(x, orderedEquals([...x]..sort()));
       await openPage(tester, 'Incidents');
       expect(find.text('#12 Break-in at the yard'), findsOneWidget);
+
+      // Alt and a digit count it with the other pages.
+      await press(tester, LogicalKeyboardKey.digit1, alt: true);
+      expect(find.text('#12 Break-in at the yard'), findsNothing);
+      await press(tester, LogicalKeyboardKey.digit4, alt: true);
+      expect(find.text('#12 Break-in at the yard'), findsOneWidget);
+      await press(tester, LogicalKeyboardKey.digit5, alt: true);
+      expect(find.text('#12 Break-in at the yard'), findsNothing);
+      expect(find.widgetWithText(TextField, 'Search'), findsOneWidget);
     });
 
     testWidgets('a phone with more pages than fit puts the rest under More', (
