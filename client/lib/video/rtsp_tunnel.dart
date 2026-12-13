@@ -3,6 +3,22 @@ import 'dart:io';
 
 import '../api/client.dart';
 
+/// [text] with the sign-in taken out of any rtsp:// address in it, and
+/// the session [token] wherever else it shows, so an error shown on a
+/// video wall or in a screenshot never gives the session away.
+String withoutSignIn(String text, String? token) {
+  var out = text.replaceAllMapped(
+    RegExp(r'(rtsps?://)[^/@\s]+@', caseSensitive: false),
+    (m) => m[1]!,
+  );
+  if (token != null && token.isNotEmpty) {
+    for (final t in {token, Uri.encodeComponent(token)}) {
+      out = out.replaceAll(t, '…');
+    }
+  }
+  return out;
+}
+
 /// Lets the media player read live video over the server's RTSPS port
 /// without handling the server's certificate itself.
 ///

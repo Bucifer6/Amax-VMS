@@ -7,9 +7,14 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../api/client.dart';
 import '../state/live_audio.dart';
 import 'rtsp_tunnel.dart';
+import 'seen.dart';
 
 /// Plays one live stream with the media player (libmpv) over the server's
 /// RTSPS port, and reconnects by itself if the stream stops.
+///
+/// Like the WebRTC view, it only plays while it can be seen: it stops a
+/// couple of seconds after the app goes to the background or another
+/// page covers it, and starts again when it is back.
 ///
 /// This is the same player that plays recordings. Desktop apps use it for
 /// live video where WebRTC connects but can't show a picture, as on some
@@ -51,6 +56,8 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
     ),
   );
   late final VideoController _video = VideoController(_player);
+  late final _seen = StreamWhenSeen(_seenChanged);
+  bool _begun = false;
   final _subs = <StreamSubscription<Object?>>[];
   Timer? _retry;
   Timer? _watchdog;
@@ -104,7 +111,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
         // decoder it can't use before it decodes in software, so an error
         // is only shown; the watchdog retries if no picture comes.
         _player.stream.error.listen((e) {
-          if (!_playing) _lastError = e;
+          if (!_playing) _lastError = withoutSignIn(e, widget.client.token);
         }),
       )
       ..add(
@@ -112,7 +119,36 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
           if (done) _fail('The stream stopped. Reconnecting.');
         }),
       );
-    _start();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _seen.onScreen(TickerMode.valuesOf(context).enabled);
+    if (!_begun) {
+      _begun = true;
+      if (_seen.wanted) _start();
+    }
+  }
+
+  /// Stops while it can't be seen, so a covered wall or a minimised app
+  /// doesn't keep decoding; plays again when it shows.
+  void _seenChanged(bool wanted) {
+    if (_disposed) return;
+    if (wanted) {
+      _failures = 0;
+      _restart(Duration.zero);
+    } else {
+      _retry?.cancel();
+      _watchdog?.cancel();
+      _player.stop();
+      if (mounted) {
+        setState(() {
+          _playing = false;
+          _error = null;
+        });
+      }
+    }
   }
 
   @override
@@ -156,7 +192,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   bool _configured = false;
 
   Future<void> _start() async {
-    if (_disposed) return;
+    if (_disposed || !_seen.wanted) return;
     try {
       if (!_configured) {
         await _configure();
@@ -164,7 +200,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
         await _applyAudio();
       }
       final tunnel = await RtspTunnel.forClient(widget.client, widget.port);
-      if (_disposed) return;
+      if (_disposed || !_seen.wanted) return;
       // No picture in 15 seconds counts as a failure, so it tries again.
       _lastError = null;
       _watchdog?.cancel();
@@ -180,12 +216,14 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
       });
       await _player.open(Media(tunnel.url(widget.path).toString()));
     } catch (e) {
-      _fail('Cannot play this stream: $e');
+      _fail(
+        'Cannot play this stream: ${withoutSignIn('$e', widget.client.token)}',
+      );
     }
   }
 
   void _fail(String message) {
-    if (_disposed) return;
+    if (_disposed || !_seen.wanted) return;
     _failures++;
     if (mounted) {
       setState(() {
@@ -203,12 +241,14 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
     _watchdog?.cancel();
     _player.stop();
     _playing = false;
+    if (!_seen.wanted) return;
     _retry = Timer(after, _start);
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _seen.dispose();
     LiveAudio.instance.removeListener(_applyAudio);
     if (_camera != null) LiveAudio.instance.leave(_camera!, this);
     _retry?.cancel();
