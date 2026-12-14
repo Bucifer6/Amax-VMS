@@ -1181,6 +1181,7 @@ void main() {
     VmsSource? source,
     String? serverName,
     VmsActions? actions,
+    bool controlRoom = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -1191,13 +1192,17 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: buildTheme(brightness),
+        theme: buildTheme(brightness, controlRoom: controlRoom),
         home: HomeShell(
           board: board,
           views: views,
           user: _john,
           theme: ThemeChoice(
-            brightness == Brightness.dark ? ThemeLook.dark : ThemeLook.light,
+            controlRoom
+                ? ThemeLook.controlRoom
+                : brightness == Brightness.dark
+                ? ThemeLook.dark
+                : ThemeLook.light,
           ),
           onLogout: () {},
           onServers: serverName == null ? null : () {},
@@ -1226,6 +1231,27 @@ void main() {
       },
     ),
   ]);
+
+  // The control room theme (ISA-101) on Live, Focus and Alarms.
+  testWidgets('desktop control room', (tester) async {
+    await shell(
+      tester,
+      size: const Size(1600, 1000),
+      brightness: Brightness.dark,
+      views: nine(),
+      controlRoom: true,
+    );
+    await _shot(tester, 'desktop-live-control-room');
+    for (final page in ['Focus', 'Alarms']) {
+      await tester.tap(find.text(page).first);
+      await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)),
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-${page.toLowerCase()}-control-room');
+    }
+  });
 
   for (final b in Brightness.values) {
     testWidgets('panels ${b.name}', (tester) async {
