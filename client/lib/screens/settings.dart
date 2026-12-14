@@ -756,7 +756,10 @@ class _NewPasswordDialogState extends State<_NewPasswordDialog> {
 /// Event families a webhook can choose, with what each covers.
 const webhookFamilies = {
   '*': 'Everything',
-  'alarm.*': 'Alarms: started, ended, acknowledged',
+  'alarm.*':
+      'Alarms: started, ended, taken, acknowledged, resolved, snoozed, '
+      'forwarded and escalated',
+  'incident.*': 'Incidents opened, changed or closed',
   'camera.*': 'Cameras: online, offline, added, changed, removed',
   'recording.*': 'Recording started or stopped',
   'security.*': 'Failed and blocked logins',

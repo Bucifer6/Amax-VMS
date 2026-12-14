@@ -361,9 +361,17 @@ void main() {
       'https://hooks.example/vms',
     );
     await tester.tap(find.textContaining('Cameras:'));
+    // Incidents (from server 0.19) are a family of their own.
+    await tester.ensureVisible(
+      find.text('Incidents opened, changed or closed'),
+    );
+    await tester.tap(find.text('Incidents opened, changed or closed'));
     await tester.tap(find.widgetWithText(FilledButton, 'Add webhook').last);
     await tester.pumpAndSettle();
-    expect(a.calls.single, 'hook https://hooks.example/vms alarm.*,camera.*');
+    expect(
+      a.calls.single,
+      'hook https://hooks.example/vms alarm.*,camera.*,incident.*',
+    );
     expect(find.text('s3cret'), findsOneWidget);
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
