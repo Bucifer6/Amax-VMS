@@ -3,8 +3,10 @@ import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/views.dart';
+import 'package:amax_vms/ui/command_palette.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -534,6 +536,32 @@ void main() {
     await tester.tap(find.byTooltip('Account and settings'));
     await tester.pumpAndSettle();
     expect(tester.widget<CheckedPopupMenuItem<String>>(item).checked, isTrue);
+    await tester.tap(
+      find.ancestor(
+        of: find.text('Light theme'),
+        matching: find.byType(CheckedPopupMenuItem<String>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(choice.value, ThemeLook.light);
+    expect(prefs.getString('ui.theme'), 'light');
+
+    // The command palette offers it too.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(CommandPalette),
+        matching: find.byType(TextField),
+      ),
+      'control room',
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(choice.value, ThemeLook.controlRoom);
     board.dispose();
   });
 }
