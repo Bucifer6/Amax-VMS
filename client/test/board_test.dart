@@ -193,6 +193,60 @@ void main() {
     board.dispose();
   });
 
+  test('tiles go off when the media server stops and back after', () async {
+    final src = FakeSource();
+    Board.mediaSettle = const Duration(milliseconds: 20);
+    addTearDown(() => Board.mediaSettle = const Duration(seconds: 20));
+    final board = Board(src);
+    await board.start();
+    final health = board.healthVersion;
+    expect(board.tiles.map((t) => t.online), [true, false]);
+    // The server marks every stream off and sends one media.down, with no
+    // camera.offline per camera.
+    src.feed.add(
+      VmsEvent(
+        id: 'd',
+        type: 'media.down',
+        at: DateTime.now(),
+        data: {'since': DateTime.now().toUtc().toIso8601String()},
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(board.tiles.map((t) => t.online), [false, false]);
+    expect(board.tiles.map((t) => t.recording), [false, false]);
+    expect(board.healthVersion, greaterThan(health));
+    // Back: the cameras that reconnected are read from the status, as the
+    // server announces only those still off.
+    src.st = const ServerStatus(
+      available: true,
+      streams: [
+        StreamStatus(
+          cameraId: 1,
+          role: 'hi',
+          online: true,
+          recording: true,
+          viewers: 0,
+        ),
+        StreamStatus(
+          cameraId: 2,
+          role: 'hi',
+          online: true,
+          recording: false,
+          viewers: 0,
+        ),
+      ],
+    );
+    src.feed.add(
+      VmsEvent(id: 'u', type: 'media.up', at: DateTime.now(), data: const {}),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(board.tiles.map((t) => t.online), [false, false]);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(board.tiles.map((t) => t.online), [true, true]);
+    expect(board.tiles.map((t) => t.recording), [true, false]);
+    board.dispose();
+  });
+
   test('state is unknown without a media server', () async {
     final src = FakeSource()
       ..st = const ServerStatus(available: false, streams: []);

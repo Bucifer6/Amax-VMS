@@ -468,6 +468,36 @@ class Board extends ChangeNotifier {
   Timer? _retry;
   bool _disposed = false;
 
+  /// How long after the media server comes back the streams are read
+  /// again: the server gives cameras 15 seconds to reconnect, then
+  /// announces only those still off, so the ones that came back are
+  /// learnt from the status.
+  static Duration mediaSettle = const Duration(seconds: 20);
+  Timer? _mediaBack;
+
+  /// Reads every stream's state again once cameras have had time to
+  /// reconnect to the media server.
+  void _statusAfterMedia() {
+    _mediaBack?.cancel();
+    if (_disposed) return;
+    _mediaBack = Timer(mediaSettle, () async {
+      try {
+        final st = await source.status();
+        if (_disposed) return;
+        _mediaAvailable = st.available;
+        _status
+          ..clear()
+          ..addEntries(
+            st.streams.map((s) => MapEntry('${s.cameraId}:${s.role}', s)),
+          );
+        _tilesChanged();
+        _notify();
+      } catch (_) {
+        // The next event or refresh puts it right.
+      }
+    });
+  }
+
   // Every camera's tile, worked out once after each change rather than on
   // each look-up: a wall of 64 tiles over 500 cameras asks many times a
   // frame during an alarm burst.
@@ -837,6 +867,26 @@ class Board extends ChangeNotifier {
       case 'alarm.escalated':
       case 'alarm.note':
         _alarmEvent(e, quiet: quiet);
+      case 'media.down':
+        // The media server stopped, so every stream did. The server sends
+        // no camera.offline for each camera then, so tiles learn it here.
+        for (final k in _status.keys.toList()) {
+          final s = _status[k]!;
+          _status[k] = StreamStatus(
+            cameraId: s.cameraId,
+            role: s.role,
+            online: false,
+            recording: false,
+            viewers: 0,
+            audio: s.audio,
+          );
+        }
+        _mediaBack?.cancel();
+        if (!quiet) healthVersion++;
+      case 'media.up':
+        // Nor does it send camera.online for those that come back with it.
+        _statusAfterMedia();
+        if (!quiet) healthVersion++;
       case _ when quiet:
         // The rest only announce something; nothing to catch up on.
         break;
@@ -853,7 +903,7 @@ class Board extends ChangeNotifier {
       case 'incident.created' || 'incident.changed' || 'incident.closed':
         incident = IncidentNotice.fromEvent(e);
         incidentsVersion++;
-      case 'health.problem' || 'health.resolved' || 'media.down' || 'media.up':
+      case 'health.problem' || 'health.resolved':
         healthVersion++;
       case 'point.changed':
         final p = Point.fromJson(e.data);
@@ -1049,6 +1099,7 @@ class Board extends ChangeNotifier {
     _disposed = true;
     _wake?.cancel();
     _retry?.cancel();
+    _mediaBack?.cancel();
     _sub?.cancel();
     super.dispose();
   }
