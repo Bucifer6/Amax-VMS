@@ -82,7 +82,8 @@ type ReportAlarm struct {
 	Disposition string
 	Escalations int
 	// Waiting is true while nobody has acknowledged it and it isn't
-	// snoozed, at the filter's Now.
+	// snoozed, at the filter's Now. Motion and detections, which need no
+	// acknowledgement, never wait.
 	Waiting bool
 }
 
@@ -170,7 +171,7 @@ func (s *Store) EachReportAlarm(ctx context.Context, f ReportFilter, fn func(Rep
 		if a.Priority < PriorityLow || a.Priority > PriorityCritical {
 			a.Priority = DefaultPriority(a.Kind)
 		}
-		a.Waiting = !acked.Valid && !resolved.Valid && (!snoozed.Valid || snoozed.Int64 <= nowMS)
+		a.Waiting = !acked.Valid && !resolved.Valid && (!snoozed.Valid || snoozed.Int64 <= nowMS) && NeedsAcknowledging(a.Kind)
 		if err := fn(a); err != nil {
 			return false, err
 		}
@@ -218,7 +219,8 @@ type ReportTotals struct {
 	Resolved     int `json:"resolved"`
 	// Escalated counts alarms escalated at least once.
 	Escalated int `json:"escalated"`
-	// Waiting counts alarms still to acknowledge now, not snoozed.
+	// Waiting counts alarms still to acknowledge now, not snoozed (not
+	// motion or detections, which need no acknowledgement).
 	Waiting     int `json:"waiting"`
 	FalseAlarms int `json:"false_alarms"`
 }

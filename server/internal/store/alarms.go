@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +132,17 @@ const (
 	EscalationWindow     = 24 * time.Hour
 	maxEscalationsPerRun = 200
 )
+
+// activityKinds report activity in view: motion, and the cameras'
+// analytics detections of a person, a vehicle or another object. Like
+// the app, the server treats them as needing no acknowledgement: they
+// never escalate and don't count as waiting in reports. Area intrusion
+// and left objects are not among them; they are alarms.
+var activityKinds = []string{"motion", "person", "vehicle", "object", "line_crossing", "loitering", "crowd"}
+
+// NeedsAcknowledging reports whether alarms of a kind wait for someone to
+// acknowledge them: every kind but motion and detections.
+func NeedsAcknowledging(kind string) bool { return !slices.Contains(activityKinds, kind) }
 
 // Errors from alarm handling.
 var (
@@ -716,6 +728,9 @@ func (s *Store) EscalateAlarms(ctx context.Context, now time.Time) ([]Alarm, err
 		return nil, nil
 	}
 	pri, _ := json.Marshal(priorities)
+	// Motion and detections need no acknowledgement, so nobody would
+	// ever stop them escalating.
+	activity, _ := json.Marshal(activityKinds)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -725,7 +740,8 @@ func (s *Store) EscalateAlarms(ctx context.Context, now time.Time) ([]Alarm, err
 	rows, err := tx.QueryContext(ctx, `SELECT id, priority, started_at, snoozed_until, escalated_at, escalations FROM alarms
 		WHERE acked_at IS NULL AND priority IN (SELECT value FROM json_each(?)) AND started_at >= ? AND started_at <= ?
 		AND escalations < ? AND (snoozed_until IS NULL OR snoozed_until <= ?)
-		ORDER BY priority DESC, started_at, id`, string(pri), ms-EscalationWindow.Milliseconds(), ms, MaxEscalations, ms)
+		AND kind NOT IN (SELECT value FROM json_each(?))
+		ORDER BY priority DESC, started_at, id`, string(pri), ms-EscalationWindow.Milliseconds(), ms, MaxEscalations, ms, string(activity))
 	if err != nil {
 		return nil, err
 	}

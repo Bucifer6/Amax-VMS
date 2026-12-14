@@ -1939,7 +1939,9 @@ class AIStatus {
 
 /// Alarm kinds that report activity in view: motion, and the camera's
 /// analytics detections of a person, a vehicle or another object (line
-/// crossing, area intrusion, loitering). They need no acknowledgement.
+/// crossing, loitering, a crowd). They need no acknowledgement, and the
+/// server never escalates them (server/internal/store/alarms.go keeps
+/// the same list). Area intrusion and left objects are alarms.
 const activityKinds = {
   'motion',
   'person',

@@ -217,3 +217,32 @@ func TestPercentile(t *testing.T) {
 		t.Errorf("none: %+v", d)
 	}
 }
+
+// Motion and detections need no acknowledgement, so a report never counts
+// them as waiting, however long ago they started.
+func TestAlarmReportDetectionsDontWait(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, kind := range []string{"motion", "person", "vehicle", "line_crossing", "intrusion"} {
+		if _, _, err := s.StartAlarm(ctx, 1, kind, "", now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := ReportFilter{After: now.Add(-2 * time.Hour), Before: now, Zone: time.UTC, Now: now}
+	rep, err := s.AlarmReport(ctx, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Totals.Alarms != 5 || rep.Totals.Waiting != 1 {
+		t.Fatalf("totals %+v, want 5 alarms and only the intrusion waiting", rep.Totals)
+	}
+	if _, err := s.EachReportAlarm(ctx, f, func(a ReportAlarm) error {
+		if a.Waiting != (a.Kind == "intrusion") {
+			t.Errorf("%s waiting %v", a.Kind, a.Waiting)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

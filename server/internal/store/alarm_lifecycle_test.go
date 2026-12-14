@@ -434,3 +434,37 @@ func TestEscalateAlarms(t *testing.T) {
 		t.Fatalf("escalation off: %v", got)
 	}
 }
+
+// Motion and detections need no acknowledgement, so they never escalate,
+// whatever their priority; an area intrusion is an alarm and does.
+func TestEscalateSkipsDetections(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
+	var ids []int64
+	for _, kind := range []string{"motion", "person", "vehicle", "object", "line_crossing", "loitering", "crowd"} {
+		a, _, err := s.StartAlarmPriority(ctx, 1, kind, "", t0, PriorityCritical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	intrusion, _, _ := s.StartAlarmPriority(ctx, 1, "intrusion", "", t0, PriorityCritical)
+	list, err := s.EscalateAlarms(ctx, t0.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != intrusion.ID {
+		t.Fatalf("escalated %+v, want only the intrusion", list)
+	}
+	for _, id := range ids {
+		if a, _ := s.Alarm(ctx, id); a.Escalations != 0 {
+			t.Errorf("%s escalated", a.Kind)
+		}
+	}
+	for kind, want := range map[string]bool{"motion": false, "person": false, "crowd": false, "intrusion": true, "left_object": true, "fire": true, "manual": true, "rule": true} {
+		if got := NeedsAcknowledging(kind); got != want {
+			t.Errorf("NeedsAcknowledging(%q) = %v, want %v", kind, got, want)
+		}
+	}
+}
