@@ -752,7 +752,7 @@ class Board extends ChangeNotifier {
     for (final id in r.acknowledged) {
       final a = _alarms[id];
       if (a != null && a.acked == null) {
-        _alarms[id] = a.copyWith(acked: now);
+        _alarms[id] = a.copyWith(acked: now, snoozedUntil: () => null);
         _changed(id);
       }
     }
@@ -1022,6 +1022,8 @@ class Board extends ChangeNotifier {
           _alarms[id] = was.copyWith(
             acked: e.at.toLocal(),
             ackedBy: e.data['by'] as String? ?? '',
+            // As on the server, acknowledging ends a snooze.
+            snoozedUntil: () => null,
           );
         }
       case 'alarm.claimed':
@@ -1042,6 +1044,7 @@ class Board extends ChangeNotifier {
             resolved: e.at.toLocal(),
             resolvedBy: text('by'),
             disposition: text('disposition'),
+            snoozedUntil: () => null,
           );
         }
       case 'alarm.snoozed':

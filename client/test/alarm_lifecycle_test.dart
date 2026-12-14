@@ -673,6 +673,51 @@ void main() {
       expect(board.tile(1)!.alarms, 1);
     });
 
+    test('acknowledging or resolving a snoozed alarm ends its snooze', () {
+      VmsEvent snooze(int id) => alarmEv(
+        'alarm.snoozed',
+        1,
+        id,
+        'tamper',
+        extra: {
+          'by': 'op',
+          'minutes': 15,
+          'until': DateTime.now()
+              .add(const Duration(minutes: 15))
+              .toUtc()
+              .toIso8601String(),
+        },
+      );
+      for (final id in [11, 12]) {
+        board.apply(
+          alarmEv('alarm.started', 1, id, 'tamper', extra: {'priority': 3}),
+        );
+        board.apply(snooze(id));
+      }
+      expect(board.alarm(11)!.snoozed, isTrue);
+
+      // As the server does: its answers then carry no snooze either.
+      board.apply(
+        alarmEv('alarm.acknowledged', 1, 11, 'tamper', extra: {'by': 'op'}),
+      );
+      board.apply(
+        alarmEv(
+          'alarm.resolved',
+          1,
+          12,
+          'tamper',
+          extra: {'by': 'op', 'disposition': 'genuine'},
+        ),
+      );
+      for (final id in [11, 12]) {
+        final a = board.alarm(id)!;
+        expect(a.snoozedUntil, isNull);
+        expect(a.snoozed, isFalse);
+      }
+      expect(board.alarm(11)!.state, AlarmState.acknowledged);
+      expect(board.alarm(12)!.state, AlarmState.resolved);
+    });
+
     test(
       'event choices hide alarms below the minimum by their own priority',
       () async {
