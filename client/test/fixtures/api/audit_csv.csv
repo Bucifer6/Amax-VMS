@@ -1,0 +1,21 @@
+id,at,actor,action,target,ip
+48,2026-12-14T00:22:50Z,sam,alarm.acknowledge,6,127.0.0.1
+29,2026-12-14T00:19:58Z,sam,alarm.raise,camera 1: Raised by sam: Smoke seen near the bins,127.0.0.1
+28,2026-12-14T00:19:58Z,sam,alarm.resolve,5: false_environment,127.0.0.1
+27,2026-12-14T00:19:58Z,sam,alarm.acknowledge,5,127.0.0.1
+26,2026-12-14T00:19:58Z,sam,alarm.wake,5,127.0.0.1
+25,2026-12-14T00:19:58Z,sam,alarm.snooze,5: 5 min,127.0.0.1
+24,2026-12-14T00:19:57Z,sam,alarm.raise,camera 2: Raised by sam: Gate left open,127.0.0.1
+23,2026-12-14T00:19:57Z,sam,alarm.acknowledge,2,127.0.0.1
+22,2026-12-14T00:19:57Z,sam,alarm.resolve,1: genuine,127.0.0.1
+21,2026-12-14T00:19:57Z,sam,alarm.acknowledge,1,127.0.0.1
+20,2026-12-14T00:19:57Z,jo,alarm.acknowledge,4,127.0.0.1
+19,2026-12-14T00:19:57Z,jo,alarm.acknowledge,3,127.0.0.1
+18,2026-12-14T00:19:57Z,sam,alarm.forward,3: to jo,127.0.0.1
+17,2026-12-14T00:19:57Z,sam,alarm.snooze,2: 15 min,127.0.0.1
+16,2026-12-14T00:19:57Z,sam,alarm.note,1,127.0.0.1
+15,2026-12-14T00:19:57Z,sam,alarm.claim,1,127.0.0.1
+14,2026-12-14T00:19:57Z,sam,alarm.raise,camera 2: Raised by sam,127.0.0.1
+13,2026-12-14T00:19:57Z,sam,alarm.raise,camera 1: Raised by sam,127.0.0.1
+12,2026-12-14T00:19:57Z,sam,alarm.raise,camera 2: Raised by sam: Van reversing into the shutter,127.0.0.1
+11,2026-12-14T00:19:57Z,sam,alarm.raise,camera 1: Raised by sam: Man climbing the gate,127.0.0.1

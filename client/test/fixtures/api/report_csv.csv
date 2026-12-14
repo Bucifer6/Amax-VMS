@@ -1,0 +1,9 @@
+id,started,ended,camera_id,camera,kind,priority,acked_at,acked_by,resolved_at,resolved_by,disposition,escalations,seconds_to_ack,seconds_to_resolve
+8,2026-12-14T00:22:00Z,2026-12-14T00:22:00Z,2,Loading bay,person,2,,,,,,0,,
+7,2026-12-14T00:21:00Z,2026-12-14T00:21:00Z,2,Loading bay,person,2,,,,,,0,,
+6,2026-12-14T00:19:58Z,2026-12-14T00:19:58Z,1,Front gate,manual,4,2026-12-14T00:22:50Z,sam,,,,2,172.5,
+5,2026-12-14T00:19:57Z,2026-12-14T00:19:57Z,2,Loading bay,manual,4,2026-12-14T00:19:58Z,sam,2026-12-14T00:19:58Z,sam,false_environment,0,0.1,0.1
+4,2026-12-14T00:19:57Z,2026-12-14T00:19:57Z,2,Loading bay,manual,4,2026-12-14T00:19:57Z,jo,,,,0,0.4,
+3,2026-12-14T00:19:57Z,2026-12-14T00:19:57Z,1,Front gate,manual,4,2026-12-14T00:19:57Z,jo,,,,0,0.5,
+2,2026-12-14T00:19:57Z,2026-12-14T00:19:57Z,2,Loading bay,manual,4,2026-12-14T00:19:57Z,sam,,,,0,0.6,
+1,2026-12-14T00:19:57Z,2026-12-14T00:19:57Z,1,Front gate,manual,4,2026-12-14T00:19:57Z,sam,2026-12-14T00:19:57Z,sam,genuine,0,0.6,0.6

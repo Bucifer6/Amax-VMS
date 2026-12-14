@@ -79,6 +79,15 @@ flutter run -d windows   # or macos, linux, or a connected phone
 flutter test
 ```
 
+`test/api_contract_test.dart` checks the app's API client against answers and live events recorded from a real server (in `test/fixtures/api/`): alarm handling, incidents, the alarm report, system health and the audit log. To try the client against a running server, as admin:
+
+```sh
+flutter test tool/qa/api_check.dart --dart-define=SERVER=127.0.0.1:7443 \
+  --dart-define=USER=admin --dart-define=PASS=...
+```
+
+It reads every page's data and says what failed. Add `--dart-define=WRITE=true` on a test server to also handle a test alarm from raising to resolving and open, add to and close a test incident; they stay on the server.
+
 Linux desktop builds also need `clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev`, and the Linux app needs `libmpv` installed to play recordings (`sudo apt install libmpv2` on Ubuntu and Debian).
 
 Recordings are played with media_kit (MIT), which uses libmpv (LGPL builds). The player only talks to a local proxy inside the app; the proxy fetches clips from the server over the pinned HTTPS connection with your login.
