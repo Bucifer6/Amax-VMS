@@ -448,6 +448,7 @@ Someone limited to some cameras sees the problems and counts of their cameras, t
 | `media.up` | The media server answers again: `data.down_since`. Cameras still not back 15 seconds later get their own `camera.offline` or `recording.stopped`. Operators and admins |
 | `health.problem` | A problem on the health page has lasted a minute: `data.key` (stays the same while it lasts, such as `camera.offline:3`), `data.area`, `data.severity` (`critical` or `warning`), `data.title`, `data.detail`, `data.since`, and when they apply `data.integration_id`, `data.access_system_id` and `data.cameras`. The camera is the event's own. Operators and admins; someone limited to some cameras gets those about their cameras and about the whole server. See [System health](#system-health) |
 | `health.resolved` | A problem `health.problem` announced has cleared: the same fields, without `data.detail` |
+| `audit_settings.changed` | An admin changed how long the audit log is kept: `data.retention_days` (0 keeps it forever). Admins only |
 | `history_settings.changed` | An admin changed how long event history is kept: `data.retention_days`. Admins only |
 | `storage.pruned` | The recordings disk was nearly full, so the oldest recordings were deleted early. `data.files`, `data.bytes`, `data.free`. Admins only |
 | `webhook.test` | The test button was pressed |
