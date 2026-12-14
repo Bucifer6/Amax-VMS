@@ -164,7 +164,7 @@ class _TileItemsLayerState extends State<TileItemsLayer> {
           foregroundColor: Colors.white,
           disabledBackgroundColor: AmaxBrand.navy.withValues(alpha: 0.7),
           disabledForegroundColor: Colors.white70,
-          visualDensity: VisualDensity.compact,
+          visualDensity: compactDensity(context),
         ),
         onPressed: _placing
             ? () {}
@@ -207,14 +207,19 @@ class _TileItemsLayerState extends State<TileItemsLayer> {
         clipBehavior: Clip.none,
         children: [
           MouseRegion(cursor: SystemMouseCursors.move, child: body),
+          // Centred just inside the item's corner, 24 px for a mouse and
+          // 48 for a finger.
           Positioned(
-            right: -10,
-            top: -10,
+            right: 2 - minTarget(context) / 2,
+            top: 2 - minTarget(context) / 2,
             child: IconButton.filled(
               tooltip: 'Remove from the tile',
               iconSize: 14,
-              visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+              visualDensity: compactDensity(context),
+              constraints: BoxConstraints.tightFor(
+                width: minTarget(context),
+                height: minTarget(context),
+              ),
               padding: EdgeInsets.zero,
               onPressed: () => widget.views.setItem(widget.cell, i, null),
               icon: const Icon(Icons.close),

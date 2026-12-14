@@ -255,12 +255,9 @@ class _RenderNoHits extends RenderProxyBox {
 }
 
 /// The side of a button on the picture: room for a finger on phones and
-/// tablets, smaller for a mouse so a crowded wall keeps its picture.
+/// tablets (48), smaller for a mouse so a crowded wall keeps its picture.
 double onVideoButtonSize(BuildContext context, {required bool compact}) =>
-    switch (Theme.of(context).platform) {
-      TargetPlatform.android || TargetPlatform.iOS => 44,
-      _ => compact ? 36 : 40,
-    };
+    touchFirst(context) ? Targets.touch : (compact ? 36 : 40);
 
 /// Buttons on the picture draw a white ring while the keyboard is on
 /// them, so it shows over any video.

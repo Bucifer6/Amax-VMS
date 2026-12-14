@@ -49,6 +49,26 @@ abstract final class Targets {
   static const double touch = 48;
 }
 
+/// Whether people use this app with their fingers: phones and tablets.
+bool touchFirst(BuildContext context) => switch (Theme.of(context).platform) {
+  TargetPlatform.android || TargetPlatform.iOS => true,
+  _ => false,
+};
+
+/// The smallest side for something to click or tap on this device.
+double minTarget(BuildContext context) =>
+    touchFirst(context) ? Targets.touch : Targets.pointer;
+
+/// Compact spacing for a mouse, where a crowded panel needs the room,
+/// but standard on touch screens so every target stays 48 px.
+VisualDensity compactDensity(BuildContext context) =>
+    touchFirst(context) ? VisualDensity.standard : VisualDensity.compact;
+
+/// Whether words are set large (130% or more), so rows that hold words
+/// and buttons side by side should stack them instead.
+bool largeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(10) >= 13;
+
 /// How strongly a state colour tints the pill or button behind its
 /// words. The contrast test checks the words still read on it.
 const statusTintAlpha = 0.14;

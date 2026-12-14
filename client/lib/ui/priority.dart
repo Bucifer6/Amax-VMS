@@ -145,14 +145,25 @@ class PriorityBadge extends StatelessWidget {
         decoration: BoxDecoration(
           color: c.fill,
           border: Border.all(color: c.border),
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(Corners.small),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(priorityIcon(priority), size: dense ? 12 : 14, color: c.text),
-            SizedBox(width: dense ? 3 : 4),
-            Text(label, style: style),
+            SizedBox(width: dense ? 3 : Space.xs),
+            // In a narrow place with large text the word is cut short
+            // rather than spilling out; the icon, colour and screen
+            // reader label still say it.
+            Flexible(
+              child: Text(
+                label,
+                style: style,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
       ),

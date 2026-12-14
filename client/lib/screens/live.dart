@@ -2,6 +2,7 @@ import '../video/live_engine.dart';
 
 import 'dart:async';
 
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -160,30 +161,42 @@ class _LivePageState extends State<LivePage> {
     final LivePage(:board, :views, :user, :actions, :wide, :onAddCamera) =
         widget;
     if (!wide) {
+      final title = Text(
+        'Monitoring desk',
+        style: Theme.of(context).textTheme.titleMedium,
+      );
+      final switcher = SegmentedButton<bool>(
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(value: false, label: Text('Cameras')),
+          ButtonSegment(value: true, label: Text('Events')),
+        ],
+        selected: {_mobileEvents},
+        onSelectionChanged: (s) => setState(() => _mobileEvents = s.first),
+      );
       return Column(
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Monitoring desk',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                SegmentedButton<bool>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Cameras')),
-                    ButtonSegment(value: true, label: Text('Events')),
-                  ],
-                  selected: {_mobileEvents},
-                  onSelectionChanged: (s) =>
-                      setState(() => _mobileEvents = s.first),
-                ),
-              ],
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.md,
+              vertical: Space.iconGap,
             ),
+            // With large text the switch goes under the title, full width.
+            child: largeText(context)
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      title,
+                      const SizedBox(height: Space.xs),
+                      switcher,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Expanded(child: title),
+                      switcher,
+                    ],
+                  ),
           ),
           if (!_mobileEvents)
             Padding(
@@ -232,6 +245,8 @@ class _LivePageState extends State<LivePage> {
     bool showExplorer,
   ) {
     final LivePage(:board, :views, :user, :actions, :onAddCamera) = widget;
+    // Each column is its own group, so Tab finishes the camera list, then
+    // the view, then the events, rather than crossing them by height.
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -239,83 +254,87 @@ class _LivePageState extends State<LivePage> {
           offstage: !showExplorer,
           child: SizedBox(
             width: 256,
-            child: CameraList(
-              board: board,
-              searchFocus: _find,
-              reviewing: review != null,
-              onPick: (id) {
-                if (review == null) {
-                  views.place(views.selectedCell, id);
-                } else {
-                  widget.openReview?.call(id, _position ?? review.at);
-                }
-              },
-              onShowAll: review == null ? views.showAll : null,
-              onOpen: (id) => openCamera(context, board, user, actions, id),
-              onSettings: user.isAdmin && actions.editCamera != null
-                  ? (id) => openCameraSettings(
-                      context,
-                      board: board,
-                      actions: actions,
-                      cameraId: id,
-                    )
-                  : null,
-              footer: onAddCamera == null
-                  ? null
-                  : Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: OutlinedButton.icon(
-                        onPressed: () => onAddCamera(context),
-                        icon: const Icon(Icons.add),
-                        label: const Text('Add camera'),
+            child: FocusTraversalGroup(
+              child: CameraList(
+                board: board,
+                searchFocus: _find,
+                reviewing: review != null,
+                onPick: (id) {
+                  if (review == null) {
+                    views.place(views.selectedCell, id);
+                  } else {
+                    widget.openReview?.call(id, _position ?? review.at);
+                  }
+                },
+                onShowAll: review == null ? views.showAll : null,
+                onOpen: (id) => openCamera(context, board, user, actions, id),
+                onSettings: user.isAdmin && actions.editCamera != null
+                    ? (id) => openCameraSettings(
+                        context,
+                        board: board,
+                        actions: actions,
+                        cameraId: id,
+                      )
+                    : null,
+                footer: onAddCamera == null
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: OutlinedButton.icon(
+                          onPressed: () => onAddCamera(context),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Add camera'),
+                        ),
                       ),
-                    ),
+              ),
             ),
           ),
         ),
         if (showExplorer) const VerticalDivider(width: 1),
         Expanded(
-          child: ListenableBuilder(
-            listenable: Listenable.merge([views, board]),
-            builder: (context, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (review != null)
-                  _reviewBar(review.id, showExplorer, events)
-                else
-                  _ViewBar(
-                    views: views,
-                    cameras: board.cameras,
-                    mode: _modeSwitch(false),
-                    showCameras: showExplorer,
-                    toggleCameras: () =>
-                        _toggleExplorer(showExplorer, sideBySide),
-                    onButtons: actions.buttons == null || !user.canAcknowledge
-                        ? null
-                        : () => showActionButtons(context, actions.buttons!),
-                  ),
-                const Divider(height: 1),
-                Expanded(
-                  child: review != null
-                      ? _reviewSurface(review)
-                      : ColoredBox(
-                          color: VideoColors.backdrop,
-                          child: ViewGrid(
-                            board: board,
-                            views: views,
-                            user: user,
-                            actions: actions,
-                            maps: widget.maps,
-                            onReplay: _replay,
+          child: FocusTraversalGroup(
+            child: ListenableBuilder(
+              listenable: Listenable.merge([views, board]),
+              builder: (context, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (review != null)
+                    _reviewBar(review.id, showExplorer, events)
+                  else
+                    _ViewBar(
+                      views: views,
+                      cameras: board.cameras,
+                      mode: _modeSwitch(false),
+                      showCameras: showExplorer,
+                      toggleCameras: () =>
+                          _toggleExplorer(showExplorer, sideBySide),
+                      onButtons: actions.buttons == null || !user.canAcknowledge
+                          ? null
+                          : () => showActionButtons(context, actions.buttons!),
+                    ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: review != null
+                        ? _reviewSurface(review)
+                        : ColoredBox(
+                            color: VideoColors.backdrop,
+                            child: ViewGrid(
+                              board: board,
+                              views: views,
+                              user: user,
+                              actions: actions,
+                              maps: widget.maps,
+                              onReplay: _replay,
+                            ),
                           ),
-                        ),
-                ),
-                const Divider(height: 1),
-                if (review == null)
-                  _selectionBar(context, events)
-                else if (widget.actions.recordedSpans != null)
-                  _timeline(review.id),
-              ],
+                  ),
+                  const Divider(height: 1),
+                  if (review == null)
+                    _selectionBar(context, events)
+                  else if (widget.actions.recordedSpans != null)
+                    _timeline(review.id),
+                ],
+              ),
             ),
           ),
         ),
@@ -323,11 +342,13 @@ class _LivePageState extends State<LivePage> {
           const VerticalDivider(width: 1),
           SizedBox(
             width: sideBySide ? 240 : 220,
-            child: EventDock(
-              board: board,
-              actions: actions,
-              openAlarms: widget.openAlarms ?? () {},
-              close: () => setState(() => _showEvents = false),
+            child: FocusTraversalGroup(
+              child: EventDock(
+                board: board,
+                actions: actions,
+                openAlarms: widget.openAlarms ?? () {},
+                close: () => setState(() => _showEvents = false),
+              ),
             ),
           ),
         ],
@@ -402,7 +423,7 @@ class _LivePageState extends State<LivePage> {
         views.current.cells.whereType<int>().firstOrNull;
     return SegmentedButton<bool>(
       showSelectedIcon: false,
-      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+      style: ButtonStyle(visualDensity: compactDensity(context)),
       segments: [
         const ButtonSegment(
           value: false,
@@ -771,33 +792,35 @@ class _CameraRow extends StatelessWidget {
   final VoidCallback onPick;
   final VoidCallback? onOpen, onSettings;
 
+  /// What the right-click, long-press or menu-key menu offers.
+  List<(String, VoidCallback)> get _choices => [
+    ('Show in the view', onPick),
+    if (onOpen case final open?) ('Open full size', open),
+    if (onSettings case final settings?) ('Camera settings', settings),
+  ];
+
   Future<void> _menu(BuildContext context, Offset at) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    final v = await showMenu<String>(
+    final choices = _choices;
+    final v = await showMenu<int>(
       context: context,
       position: RelativeRect.fromRect(
         at & const Size(1, 1),
         Offset.zero & overlay.size,
       ),
       items: [
-        const PopupMenuItem(value: 'pick', child: Text('Show in the view')),
-        if (onOpen != null)
-          const PopupMenuItem(value: 'open', child: Text('Open full size')),
-        if (onSettings != null)
-          const PopupMenuItem(
-            value: 'settings',
-            child: Text('Camera settings'),
-          ),
+        for (final (i, (label, _)) in choices.indexed)
+          PopupMenuItem(value: i, child: Text(label)),
       ],
     );
-    switch (v) {
-      case 'pick':
-        onPick();
-      case 'open':
-        onOpen?.call();
-      case 'settings':
-        onSettings?.call();
-    }
+    if (v != null) choices[v].$2();
+  }
+
+  /// Opens the menu under the row, for the keyboard's menu key.
+  void _menuHere(BuildContext context) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    _menu(context, box.localToGlobal(box.size.bottomLeft(Offset.zero)));
   }
 
   @override
@@ -817,12 +840,32 @@ class _CameraRow extends StatelessWidget {
       ),
       onTap: onPick,
     );
+    // The menu is reached by right-click, long press, the menu key or
+    // Shift+F10, and screen readers offer its choices as actions.
     final menu = onOpen == null && onSettings == null
         ? row
-        : GestureDetector(
-            onSecondaryTapUp: (d) => _menu(context, d.globalPosition),
-            onLongPressStart: (d) => _menu(context, d.globalPosition),
-            child: row,
+        : Semantics(
+            customSemanticsActions: {
+              for (final (label, run) in _choices.skip(1))
+                CustomSemanticsAction(label: label): run,
+            },
+            child: CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.contextMenu): () =>
+                    _menuHere(context),
+                const SingleActivator(
+                  LogicalKeyboardKey.f10,
+                  shift: true,
+                ): () =>
+                    _menuHere(context),
+              },
+              child: GestureDetector(
+                excludeFromSemantics: true,
+                onSecondaryTapUp: (d) => _menu(context, d.globalPosition),
+                onLongPressStart: (d) => _menu(context, d.globalPosition),
+                child: row,
+              ),
+            ),
           );
     return Draggable<int>(
       data: tile.camera.id,
@@ -1701,7 +1744,7 @@ class _TourStepperState extends State<_TourStepper> {
           ),
           IconButton(
             tooltip: 'Previous camera',
-            visualDensity: VisualDensity.compact,
+            visualDensity: compactDensity(context),
             iconSize: 16,
             color: Colors.white,
             onPressed: () {
@@ -1712,7 +1755,7 @@ class _TourStepperState extends State<_TourStepper> {
           ),
           IconButton(
             tooltip: _paused ? 'Carry on touring' : 'Hold this camera',
-            visualDensity: VisualDensity.compact,
+            visualDensity: compactDensity(context),
             iconSize: 16,
             color: Colors.white,
             onPressed: () => setState(() {
@@ -1727,7 +1770,7 @@ class _TourStepperState extends State<_TourStepper> {
           ),
           IconButton(
             tooltip: 'Next camera',
-            visualDensity: VisualDensity.compact,
+            visualDensity: compactDensity(context),
             iconSize: 16,
             color: Colors.white,
             onPressed: () {
@@ -1997,7 +2040,7 @@ class _EmptyCell extends StatelessWidget {
                         ? 'Disarm: alarms no longer come here'
                         : 'Arm for alarms',
                     iconSize: 18,
-                    visualDensity: VisualDensity.compact,
+                    visualDensity: compactDensity(context),
                     color: armed ? scheme.primary : scheme.onSurfaceVariant,
                     onPressed: onArm,
                     icon: Icon(
@@ -2254,7 +2297,8 @@ class _FullScreenWall extends StatelessWidget {
   }
 }
 
-/// Faint until the pointer comes near, so it doesn't cover the wall.
+/// Faint until the pointer comes near or the keyboard reaches it, so it
+/// doesn't cover the wall.
 class _HoverReveal extends StatefulWidget {
   const _HoverReveal({required this.child});
 
@@ -2266,15 +2310,21 @@ class _HoverReveal extends StatefulWidget {
 
 class _HoverRevealState extends State<_HoverReveal> {
   bool _near = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) => MouseRegion(
     onEnter: (_) => setState(() => _near = true),
     onExit: (_) => setState(() => _near = false),
-    child: AnimatedOpacity(
-      opacity: _near ? 1 : 0.25,
-      duration: const Duration(milliseconds: 150),
-      child: widget.child,
+    child: Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (f) => setState(() => _focused = f),
+      child: AnimatedOpacity(
+        opacity: _near || _focused ? 1 : 0.25,
+        duration: const Duration(milliseconds: 150),
+        child: widget.child,
+      ),
     ),
   );
 }

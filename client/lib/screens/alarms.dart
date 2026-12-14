@@ -570,33 +570,37 @@ class _AlarmsPageState extends State<AlarmsPage> {
               history: all,
             );
             if (!wide) return column;
+            // Tab goes through the whole queue before the alarm being
+            // worked, not across the two by height.
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(width: 420, child: column),
+                SizedBox(width: 420, child: FocusTraversalGroup(child: column)),
                 VerticalDivider(
                   width: 1,
                   color: Theme.of(context).colorScheme.outlineVariant,
                 ),
                 Expanded(
-                  child: _selected == null
-                      ? const EmptyState(
-                          icon: Icons.task_alt,
-                          title: 'All clear',
-                          message:
-                              'Alarms that need someone appear in the queue '
-                              'on the left. Pick one to work it here.',
-                        )
-                      : AlarmResponsePanel(
-                          key: ValueKey(_selected),
-                          alarmId: _selected!,
-                          board: board,
-                          user: widget.user,
-                          actions: widget.actions,
-                          commands: widget.commands,
-                          incidents: widget.incidents,
-                          openIncident: widget.openIncident,
-                        ),
+                  child: FocusTraversalGroup(
+                    child: _selected == null
+                        ? const EmptyState(
+                            icon: Icons.task_alt,
+                            title: 'All clear',
+                            message:
+                                'Alarms that need someone appear in the queue '
+                                'on the left. Pick one to work it here.',
+                          )
+                        : AlarmResponsePanel(
+                            key: ValueKey(_selected),
+                            alarmId: _selected!,
+                            board: board,
+                            user: widget.user,
+                            actions: widget.actions,
+                            commands: widget.commands,
+                            incidents: widget.incidents,
+                            openIncident: widget.openIncident,
+                          ),
+                  ),
                 ),
               ],
             );
@@ -1128,7 +1132,7 @@ class _ChoiceFilter<T> extends StatelessWidget {
         message: tooltip,
         child: OutlinedButton.icon(
           style: OutlinedButton.styleFrom(
-            visualDensity: VisualDensity.compact,
+            visualDensity: compactDensity(context),
             padding: const EdgeInsets.symmetric(horizontal: 10),
           ),
           onPressed: () => menu.isOpen ? menu.close() : menu.open(),

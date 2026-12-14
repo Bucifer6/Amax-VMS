@@ -302,7 +302,7 @@ class _KindRow extends StatelessWidget {
         final narrow = box.maxWidth < 560;
         final picker = SegmentedButton<EventLevel>(
           showSelectedIcon: false,
-          style: const ButtonStyle(visualDensity: VisualDensity.compact),
+          style: ButtonStyle(visualDensity: compactDensity(context)),
           segments: [
             for (final l in EventLevel.values)
               ButtonSegment(

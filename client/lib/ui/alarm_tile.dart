@@ -153,7 +153,7 @@ class TileAlarmOverlay extends StatelessWidget {
                                 style: FilledButton.styleFrom(
                                   backgroundColor: Colors.white,
                                   foregroundColor: red,
-                                  visualDensity: VisualDensity.compact,
+                                  visualDensity: compactDensity(context),
                                 ),
                                 onPressed: () =>
                                     acknowledgeTileAlarm(context, board, alarm),
@@ -162,7 +162,7 @@ class TileAlarmOverlay extends StatelessWidget {
                               )
                             : IconButton(
                                 tooltip: 'Acknowledge',
-                                visualDensity: VisualDensity.compact,
+                                visualDensity: compactDensity(context),
                                 color: Colors.white,
                                 onPressed: () =>
                                     acknowledgeTileAlarm(context, board, alarm),

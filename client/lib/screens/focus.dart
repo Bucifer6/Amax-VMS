@@ -431,20 +431,31 @@ class _AreaHeading extends StatelessWidget {
               borderRadius: BorderRadius.circular(Space.xxs),
             ),
           ),
-          const SizedBox(width: 8),
-          Text(
-            name.toUpperCase(),
-            style: theme.textTheme.labelLarge?.copyWith(letterSpacing: 1.1),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            alarms > 0
-                ? '${tiles.length} cameras · $alarms in alarm'
-                : '${tiles.length} ${tiles.length == 1 ? 'camera' : 'cameras'}',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: alarms > 0
-                  ? StateColors.read(context).alarm
-                  : theme.colorScheme.onSurfaceVariant,
+          const SizedBox(width: Space.sm),
+          // The count goes under the name when both don't fit.
+          Expanded(
+            child: Wrap(
+              spacing: Space.sm,
+              runSpacing: Space.xxs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  name.toUpperCase(),
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                Text(
+                  alarms > 0
+                      ? '${tiles.length} cameras · $alarms in alarm'
+                      : '${tiles.length} ${tiles.length == 1 ? 'camera' : 'cameras'}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: alarms > 0
+                        ? StateColors.read(context).alarm
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

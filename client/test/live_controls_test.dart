@@ -199,7 +199,7 @@ void main() {
     final size = tester.getSize(
       find.ancestor(of: listen, matching: find.byType(IconButton)),
     );
-    expect(size.shortestSide, greaterThanOrEqualTo(44));
+    expect(size.shortestSide, greaterThanOrEqualTo(48));
 
     // Hidden, a click goes through, but a screen reader can still use it.
     await tester.tap(listen, warnIfMissed: false);

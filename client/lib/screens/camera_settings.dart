@@ -1339,7 +1339,7 @@ class _DeviceTabState extends State<_DeviceTab> {
           SegmentedButton<int>(
             key: const ValueKey('rotation'),
             showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            style: ButtonStyle(visualDensity: compactDensity(context)),
             segments: [
               const ButtonSegment(value: 0, label: Text('0°')),
               for (final d in lens.degrees)
@@ -1381,7 +1381,7 @@ class _DeviceTabState extends State<_DeviceTab> {
             key: const ValueKey('ir-lamp'),
             showSelectedIcon: false,
             emptySelectionAllowed: true,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            style: ButtonStyle(visualDensity: compactDensity(context)),
             segments: [
               for (final m in lens.irLamp)
                 ButtonSegment(value: m, label: Text(m)),

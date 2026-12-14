@@ -674,7 +674,7 @@ class _SearchPageState extends State<SearchPage> {
                                   right: 4,
                                   child: IconButton.filledTonal(
                                     tooltip: 'Find look-alikes',
-                                    visualDensity: VisualDensity.compact,
+                                    visualDensity: compactDensity(context),
                                     onPressed: () {
                                       _like = o;
                                       _search();
@@ -719,7 +719,7 @@ class _SearchPageState extends State<SearchPage> {
                                   isHomeId(o.cameraId))
                                 IconButton(
                                   tooltip: 'Add to incident',
-                                  visualDensity: VisualDensity.compact,
+                                  visualDensity: compactDensity(context),
                                   icon: const Icon(
                                     Icons.create_new_folder_outlined,
                                   ),

@@ -245,22 +245,16 @@ class _EventRow extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelLarge,
-                            ),
-                          ),
-                          if (badge) ...[
-                            const SizedBox(width: 6),
-                            PriorityBadge(priority, dense: true),
-                          ],
-                          if (waiting) ...[
-                            const SizedBox(width: 6),
+                      _TitleLine(
+                        title: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelLarge,
+                        ),
+                        marks: [
+                          if (badge) PriorityBadge(priority, dense: true),
+                          if (waiting)
                             Container(
                               width: 7,
                               height: 7,
@@ -269,7 +263,6 @@ class _EventRow extends StatelessWidget {
                                 shape: BoxShape.circle,
                               ),
                             ),
-                          ],
                         ],
                       ),
                       Text(
@@ -354,6 +347,34 @@ class _HealthRow extends StatelessWidget {
           : Icons.videocam_off_outlined,
       title: event.online ? 'Back online' : 'Camera offline',
       subtitle: '$name\n${formatWhen(context, event.at)}',
+    );
+  }
+}
+
+/// An event's title with its priority badge and waiting dot: on one line,
+/// the title cut short to make room, or with large text, the marks
+/// wrapping under the title.
+class _TitleLine extends StatelessWidget {
+  const _TitleLine({required this.title, required this.marks});
+
+  final Text title;
+  final List<Widget> marks;
+
+  @override
+  Widget build(BuildContext context) {
+    if (largeText(context)) {
+      return Wrap(
+        spacing: Space.iconGap,
+        runSpacing: Space.xxs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [title, ...marks],
+      );
+    }
+    return Row(
+      children: [
+        Flexible(child: title),
+        for (final m in marks) ...[const SizedBox(width: Space.iconGap), m],
+      ],
     );
   }
 }

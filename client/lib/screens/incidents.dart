@@ -369,34 +369,37 @@ class _IncidentsPageState extends State<IncidentsPage> {
     );
     if (!widget.wide) return pane;
     final id = _selected;
+    // Tab goes through the list before the incident open beside it.
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(width: 440, child: pane),
+        SizedBox(width: 440, child: FocusTraversalGroup(child: pane)),
         const VerticalDivider(width: 1),
         Expanded(
-          child: id == null
-              ? const EmptyState(
-                  icon: Icons.folder_shared_outlined,
-                  title: 'Pick an incident',
-                  message:
-                      'Its alarms, video, exports and notes show here, '
-                      'oldest first.',
-                )
-              : IncidentPanel(
-                  key: ValueKey(id),
-                  incidentId: id,
-                  board: widget.board,
-                  user: widget.user,
-                  source: widget.source,
-                  actions: widget.actions,
-                  saveReport: widget.saveReport,
-                  onChanged: _load,
-                  onDeleted: () {
-                    setState(() => _selected = null);
-                    _load();
-                  },
-                ),
+          child: FocusTraversalGroup(
+            child: id == null
+                ? const EmptyState(
+                    icon: Icons.folder_shared_outlined,
+                    title: 'Pick an incident',
+                    message:
+                        'Its alarms, video, exports and notes show here, '
+                        'oldest first.',
+                  )
+                : IncidentPanel(
+                    key: ValueKey(id),
+                    incidentId: id,
+                    board: widget.board,
+                    user: widget.user,
+                    source: widget.source,
+                    actions: widget.actions,
+                    saveReport: widget.saveReport,
+                    onChanged: _load,
+                    onDeleted: () {
+                      setState(() => _selected = null);
+                      _load();
+                    },
+                  ),
+          ),
         ),
       ],
     );
