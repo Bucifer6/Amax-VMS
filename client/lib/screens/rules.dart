@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
+import '../ui/priority.dart' show priorityLabel;
 import '../ui/theme.dart';
 import '../ui/schedule_editor.dart';
 import '../ui/widgets.dart';
@@ -31,9 +32,12 @@ String describeRule(
   final parts = <String>[];
   var when = ruleEvents[r.event] ?? r.event;
   if (r.isAlarm && r.kinds.isNotEmpty) {
-    when =
-        '${r.event == 'alarm.started' ? 'Starts' : 'Ends'}: '
-        '${r.kinds.map(alarmKindLabel).join(', ')}';
+    final verb = switch (r.event) {
+      'alarm.started' => 'Starts',
+      'alarm.escalated' => 'Not acknowledged in time',
+      _ => 'Ends',
+    };
+    when = '$verb: ${r.kinds.map(alarmKindLabel).join(', ')}';
   } else if (r.kinds.isNotEmpty && r.isTaught) {
     when = 'Seen: ${r.kinds.join(', ')}';
   } else if (r.kinds.isNotEmpty && (r.isDoor || r.isPoint)) {
@@ -542,11 +546,12 @@ class _ActionDraft {
       state = a.state,
       groups = {...a.groups},
       popup = a.popup,
+      priority = a.priority,
       message = TextEditingController(text: a.message),
       view = TextEditingController(text: a.view);
 
   final String type;
-  int cameraId, integrationId, pointId;
+  int cameraId, integrationId, pointId, priority;
   String method, chat, state;
   bool popup;
   final TextEditingController preset, note, to, url, relay, seconds;
@@ -581,6 +586,7 @@ class _ActionDraft {
     state: state,
     popup: type == 'alarm' && popup,
     message: message.text.trim(),
+    priority: type == 'alarm' ? priority : 0,
   );
 
   void dispose() {
@@ -771,7 +777,11 @@ class _RuleDialogState extends State<RuleDialog> {
     final isAlarm = probe.isAlarm;
     final kindChoices = <String, String>{
       if (isAlarm) ...{
-        for (final k in alarmKinds) k: alarmKindLabel(k),
+        for (final k in alarmKinds)
+          // Motion and detections need no acknowledgement: they never
+          // escalate.
+          if (_event != 'alarm.escalated' || !isActivityKind(k))
+            k: alarmKindLabel(k),
         for (final k in widget.siteKinds) k: alarmKindLabel(k),
       },
       if (probe.isDoor) ...doorEventLabels,
@@ -1635,6 +1645,24 @@ class _ActionCardState extends State<_ActionCard> {
             ),
           ),
           if (d.type == 'alarm') ...[
+            const SizedBox(height: 8),
+            DropdownButtonFormField<int>(
+              isExpanded: true,
+              initialValue: d.priority,
+              decoration: const InputDecoration(labelText: 'Priority'),
+              items: [
+                const DropdownMenuItem(
+                  value: 0,
+                  child: Text('As set in Alarm handling (usually high)'),
+                ),
+                for (final p in const [4, 3, 2, 1])
+                  DropdownMenuItem(value: p, child: Text(priorityLabel(p))),
+              ],
+              onChanged: (v) => setState(() {
+                d.priority = v!;
+                widget.onChanged();
+              }),
+            ),
             const SizedBox(height: 8),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,

@@ -1976,6 +1976,7 @@ const alarmKinds = [
 const ruleEvents = {
   'alarm.started': 'An alarm or detection starts',
   'alarm.ended': 'An alarm or detection ends',
+  'alarm.escalated': 'An alarm waits too long to be acknowledged',
   'camera.offline': 'A camera goes offline',
   'camera.online': 'A camera comes back online',
   'door.event': 'A door event (access, forced, held)',
@@ -2002,7 +2003,12 @@ const ruleEvents = {
 
 /// [ruleEvents] in the groups the rule editor shows them in.
 const ruleEventGroups = {
-  'Video and detection': ['alarm.started', 'alarm.ended', 'object.class'],
+  'Video and detection': [
+    'alarm.started',
+    'alarm.ended',
+    'alarm.escalated',
+    'object.class',
+  ],
   'Cameras': [
     'camera.offline',
     'camera.online',
@@ -2451,6 +2457,7 @@ class RuleAction {
     this.state = 'active',
     this.popup = false,
     this.message = '',
+    this.priority = 0,
   });
 
   final String type;
@@ -2459,6 +2466,11 @@ class RuleAction {
   /// [message] (or, when empty, what happened).
   final bool popup;
   final String message;
+
+  /// For alarm: its priority, 1 (low) to 4 (critical); 0 gives it the
+  /// priority alarm settings give rule alarms (high unless changed).
+  /// Servers before 0.19 ignore it.
+  final int priority;
 
   /// For email: email groups, by name, as well as [to].
   final List<String> groups;
@@ -2517,6 +2529,10 @@ class RuleAction {
     state: j['state'] as String? ?? 'active',
     popup: j['popup'] == true,
     message: j['message'] as String? ?? '',
+    priority: switch (j['priority']) {
+      final num p when p >= 1 && p <= 4 => p.toInt(),
+      _ => 0,
+    },
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -2558,6 +2574,7 @@ class RuleAction {
       'note': note,
       if (popup) 'popup': true,
       if (popup && message.isNotEmpty) 'message': message,
+      if (priority >= 1 && priority <= 4) 'priority': priority,
     },
     'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
     'chat' => {'type': type, 'chat': chat, 'url': url, 'note': note},

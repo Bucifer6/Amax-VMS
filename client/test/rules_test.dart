@@ -584,6 +584,78 @@ void main() {
     );
   });
 
+  testWidgets('a rule raises a critical alarm when an alarm escalates', (
+    tester,
+  ) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Unseen');
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text('An alarm waits too long to be acknowledged').last,
+    );
+    await tester.pumpAndSettle();
+    // Motion and detections need no acknowledgement, so never escalate.
+    expect(find.widgetWithText(FilterChip, 'Motion'), findsNothing);
+    expect(find.widgetWithText(FilterChip, 'Person'), findsNothing);
+    await tester.tap(find.widgetWithText(FilterChip, 'Tampering'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Raise an alarm'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<int>, 'Priority'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Critical').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final j = f.saved.last;
+    expect(j['when']['event'], 'alarm.escalated');
+    expect(j['when']['kinds'], ['tamper']);
+    expect(j['actions'], [
+      {'type': 'alarm', 'camera_id': 0, 'note': '', 'priority': 4},
+    ]);
+    expect(
+      find.textContaining('Not acknowledged in time: Tampering'),
+      findsOne,
+    );
+  });
+
+  test('a rule alarm keeps its priority when the rule is saved again', () {
+    final a = RuleAction.fromJson({
+      'type': 'alarm',
+      'camera_id': 2,
+      'note': 'Gate',
+      'priority': 3,
+    });
+    expect(a.priority, 3);
+    expect(a.toJson(), {
+      'type': 'alarm',
+      'camera_id': 2,
+      'note': 'Gate',
+      'priority': 3,
+    });
+    // None, or one out of range, uses the alarm settings' priority.
+    expect(RuleAction.fromJson({'type': 'alarm'}).toJson(), {
+      'type': 'alarm',
+      'camera_id': 0,
+      'note': '',
+    });
+    expect(RuleAction.fromJson({'type': 'alarm', 'priority': 9}).priority, 0);
+    // Other actions never carry one.
+    expect(
+      RuleAction.fromJson({'type': 'popup', 'priority': 4}).toJson(),
+      isNot(contains('priority')),
+    );
+  });
+
   testWidgets('the server error shows in the rule dialog', (tester) async {
     final f = await pump(tester);
     await tester.tap(find.text('Add rule'));
