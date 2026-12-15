@@ -61,7 +61,11 @@ type WebhookStore interface {
 // dispatcher doesn't trust them alone: a delivery never waits longer
 // than its own backoff, however far ahead its next try was saved, and it
 // is given up after being tried for MaxAge even if by the clock it is
-// not yet that old.
+// not yet that old. Nor is a delivery given up for looking MaxAge old
+// until its receiver has been failing for MaxAge while this server ran,
+// by a clock that never jumps, and its age leaves out how far the wall
+// clock has jumped ahead since the server started: a jump ahead, while
+// running or while stopped, can't make it give up early.
 type Dispatcher struct {
 	Source WebhookStore
 	Log    *slog.Logger
@@ -80,6 +84,9 @@ type Dispatcher struct {
 	hooks     []store.Webhook // without secrets; nil means read them again
 	workers   map[int64]chan struct{}
 	clockHeld func() bool
+	// started is when Run started, with its monotonic reading, and
+	// startedWall the wall clock then, to tell how far it has jumped.
+	started, startedWall time.Time
 }
 
 // storeRetry is how long a worker waits before trying the database
@@ -117,6 +124,7 @@ func (d *Dispatcher) Run(ctx context.Context, bus *Bus) {
 	d.mu.Lock()
 	d.ctx = ctx
 	d.workers = map[int64]chan struct{}{}
+	d.started, d.startedWall = time.Now(), d.clock().Round(0)
 	d.mu.Unlock()
 	if ids, err := d.Source.WebhooksWithDeliveries(ctx); err != nil {
 		d.Log.Error("webhooks: cannot read waiting deliveries", "err", err)
@@ -219,6 +227,9 @@ func (d *Dispatcher) work(ctx context.Context, id int64, wake chan struct{}) {
 	// After a database error the worker waits and tries again, longer
 	// each time while the error lasts.
 	retry := storeRetry
+	// failing is when the receiver started failing, by the monotonic
+	// clock; zero while it takes deliveries.
+	var failing time.Time
 	failed := func(what string, err error) bool {
 		if ctx.Err() != nil {
 			return false
@@ -280,15 +291,22 @@ func (d *Dispatcher) work(ctx context.Context, id int64, wake chan struct{}) {
 		}
 		now := d.clock()
 		if err == nil {
+			failing = time.Time{}
 			if err := d.Source.WebhookDelivered(ctx, del, now); err != nil {
 				d.Log.Error("webhooks: cannot save a delivery", "webhook", id, "err", err)
 			}
 			continue
 		}
-		// Given up once it is MaxAge old, unless the clock jumped ahead,
-		// and in any case once it has been tried for MaxAge (by its
-		// backoffs, which don't go by the clock).
-		giveUp := (now.Sub(del.Created) >= d.maxAge() && !d.heldByClock()) || d.tried(del.Attempts+1) >= d.maxAge()
+		if failing.IsZero() && !final(err) {
+			failing = time.Now()
+		}
+		// Given up once it is MaxAge old, leaving out jumps of the clock,
+		// if the receiver has been failing for MaxAge while this server
+		// ran (then the rest of a long backlog goes quickly, one try
+		// each), and in any case once it has been tried for MaxAge (by
+		// its backoffs, which don't go by the clock).
+		stale := now.Sub(del.Created)-d.jumped() >= d.maxAge() && !failing.IsZero() && time.Since(failing) >= d.maxAge() && !d.heldByClock()
+		giveUp := stale || d.tried(del.Attempts+1) >= d.maxAge()
 		switch {
 		case final(err):
 			// Sending it again would fail the same way, and hold up every
@@ -364,6 +382,19 @@ func (d *Dispatcher) maxAge() time.Duration {
 		return d.MaxAge
 	}
 	return 24 * time.Hour
+}
+
+// jumped is how far the wall clock has jumped ahead, in all, since Run
+// started: how much more it has moved than the time that passed. A jump
+// back counts against a jump ahead, as clockWatch in media counts them.
+func (d *Dispatcher) jumped() time.Duration {
+	d.mu.Lock()
+	started, wall := d.started, d.startedWall
+	d.mu.Unlock()
+	if started.IsZero() {
+		return 0
+	}
+	return max(d.clock().Round(0).Sub(wall)-time.Since(started), 0)
 }
 
 func (d *Dispatcher) clock() time.Time {

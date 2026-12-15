@@ -572,6 +572,149 @@ func TestWebhookKeepsTryingWhileClockJumped(t *testing.T) {
 	}
 }
 
+// TestWebhookKeepsTryingAfterSmallClockJump checks that a jump ahead by
+// less than a day, which doesn't pause anything, doesn't make a delivery
+// look old enough to give up (finding QUAL-3).
+func TestWebhookKeepsTryingAfterSmallClockJump(t *testing.T) {
+	db := openStore(t)
+	rcv := newReceiver(t, true)
+	hook, err := db.AddWebhook(context.Background(), rcv.srv.URL, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ahead atomic.Int64
+	d := &Dispatcher{Source: db, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Backoff: []time.Duration{20 * time.Millisecond}, MaxAge: time.Hour,
+		now: func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }}
+	var bus Bus
+	runDispatcher(t, d, &bus)
+	bus.Publish(New(CameraOffline, 7, nil))
+	if !waitFor(func() bool { h, _ := db.Webhook(context.Background(), hook.ID, false); return h.LastFailure != nil }) {
+		t.Fatal("no failed attempt")
+	}
+	ahead.Store(int64(time.Hour)) // MaxAge here stands for a day
+	time.Sleep(300 * time.Millisecond)
+	if h, _ := db.Webhook(context.Background(), hook.ID, false); h.GaveUp != 0 || h.Pending != 1 {
+		t.Fatalf("after the clock jumped: %+v", h)
+	}
+	rcv.setDown(false)
+	if !waitFor(func() bool { rcv.mu.Lock(); defer rcv.mu.Unlock(); return len(rcv.got) == 1 }) {
+		h, _ := db.Webhook(context.Background(), hook.ID, false)
+		t.Fatalf("not delivered: %+v", h)
+	}
+}
+
+// TestWebhookAgeLeavesOutClockJumps checks that once a receiver has been
+// failing for MaxAge, a delivery that only looks MaxAge old because the
+// clock jumped ahead since it was made is still tried (finding QUAL-3).
+func TestWebhookAgeLeavesOutClockJumps(t *testing.T) {
+	db := openStore(t)
+	rcv := newReceiver(t, true)
+	hook, err := db.AddWebhook(context.Background(), rcv.srv.URL, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ahead atomic.Int64
+	d := &Dispatcher{Source: db, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Backoff: []time.Duration{50 * time.Millisecond}, MaxAge: time.Second,
+		now: func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }}
+	var bus Bus
+	runDispatcher(t, d, &bus)
+	bus.Publish(New(CameraOffline, 1, nil)) // tried for MaxAge, then given up
+	time.Sleep(500 * time.Millisecond)
+	bus.Publish(New(CameraOffline, 2, nil)) // waits behind it
+	time.Sleep(100 * time.Millisecond)
+	ahead.Store(int64(time.Hour))
+	var h store.Webhook
+	if !waitFor(func() bool { h, _ = db.Webhook(context.Background(), hook.ID, false); return h.GaveUp > 0 }) {
+		t.Fatalf("the first not given up: %+v", h)
+	}
+	rcv.setDown(false)
+	if !waitFor(func() bool { rcv.mu.Lock(); defer rcv.mu.Unlock(); return len(rcv.got) == 1 }) {
+		h, _ = db.Webhook(context.Background(), hook.ID, false)
+		t.Fatalf("the second not delivered: %+v", h)
+	}
+	if h, _ = db.Webhook(context.Background(), hook.ID, false); h.GaveUp != 1 || rcv.got[0] != 2 {
+		t.Fatalf("got %v: %+v", rcv.got, h)
+	}
+}
+
+// TestWebhookKeepsTryingOldDeliveriesAfterRestart checks that deliveries
+// that look old when the server starts (the clock may have jumped while
+// it was stopped) aren't given up at the first failure, only once the
+// receiver has been failing for MaxAge while the server ran; then the
+// rest of the old ones go quickly, one try each (finding QUAL-3).
+func TestWebhookKeepsTryingOldDeliveriesAfterRestart(t *testing.T) {
+	db := openStore(t)
+	var mu sync.Mutex
+	down, tries := true, 0
+	var got []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		tries++
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var e Event
+		json.NewDecoder(r.Body).Decode(&e)
+		got = append(got, e.CameraID)
+	}))
+	defer srv.Close()
+	hook, err := db.AddWebhook(context.Background(), srv.URL, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	for i := range 10 {
+		body := fmt.Appendf(nil, `{"camera_id":%d}`, i+1)
+		if err := db.QueueWebhookDeliveries(context.Background(), []int64{hook.ID}, fmt.Sprint("e", i), CameraOffline, body, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// Old by the clock, but the receiver has failed only for a moment.
+	d := &Dispatcher{Source: db, Log: quiet, Backoff: []time.Duration{20 * time.Millisecond}}
+	stop := runDispatcher(t, d, &Bus{})
+	if !waitFor(func() bool { mu.Lock(); defer mu.Unlock(); return tries >= 5 }) {
+		t.Fatal("not tried again")
+	}
+	if h, _ := db.Webhook(context.Background(), hook.ID, false); h.GaveUp != 0 || h.Pending != 10 {
+		t.Fatalf("after a few failures: %+v", h)
+	}
+	mu.Lock()
+	down = false
+	mu.Unlock()
+	if !waitFor(func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 10 }) {
+		t.Fatalf("delivered %v", got)
+	}
+	stop()
+
+	// Once the receiver has failed for MaxAge, old deliveries go one try
+	// each, rather than each being tried for MaxAge.
+	for i := range 10 {
+		if err := db.QueueWebhookDeliveries(context.Background(), []int64{hook.ID}, fmt.Sprint("f", i), CameraOffline, []byte(`{}`), old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	down, tries = true, 0
+	mu.Unlock()
+	d = &Dispatcher{Source: db, Log: quiet, Backoff: []time.Duration{50 * time.Millisecond}, MaxAge: 200 * time.Millisecond}
+	runDispatcher(t, d, &Bus{})
+	var h store.Webhook
+	if !waitFor(func() bool { h, _ = db.Webhook(context.Background(), hook.ID, false); return h.GaveUp == 10 }) {
+		t.Fatalf("not given up: %+v", h)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if tries > 20 {
+		t.Errorf("%d tries for 10 old deliveries", tries)
+	}
+}
+
 // flakyStore fails to load a webhook a few times, as a busy database
 // might, then works.
 type flakyStore struct {
