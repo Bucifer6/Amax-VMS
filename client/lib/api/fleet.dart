@@ -328,22 +328,30 @@ class FleetSource
     );
   }
 
-  /// Live events from every server. The stream fails when one that
-  /// answered at the last refresh drops, so the board catches up on all
-  /// of them. One that did not answer then is tried too, as it may be
-  /// back: the board opens live events before it catches up, so it can't
-  /// wait for that to tell. While such a server doesn't answer it is left
-  /// out, and the stream ends after [retryAfter], so the board tries it
-  /// again and catches up. [onOpen] runs when the first server's stream
-  /// opens.
+  /// Live events from every server. The stream fails when a server that
+  /// answered at the last refresh, and whose live events opened, drops,
+  /// so the board catches up on all of them. A server that did not answer
+  /// then, or whose live events don't open now, is left out while the
+  /// others go on, and tried again every [retryAfter]. Once its live
+  /// events open, an events.resync event asks the board to read what it
+  /// missed. The stream ends at once when no server is left to follow, so
+  /// the board goes on trying as it would for one server. [onOpen] runs
+  /// when the first server's stream opens.
+  ///
+  /// Up to 0.19.0 the whole stream ended every [retryAfter] while a
+  /// server was down, and on a quiet fleet the board's reconnect waits
+  /// grew each time, so the others went unheard for up to a minute.
   @override
   Stream<VmsEvent> events({void Function()? onOpen}) {
-    final subs = <StreamSubscription<VmsEvent>>[];
-    Timer? retry;
+    final subs = <StreamSubscription<VmsEvent>>{};
+    final retries = <Timer>{};
     var opened = false;
     late final StreamController<VmsEvent> out;
     void stop() {
-      retry?.cancel();
+      for (final t in retries) {
+        t.cancel();
+      }
+      retries.clear();
       for (final s in subs) {
         s.cancel();
       }
@@ -357,36 +365,57 @@ class FleetSource
       out.close();
     }
 
+    // [trusted]: the server answered at the last refresh, so the board
+    // has all its events until this stream opens.
+    void follow(FleetSite s, {required bool trusted}) {
+      if (out.isClosed) return;
+      var open = false;
+      StreamSubscription<VmsEvent>? sub;
+      void opens() {
+        if (open || out.isClosed || !subs.contains(sub)) return;
+        open = true;
+        if (!opened) {
+          opened = true;
+          onOpen?.call();
+        }
+        if (!trusted) {
+          // Its events since the last refresh may be missing.
+          out.add(VmsEvent(id: '', type: 'events.resync', at: DateTime.now()));
+        }
+      }
+
+      // Left out, and tried again in a while; the others go on.
+      void leave() {
+        subs.remove(sub);
+        if (subs.isEmpty) return end();
+        late final Timer t;
+        t = Timer(retryAfter, () {
+          retries.remove(t);
+          follow(s, trusted: false);
+        });
+        retries.add(t);
+      }
+
+      final listening = s.source
+          .events(onOpen: opens)
+          .listen(
+            (e) {
+              opens();
+              final mapped = event(s, e);
+              if (mapped != null) out.add(mapped);
+            },
+            onError: (Object e) => trusted && open ? end(e) : leave(),
+            onDone: () => trusted && open ? end() : leave(),
+            cancelOnError: true,
+          );
+      sub = listening;
+      subs.add(listening);
+    }
+
     out = StreamController<VmsEvent>(
       onListen: () {
-        if (sites.any((s) => s.error != null)) retry = Timer(retryAfter, end);
         for (final s in sites) {
-          final away = s.error != null;
-          late final StreamSubscription<VmsEvent> sub;
-          // A server still away is left out; the others go on.
-          void leave() {
-            subs.remove(sub);
-            if (subs.isEmpty) end();
-          }
-
-          sub = s.source
-              .events(
-                onOpen: () {
-                  if (opened || out.isClosed) return;
-                  opened = true;
-                  onOpen?.call();
-                },
-              )
-              .listen(
-                (e) {
-                  final mapped = event(s, e);
-                  if (mapped != null) out.add(mapped);
-                },
-                onError: (Object e) => away ? leave() : end(e),
-                onDone: away ? leave : end,
-                cancelOnError: true,
-              );
-          subs.add(sub);
+          follow(s, trusted: s.error == null);
         }
       },
       onCancel: stop,

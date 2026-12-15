@@ -8,7 +8,7 @@ import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/groups.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'board_test.dart' show FakeSource, alarmEv;
+import 'board_test.dart' show FakeSource, alarmEv, ev;
 
 /// A server with tile actions, PTZ, action buttons and bookmarks,
 /// recording which ids it was asked about.
@@ -198,10 +198,16 @@ class SiteSource extends FakeSource
 class _Unreachable extends SiteSource {
   _Unreachable(super.prefix);
 
+  /// How many times its live events were asked for, answered or not.
+  int tries = 0;
+
   @override
-  Stream<VmsEvent> events({void Function()? onOpen}) => down
-      ? Stream.error(const ApiException(0, 'Cannot reach the server.'))
-      : super.events(onOpen: onOpen);
+  Stream<VmsEvent> events({void Function()? onOpen}) {
+    tries++;
+    return down
+        ? Stream.error(const ApiException(0, 'Cannot reach the server.'))
+        : super.events(onOpen: onOpen);
+  }
 }
 
 SeenObject seenAt(int id, int camera, int minute, {double match = 0}) =>
@@ -608,22 +614,83 @@ void main() {
     expect(identical(fleet.event(fleet.home, other), other), isTrue);
   });
 
-  test(
-    'live events end while a server is down, so the board retries it',
-    () async {
-      b.down = true;
-      await fleet.cameras();
-      final done = Completer<void>();
-      fleet.events().listen((_) {}, onDone: done.complete);
-      await done.future.timeout(const Duration(seconds: 2));
-    },
-  );
+  test('a server that is down is tried again while the others go on', () async {
+    // Up to 0.19.0 the whole stream ended to try it again, so the board
+    // reconnected, and with nothing else happening waited longer each
+    // time: for up to a minute nothing came from the others either.
+    final depot = _Unreachable('B')..down = true;
+    final fleet = FleetSource(
+      fleetSites([
+        (slot: 0, name: 'Head office', source: a),
+        (slot: 3, name: 'Depot', source: depot),
+      ]),
+      retryAfter: const Duration(milliseconds: 50),
+    );
+    await fleet.cameras();
+    var ended = false;
+    final got = <String>[];
+    final sub = fleet.events().listen(
+      (e) => got.add(e.type),
+      onDone: () => ended = true,
+      onError: (_) => ended = true,
+    );
+    addTearDown(sub.cancel);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(ended, isFalse);
+    expect(depot.tries, greaterThanOrEqualTo(3));
+    a.feed.add(ev('camera.online', 1));
+    await Future<void>.delayed(Duration.zero);
+    expect(got, ['camera.online']);
+    // Once it answers, the board is told to read what it missed.
+    depot.down = false;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(got, ['camera.online', 'events.resync']);
+    expect(ended, isFalse);
+  });
+
+  test('a healthy server is followed live nearly all the time while another '
+      'is down', () async {
+    final depot = _Unreachable('B')..down = true;
+    final fleet = FleetSource(
+      fleetSites([
+        (slot: 0, name: 'Head office', source: a),
+        (slot: 3, name: 'Depot', source: depot),
+      ]),
+      // As 30 seconds and a minute, scaled down.
+      retryAfter: const Duration(milliseconds: 100),
+    );
+    final board = Board(
+      fleet,
+      retryDelay: const Duration(milliseconds: 20),
+      maxRetryDelay: const Duration(milliseconds: 200),
+    );
+    addTearDown(board.dispose);
+    await board.start();
+    // Nothing happens anywhere: how much of the time is head office
+    // followed, so that an alarm there would come at once, with sound?
+    var looked = 0, followed = 0;
+    final end = DateTime.now().add(const Duration(seconds: 2));
+    while (DateTime.now().isBefore(end)) {
+      looked++;
+      if (a.feed.hasListener) followed++;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(
+      followed / looked,
+      greaterThan(0.95),
+      reason: 'followed $followed of $looked times looked',
+    );
+    a.feed.add(alarmEv('alarm.started', 1, 9, 'motion'));
+    await Future<void>.delayed(Duration.zero);
+    expect(board.alarm(9), isNotNull);
+  });
 
   test(
-    'a server that comes back is followed live from the next reconnect',
+    'a server that comes back is followed live as soon as it answers',
     () async {
       // The board opens live events before it catches up, so it can't
-      // wait for the catch-up to learn the depot answers again.
+      // wait for the catch-up to learn the depot answers again: the depot
+      // is tried again while head office goes on.
       final depot = _Unreachable('B')..down = true;
       final fleet = FleetSource(
         fleetSites([
@@ -641,7 +708,7 @@ void main() {
       await board.start();
       expect(fleet.sites[1].error, isNotNull);
 
-      // The depot comes back. The next reconnect reads it again...
+      // The depot comes back. Once it answers, the board reads it again...
       depot.down = false;
       final end = DateTime.now().add(const Duration(seconds: 5));
       while (depot.cameraLoads == 0 && DateTime.now().isBefore(end)) {
