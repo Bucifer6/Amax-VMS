@@ -1127,8 +1127,8 @@ class _BackupTabState extends State<BackupTab> {
           'events and other history recorded since the backup, and its '
           'recordings. Its current settings are kept in a before-restore '
           'folder on the server.\n\n'
-          'Servers up to 0.19.0 put back the backup’s history too, and '
-          'keep everyone signed in.',
+          'Servers up to 0.19.0 put back the backup’s history and sessions '
+          'instead, so anyone who signed in since the backup signs in again.',
         ),
         actions: [
           TextButton(
@@ -1240,9 +1240,9 @@ class _BackupTabState extends State<BackupTab> {
                 const SizedBox(height: 4),
                 Text(
                   'Puts a backup’s settings on this server, then restarts it. '
-                  'Use it on a new server, or to undo a bad change. The '
-                  'server keeps its history and recordings, and everyone '
-                  'signs in again.',
+                  'Use it on a new server, or to undo a bad change. '
+                  'Servers after 0.19.0 keep their history and recordings, '
+                  'and everyone signs in again.',
                   style: muted,
                 ),
                 const SizedBox(height: 12),

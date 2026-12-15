@@ -328,6 +328,45 @@ void main() {
       expect(find.textContaining('Servers up to 0.19.0'), findsOneWidget);
     });
 
+    testWidgets('it says older servers put back the backup’s sessions', (
+      tester,
+    ) async {
+      // Up to 0.19.0 a restore put the backup's whole database in place,
+      // sessions included: whoever signed in since the backup (on a new
+      // server, everyone) was signed out, and the backup's sessions
+      // worked again. Nobody was simply kept signed in, and the server
+      // did not keep its own history.
+      final dir = Directory.systemTemp.createTempSync('amax-restore');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      opened = (File(
+        '${dir.path}/settings.amaxbackup',
+      )..writeAsBytesSync([1, 2, 3])).path;
+      await tester.pumpWidget(_app(BackupTab(setup: FakeSetup())));
+      expect(
+        find.textContaining(
+          'Servers after 0.19.0 keep their history and recordings, and '
+          'everyone signs in again.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('backup-restore')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('passphrase')),
+        'long passphrase',
+      );
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('keep everyone signed in'), findsNothing);
+      expect(
+        find.textContaining(
+          'Servers up to 0.19.0 put back the backup’s history and sessions '
+          'instead, so anyone who signed in since the backup signs in again.',
+        ),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('a restore asks for the password first and sends it once', (
       tester,
     ) async {
