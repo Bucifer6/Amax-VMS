@@ -448,11 +448,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
       _snack('Export cancelled. The part already saved was deleted.');
       return;
     }
+    var notSaved = false;
     if (android && error == null) {
       try {
         path = await saveCachedFile(file, name, mimeType: 'video/mp4');
       } catch (e) {
         error = e;
+        notSaved = true;
       }
       if (!mounted) return;
       if (path == null && error == null) {
@@ -463,12 +465,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(error == null ? 'Clip saved' : 'Could not export the clip'),
+        title: Text(
+          error == null
+              ? 'Clip saved'
+              : notSaved
+              ? 'Could not save the clip'
+              : 'Could not export the clip',
+        ),
         content: SelectableText(
           error == null
               ? 'Saved to $path\n\nSHA-256: $hash\n\n'
                     'The server keeps the same fingerprint in its audit log, '
                     'so this copy can be checked later.'
+              : notSaved
+              ? saveFailure(error)
               : exportFailure(error, saved: received),
         ),
         actions: [
@@ -896,6 +906,13 @@ String exportFailure(Object error, {required int saved}) {
   return '$why\n\nThe part already saved was deleted, so it can’t be taken '
       'for the whole clip. Try the export again.';
 }
+
+/// Why a whole, checked clip could not be saved where the user chose
+/// (Android's Save dialog), for people. Nothing is left there.
+String saveFailure(Object error) =>
+    'The whole clip was exported, but it could not be saved where you '
+    'chose: ${errorText(error)}\n\nNothing was left there. Try the export '
+    'again, or choose another place.';
 
 /// How far an export has got: the bytes saved, and how far into the clip
 /// the video has come.

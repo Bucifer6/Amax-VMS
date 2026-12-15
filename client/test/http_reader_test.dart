@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/http_reader.dart';
 import 'package:amax_vms/screens/playback.dart';
+import 'package:amax_vms/ui/file_dialogs.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Reads [answer] in pieces of [piece] bytes; returns the reader, the
@@ -126,6 +127,15 @@ void main() {
         isA<ExportIncomplete>(),
       );
     });
+  });
+
+  test('a save that fails after a whole export says so', () {
+    expect(
+      saveFailure(const SaveFailed('The phone is out of space.')),
+      'The whole clip was exported, but it could not be saved where you '
+      'chose: The phone is out of space.\n\nNothing was left there. Try '
+      'the export again, or choose another place.',
+    );
   });
 
   test('a failed export says the part saved was deleted', () {
