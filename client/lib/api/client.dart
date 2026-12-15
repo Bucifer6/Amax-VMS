@@ -774,6 +774,11 @@ abstract interface class AdminSource {
     CameraAccess? access,
   });
   Future<void> deleteUser(int id);
+
+  /// Signs a user out on every device, without changing their account;
+  /// returns how many sessions ended. Servers before 0.19 can't (see
+  /// [olderServer]).
+  Future<int> endUserSessions(int id);
   Future<List<Rule>> rules();
 
   /// Adds the rule when its id is 0, or replaces it.
@@ -1500,6 +1505,19 @@ class ApiClient
 
   @override
   Future<void> deleteUser(int id) => _request('DELETE', '/api/v1/users/$id');
+
+  @override
+  Future<int> endUserSessions(int id) async =>
+      _sessionCount(await _request('DELETE', '/api/v1/users/$id/sessions'));
+
+  /// Signs the user out on every other device; this one stays signed in.
+  /// Returns how many sessions ended. Servers before 0.19 can't (see
+  /// [olderServer]).
+  Future<int> endOtherSessions() async =>
+      _sessionCount(await _request('DELETE', '/api/v1/me/sessions'));
+
+  static int _sessionCount(Object? j) =>
+      j is Map && j['ended'] is num ? (j['ended'] as num).toInt() : 0;
 
   @override
   Future<List<Webhook>> webhooks() async {

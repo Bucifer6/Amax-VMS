@@ -330,6 +330,68 @@ void main() {
     });
   });
 
+  group('ending sessions', () {
+    late HttpServer server;
+    late List<String> seen;
+    var older = false;
+
+    setUp(() async {
+      older = false;
+      server = await secureServer();
+      seen = [];
+      server.listen((req) async {
+        seen.add('${req.method} ${req.uri.path}');
+        final res = req.response;
+        switch ('${req.method} ${req.uri.path}') {
+          case _ when older:
+            res.statusCode = 404;
+            res.write('404 page not found');
+          case 'DELETE /api/v1/me/sessions':
+            res.headers.contentType = ContentType.json;
+            res.write(jsonEncode({'ended': 2}));
+          case 'DELETE /api/v1/users/5/sessions':
+            res.headers.contentType = ContentType.json;
+            res.write(jsonEncode({'ended': 1}));
+          default:
+            res.statusCode = 404;
+            res.headers.contentType = ContentType.json;
+            res.write(jsonEncode({'error': 'user not found'}));
+        }
+        await res.close();
+      });
+    });
+
+    tearDown(() => server.close(force: true));
+
+    test('sign out everywhere else, or a user everywhere', () async {
+      final c = ApiClient(
+        Uri.parse('https://127.0.0.1:${server.port}'),
+        pinnedFingerprint: testFingerprint,
+      )..token = 't0k';
+      addTearDown(c.close);
+      expect(await c.endOtherSessions(), 2);
+      expect(await c.endUserSessions(5), 1);
+      expect(seen, [
+        'DELETE /api/v1/me/sessions',
+        'DELETE /api/v1/users/5/sessions',
+      ]);
+      await expectLater(
+        c.endUserSessions(9),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.message, 'message', 'user not found')
+              .having(olderServer, 'older server', isFalse),
+        ),
+      );
+      older = true;
+      await expectLater(
+        c.endOtherSessions(),
+        throwsA(predicate<Object>(olderServer, 'an older server')),
+      );
+      expect(c.token, 't0k');
+    });
+  });
+
   group('calls that can need the password again', () {
     late HttpServer server;
     late List<String> seen;

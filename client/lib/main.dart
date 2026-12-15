@@ -10,6 +10,7 @@ import 'screens/connect.dart';
 import 'screens/servers.dart';
 import 'screens/shell.dart';
 import 'state/data_saver.dart';
+import 'state/exit_sign_out.dart';
 import 'state/overlays.dart';
 import 'state/saved.dart';
 import 'state/servers.dart';
@@ -230,6 +231,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         objects: objects,
         admin: client,
         onChangePassword: client.changePassword,
+        onEndOtherSessions: client.endOtherSessions,
         twoFactor: client,
         doors: client,
         exports: client,
@@ -294,17 +296,22 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
   @override
   Widget build(BuildContext context) {
     final ws = _ws;
-    return ValueListenableBuilder(
-      valueListenable: widget.theme,
-      builder: (context, look, _) => MaterialApp(
-        scaffoldMessengerKey: _messenger,
-        title: 'Amax VMS',
-        theme: buildTheme(Brightness.light),
-        darkTheme: look.darkTheme(),
-        themeMode: look.mode,
-        home: ws == null
-            ? _start()
-            : _shell(ws, onLogout: _logout, onServers: _openServers),
+    // Closing the window ends the sign-ins on the servers too, so the
+    // tokens stop working at once.
+    return SignOutOnExit(
+      sessions: _sessions,
+      child: ValueListenableBuilder(
+        valueListenable: widget.theme,
+        builder: (context, look, _) => MaterialApp(
+          scaffoldMessengerKey: _messenger,
+          title: 'Amax VMS',
+          theme: buildTheme(Brightness.light),
+          darkTheme: look.darkTheme(),
+          themeMode: look.mode,
+          home: ws == null
+              ? _start()
+              : _shell(ws, onLogout: _logout, onServers: _openServers),
+        ),
       ),
     );
   }

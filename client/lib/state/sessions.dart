@@ -176,6 +176,20 @@ class Sessions extends ChangeNotifier {
     await Future.wait(all.map(_close));
   }
 
+  /// Ends every sign-in on its server as the app closes, so the session
+  /// tokens stop working at once rather than in 12 hours. Waits at most
+  /// [timeout], so a server that does not answer never holds the app
+  /// open; the list is left as it is, as the app is going away.
+  Future<void> endAllOnExit({
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    final all = _bySlot.values.toList();
+    if (all.isEmpty) return;
+    await Future.wait([
+      for (final s in all) s.client.logout().catchError((Object _) {}),
+    ]).timeout(timeout, onTimeout: () => const []);
+  }
+
   Future<void> _close(Session? s) async {
     if (s == null) return;
     try {

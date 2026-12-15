@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:amax_vms/api/client.dart' show ApiException;
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
@@ -563,6 +564,66 @@ void main() {
     await tester.pumpAndSettle();
     expect(choice.value, ThemeLook.controlRoom);
     board.dispose();
+  });
+
+  testWidgets('the account menu signs out everywhere else', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    var calls = 0;
+    final answers = <Object>[
+      3,
+      0,
+      const ApiException(500, 'database is locked'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: HomeShell(
+          board: board,
+          views: views,
+          user: admin,
+          theme: ThemeChoice(),
+          onLogout: () {},
+          onEndOtherSessions: () async {
+            final a = answers[calls++];
+            if (a is Exception) throw a;
+            return a as int;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> choose({bool confirm = true}) async {
+      await tester.tap(find.byTooltip('Account and settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign out everywhere else'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sign out everywhere else?'), findsOneWidget);
+      expect(find.textContaining('This one stays signed in'), findsOneWidget);
+      await tester.tap(find.text(confirm ? 'Sign out others' : 'Cancel'));
+      await tester.pumpAndSettle();
+    }
+
+    await choose(confirm: false);
+    expect(calls, 0);
+    await choose();
+    expect(calls, 1);
+    expect(find.text('Signed out 3 other sessions.'), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(find.byType(HomeShell)))
+        .removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    await choose();
+    expect(find.text('No other device was signed in.'), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(find.byType(HomeShell)))
+        .removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    await choose();
+    expect(
+      find.text('Other devices are still signed in: database is locked'),
+      findsOneWidget,
+    );
   });
 }
 

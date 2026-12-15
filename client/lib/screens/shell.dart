@@ -51,6 +51,7 @@ class HomeShell extends StatefulWidget {
     this.objects,
     this.admin,
     this.onChangePassword,
+    this.onEndOtherSessions,
     this.twoFactor,
     this.doors,
     this.exports,
@@ -100,6 +101,10 @@ class HomeShell extends StatefulWidget {
   /// Changes the user's own password: (current, new).
   final Future<void> Function(String current, String newPassword)?
   onChangePassword;
+
+  /// Signs the user out on every other device and returns how many
+  /// sessions ended; null hides it.
+  final Future<int> Function()? onEndOtherSessions;
 
   /// The user's own two-factor sign-in; null hides it.
   final TwoFactorSource? twoFactor;
@@ -1335,6 +1340,61 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// Signs the user out on every other device, after asking.
+  Future<void> _endOtherSessions(BuildContext context) async {
+    final where = widget.serverName == null ? '' : ' on ${widget.serverName}';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Sign out everywhere else?'),
+        content: Text(
+          'Every other app and device signed in as '
+          '${widget.user.username}$where is signed out and must sign in '
+          'again. This one stays signed in. Use it when you left the app '
+          'signed in somewhere.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Sign out others'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final n = await widget.onEndOtherSessions!();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            n == 0
+                ? 'No other device was signed in.'
+                : n == 1
+                ? 'Signed out 1 other session.'
+                : 'Signed out $n other sessions.',
+          ),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            olderServer(e)
+                ? 'This server is older than 0.19 and can’t sign out other '
+                      'devices. Change your password instead: that signs '
+                      'out everywhere else.'
+                : 'Other devices are still signed in: ${errorText(e)}',
+          ),
+        ),
+      );
+    }
+  }
+
   List<Widget> _barActions(BuildContext context, int waiting, bool roomy) {
     final colors = StateColors.read(context);
     final live = widget.board.live;
@@ -1391,6 +1451,7 @@ class _HomeShellState extends State<HomeShell> {
             'new-window' => widget.onNewWindow?.call(),
             'password' => _changePassword(context),
             'two-factor' => _twoFactor(context),
+            'end-sessions' => _endOtherSessions(context),
             'verify' => showDialog<void>(
               context: context,
               builder: (_) => VerifyExportDialog(source: widget.exports!),
@@ -1494,6 +1555,11 @@ class _HomeShellState extends State<HomeShell> {
                 child: Text(
                   'Two-factor sign-in: ${_twoFactorOn ? 'on' : 'off'}',
                 ),
+              ),
+            if (widget.onEndOtherSessions != null)
+              const PopupMenuItem(
+                value: 'end-sessions',
+                child: Text('Sign out everywhere else'),
               ),
             if (widget.onNewWindow != null)
               const PopupMenuItem(

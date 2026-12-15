@@ -209,6 +209,15 @@ class FakeAdmin implements AdminSource {
   Future<void> deleteUser(int id) async =>
       users_.removeWhere((u) => u.id == id);
 
+  /// Sessions ended for each user, by id.
+  final ended = <int>[];
+
+  @override
+  Future<int> endUserSessions(int id) async {
+    ended.add(id);
+    return 2;
+  }
+
   @override
   Future<List<Webhook>> webhooks() async => List.of(hooks);
 
@@ -330,6 +339,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(a.calls.last, 'update 2 2fa-off');
     expect(find.textContaining('Two-factor sign-in'), findsNothing);
+  });
+
+  testWidgets('admins sign a user out everywhere', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Users'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Change guard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('End sessions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign guard out everywhere?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(a.ended, isEmpty);
+
+    await tester.tap(find.byTooltip('Change guard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('End sessions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'End sessions'));
+    await tester.pumpAndSettle();
+    expect(a.ended, [2]);
+    expect(find.text('Signed guard out of 2 sessions.'), findsOneWidget);
   });
 
   testWidgets('webhooks show their secret once and report tests', (

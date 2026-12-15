@@ -467,6 +467,55 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
     return n == 1 ? '1 camera' : '$n cameras';
   }
 
+  /// Signs a user out on every device, for a lost laptop or a token that
+  /// got out; their account stays as it is.
+  Future<void> _endSessions(UserAccount u) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Sign ${u.username} out everywhere?'),
+        content: Text(
+          'Every app and device signed in as ${u.username} is signed out '
+          'and must sign in again. Their password, role and cameras stay '
+          'as they are. Use it for a lost laptop or phone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('End sessions'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final n = await widget.source.endUserSessions(u.id);
+      if (!mounted) return;
+      _snack(
+        context,
+        n == 0
+            ? '${u.username} was not signed in anywhere.'
+            : n == 1
+            ? 'Signed ${u.username} out of 1 session.'
+            : 'Signed ${u.username} out of $n sessions.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _snack(
+        context,
+        olderServer(e)
+            ? 'This server is older than 0.19 and can’t end sessions. '
+                  'Set a new password for ${u.username} instead: that signs '
+                  'them out everywhere.'
+            : _message(e),
+      );
+    }
+  }
+
   Future<void> _remove(UserAccount u) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -550,6 +599,7 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                   'password' => _password(u),
                                   'cameras' => _cameras(u),
                                   '2fa-off' => _twoFactorOff(u),
+                                  'sessions' => _endSessions(u),
                                   'disable' => change(
                                     () => widget.source.updateUser(
                                       u.id,
@@ -588,6 +638,10 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                         'Turn off two-factor sign-in',
                                       ),
                                     ),
+                                  const PopupMenuItem(
+                                    value: 'sessions',
+                                    child: Text('End sessions'),
+                                  ),
                                   PopupMenuItem(
                                     value: 'disable',
                                     child: Text(

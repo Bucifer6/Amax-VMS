@@ -600,6 +600,8 @@ class _Admin implements AdminSource, AuditSource {
   @override
   Future<void> deleteUser(int id) async {}
   @override
+  Future<int> endUserSessions(int id) async => 0;
+  @override
   Future<List<Webhook>> webhooks() async => const [
     Webhook(
       id: 1,
