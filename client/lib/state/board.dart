@@ -1126,14 +1126,19 @@ class Board extends ChangeNotifier {
   }
 
   /// Alarms being read because an event named them while the board
-  /// didn't hold them.
+  /// didn't hold them, and how many may be read at once.
   final Set<int> _reading = {};
+  static const maxAlarmReads = 8;
 
   /// Reads one alarm from the server and keeps it, unless the board has
-  /// it by then; nothing is announced, as it isn't new.
+  /// it by then; nothing is announced, as it isn't new. A burst of them
+  /// is read a few at a time at most; the rest are left to the next
+  /// refresh, so the server isn't flooded.
   Future<void> _readAlarm(int id) async {
     final r = response;
-    if (r == null || !_reading.add(id)) return;
+    if (r == null || _reading.length >= maxAlarmReads || !_reading.add(id)) {
+      return;
+    }
     try {
       final a = await r.alarm(id);
       if (_disposed || _alarms.containsKey(id)) return;

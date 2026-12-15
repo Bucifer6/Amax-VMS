@@ -250,6 +250,20 @@ Future<(HttpServer, List<String>)> lifecycleServer() async {
   return (server, seen);
 }
 
+/// A 0.19 server whose single-alarm reads wait for [gate], noting each.
+class _GatedReads extends LifecycleSource {
+  _GatedReads(this.gate, this.reads);
+  final Completer<void> gate;
+  final List<int> reads;
+
+  @override
+  Future<Alarm> alarm(int id) async {
+    reads.add(id);
+    await gate.future;
+    return super.alarm(id);
+  }
+}
+
 /// A 0.18 server: no bulk acknowledgement (Go's router answers 405 in
 /// plain text, as the path matches GET /api/v1/alarms/{id}), but each
 /// alarm acknowledges on its own. Alarm 3 is already acknowledged.
@@ -687,6 +701,19 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(board.alarm(51), isNull);
       expect(board.unacknowledged, isEmpty);
+
+      // A burst is read a few at a time, not all at once.
+      final gate = Completer<void>();
+      final reads = <int>[];
+      final held = _GatedReads(gate, reads)..alarmList = src.alarmList;
+      final busy = Board(held);
+      addTearDown(busy.dispose);
+      for (var id = 100; id < 130; id++) {
+        busy.apply(alarmEv('alarm.ended', 1, id, 'input'));
+      }
+      expect(reads, hasLength(Board.maxAlarmReads));
+      gate.complete();
+      await Future<void>.delayed(Duration.zero);
 
       // Motion needs no acknowledging, so it is kept as it ended.
       board.apply(alarmEv('alarm.ended', 1, 52, 'motion'));
