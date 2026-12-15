@@ -301,51 +301,56 @@ void main() {
     board.dispose();
   });
 
-  testWidgets('tiles say when the video server has stopped', (tester) async {
-    setSize(tester, const Size(1400, 900));
-    final (board, views, _) = await setUpBoard();
-    addTearDown(board.dispose);
-    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('tile:cam1_'), findsOneWidget);
-    expect(find.text('The video server has stopped'), findsNothing);
-    board.apply(
-      VmsEvent(
-        id: 'd',
-        type: 'media.down',
-        at: DateTime.now(),
-        data: {'since': DateTime.now().toUtc().toIso8601String()},
-      ),
-    );
-    await tester.pumpAndSettle();
-    // In place of a black picture or the last state it had.
-    expect(find.text('The video server has stopped'), findsOneWidget);
-    expect(find.textContaining('tile:cam1_'), findsNothing);
-    expect(find.text('Rec'), findsNothing);
+  // Servers after 0.19.0 send viewers media.down and media.up too, so a
+  // guard's wall says so as an operator's does.
+  for (final user in [admin, viewer]) {
+    testWidgets('tiles say when the video server has stopped, for '
+        '${user.role}s', (tester) async {
+      setSize(tester, const Size(1400, 900));
+      final (board, views, _) = await setUpBoard();
+      addTearDown(board.dispose);
+      await tester.pumpWidget(app(board, views, user, actions: videoActions()));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('tile:cam1_'), findsOneWidget);
+      expect(find.text('The video server has stopped'), findsNothing);
+      board.apply(
+        VmsEvent(
+          id: 'd',
+          type: 'media.down',
+          at: DateTime.now(),
+          data: {'since': DateTime.now().toUtc().toIso8601String()},
+        ),
+      );
+      await tester.pumpAndSettle();
+      // In place of a black picture or the last state it had.
+      expect(find.text('The video server has stopped'), findsOneWidget);
+      expect(find.textContaining('tile:cam1_'), findsNothing);
+      expect(find.text('Rec'), findsNothing);
 
-    // Full size, it says what happens next.
-    openCamera(
-      tester.element(find.byType(HomeShell)),
-      board,
-      admin,
-      videoActions(),
-      1,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('The video server has stopped'), findsOneWidget);
-    expect(
-      find.text('Live video and recording come back when it starts again.'),
-      findsOneWidget,
-    );
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+      // Full size, it says what happens next.
+      openCamera(
+        tester.element(find.byType(HomeShell)),
+        board,
+        user,
+        videoActions(),
+        1,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('The video server has stopped'), findsOneWidget);
+      expect(
+        find.text('Live video and recording come back when it starts again.'),
+        findsOneWidget,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
-    board.apply(
-      VmsEvent(id: 'u', type: 'media.up', at: DateTime.now(), data: const {}),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('The video server has stopped'), findsNothing);
-  });
+      board.apply(
+        VmsEvent(id: 'u', type: 'media.up', at: DateTime.now(), data: const {}),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('The video server has stopped'), findsNothing);
+    });
+  }
 
   testWidgets('focus shows each camera by state; selecting previews it', (
     tester,
