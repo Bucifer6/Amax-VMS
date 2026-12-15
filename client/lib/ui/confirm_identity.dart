@@ -36,6 +36,43 @@ Future<T?> withIdentity<T extends Object>(
   return got.value;
 }
 
+/// Like [withIdentity], but asks for the user's password (and, with
+/// [twoFactor], the code from their authenticator app) before the first
+/// try and sends them with it, for a request too big to send twice, such
+/// as a restore's backup file: the server reads all of it before it says
+/// it wants the password. [what] says what for, as the server would
+/// ("restore a backup"). Servers that don't want them ignore them. Asks
+/// again while they are wrong; returns null when the user cancelled.
+Future<T?> withIdentityFirst<T extends Object>(
+  BuildContext context,
+  Future<T> Function(String password, String code) run, {
+  required String what,
+  bool twoFactor = false,
+  String action = 'Confirm',
+}) async {
+  final got = await showDialog<_Outcome<T>>(
+    context: context,
+    builder: (_) => ConfirmIdentityDialog<T>(
+      asked: PasswordRequired(
+        0,
+        'enter your password'
+        '${twoFactor ? ' and the code from your authenticator app' : ''} '
+        'to $what',
+        twoFactor: twoFactor,
+      ),
+      run: run,
+      action: action,
+      note:
+          'The server may want it before this. It goes with the file, so '
+          'the file is sent only once.',
+    ),
+  );
+  if (got == null) return null;
+  final error = got.error;
+  if (error != null) Error.throwWithStackTrace(error, got.stack!);
+  return got.value;
+}
+
 /// What [ConfirmIdentityDialog] ended with: the value, or an error other
 /// than a wrong password.
 class _Outcome<T> {
@@ -57,6 +94,9 @@ class ConfirmIdentityDialog<T extends Object> extends StatefulWidget {
     required this.asked,
     required this.run,
     this.action = 'Confirm',
+    this.note =
+        'You signed in a while ago, so the server asks again before '
+        'this.',
   });
 
   /// The server's request for the password, which says what it is for.
@@ -65,6 +105,9 @@ class ConfirmIdentityDialog<T extends Object> extends StatefulWidget {
 
   /// The button that runs it.
   final String action;
+
+  /// Why it is asked, under the request.
+  final String note;
 
   @override
   State<ConfirmIdentityDialog<T>> createState() =>
@@ -131,8 +174,7 @@ class _ConfirmIdentityDialogState<T extends Object>
               Text(sentence(widget.asked.message)),
               const SizedBox(height: 4),
               Text(
-                'You signed in a while ago, so the server asks again before '
-                'this.',
+                widget.note,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),

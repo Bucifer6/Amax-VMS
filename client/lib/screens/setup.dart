@@ -1044,8 +1044,12 @@ class _GroupDialogState extends State<_GroupDialog> {
 /// Saves the server's settings to an encrypted file, and restores them,
 /// for moving to a new server or recovering from a failed disk.
 class BackupTab extends StatefulWidget {
-  const BackupTab({super.key, required this.setup});
+  const BackupTab({super.key, required this.setup, this.twoFactor = false});
   final SetupSource setup;
+
+  /// The admin signs in with a code from an authenticator app too, so a
+  /// restore asks for it with their password.
+  final bool twoFactor;
 
   @override
   State<BackupTab> createState() => _BackupTabState();
@@ -1115,10 +1119,16 @@ class _BackupTabState extends State<BackupTab> {
       builder: (context) => AlertDialog(
         title: const Text('Replace this server’s settings?'),
         content: const Text(
-          'Cameras, users, rules, maps, doors, integrations and every other '
-          'setting are replaced by the backup’s, and the server restarts. '
-          'Recordings stay. Detection history is not in backups. The '
-          'current settings are kept in a before-restore folder on the server.',
+          'Cameras, users and their passwords, rules, maps, doors, '
+          'integrations and every other setting are replaced by the '
+          'backup’s, and the server restarts. Everyone is signed out and '
+          'signs in again.\n\n'
+          'The server keeps its alarms, incidents, bookmarks, exports, door '
+          'events and other history recorded since the backup, and its '
+          'recordings. Its current settings are kept in a before-restore '
+          'folder on the server.\n\n'
+          'Servers up to 0.19.0 put back the backup’s history too, and '
+          'keep everyone signed in.',
         ),
         actions: [
           TextButton(
@@ -1138,8 +1148,9 @@ class _BackupTabState extends State<BackupTab> {
       final bytes = await file.readAsBytes();
       if (!mounted) return;
       // It replaces every user and setting, so servers after 0.19.0 can
-      // ask for the password again.
-      final r = await withIdentity(
+      // ask for the password again. They read the whole file before they
+      // ask, so the password goes with the first upload.
+      final r = await withIdentityFirst(
         context,
         (password, code) => widget.setup.restore(
           bytes,
@@ -1148,6 +1159,8 @@ class _BackupTabState extends State<BackupTab> {
           password: password,
           code: code,
         ),
+        what: 'restore a backup',
+        twoFactor: widget.twoFactor,
         action: 'Restore and restart',
       );
       if (r == null) {
@@ -1227,7 +1240,9 @@ class _BackupTabState extends State<BackupTab> {
                 const SizedBox(height: 4),
                 Text(
                   'Puts a backup’s settings on this server, then restarts it. '
-                  'Use it on a new server, or to undo a bad change.',
+                  'Use it on a new server, or to undo a bad change. The '
+                  'server keeps its history and recordings, and everyone '
+                  'signs in again.',
                   style: muted,
                 ),
                 const SizedBox(height: 12),

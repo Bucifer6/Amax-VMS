@@ -199,7 +199,10 @@ class FakeSetup implements SetupSource {
     String password = '',
     String code = '',
   }) async {
-    calls.add('restore ${password.isEmpty ? '-' : password}');
+    calls.add(
+      'restore ${password.isEmpty ? '-' : password}'
+      '${code.isEmpty ? '' : ' $code'}',
+    );
     if (stepUp && password != 'right') {
       throw PasswordRequired(
         403,

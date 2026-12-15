@@ -167,7 +167,11 @@ class SettingsPage extends StatelessWidget {
     );
     final backup = s == null
         ? null
-        : add(Icons.settings_backup_restore, 'Backup', BackupTab(setup: s));
+        : add(
+            Icons.settings_backup_restore,
+            'Backup',
+            BackupTab(setup: s, twoFactor: me.twoFactor),
+          );
     final auditSource = source;
     final audit = auditSource is AuditSource
         ? add(
