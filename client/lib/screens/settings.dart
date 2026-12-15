@@ -8,6 +8,7 @@ import '../api/clocks.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'alarm_settings.dart';
@@ -403,13 +404,41 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
   @override
   Future<List<UserAccount>> fetch() => widget.source.users();
 
+  /// Runs a user change, then reloads. Servers after 0.19.0 can want the
+  /// admin's password again first: [withIdentity] asks for it. False
+  /// when the change failed (it says why) or the admin cancelled.
+  Future<bool> _confirmed(
+    Future<void> Function(String password, String code) f,
+  ) async {
+    try {
+      final done = await withIdentity(context, (password, code) async {
+        await f(password, code);
+        return true;
+      });
+      if (done == null) return false;
+      await load();
+      return true;
+    } catch (e) {
+      if (mounted) _snack(context, _message(e));
+      return false;
+    }
+  }
+
   Future<void> _add() async {
     final made = await showDialog<(String, String, String)>(
       context: context,
       builder: (_) => const _UserDialog(),
     );
     if (made == null) return;
-    if (await change(() => widget.source.addUser(made.$1, made.$2, made.$3))) {
+    if (await _confirmed(
+      (p, c) => widget.source.addUser(
+        made.$1,
+        made.$2,
+        made.$3,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
+    )) {
       if (mounted) _snack(context, 'Added ${made.$1}.');
     }
   }
@@ -420,7 +449,14 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
       builder: (_) => _NewPasswordDialog(username: u.username),
     );
     if (pw == null) return;
-    if (await change(() => widget.source.updateUser(u.id, password: pw))) {
+    if (await _confirmed(
+      (p, c) => widget.source.updateUser(
+        u.id,
+        password: pw,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
+    )) {
       if (mounted) {
         _snack(context, '${u.username} has a new password and is signed out.');
       }
@@ -449,8 +485,13 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
       ),
     );
     if (ok != true) return;
-    if (await change(
-      () => widget.source.updateUser(u.id, twoFactorOff: true),
+    if (await _confirmed(
+      (p, c) => widget.source.updateUser(
+        u.id,
+        twoFactorOff: true,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
     )) {
       if (mounted) {
         _snack(context, '${u.username} signs in with a password alone now.');
@@ -468,8 +509,14 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
       ),
     );
     if (picked == null) return;
-    if (await change(
-      () => widget.source.updateUser(u.id, setAccess: true, access: picked.$1),
+    if (await _confirmed(
+      (p, c) => widget.source.updateUser(
+        u.id,
+        setAccess: true,
+        access: picked.$1,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
     )) {
       if (mounted) _snack(context, 'Saved the cameras ${u.username} sees.');
     }
@@ -508,8 +555,15 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
     );
     if (ok != true || !mounted) return;
     try {
-      final n = await widget.source.endUserSessions(u.id);
-      if (!mounted) return;
+      final n = await withIdentity(
+        context,
+        (p, c) => widget.source.endUserSessions(
+          u.id,
+          confirmPassword: p,
+          confirmCode: c,
+        ),
+      );
+      if (n == null || !mounted) return;
       _snack(
         context,
         n == 0
@@ -556,7 +610,12 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
         ],
       ),
     );
-    if (ok == true) await change(() => widget.source.deleteUser(u.id));
+    if (ok == true) {
+      await _confirmed(
+        (p, c) =>
+            widget.source.deleteUser(u.id, confirmPassword: p, confirmCode: c),
+      );
+    }
   }
 
   @override
@@ -615,16 +674,22 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                   'cameras' => _cameras(u),
                                   '2fa-off' => _twoFactorOff(u),
                                   'sessions' => _endSessions(u),
-                                  'disable' => change(
-                                    () => widget.source.updateUser(
+                                  'disable' => _confirmed(
+                                    (p, c) => widget.source.updateUser(
                                       u.id,
                                       disabled: !u.disabled,
+                                      confirmPassword: p,
+                                      confirmCode: c,
                                     ),
                                   ),
                                   'remove' => _remove(u),
-                                  _ => change(
-                                    () =>
-                                        widget.source.updateUser(u.id, role: v),
+                                  _ => _confirmed(
+                                    (p, c) => widget.source.updateUser(
+                                      u.id,
+                                      role: v,
+                                      confirmPassword: p,
+                                      confirmCode: c,
+                                    ),
                                   ),
                                 },
                                 itemBuilder: (_) => [

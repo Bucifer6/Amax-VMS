@@ -747,11 +747,15 @@ abstract interface class SetupSource {
   });
 
   /// Checks a backup and has the server use it from its next start;
-  /// [restart] restarts the server at once.
+  /// [restart] restarts the server at once. Servers after 0.19.0 want
+  /// the user's [password] again, and [code] with two-factor sign-in,
+  /// unless they signed in moments ago: [PasswordRequired] says so.
   Future<({BackupManifest manifest, bool restarting})> restore(
     List<int> file,
     String passphrase, {
     bool restart = false,
+    String password = '',
+    String code = '',
   });
 }
 
@@ -792,7 +796,20 @@ abstract interface class AdminSource {
   Future<SearchModelStatus> downloadSearchModel();
 
   Future<List<UserAccount>> users();
-  Future<UserAccount> addUser(String username, String password, String role);
+
+  // Adding, changing and removing users, and signing one out everywhere:
+  // servers after 0.19.0 want the admin's password again for these, as
+  // [confirmPassword], and the code from their authenticator app as
+  // [confirmCode] with two-factor sign-in, unless they signed in moments
+  // ago. [PasswordRequired] says so; run them with withIdentity.
+
+  Future<UserAccount> addUser(
+    String username,
+    String password,
+    String role, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
   Future<UserAccount> updateUser(
     int id, {
     String? role,
@@ -805,13 +822,23 @@ abstract interface class AdminSource {
     /// When true, sets the user's cameras to [access] (null: all cameras).
     bool setAccess = false,
     CameraAccess? access,
+    String confirmPassword = '',
+    String confirmCode = '',
   });
-  Future<void> deleteUser(int id);
+  Future<void> deleteUser(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
   /// Signs a user out on every device, without changing their account;
   /// returns how many sessions ended. Servers before 0.19 can't (see
   /// [olderServer]).
-  Future<int> endUserSessions(int id);
+  Future<int> endUserSessions(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
   Future<List<Rule>> rules();
 
   /// Adds the rule when its id is 0, or replaces it.
@@ -991,7 +1018,12 @@ class ApiClient
     if (!_ended.isClosed) _ended.add(null);
   }
 
-  Future<dynamic> _request(String method, String path, {Object? body}) async {
+  Future<dynamic> _request(
+    String method,
+    String path, {
+    Object? body,
+    Map<String, String> headers = const {},
+  }) async {
     HttpClientRequest? sent;
     try {
       // The whole exchange has [requestTimeout], the answer's body too: an
@@ -1003,6 +1035,7 @@ class ApiClient
         if (token != null) {
           req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         }
+        headers.forEach(req.headers.set);
         if (body != null) {
           req.headers.contentType = ContentType.json;
           req.write(jsonEncode(body));
@@ -1056,6 +1089,16 @@ class ApiClient
       rethrow;
     }
   }
+
+  /// The user's [password] and [code], for a change the server wants them
+  /// again for, in the headers servers after 0.19.0 read them from when
+  /// the body holds something else. Base64url, so any password fits.
+  /// Older servers ignore them. None when there is no password yet.
+  static Map<String, String> _confirmHeaders(String password, String code) => {
+    if (password.isNotEmpty)
+      'X-Confirm-Password': base64Url.encode(utf8.encode(password)),
+    if (code.trim().isNotEmpty) 'X-Confirm-Code': code.trim(),
+  };
 
   /// Logs in and keeps the session token for later calls. Throws
   /// [TwoFactorRequired] when the user also needs an authenticator [code].
@@ -1153,12 +1196,15 @@ class ApiClient
   Future<UserAccount> addUser(
     String username,
     String password,
-    String role,
-  ) async => UserAccount.fromJson(
+    String role, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => UserAccount.fromJson(
     await _request(
       'POST',
       '/api/v1/users',
       body: {'username': username, 'password': password, 'role': role},
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     ) as Map<String, dynamic>,
   );
 
@@ -1546,6 +1592,8 @@ class ApiClient
     bool twoFactorOff = false,
     bool setAccess = false,
     CameraAccess? access,
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async => UserAccount.fromJson(
     await _request(
       'PATCH',
@@ -1557,6 +1605,7 @@ class ApiClient
         if (twoFactorOff) 'two_factor': false,
         if (setAccess) 'camera_access': access?.toJson(),
       },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     ) as Map<String, dynamic>,
   );
 
@@ -1579,11 +1628,28 @@ class ApiClient
       _request('POST', '/api/v1/me/two-factor/disable', body: {'code': code});
 
   @override
-  Future<void> deleteUser(int id) => _request('DELETE', '/api/v1/users/$id');
+  Future<void> deleteUser(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/users/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
-  Future<int> endUserSessions(int id) async =>
-      _sessionCount(await _request('DELETE', '/api/v1/users/$id/sessions'));
+  Future<int> endUserSessions(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => _sessionCount(
+    await _request(
+      'DELETE',
+      '/api/v1/users/$id/sessions',
+      headers: _confirmHeaders(confirmPassword, confirmCode),
+    ),
+  );
 
   /// Signs the user out on every other device; this one stays signed in.
   /// Returns how many sessions ended. Servers before 0.19 can't (see
@@ -3026,6 +3092,8 @@ class ApiClient
     List<int> file,
     String passphrase, {
     bool restart = false,
+    String password = '',
+    String code = '',
   }) async {
     final req = await _http.openUrl(
       'POST',
@@ -3037,19 +3105,21 @@ class ApiClient
       'X-Backup-Passphrase',
       base64Url.encode(utf8.encode(passphrase)),
     );
+    _confirmHeaders(password, code).forEach(req.headers.set);
     req.headers.contentType = ContentType('application', 'octet-stream');
     req.contentLength = file.length;
     req.add(file);
     final res = await req.close().timeout(const Duration(seconds: 120));
     final text = utf8.decode(await _body(res));
-    final j = text.isEmpty ? null : jsonDecode(text);
+    Object? j;
+    try {
+      j = text.isEmpty ? null : jsonDecode(text);
+    } on FormatException {
+      if (res.statusCode == HttpStatus.ok) rethrow;
+    }
     if (res.statusCode != HttpStatus.ok) {
-      throw ApiException(
-        res.statusCode,
-        j is Map && j['error'] is String
-            ? j['error'] as String
-            : 'The server answered ${res.statusCode}.',
-      );
+      // A request for the password again comes as [PasswordRequired].
+      throw apiError(res.statusCode, j);
     }
     final m = (j as Map).cast<String, dynamic>();
     return (

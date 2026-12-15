@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:amax_vms/api/audit.dart';
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/api/reports.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -407,7 +408,21 @@ void main() {
         seen.add('${req.method} ${req.uri.path} $body');
         final res = req.response;
         res.headers.contentType = ContentType.json;
-        final j = body.isEmpty ? const {} : jsonDecode(body) as Map;
+        // A restore's body is the backup file.
+        final j = body.isEmpty || req.uri.path == '/api/v1/restore'
+            ? const {}
+            : jsonDecode(body) as Map;
+        // User changes and restores send the password in headers, as
+        // their bodies hold other things.
+        final header = req.headers.value('x-confirm-password');
+        final confirm = header == null
+            ? null
+            : utf8.decode(base64Url.decode(header));
+        final confirmCode = req.headers.value('x-confirm-code');
+        if (req.uri.path.startsWith('/api/v1/users') ||
+            req.uri.path == '/api/v1/restore') {
+          seen.add('confirm ${confirm ?? '-'} ${confirmCode ?? '-'}');
+        }
         final asked = j['password'] == null;
         final wrong = j['password'] != null && j['password'] != 'right';
         void refuse(String what) {
@@ -424,6 +439,50 @@ void main() {
         }
 
         switch ('${req.method} ${req.uri.path}') {
+          // As for an admin with two-factor sign-in.
+          case 'POST /api/v1/users' ||
+                  'PATCH /api/v1/users/5' ||
+                  'DELETE /api/v1/users/5' ||
+                  'DELETE /api/v1/users/5/sessions' ||
+                  'POST /api/v1/restore'
+              when confirm != 'rïght: ok' || confirmCode != '123456':
+            res.statusCode = 403;
+            res.write(
+              jsonEncode({
+                'error': confirm == null
+                    ? 'enter your password and the code from your '
+                          'authenticator app to do that'
+                    : 'your password or code is wrong',
+                'password_required': true,
+                'two_factor_required': true,
+              }),
+            );
+          case 'POST /api/v1/users':
+            res.statusCode = 201;
+            res.write(
+              jsonEncode({'id': 5, 'username': 'ops1', 'role': 'operator'}),
+            );
+          case 'PATCH /api/v1/users/5':
+            res.write(
+              jsonEncode({'id': 5, 'username': 'ops1', 'role': 'viewer'}),
+            );
+          case 'DELETE /api/v1/users/5':
+            res.statusCode = 204;
+          case 'DELETE /api/v1/users/5/sessions':
+            res.write(jsonEncode({'ended': 3}));
+          case 'POST /api/v1/restore':
+            res.write(
+              jsonEncode({
+                'manifest': {
+                  'created': '2026-12-01T10:00:00Z',
+                  'host': 'old-nvr',
+                  'cameras': 4,
+                  'users': 2,
+                  'rules': 1,
+                },
+                'restarting': false,
+              }),
+            );
           case 'POST /api/v1/backup' when asked || wrong:
             refuse('make a backup');
           case 'POST /api/v1/backup':
@@ -522,6 +581,76 @@ void main() {
         '{"retention_days":30,"password":"right"}',
       );
       expect((await c.setHistorySettings(0)).followsVideo, isTrue);
+    });
+
+    test('user changes and a restore send the password in headers', () async {
+      // Each call, with the password and code it is given.
+      final calls = <String, Future<Object?> Function(String, String)>{
+        'POST /api/v1/users': (p, code) => c.addUser(
+          'ops1',
+          'long enough pw',
+          'operator',
+          confirmPassword: p,
+          confirmCode: code,
+        ),
+        'PATCH /api/v1/users/5': (p, code) => c.updateUser(
+          5,
+          role: 'viewer',
+          confirmPassword: p,
+          confirmCode: code,
+        ),
+        'DELETE /api/v1/users/5': (p, code) =>
+            c.deleteUser(5, confirmPassword: p, confirmCode: code),
+        'DELETE /api/v1/users/5/sessions': (p, code) =>
+            c.endUserSessions(5, confirmPassword: p, confirmCode: code),
+        'POST /api/v1/restore': (p, code) => c.restore(
+          utf8.encode('backup file'),
+          'long passphrase',
+          password: p,
+          code: code,
+        ),
+      };
+      final got = <String, Object?>{};
+      for (final MapEntry(key: what, value: run) in calls.entries) {
+        await expectLater(
+          run('', ''),
+          throwsA(
+            isA<PasswordRequired>()
+                .having((e) => e.twoFactor, 'two-factor', isTrue)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  startsWith('enter your password and the code'),
+                ),
+          ),
+          reason: what,
+        );
+        // Nothing is sent without a password.
+        expect(seen.last, 'confirm - -', reason: what);
+        await expectLater(
+          run('wrong', '123456'),
+          throwsA(
+            isA<PasswordRequired>().having(
+              (e) => e.message,
+              'message',
+              'your password or code is wrong',
+            ),
+          ),
+          reason: what,
+        );
+        got[what] = await run('rïght: ok', ' 123456 ');
+        expect(seen[seen.length - 2], startsWith('$what '), reason: what);
+        expect(seen.last, 'confirm rïght: ok 123456', reason: what);
+      }
+      expect(got['POST /api/v1/users'], isA<UserAccount>());
+      expect((got['PATCH /api/v1/users/5'] as UserAccount?)?.role, 'viewer');
+      expect(got['DELETE /api/v1/users/5/sessions'], 3);
+      final r =
+          got['POST /api/v1/restore']
+              as ({BackupManifest manifest, bool restarting});
+      expect(r.manifest.host, 'old-nvr');
+      // A refused change is not a session that ended.
+      expect(c.sessionEnded, isFalse);
     });
   });
 }

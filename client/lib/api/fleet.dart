@@ -1068,7 +1068,11 @@ class FleetSource
     List<int> file,
     String passphrase, {
     bool restart = false,
-  }) => _as<SetupSource>(home).restore(file, passphrase, restart: restart);
+    String password = '',
+    String code = '',
+  }) => _as<SetupSource>(
+    home,
+  ).restore(file, passphrase, restart: restart, password: password, code: code);
 }
 
 /// Gives each signed-in server its id range: the one in the lowest slot

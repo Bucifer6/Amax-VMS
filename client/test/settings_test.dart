@@ -59,8 +59,34 @@ class FakeAdmin implements AdminSource {
   @override
   Future<List<UserAccount>> users() async => List.of(users_);
 
+  /// Whether user changes need the password again, as after a sign-in
+  /// more than ten minutes old.
+  bool stepUp = false;
+
+  /// What a user change was confirmed with: the password, or '-'.
+  final confirmed = <String>[];
+
+  void _confirm(String password, String what) {
+    confirmed.add(password.isEmpty ? '-' : password);
+    if (stepUp && password != 'right') {
+      throw PasswordRequired(
+        403,
+        password.isEmpty
+            ? 'enter your password to $what'
+            : 'your password or code is wrong',
+      );
+    }
+  }
+
   @override
-  Future<UserAccount> addUser(String u, String p, String r) async {
+  Future<UserAccount> addUser(
+    String u,
+    String p,
+    String r, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
+    _confirm(confirmPassword, 'add a user');
     calls.add('add $u $r');
     final a = UserAccount(id: users_.length + 1, username: u, role: r);
     users_.add(a);
@@ -76,7 +102,10 @@ class FakeAdmin implements AdminSource {
     bool twoFactorOff = false,
     bool setAccess = false,
     CameraAccess? access,
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async {
+    _confirm(confirmPassword, 'change a user');
     calls.add(
       'update $id ${role ?? ''}${password != null ? 'pw' : ''}'
       '${disabled ?? ''}${twoFactorOff ? '2fa-off' : ''}'
@@ -206,14 +235,25 @@ class FakeAdmin implements AdminSource {
   @override
   Future<String?> testMail(String to) async => null;
   @override
-  Future<void> deleteUser(int id) async =>
-      users_.removeWhere((u) => u.id == id);
+  Future<void> deleteUser(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
+    _confirm(confirmPassword, 'remove a user');
+    users_.removeWhere((u) => u.id == id);
+  }
 
   /// Sessions ended for each user, by id.
   final ended = <int>[];
 
   @override
-  Future<int> endUserSessions(int id) async {
+  Future<int> endUserSessions(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
+    _confirm(confirmPassword, 'sign a user out everywhere');
     ended.add(id);
     return 2;
   }
@@ -367,6 +407,135 @@ void main() {
     await tester.pumpAndSettle();
     expect(a.ended, [2]);
     expect(find.text('Signed guard out of 2 sessions.'), findsOneWidget);
+  });
+
+  // Servers after 0.19.0 want the admin's password again for these unless
+  // they signed in within the last 10 minutes.
+  group('user changes after a while ask for the password', () {
+    Future<FakeAdmin> users(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final a = FakeAdmin()..stepUp = true;
+      await tester.pumpWidget(app(a));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'Users'));
+      await tester.pumpAndSettle();
+      return a;
+    }
+
+    Future<void> menu(WidgetTester tester, String item) async {
+      await tester.tap(find.byTooltip('Change guard'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> confirm(WidgetTester tester, String asked) async {
+      expect(find.text('Confirm it’s you'), findsOneWidget);
+      expect(find.text(asked), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('identity-password')),
+        'right',
+      );
+      await tester.tap(find.byKey(const ValueKey('identity-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm it’s you'), findsNothing);
+    }
+
+    testWidgets('adding and changing users', (tester) async {
+      final a = await users(tester);
+      await tester.tap(find.text('Add user').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Username'),
+        'ops1',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Password'),
+        'long enough pw',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Add user').last);
+      await tester.pumpAndSettle();
+      await confirm(tester, 'Enter your password to add a user.');
+      expect(a.calls, ['add ops1 viewer']);
+      expect(a.confirmed, ['-', 'right']);
+      expect(find.text('ops1'), findsOneWidget);
+      expect(find.text('Added ops1.'), findsOneWidget);
+
+      await menu(tester, 'Make Operator');
+      await confirm(tester, 'Enter your password to change a user.');
+      expect(a.calls.last, 'update 2 operator');
+
+      await menu(tester, 'Set a new password');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'New password'),
+        'another long one',
+      );
+      await tester.tap(find.text('Set password'));
+      await tester.pumpAndSettle();
+      await confirm(tester, 'Enter your password to change a user.');
+      expect(a.calls.last, 'update 2 pw');
+
+      await menu(tester, 'Turn off two-factor sign-in');
+      await tester.tap(find.text('Turn it off'));
+      await tester.pumpAndSettle();
+      await confirm(tester, 'Enter your password to change a user.');
+      expect(a.calls.last, 'update 2 2fa-off');
+
+      await menu(tester, 'Choose cameras');
+      await tester.tap(find.text('Save cameras'));
+      await tester.pumpAndSettle();
+      await confirm(tester, 'Enter your password to change a user.');
+      expect(a.calls.last, startsWith('update 2 cams'));
+
+      await menu(tester, 'Stop sign-in');
+      await confirm(tester, 'Enter your password to change a user.');
+      expect(a.calls.last, 'update 2 true');
+      expect(find.textContaining('Cannot sign in'), findsOneWidget);
+    });
+
+    testWidgets('signing a user out everywhere and removing one', (
+      tester,
+    ) async {
+      final a = await users(tester);
+      await menu(tester, 'End sessions');
+      await tester.tap(find.widgetWithText(FilledButton, 'End sessions'));
+      await tester.pumpAndSettle();
+      await confirm(
+        tester,
+        'Enter your password to sign a user out everywhere.',
+      );
+      expect(a.ended, [2]);
+      expect(find.text('Signed guard out of 2 sessions.'), findsOneWidget);
+
+      await menu(tester, 'Remove user');
+      await tester.tap(find.widgetWithText(FilledButton, 'Remove user'));
+      await tester.pumpAndSettle();
+      await confirm(tester, 'Enter your password to remove a user.');
+      expect(find.text('guard'), findsNothing);
+    });
+
+    testWidgets('cancelling changes nothing and shows no error', (
+      tester,
+    ) async {
+      final a = await users(tester);
+      await menu(tester, 'Make Admin');
+      expect(find.text('Confirm it’s you'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(a.calls, isEmpty);
+      expect(a.users_[1].role, 'viewer');
+      expect(find.byType(SnackBar), findsNothing);
+
+      await menu(tester, 'End sessions');
+      await tester.tap(find.widgetWithText(FilledButton, 'End sessions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(a.ended, isEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+    });
   });
 
   testWidgets('webhooks show their secret once and report tests', (

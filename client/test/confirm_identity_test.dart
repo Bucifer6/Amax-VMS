@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/history_retention.dart';
@@ -152,13 +154,20 @@ void main() {
   group('settings backup', () {
     late List<MethodCall> saves;
 
+    /// The backup file the person picks to restore.
+    String? opened;
+
     setUp(() {
       saves = [];
+      opened = null;
       // The save dialog: the person cancels it.
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
             const MethodChannel('plugins.flutter.io/file_selector'),
             (call) async {
+              if (call.method == 'openFile') {
+                return opened == null ? null : [opened];
+              }
               saves.add(call);
               return null;
             },
@@ -237,6 +246,72 @@ void main() {
       final button = tester.widget<ButtonStyleButton>(
         find.ancestor(
           of: find.text('Make a backup…'),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      );
+      expect(button.onPressed, isNotNull);
+    });
+
+    // Servers after 0.19.0 ask before a restore too.
+    Future<FakeSetup> startRestore(WidgetTester tester) async {
+      final dir = Directory.systemTemp.createTempSync('amax-restore');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      opened = (File(
+        '${dir.path}/settings.amaxbackup',
+      )..writeAsBytesSync([1, 2, 3])).path;
+      final s = FakeSetup()..stepUp = true;
+      await tester.pumpWidget(_app(BackupTab(setup: s)));
+      await tester.tap(find.byKey(const ValueKey('backup-restore')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('passphrase')),
+        'long passphrase',
+      );
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Restore and restart'));
+      await tester.pump();
+      // The file is read from disk, outside the test's clock.
+      for (var i = 0; i < 40 && s.calls.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      return s;
+    }
+
+    testWidgets('restoring a backup asks for the password again', (
+      tester,
+    ) async {
+      final s = await startRestore(tester);
+      expect(
+        find.text('Enter your password to restore a backup.'),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Your password'),
+        'right',
+      );
+      await tester.tap(find.byKey(const ValueKey('identity-confirm')));
+      await tester.pumpAndSettle();
+      expect(s.calls, ['restore -', 'restore right']);
+      expect(find.text('Backup restored'), findsOneWidget);
+      expect(find.textContaining('From old-nvr'), findsOneWidget);
+    });
+
+    testWidgets('cancelling the password restores nothing', (tester) async {
+      final s = await startRestore(tester);
+      expect(find.text('Confirm it’s you'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(s.calls, ['restore -']);
+      expect(find.text('Backup restored'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      final button = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('Restore from a backup…'),
           matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
         ),
       );

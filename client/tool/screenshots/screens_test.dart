@@ -383,8 +383,13 @@ class _Admin implements AdminSource, AuditSource {
     UserAccount(id: 5, username: 'contractor', role: 'viewer', disabled: true),
   ];
   @override
-  Future<UserAccount> addUser(String u, String p, String r) =>
-      throw UnimplementedError();
+  Future<UserAccount> addUser(
+    String u,
+    String p,
+    String r, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => throw UnimplementedError();
   @override
   Future<UserAccount> updateUser(
     int id, {
@@ -394,6 +399,8 @@ class _Admin implements AdminSource, AuditSource {
     bool twoFactorOff = false,
     bool setAccess = false,
     CameraAccess? access,
+    String confirmPassword = '',
+    String confirmCode = '',
   }) => throw UnimplementedError();
   @override
   Future<List<Rule>> rules() async => const [
@@ -601,9 +608,17 @@ class _Admin implements AdminSource, AuditSource {
   @override
   Future<String?> testMail(String to) async => null;
   @override
-  Future<void> deleteUser(int id) async {}
+  Future<void> deleteUser(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {}
   @override
-  Future<int> endUserSessions(int id) async => 0;
+  Future<int> endUserSessions(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => 0;
   @override
   Future<List<Webhook>> webhooks() async => const [
     Webhook(

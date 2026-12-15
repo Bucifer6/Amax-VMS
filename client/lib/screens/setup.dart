@@ -1135,11 +1135,25 @@ class _BackupTabState extends State<BackupTab> {
     if (yes != true || !mounted) return;
     setState(() => _busy = true);
     try {
-      final r = await widget.setup.restore(
-        await file.readAsBytes(),
-        phrase,
-        restart: true,
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      // It replaces every user and setting, so servers after 0.19.0 can
+      // ask for the password again.
+      final r = await withIdentity(
+        context,
+        (password, code) => widget.setup.restore(
+          bytes,
+          phrase,
+          restart: true,
+          password: password,
+          code: code,
+        ),
+        action: 'Restore and restart',
       );
+      if (r == null) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       final m = r.manifest;
       if (mounted) {
         await showDialog<void>(
