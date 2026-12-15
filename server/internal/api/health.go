@@ -936,7 +936,9 @@ type integrationsStatus struct {
 func cannotSave(in store.Integration, st integrationsStatus, cams []int64) HealthProblem {
 	again := "A panel can't send a line again, so once saving works, check its points at the panel."
 	if in.Type == store.IntegrationMQTT {
-		again = "The broker keeps the messages and sends them again until they are saved."
+		// Only a QoS 1 message waits for its acknowledgement; one sent
+		// with QoS 0 comes once.
+		again = "The broker sends QoS 1 messages again until they are saved. QoS 0 messages are lost, so once saving works, check its points."
 	}
 	return HealthProblem{Key: fmt.Sprintf("integration.cannot_save:%d", in.ID), Severity: SeverityCritical, Area: store.HealthIntegrations,
 		IntegrationID: in.ID, cameras: cams, began: st.saveSince,

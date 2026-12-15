@@ -55,7 +55,7 @@ func TestIntegrationThatCannotSaveIsAHealthProblem(t *testing.T) {
 	for _, c := range []struct {
 		id         int64
 		name, says string
-	}{{panel.ID, "Fire panel", "check its points at the panel"}, {lights.ID, "Lights", "sends them again"}} {
+	}{{panel.ID, "Fire panel", "check its points at the panel"}, {lights.ID, "Lights", "The broker sends QoS 1 messages again until they are saved. QoS 0 messages are lost"}} {
 		p, ok := got[fmt.Sprintf("integration.cannot_save:%d", c.id)]
 		if !ok {
 			t.Fatalf("no problem for %s: %v", c.name, got)
