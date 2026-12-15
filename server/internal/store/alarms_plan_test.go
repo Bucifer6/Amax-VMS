@@ -72,6 +72,14 @@ func TestAlarmListsUseTheirIndexes(t *testing.T) {
 		{"limited history, few alarms", AlarmFilter{Only: few}, "alarms_camera", false},
 		{"limited queue, many alarms", AlarmFilter{Unacked: true, ByPriority: true, Only: many}, "alarms_queue", true},
 		{"limited history, many alarms", AlarmFilter{Only: many}, "alarms_started", true},
+		// Paging by start and id still walks the index, in order.
+		{"older page", AlarmFilter{Before: now, BeforeID: 5}, "alarms_started", true},
+		{"older acknowledged page", AlarmFilter{State: AlarmAcknowledged, Before: now, BeforeID: 5}, "alarms_acknowledged", true},
+		{"older resolved page", AlarmFilter{State: AlarmResolved, Before: now, BeforeID: 5}, "alarms_resolved", true},
+		{"older waiting page", AlarmFilter{State: AlarmWaiting, Before: now, BeforeID: 5}, "alarms_started", true},
+		{"older limited page, few alarms", AlarmFilter{Only: few, Before: now, BeforeID: 5}, "alarms_camera", false},
+		{"older limited page, many alarms", AlarmFilter{Only: many, Before: now, BeforeID: 5}, "alarms_started", true},
+		{"older camera page", AlarmFilter{CameraID: 1, Before: now, BeforeID: 5}, "alarms_camera", true},
 	} {
 		plan := alarmsPlan(t, s, c.f)
 		if !regexp.MustCompile(`INDEX `+c.index+`\b`).MatchString(plan) || c.sorted && strings.Contains(plan, "TEMP B-TREE") {

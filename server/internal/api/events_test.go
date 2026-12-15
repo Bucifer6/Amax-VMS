@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -217,6 +218,67 @@ func TestAlarmsAPI(t *testing.T) {
 	for _, bad := range []string{"?camera=x", "?before=yesterday", "?after=soon"} {
 		if res, _ := doAs(t, ts, guard, "GET", "/api/v1/alarms"+bad, nil); res.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, res.StatusCode)
+		}
+	}
+}
+
+// Alarms that start in the same millisecond are paged by before and
+// before_id without losing or repeating one at the page boundary: the
+// app sends the oldest alarm's start, as the server sent it, and its id.
+func TestAlarmsPageThroughOneMillisecond(t *testing.T) {
+	api := newCameraAPI(t)
+	ts := httptest.NewTLSServer(api.Handler())
+	t.Cleanup(ts.Close)
+	ctx := context.Background()
+	t0 := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond).Add(123 * time.Millisecond)
+	want := map[int64]bool{}
+	for i := range 13 {
+		at := t0
+		switch {
+		case i < 2:
+			at = t0.Add(time.Second)
+		case i > 10:
+			at = t0.Add(-time.Second)
+		}
+		a, _, err := api.Store.StartAlarm(ctx, int64(i+1), "motion", "", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[a.ID] = true
+	}
+	type page struct {
+		Alarms []struct {
+			ID      int64  `json:"id"`
+			Started string `json:"started_at"`
+		} `json:"alarms"`
+	}
+	seen := map[int64]bool{}
+	path := "/api/v1/alarms?limit=4"
+	for range 10 {
+		res, body := doAs(t, ts, token, "GET", path, nil)
+		var p page
+		if res.StatusCode != http.StatusOK || json.Unmarshal(body, &p) != nil {
+			t.Fatalf("%s: %d %s", path, res.StatusCode, body)
+		}
+		if len(p.Alarms) == 0 {
+			break
+		}
+		for _, a := range p.Alarms {
+			if seen[a.ID] {
+				t.Errorf("alarm %d listed twice", a.ID)
+			}
+			seen[a.ID] = true
+		}
+		last := p.Alarms[len(p.Alarms)-1]
+		path = "/api/v1/alarms?limit=4&before=" + url.QueryEscape(last.Started) + "&before_id=" + strconv.FormatInt(last.ID, 10)
+	}
+	if len(seen) != len(want) {
+		t.Errorf("listed %d of %d alarms: %v", len(seen), len(want), seen)
+	}
+	for _, bad := range []string{"0", "-1", "x", "1.5"} {
+		res, body := doAs(t, ts, token, "GET", "/api/v1/alarms?before="+url.QueryEscape(t0.Format(time.RFC3339Nano))+"&before_id="+bad, nil)
+		if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "before_id must be a positive whole number") {
+			t.Errorf("before_id=%s: %d %s", bad, res.StatusCode, body)
 		}
 	}
 }

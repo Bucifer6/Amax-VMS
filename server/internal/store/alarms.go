@@ -531,6 +531,12 @@ type AlarmFilter struct {
 	CameraID int64
 	// After and Before bound the start time; zero means no bound.
 	After, Before time.Time
+	// BeforeID, with Before, also keeps the alarms that start at Before
+	// with a lower id: the next page after an alarm in the newest-first
+	// order (started_at, then id, both descending), so alarms that
+	// start in the same millisecond are neither lost nor repeated at a
+	// page boundary. 0 keeps only those before Before.
+	BeforeID int64
 	// Unacked lists only alarms nobody has acknowledged.
 	Unacked bool
 	// PriorityMin keeps alarms of at least this priority; 0 is all.
@@ -618,7 +624,14 @@ func (s *Store) alarmsQuery(ctx context.Context, f AlarmFilter) (string, []any, 
 		add(cameraColumn+" IN (SELECT value FROM json_each(?))", only)
 	}
 	if !f.Before.IsZero() {
-		add("started_at < ?", f.Before.UTC().UnixMilli())
+		before := f.Before.UTC().UnixMilli()
+		if f.BeforeID > 0 {
+			// The "<=" lets SQLite read a range of the time index; the
+			// rest is the keyset.
+			add("started_at <= ? AND (started_at < ? OR id < ?)", before, before, f.BeforeID)
+		} else {
+			add("started_at < ?", before)
+		}
 	}
 	if !f.After.IsZero() {
 		add("started_at >= ?", f.After.UTC().UnixMilli())

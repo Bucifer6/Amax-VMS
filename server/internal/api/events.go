@@ -331,7 +331,10 @@ func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bo
 }
 
 // listAlarms returns alarm history, newest first. Query: camera (id),
-// after and before (RFC 3339, for paging), unacked=true, priority_min
+// after and before (RFC 3339, for paging), before_id (with before, the
+// id of the oldest alarm already listed, so the next page holds the
+// alarms that start in the same millisecond with lower ids too),
+// unacked=true, priority_min
 // (1 to 4), state (store.AlarmStates), kind (a comma list),
 // sort=priority (most urgent first) and limit (up to 1000, default 200).
 func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +357,16 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			*dst = t
+		}
+	}
+	if v := q.Get("before_id"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			bad("before_id must be a positive whole number")
+			return
+		}
+		if q.Get("before") != "" {
+			f.BeforeID = n
 		}
 	}
 	if v := q.Get("priority_min"); v != "" {
