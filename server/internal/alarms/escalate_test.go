@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -82,5 +83,66 @@ func TestEscalatorRunStops(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not stop")
+	}
+}
+
+// A rule that raises an alarm when alarms escalate must not start again
+// when its own alarm escalates, or each escalation would raise one more
+// alarm for ever (review F1).
+func TestEscalatedRuleAlarmsDoNotFeedTheRule(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	r := store.Rule{Name: "Ignored alarm", Enabled: true,
+		When:    store.RuleTrigger{Event: store.RuleAlarmEscalated},
+		Actions: []store.RuleAction{{Type: store.ActionAlarm}}}
+	if err := st.SaveRule(ctx, &r); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
+	if _, _, err := st.StartAlarm(ctx, 0, "fire", "Zone 1", t0); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := &events.Bus{}
+	ch, stop := bus.Subscribe(1000)
+	defer stop()
+	now := t0
+	clock := func() time.Time { return now }
+	esc := &Escalator{Store: st, Bus: bus, Log: log, Now: clock}
+	engine := &rules.Engine{Store: st, Bus: bus, Log: log, Now: clock}
+	var ruleEscalations int
+	for step := 0; step < 60; step++ {
+		now = now.Add(5 * time.Minute)
+		esc.Check(ctx)
+		for drained := false; !drained; {
+			select {
+			case ev := <-ch:
+				if ev.Type == Escalated && ev.Data["kind"] == rules.AlarmKind {
+					ruleEscalations++
+					if ev.Data["rule_id"] != r.ID {
+						t.Fatalf("a rule's alarm escalated without its rule: %+v", ev.Data)
+					}
+				}
+				engine.Handle(ctx, ev)
+				engine.Wait()
+			default:
+				drained = true
+			}
+		}
+	}
+	if ruleEscalations == 0 {
+		t.Fatal("the rule's alarms never escalated, so the test proves nothing")
+	}
+	raised, err := st.Alarms(ctx, store.AlarmFilter{Kinds: []string{rules.AlarmKind}, Now: now, Limit: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One alarm per escalation of the fire alarm, and no more.
+	if len(raised) != store.MaxEscalations {
+		t.Fatalf("%d rule alarms after 5 hours, want %d", len(raised), store.MaxEscalations)
 	}
 }

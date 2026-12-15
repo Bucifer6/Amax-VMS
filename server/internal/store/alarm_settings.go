@@ -40,8 +40,12 @@ var defaultPriorities = map[string]int{
 	"intruder":    PriorityHigh,
 	"sprinkler":   PriorityHigh,
 	"input":       PriorityHigh,
-	"rule":        PriorityHigh,
+	RuleAlarmKind: PriorityHigh,
 }
+
+// RuleAlarmKind is the kind of alarm a rule raises. Events about these
+// alarms never start rules, so a rule cannot feed itself.
+const RuleAlarmKind = "rule"
 
 // DefaultPriority is a kind's built-in priority, before any admin change.
 func DefaultPriority(kind string) int {

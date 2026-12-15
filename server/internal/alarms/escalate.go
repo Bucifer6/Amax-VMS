@@ -83,6 +83,11 @@ func (e *Escalator) Check(ctx context.Context) []store.Alarm {
 		if a.ClaimedBy != "" {
 			data["claimed_by"] = a.ClaimedBy
 		}
+		if a.Kind == store.RuleAlarmKind && a.RuleID != 0 {
+			// Like the rule's other events, so rules skip it and cannot
+			// loop on their own alarms.
+			data["rule_id"] = a.RuleID
+		}
 		ev := events.New(Escalated, a.CameraID, data)
 		ev.At = now.UTC()
 		e.Bus.Publish(ev)

@@ -67,7 +67,7 @@ type Homer interface {
 const Popup = "rule.popup"
 
 // AlarmKind is the kind of alarm a rule raises.
-const AlarmKind = "rule"
+const AlarmKind = store.RuleAlarmKind
 
 // PTZ turns a camera to a preset.
 type PTZ interface {
@@ -230,6 +230,15 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	// rules cannot loop.
 	if _, own := ev.Data["rule_id"]; own {
 		return
+	}
+	switch ev.Type {
+	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleAlarmEscalated:
+		// Nor does anything about an alarm a rule raised, such as it
+		// waiting too long: a rule raising an alarm when alarms escalate
+		// would otherwise raise one more each time its own escalate.
+		if kind, _ := ev.Data["kind"].(string); kind == AlarmKind {
+			return
+		}
 	}
 	if hops := toInt(ev.Data[RuleHops]); hops >= MaxRuleHops {
 		e.Log.Warn("rules: rules setting points started each other too many times in a row; stopped so they cannot loop",
