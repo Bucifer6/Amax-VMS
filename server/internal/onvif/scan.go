@@ -49,7 +49,9 @@ func ExpandRange(s string) ([]string, error) {
 			}
 			return nil, err
 		}
-		if last-first+1 > MaxScan || len(all)+int(last-first+1) > MaxScan {
+		// Count in 64 bits: the whole IPv4 space has 2^32 addresses,
+		// which wraps to 0 in 32 bits.
+		if n := uint64(last) - uint64(first) + 1; n > MaxScan || uint64(len(all))+n > MaxScan {
 			return nil, fmt.Errorf("the range %q has more than %d addresses; scan at most %d (a /22) at a time", in, MaxScan, MaxScan)
 		}
 		for n := first; ; n++ {
