@@ -59,7 +59,9 @@ func (s *Server) network() CameraNetwork {
 // after its network settings changed.
 type networkMove struct {
 	// State is "waiting" while it looks, "done" once it found the camera
-	// and "lost" if it gave up.
+	// and "lost" if it gave up; "unconfirmed" if it gave up although a
+	// device took the camera's login, because the device did not show it
+	// is the same camera (sameCamera). Address is then that device's.
 	State   string    `json:"state"`
 	Address string    `json:"address"`
 	Message string    `json:"message"`
@@ -193,7 +195,7 @@ func (s *Server) putCameraNetwork(w http.ResponseWriter, r *http.Request) {
 		if !want.DHCP {
 			target = onvif.MovedDeviceURL(cam.DeviceURL, old, want)
 		}
-		s.startFollow(cam, target)
+		s.startFollow(cam, target, old.MAC)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": status, "address": address, "reboot": reboot})
 }
@@ -248,8 +250,9 @@ func (s *Server) addressTaken(ctx context.Context, id int64, host string) (bool,
 // startFollow looks for the camera after a network change: at target, or,
 // when target is empty (it now asks DHCP for an address), among the
 // cameras on the network with its serial number. Once found, the server
-// saves where it is and reads its streams again.
-func (s *Server) startFollow(cam store.Camera, target string) {
+// saves where it is and reads its streams again. mac is the camera's
+// network card before the change.
+func (s *Server) startFollow(cam store.Camera, target, mac string) {
 	addr, _ := deviceAddress(target)
 	s.moves.Store(cam.ID, networkMove{State: "waiting", Address: addr, Since: time.Now().UTC(),
 		Message: "Waiting for the camera to answer at its new settings"})
@@ -258,10 +261,22 @@ func (s *Server) startFollow(cam store.Camera, target string) {
 		defer cancel()
 		tick := time.NewTicker(followEvery)
 		defer tick.Stop()
+		unsure := "" // a device that took the login but isn't shown to be the camera
 		for {
 			// Wait first: the camera takes a moment to apply the change.
 			select {
 			case <-ctx.Done():
+				if unsure != "" {
+					s.Log.Warn("camera not confirmed after network change", "camera", cam.ID, "answered", unsure)
+					if s.Store != nil {
+						_ = s.Store.Audit(context.Background(), "server", "camera.network_unconfirmed",
+							fmt.Sprintf("camera %d (%s): %s took its login but did not show it is the same camera", cam.ID, cam.Name, unsure), "")
+					}
+					s.moves.Store(cam.ID, networkMove{State: "unconfirmed", Address: unsure, Since: time.Now().UTC(),
+						Message: unconfirmedMessage(unsure)})
+					s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "network_unconfirmed"})
+					return
+				}
 				where := addr
 				if where == "" {
 					where = "a new address from DHCP"
@@ -277,18 +292,31 @@ func (s *Server) startFollow(cam store.Camera, target string) {
 				return
 			case <-tick.C:
 			}
-			if fresh, ok := s.findMoved(ctx, cam, target); ok {
+			fresh, ok, other := s.findMoved(ctx, cam, target, mac)
+			if ok {
 				addr, _ := deviceAddress(fresh.DeviceURL)
 				s.moves.Store(cam.ID, networkMove{State: "done", Address: addr, Since: time.Now().UTC(),
 					Message: "The camera answered at " + addr})
 				return
 			}
+			if other != "" {
+				unsure = other
+			}
 		}
 	}()
 }
 
-// findMoved tries once to reach the camera after a network change.
-func (s *Server) findMoved(ctx context.Context, cam store.Camera, target string) (store.Camera, bool) {
+// unconfirmedMessage tells an admin that a device took a camera's login
+// after a network change, but the server didn't move the camera to it.
+func unconfirmedMessage(addr string) string {
+	return "A device at " + addr + " took the camera's login, but did not show it is the same camera: its serial number or network card did not match. " +
+		"The server has not moved the camera there. Check that it is the camera, then enter its address with Replace."
+}
+
+// findMoved tries once to reach the camera after a network change. If a
+// device took the camera's login but did not show it is the camera, it
+// reports that device's address.
+func (s *Server) findMoved(ctx context.Context, cam store.Camera, target, mac string) (_ store.Camera, found bool, unsure string) {
 	try := func(deviceURL string) (store.Camera, bool) {
 		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -300,20 +328,25 @@ func (s *Server) findMoved(ctx context.Context, cam store.Camera, target string)
 			// Something else answers there.
 			return store.Camera{}, false
 		}
+		if !s.sameCamera(pctx, cam, mac, deviceURL, info) {
+			unsure, _ = deviceAddress(deviceURL)
+			return store.Camera{}, false
+		}
 		fresh, err := s.repoint(ctx, cam, deviceURL, info, profiles)
 		return fresh, err == nil
 	}
 	if target != "" {
-		return try(target)
+		fresh, ok := try(target)
+		return fresh, ok, unsure
 	}
 	if s.Discover == nil {
-		return store.Camera{}, false
+		return store.Camera{}, false, ""
 	}
-	found, err := s.Discover(ctx, 3*time.Second)
+	devices, err := s.Discover(ctx, 3*time.Second)
 	if err != nil {
-		return store.Camera{}, false
+		return store.Camera{}, false, ""
 	}
-	for _, d := range found {
+	for _, d := range devices {
 		for _, x := range d.XAddrs {
 			if h, _ := deviceAddress(x); h == "" {
 				continue
@@ -325,11 +358,36 @@ func (s *Server) findMoved(ctx context.Context, cam store.Camera, target string)
 				continue
 			}
 			if fresh, ok := try(x); ok {
-				return fresh, true
+				return fresh, true, ""
 			}
 		}
 	}
-	return store.Camera{}, false
+	return store.Camera{}, false, unsure
+}
+
+// sameCamera reports whether a device that took the camera's login at
+// deviceURL showed it is the same camera: it gives the serial number the
+// camera gave, or, for a camera that gave none, it has the same network
+// card (mac, as read before the change). Both are read over ONVIF, which
+// sends the password only as a digest; the video and snapshot links,
+// which may send it plainly (RTSP and HTTP basic), go to the new address
+// only once it matches.
+func (s *Server) sameCamera(ctx context.Context, cam store.Camera, mac, deviceURL string, info onvif.DeviceInfo) bool {
+	if cam.Serial != "" {
+		return strings.TrimSpace(info.SerialNumber) == strings.TrimSpace(cam.Serial)
+	}
+	if hwAddr(mac) == "" {
+		return false
+	}
+	there := cam
+	there.DeviceURL, there.TLSFingerprint = reachedAt(deviceURL, info)
+	n, err := s.network().NetworkSettings(ctx, there)
+	return err == nil && hwAddr(n.MAC) == hwAddr(mac)
+}
+
+// hwAddr is a network card's hardware address in one spelling.
+func hwAddr(mac string) string {
+	return strings.NewReplacer(":", "", "-", "", ".", "").Replace(strings.ToLower(strings.TrimSpace(mac)))
 }
 
 // repoint saves a camera's new address and streams, keeping everything

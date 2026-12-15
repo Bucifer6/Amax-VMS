@@ -298,6 +298,10 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 	newAddr, _ := deviceAddress(cam.DeviceURL)
 	s.audit(r, "", "camera.replace", fmt.Sprintf("camera %d (%s): %s %s at %s, now %s %s at %s",
 		cam.ID, cam.Name, old.Manufacturer, old.Model, oldAddr, cam.Manufacturer, cam.Model, newAddr))
+	if m := s.moveOf(cam.ID); m != nil && m.State != "waiting" {
+		// The admin has said where the camera is now.
+		s.moves.Delete(cam.ID)
+	}
 	s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "device"})
 	s.syncMedia(r.Context())
 	fresh, err := s.Store.Camera(r.Context(), cam.ID)

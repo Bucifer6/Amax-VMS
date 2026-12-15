@@ -574,6 +574,7 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time) (*HealthOvervie
 	}
 	running := s.checkMedia(ov, len(cams) > 0, add)
 	s.checkCameras(ov, cams, running, now, add)
+	s.checkMoves(cams, add)
 	s.checkRelays(add)
 	if err := s.checkStorage(ov, cams, add); err != nil {
 		return nil, err
@@ -678,6 +679,23 @@ func (s *Server) checkCameras(ov *HealthOverview, cams []store.Camera, running b
 		}
 	}
 	ov.Cameras = countCameras(ov.cams)
+}
+
+// checkMoves lists the cameras the server did not move to a new address
+// after a network change, because the device that took the camera's
+// login there did not show it is the same camera. An admin confirms with
+// Replace.
+func (s *Server) checkMoves(cams []store.Camera, add func(HealthProblem)) {
+	for _, c := range cams {
+		m := s.moveOf(c.ID)
+		if m == nil || m.State != "unconfirmed" {
+			continue
+		}
+		add(HealthProblem{Key: fmt.Sprintf("camera.unconfirmed:%d", c.ID), Severity: SeverityWarning, Area: store.HealthCameras, CameraID: c.ID,
+			began:  m.Since,
+			Title:  c.Name + " needs its new address confirmed",
+			Detail: unconfirmedMessage(m.Address)})
+	}
 }
 
 // checkRelays lists the camera outputs a pulse could not switch off.
