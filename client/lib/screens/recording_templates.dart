@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import '../ui/confirm_identity.dart' show sentence;
 import '../ui/theme.dart';
 
 const _dayLetters = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -30,6 +31,10 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
   List<RecordingTemplate>? _items;
   String? _error;
 
+  /// The schedule of each camera the server moved since the tab opened,
+  /// by camera id: "" for its own.
+  final _moved = <int, String>{};
+
   @override
   void initState() {
     super.initState();
@@ -45,17 +50,111 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
     }
   }
 
-  Future<void> _save(List<RecordingTemplate> next) async {
+  void _snack(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  /// Saves the schedules; true when the server took them. A refusal shows
+  /// the server's message, unless [rethrowInUse] passes a 409 on.
+  Future<bool> _save(
+    List<RecordingTemplate> next, {
+    Map<String, String> reassign = const {},
+    bool rethrowInUse = false,
+  }) async {
     try {
-      final saved = await widget.setup.setRecordingTemplates(next);
-      if (mounted) setState(() => _items = saved);
+      final saved = await widget.setup.setRecordingTemplates(
+        next,
+        reassign: reassign,
+      );
+      if (!mounted) return true;
+      setState(() {
+        _items = saved.templates;
+        for (final m in saved.moved) {
+          _moved[m.cameraId] = m.to;
+        }
+      });
+      return true;
+    } on ApiException catch (e) {
+      if (rethrowInUse && e.statusCode == 409) rethrow;
+      if (mounted) _snack(sentence(e.message));
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(errorText(e))));
+      if (mounted) _snack(errorText(e));
+    }
+    return false;
+  }
+
+  /// The schedule a camera records by now: "" for its own.
+  String _templateOf(Camera c) => _moved[c.id] ?? c.recordTemplate;
+
+  List<Camera> _camerasOn(String name) => [
+    for (final c in widget.cameras)
+      if (_templateOf(c).toLowerCase() == name.toLowerCase()) c,
+  ];
+
+  /// Removes a schedule. Cameras that use it move where the admin says:
+  /// to another schedule or to each one's own.
+  Future<void> _remove(RecordingTemplate t) async {
+    final items = _items ?? const <RecordingTemplate>[];
+    final rest = [...items.where((x) => !identical(x, t))];
+    final cams = _camerasOn(t.name);
+    String? to;
+    if (cams.isEmpty) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Remove “${t.name}”?'),
+          content: const Text('No camera records by it.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Remove schedule'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      try {
+        await _save(rest, rethrowInUse: true);
+        if (mounted) _snack('Removed “${t.name}”.');
+        return;
+      } on ApiException catch (e) {
+        // Cameras this page didn't know of use it: the server names them.
+        if (!mounted) return;
+        to = await _whereTo(t, rest, sentence(e.message));
       }
+    } else {
+      to = await _whereTo(
+        t,
+        rest,
+        'Used by ${cams.map((c) => c.name).join(', ')}.',
+      );
+    }
+    if (to == null || !mounted) return;
+    if (await _save(rest, reassign: {t.name: to}) && mounted) {
+      _snack(
+        'Removed “${t.name}”. Its cameras now record '
+        '${to.isEmpty ? 'by their own schedule' : 'by “$to”'}.',
+      );
     }
   }
+
+  /// Asks where the cameras of a schedule being removed go: the name of
+  /// another schedule, "" for each camera's own, or null to keep it.
+  Future<String?> _whereTo(
+    RecordingTemplate t,
+    List<RecordingTemplate> rest,
+    String usedBy,
+  ) => showDialog<String>(
+    context: context,
+    builder: (_) => MoveCamerasDialog(
+      schedule: t.name,
+      usedBy: usedBy,
+      others: [for (final x in rest) x.name],
+    ),
+  );
 
   Future<void> _applyDefaults(List<Camera> cams) async {
     final ok = await showDialog<bool>(
@@ -113,7 +212,7 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
     );
     if (out == null) return;
     final list = [...?_items];
-    final i = t == null ? -1 : list.indexWhere((x) => x.name == t.name);
+    final i = t == null ? -1 : list.indexWhere((x) => identical(x, t));
     if (i >= 0) {
       list[i] = out;
     } else {
@@ -123,10 +222,7 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
   }
 
   Widget _usedBy(String name) {
-    final cams = [
-      for (final c in widget.cameras)
-        if (c.recordTemplate.toLowerCase() == name.toLowerCase()) c,
-    ];
+    final cams = _camerasOn(name);
     if (cams.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 4),
@@ -179,10 +275,10 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
               ),
               onTap: () => _edit(t),
               trailing: IconButton(
+                key: ValueKey('remove-template-${t.name}'),
                 tooltip: 'Remove the schedule',
                 icon: const Icon(Icons.delete_outline),
-                onPressed: () =>
-                    _save([...items.where((x) => x.name != t.name)]),
+                onPressed: () => _remove(t),
               ),
             ),
           ),
@@ -199,6 +295,87 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
       ],
     );
   }
+}
+
+/// Where the cameras of a recording schedule being removed go: another
+/// schedule, or each camera's own. Pops with the schedule's name, "" for
+/// their own, or null to keep the schedule.
+class MoveCamerasDialog extends StatefulWidget {
+  const MoveCamerasDialog({
+    super.key,
+    required this.schedule,
+    required this.usedBy,
+    this.others = const [],
+  });
+
+  /// The schedule being removed.
+  final String schedule;
+
+  /// Which cameras use it, in words.
+  final String usedBy;
+
+  /// The schedules they can move to.
+  final List<String> others;
+
+  @override
+  State<MoveCamerasDialog> createState() => _MoveCamerasDialogState();
+}
+
+class _MoveCamerasDialogState extends State<MoveCamerasDialog> {
+  String _to = '';
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Remove “${widget.schedule}”?'),
+    content: SizedBox(
+      width: 420,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(widget.usedBy),
+            const SizedBox(height: 12),
+            const Text('Move its cameras to:'),
+            RadioGroup<String>(
+              groupValue: _to,
+              onChanged: (v) => setState(() => _to = v ?? _to),
+              child: Column(
+                children: [
+                  const RadioListTile<String>(
+                    value: '',
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Each camera’s own schedule'),
+                    subtitle: Text(
+                      'The hours in each camera’s settings, or all week '
+                      'when it has none.',
+                    ),
+                  ),
+                  for (final o in widget.others)
+                    RadioListTile<String>(
+                      value: o,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(o),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        key: const ValueKey('move-and-remove'),
+        onPressed: () => Navigator.pop(context, _to),
+        child: const Text('Move cameras and remove'),
+      ),
+    ],
+  );
 }
 
 /// A small read-only view of a week's recording hours.
@@ -302,6 +479,8 @@ class _RecordingTemplateDialogState extends State<RecordingTemplateDialog> {
     Navigator.pop(
       context,
       RecordingTemplate(
+        // Kept, so a renamed schedule keeps its cameras.
+        id: widget.template?.id ?? '',
         name: name,
         windows: RecordingTemplate.windowsFor(_grid),
       ),

@@ -842,9 +842,12 @@ class FleetSource
       _as<SetupSource>(home).recordingTemplates();
 
   @override
-  Future<List<RecordingTemplate>> setRecordingTemplates(
-    List<RecordingTemplate> templates,
-  ) => _as<SetupSource>(home).setRecordingTemplates(templates);
+  Future<SavedTemplates> setRecordingTemplates(
+    List<RecordingTemplate> templates, {
+    Map<String, String> reassign = const {},
+  }) =>
+      _as<SetupSource>(home)
+          .setRecordingTemplates(templates, reassign: reassign);
 
   @override
   Future<List<int>> applyRecordingDefaults([

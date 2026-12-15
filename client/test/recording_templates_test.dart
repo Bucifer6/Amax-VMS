@@ -107,4 +107,184 @@ void main() {
     expect(result?.recordTemplate, 'Nights');
     expect(result?.recordSchedule, isNull);
   });
+
+  group('schedules cameras use', () {
+    const office = RecordingTemplate(
+      id: 'sch_a',
+      name: 'Office hours',
+      windows: [
+        RuleSchedule(days: [1, 2, 3, 4, 5], from: '08:00', to: '18:00'),
+      ],
+    );
+    const nights = RecordingTemplate(
+      id: 'sch_b',
+      name: 'Nights',
+      windows: [RuleSchedule(from: '18:00', to: '08:00')],
+    );
+    Camera cam(int id, String name, String template) => Camera(
+      id: id,
+      name: name,
+      manufacturer: '',
+      model: '',
+      streams: const [],
+      recordTemplate: template,
+    );
+
+    late FakeSetup s;
+    setUp(() {
+      s = FakeSetup()
+        ..templates = [nights, office]
+        ..cameraTemplates = {1: 'Office hours', 2: 'Office hours', 3: ''}
+        ..cameraNames = {1: 'Gate', 2: 'Yard', 3: 'Lobby'};
+    });
+
+    Future<void> pump(WidgetTester tester, List<Camera> cameras) async {
+      tester.view.physicalSize = const Size(1200, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: Scaffold(
+            body: RecordingTemplatesTab(setup: s, cameras: cameras),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a renamed schedule keeps its id and its cameras', (
+      tester,
+    ) async {
+      await pump(tester, [
+        cam(1, 'Gate', 'Office hours'),
+        cam(2, 'Yard', 'Office hours'),
+      ]);
+      expect(find.textContaining('Used by Gate'), findsOneWidget);
+      await tester.tap(find.text('Office hours'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('template-name')),
+        'Working day',
+      );
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(s.saves.single, 'sch_b=Nights sch_a=Working day');
+      expect(s.cameraTemplates[1], 'Working day');
+      // The cameras show under the new name.
+      expect(find.text('Working day'), findsOneWidget);
+      expect(find.textContaining('Used by Gate'), findsOneWidget);
+    });
+
+    testWidgets('removing one names its cameras and moves them', (
+      tester,
+    ) async {
+      await pump(tester, [
+        cam(1, 'Gate', 'Office hours'),
+        cam(2, 'Yard', 'Office hours'),
+      ]);
+      await tester.tap(
+        find.byKey(const ValueKey('remove-template-Office hours')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Remove “Office hours”?'), findsOneWidget);
+      expect(find.text('Used by Gate, Yard.'), findsOneWidget);
+      // Cancel keeps it.
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(s.saves, isEmpty);
+
+      await tester.tap(
+        find.byKey(const ValueKey('remove-template-Office hours')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(RadioListTile<String>, 'Nights'));
+      await tester.tap(find.byKey(const ValueKey('move-and-remove')));
+      await tester.pumpAndSettle();
+      expect(s.saves.single, 'sch_b=Nights reassign {Office hours: Nights}');
+      expect(s.cameraTemplates, {1: 'Nights', 2: 'Nights', 3: ''});
+      expect(find.text('Office hours'), findsNothing);
+      expect(
+        find.text(
+          'Removed “Office hours”. Its cameras now record by “Nights”.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Used by Gate'), findsOneWidget);
+    });
+
+    testWidgets('cameras the page did not know of come from the server', (
+      tester,
+    ) async {
+      // The page's camera list is out of date: no one uses it, it thinks.
+      await pump(tester, const []);
+      await tester.tap(
+        find.byKey(const ValueKey('remove-template-Office hours')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('No camera records by it.'), findsOneWidget);
+      await tester.tap(find.text('Remove schedule'));
+      await tester.pumpAndSettle();
+      // The server refused, naming them; the admin says where they go.
+      expect(
+        find.text(
+          'Recording schedule in use: Gate, Yard; move them to another '
+          'schedule first.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('move-and-remove')));
+      await tester.pumpAndSettle();
+      expect(s.saves, [
+        'sch_b=Nights',
+        'sch_b=Nights reassign {Office hours: }',
+      ]);
+      expect(s.cameraTemplates, {1: '', 2: '', 3: ''});
+      expect(
+        find.text(
+          'Removed “Office hours”. Its cameras now record by their own '
+          'schedule.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('one no camera uses goes after a check', (tester) async {
+      s.cameraTemplates = {1: 'Nights'};
+      await pump(tester, [cam(1, 'Gate', 'Nights')]);
+      await tester.tap(
+        find.byKey(const ValueKey('remove-template-Office hours')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove schedule'));
+      await tester.pumpAndSettle();
+      expect(s.saves, ['sch_b=Nights']);
+      expect(find.text('Removed “Office hours”.'), findsOneWidget);
+    });
+  });
+
+  test('a schedule sends its id back, and a new one none', () {
+    expect(
+      RecordingTemplate.fromJson({
+        'id': 'sch_1',
+        'name': 'Nights',
+        'windows': const [],
+      }).toJson(),
+      {'id': 'sch_1', 'name': 'Nights', 'windows': const []},
+    );
+    expect(
+      const RecordingTemplate(name: 'New').toJson().containsKey('id'),
+      isFalse,
+    );
+    final m = TemplateMove.fromJson({
+      'camera_id': 3,
+      'camera': 'Gate',
+      'from': 'Office hours',
+      'to': '',
+    });
+    expect(
+      (m.cameraId, m.camera, m.from, m.to),
+      (3, 'Gate', 'Office hours', ''),
+    );
+  });
 }

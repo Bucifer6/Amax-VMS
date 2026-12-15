@@ -86,10 +86,73 @@ class FakeSetup implements SetupSource {
     return cameras.isEmpty ? [1, 2] : cameras;
   }
 
+  /// Which schedule each camera records by, by camera id, as the server
+  /// keeps it.
+  var cameraTemplates = <int, String>{};
+  var cameraNames = <int, String>{};
+  final saves = <String>[];
+  var _ids = 0;
+
+  /// Saves as the server does: a schedule keeps its id when renamed and
+  /// its cameras follow; removing one that cameras use needs [reassign].
   @override
-  Future<List<RecordingTemplate>> setRecordingTemplates(
-    List<RecordingTemplate> t,
-  ) async => templates = t;
+  Future<SavedTemplates> setRecordingTemplates(
+    List<RecordingTemplate> t, {
+    Map<String, String> reassign = const {},
+  }) async {
+    saves.add(
+      [
+        for (final x in t) '${x.id.isEmpty ? '?' : x.id}=${x.name}',
+        if (reassign.isNotEmpty) 'reassign $reassign',
+      ].join(' '),
+    );
+    final next = [
+      for (final x in t)
+        RecordingTemplate(
+          id: x.id.isEmpty ? 'sch_${++_ids}' : x.id,
+          name: x.name,
+          windows: x.windows,
+        ),
+    ];
+    String? dest(String from) {
+      final old = templates.where((x) => x.name == from).firstOrNull;
+      if (old == null) return from;
+      final kept = next.where((x) => x.id == old.id).firstOrNull;
+      if (kept != null) return kept.name;
+      return reassign[from];
+    }
+
+    final moved = <TemplateMove>[];
+    final inUse = <String>[];
+    for (final e in cameraTemplates.entries) {
+      if (e.value.isEmpty) continue;
+      final to = dest(e.value);
+      if (to == null) {
+        inUse.add(cameraNames[e.key] ?? 'Camera ${e.key}');
+      } else if (to != e.value) {
+        moved.add(
+          TemplateMove(
+            cameraId: e.key,
+            camera: cameraNames[e.key] ?? '',
+            from: e.value,
+            to: to,
+          ),
+        );
+      }
+    }
+    if (inUse.isNotEmpty) {
+      throw ApiException(
+        409,
+        'recording schedule in use: ${inUse.join(', ')}; move them to '
+        'another schedule first',
+      );
+    }
+    for (final m in moved) {
+      cameraTemplates[m.cameraId] = m.to;
+    }
+    templates = next;
+    return (templates: next, moved: moved);
+  }
 
   @override
   Future<List<EmailGroup>> emailGroups() async => groups;

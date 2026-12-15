@@ -2317,7 +2317,16 @@ class RuleSchedule {
 
 /// A named weekly recording plan cameras pick, such as "Office hours".
 class RecordingTemplate {
-  const RecordingTemplate({required this.name, this.windows = const []});
+  const RecordingTemplate({
+    required this.name,
+    this.windows = const [],
+    this.id = '',
+  });
+
+  /// The server's id for it, which stays the same when it is renamed, so
+  /// its cameras follow the new name. Empty for a new one (the server
+  /// gives it one) and on servers before 0.19.
+  final String id;
 
   final String name;
 
@@ -2326,6 +2335,7 @@ class RecordingTemplate {
 
   factory RecordingTemplate.fromJson(Map<String, dynamic> j) =>
       RecordingTemplate(
+        id: j['id'] as String? ?? '',
         name: j['name'] as String? ?? '',
         windows: [
           for (final w in (j['windows'] as List? ?? const []))
@@ -2334,6 +2344,7 @@ class RecordingTemplate {
       );
 
   Map<String, dynamic> toJson() => {
+    if (id.isNotEmpty) 'id': id,
     'name': name,
     'windows': [for (final w in windows) w.toJson()],
   };
@@ -2397,6 +2408,38 @@ class RecordingTemplate {
   /// How many hours a week it records.
   int get hoursAWeek => grid.fold(0, (n, d) => n + d.where((h) => h).length);
 }
+
+/// A camera the server moved to another recording schedule, because its
+/// own was renamed or removed.
+class TemplateMove {
+  const TemplateMove({
+    required this.cameraId,
+    required this.camera,
+    required this.from,
+    this.to = '',
+  });
+
+  final int cameraId;
+
+  /// The camera's name.
+  final String camera;
+
+  /// The schedule it was on, and the one it is on now: empty for its own.
+  final String from, to;
+
+  factory TemplateMove.fromJson(Map<String, dynamic> j) => TemplateMove(
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    camera: j['camera'] as String? ?? '',
+    from: j['from'] as String? ?? '',
+    to: j['to'] as String? ?? '',
+  );
+}
+
+/// The recording schedules as saved, and the cameras that moved.
+typedef SavedTemplates = ({
+  List<RecordingTemplate> templates,
+  List<TemplateMove> moved,
+});
 
 /// Kinds of rule action, with how the app names them.
 const ruleActions = {

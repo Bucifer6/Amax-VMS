@@ -689,9 +689,15 @@ abstract interface class SetupSource {
 
   /// Named weekly recording plans cameras pick.
   Future<List<RecordingTemplate>> recordingTemplates();
-  Future<List<RecordingTemplate>> setRecordingTemplates(
-    List<RecordingTemplate> templates,
-  );
+
+  /// Replaces them all. A schedule keeps its cameras when renamed, by its
+  /// id. Removing one that cameras use is refused (409, naming them)
+  /// unless [reassign] says where they go, by the removed schedule's
+  /// name: to another schedule, or "" for each camera's own.
+  Future<SavedTemplates> setRecordingTemplates(
+    List<RecordingTemplate> templates, {
+    Map<String, String> reassign = const {},
+  });
 
   /// Puts cameras (all when [cameras] is empty) on the recording
   /// defaults: record on motion, main stream only, the server's motion
@@ -2646,20 +2652,28 @@ class ApiClient
   }
 
   @override
-  Future<List<RecordingTemplate>> setRecordingTemplates(
-    List<RecordingTemplate> templates,
-  ) async {
+  Future<SavedTemplates> setRecordingTemplates(
+    List<RecordingTemplate> templates, {
+    Map<String, String> reassign = const {},
+  }) async {
     final j = await _request(
       'PUT',
       '/api/v1/recording-templates',
       body: {
         'templates': [for (final t in templates) t.toJson()],
+        if (reassign.isNotEmpty) 'reassign': reassign,
       },
     );
-    return [
-      for (final t in (j['templates'] as List? ?? const []))
-        RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
-    ];
+    return (
+      templates: [
+        for (final t in (j['templates'] as List? ?? const []))
+          RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
+      ],
+      moved: [
+        for (final m in (j['moved'] as List? ?? const []))
+          if (m is Map) TemplateMove.fromJson(m.cast<String, dynamic>()),
+      ],
+    );
   }
 
   @override
