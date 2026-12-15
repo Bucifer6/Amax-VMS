@@ -1,6 +1,6 @@
 # Amax VMS audit and roadmap (v0.19.0)
 
-This is the record of the v0.19.0 audit: what was found, what was fixed, what is left, and where the rest of the work is planned. It goes with two other documents:
+This is the record of the v0.19.0 audit: what was found, what was fixed, what is left, and where the rest of the work is planned. Section 9 adds the QA and security check of the released v0.19.0, and the fixes that make v0.19.1. It goes with two other documents:
 
 - [Feature catalog](feature-catalog.md): 442 features of enterprise VMS and PSIM products, what Amax VMS has, and the roadmap from v0.20 to v0.26.
 - [UI and UX blueprint](ui-ux-blueprint.md): the principles, page designs, priority scheme, themes, key bindings and accessibility checks the app follows.
@@ -15,6 +15,7 @@ This is the record of the v0.19.0 audit: what was found, what was fixed, what is
 6. [Pre-release review](#6-pre-release-review)
 7. [Follow-ups closed before release](#7-follow-ups-closed-before-release)
 8. [What is left, and where it is planned](#8-what-is-left-and-where-it-is-planned)
+9. [QA and security check of v0.19.0](#9-qa-and-security-check-of-v0190)
 
 ## 1. Summary
 
@@ -328,3 +329,119 @@ These are known and small. None stops the release.
 - **MQTT.** When an integration's topics change, the old broker session is dropped in one try. If the broker can't be reached then, the old session lasts until the broker expires it.
 - **Saving a clip on Android** shows no progress while the copy runs, after the export itself is done.
 - **First-run setup** names the server's own Windows account in its folder hint, even when the service runs as an account the admin chose. That account still reaches the folder through the service.
+
+## 9. QA and security check of v0.19.0
+
+After v0.19.0 was released, six finders checked it again, each from one side: access and sign-in, secrets, untrusted input, code quality, live QA of a running server, and the app. A second agent then checked each finding, by reading the code and running the finder's test or its own, and set its severity. 31 findings were confirmed. Some were found by two finders, so there are 26 distinct ones: 4 high, 13 medium and 9 low. Where two finders found the same defect, its row takes the higher severity. All 26 are fixed, and each fix has a regression test that failed before it. The fixes went in two passes: the first fixed the findings, and the second closed the gaps the first left. After each pass, adversarial reviewers read the fixes for defects they added, and ran the finders' own tests again. Together the passes are 51 commits after v0.19.0 (cf184ae).
+
+### High severity
+
+| ID | What was wrong | What changed | Commit(s) |
+| --- | --- | --- | --- |
+| LIM-1, INT-1 | Five wrong passwords from one address blocked alarm, door and integration events from it for 15 minutes, even with valid tokens. Behind a reverse proxy on the server computer, anyone could silence every panel. | Intake checks its token first, so a valid token is never refused. Wrong intake tokens have their own limit, and are audited and raised as `security.login_failed` and `security.login_blocked`. | d875eeb |
+| INPUT-1, SEC-1 | `amaxvms install` runs as root on every Linux and macOS upgrade, and trusted a file the service's own account can write. Code running as that account could have any folder handed to it, or add lines to the systemd unit, and so become root. | Install gives the chosen recordings folder only when root wrote the choice, and only a plain folder outside system and home folders. Control characters are escaped in the unit and refused at setup. | 3c04c9b |
+| APP-1 | The app's live event stream had no watchdog. A connection that died silently still showed Live, and no new alarms arrived. | The app reconnects after 60 s with nothing from the server, which pings every 25 s. A stream given up while it is still opening is closed. | 5b02f0b, e5b896a |
+| REST-1 | Restoring a settings backup put back the backup's whole database. Alarms, incidents, bookmarks and exports since the backup were lost, their ids were reused, and the retention sweep then deleted their event video. | A restore replaces only the settings, and keeps the server's history with its ids. If the merge fails, nothing is applied. The app says what a restore keeps. | a042f84, 9c8f922, 9143c92 |
+
+### Medium severity
+
+| ID | What was wrong | What changed | Commit(s) |
+| --- | --- | --- | --- |
+| AUTH-1 (found twice) | Any admin session, however old, could get round the backup's password check by adding an admin or setting a password, then signing in afresh. Restore and shortening a camera's video retention asked for no password at all. | Changing users, ending their sessions, restoring, and changes that keep less video ask for the password again (and the code), unless the admin signed in within 10 minutes. The app asks for it in **Confirm it's you**. | cdc54ac, 9881df2, 8152a8f, 6eedf87, ec74cce |
+| MEDIA-1 (found twice) | Ending a user's sessions, disabling them or taking cameras from them did not stop video they already had open. The media server was told to allow it for up to 30 days. | The server notes which session opened each stream and closes it within seconds once that access ends, with a 30-second sweep for the rest. Video access lasts at most 12 hours past the session's last use, and the app reconnects quietly. | 7d627c9, 3b3ead8 |
+| INC-1 | Any operator could reopen a closed incident and take out clips and alarms other people added. Taking out a clip deleted the bookmark keeping its video. | Only the owner or an admin can reopen an incident, and only whoever added an item or an admin can take it out. The app offers these only to them. | 8279e43, ec74cce |
+| LIM-2 | Sign-in limits counted each exact address, with no limit per account. One IPv6 /64 gave unlimited password and code guesses, and a flood held up real sign-ins. | IPv6 is also counted per /64, and each account backs off after 5 failures. Places the user signed in from in the last 30 days are exempt, and are read back from the audit log after a restart. | 80b6a29, 51b90ba, ce5a49e |
+| QUAL-1, INPUT-5 | The sweep for unreadable recordings deleted any file it could not open or read at that moment, such as during a NAS dropout, including video an incident held. | Only a fault in the file itself counts. A file that can't be read now is kept and shown in System health, and an unplayable file a bookmark holds is moved aside, not deleted. | 6ed5ffa |
+| QUAL-4 | When a timed output switch-on ended and the camera didn't answer, the output stayed on, with nothing logged. | The switch-off is kept, also across a restart, and tried again until it works. System health shows a critical problem until the output is off. | 0cacc55 |
+| INPUT-2 | A crafted DXF floor plan kept the CPU busy for many minutes. | DXF files are read as a stream, with limits on text and label work. One plan is drawn at a time, with a one-minute limit. When two more are already waiting, another DXF upload is refused before its body is read. | 018852e, ad76035 |
+| INPUT-3 | A camera scan of 0.0.0.0 to 255.255.255.255 overflowed the size check, and the server ran out of memory. | Ranges are counted in 64 bits, so any scan over 1,024 addresses gets 400. | e41ee63 |
+| APP-2 | One answer that stalled part way blocked every later refresh and reconnect, so live events never came back. | An answer has 45 s to start, then fails only after 45 s with nothing new. A stalled catch-up no longer keeps live events away. | da55692, c90180e |
+| APP-3 | Signing out of a server other than the home one, in a fleet of three or more, removed its cameras from saved views for good. | Views keep those tiles, which show "Not signed in to" and the server's name. Only removing the server from the list takes its cameras out. | ba9f00e |
+| SEC-3 | For a two-factor user, a stolen session and the password, with no code, could change the password and set up a new authenticator app. | Both need the current code. The app shows a code field for them. | 4e3f6f3, 51da1ba, 8a14482 |
+| SEC-4 | The saved email password, MQTT broker password and relay join key went to whatever new server an admin typed, without being entered again. | A saved secret goes only to the server it was typed for. A new server needs it again, or the save gets 400 and is audited. The app asks for it before saving. | 77a8681, eb20997, cd58331 |
+| REST-2 | A restore brought back sessions that had been signed out, ended by a password change, or belonged to users disabled since. | A restore ends every session, so everyone signs in again. | a042f84, 9143c92 |
+
+### Low severity
+
+| ID | What was wrong | What changed | Commit(s) |
+| --- | --- | --- | --- |
+| QUAL-2 | A slow live client that dropped events in a burst was told to reload only when a later event came, so after a burst and then quiet it stayed out of date. | The server tries the reload message again every 500 ms until the client has room. | 0ea301d |
+| QUAL-3 | After the clock was set back, a webhook's queue stalled for the size of the error. After a jump ahead, deliveries were given up after one try. | Each wait is capped at that try's own backoff. Clock jumps are left out of a delivery's age, and it is given up for age only once its receiver has failed for a day. | e69dd6d, b14cc04 |
+| QUAL-5 | MQTT QoS 1 messages were acknowledged before they were saved, so a failed save or a crash lost the point change or alarm. | A QoS 1 message is acknowledged only once it is saved, so the broker sends it again. System health says when an integration's points can't be saved. | 21025a7, cbcb54c, ba3536b, f9093f3 |
+| QUAL-6 | A webhook's worker stopped on a passing error, such as a busy database, and its backlog waited for the next matching event. | It tries again after a growing wait, and stops only when the webhook is removed or turned off. | e69dd6d |
+| INPUT-4 | The camera (ONVIF) client followed redirects to any host, past the outbound checks. Email, MQTT and serial connections had no checks. | Camera calls follow redirects only on the camera itself. Email, MQTT and serial refuse cloud metadata addresses. | 1129077 |
+| APP-4 | A late answer to your own action replaced newer state, so an alarm someone else had acknowledged came back as waiting. | A late answer is merged with what arrived meanwhile, without undoing it. | 78a196b |
+| APP-5 | Viewers were never told the media server had stopped, so their tiles showed cameras online and recording. | The server sends viewers `media.down` and `media.up`, without the media server's address, and their tiles say the video server has stopped. | 4d67448, 3c7761e |
+| APP-6 | **Load older** started under one filter added its results after the filter changed, and later pages skipped alarms. | Results asked for under an earlier filter are dropped, and paging starts again. | 26313b8 |
+| SEC-2 | The app's certificate pin was not checked when the certificate chained to a trusted authority. A TLS-inspection proxy, or any certificate issued for the server's name, got the session token. | Once a server is pinned, or reached through a relay, no certificate authority counts: every connection, live video and exports included, must show the pinned certificate. | 5b468c9 |
+
+### What the reviews found in the fixes
+
+Each review also traced suspected defects that the code did not bear out, and set them aside. These are the ones it confirmed, each fixed with a regression test that failed before.
+
+| Fix | What was wrong | What changed | Commit |
+| --- | --- | --- | --- |
+| LIM-2 | The places a user signed in from were kept only in memory. After a restart, about one wrong guess a minute kept the user out from everywhere. | The first check after a start reads the last 30 days of sign-ins from the audit log. | 51b90ba |
+| LIM-2 with AUTH-1 and SEC-3 | A signed-in user's own checks (confirming the password, changing it, two-factor) shared the sign-in back-off, so someone guessing at their username held them up. | Checks made with a session back off by that session. | ce5a49e |
+| APP-2 | The board listened before it caught up, so a fleet server that had just come back was still treated as down, and its alarms came without sound until the next catch-up. | The fleet follows every server, and one that was down is followed loosely. | c3007b4 |
+| APP-1 | Giving up on the event stream while it was still opening left the connection open, and a later failure was an unhandled error. | The stream keeps its request and closes it when it is given up. | e5b896a |
+| APP-2 | A 45 s limit on the whole request failed large answers that kept arriving over a slow link. | The limit is 45 s to start, then 45 s with nothing new. | c90180e |
+| G-S3 | A message that can never be saved, such as an MQTT topic over 100 characters, raised a critical health problem that could stay up for good. | Such messages are logged, and no longer count as failed saves. | ba3536b |
+| G-S3 | The health problem said the broker sends messages again. That is true only for QoS 1; QoS 0 messages are lost. | It says QoS 1 messages come again and QoS 0 messages are lost, so check the points once saving works. | f9093f3 |
+| G-S1 | The README told admins to sign in again before deleting an incident or taking video out of one, though the 0.19.1 app already asks. | The README says so. Only removing someone else's bookmark still needs a fresh sign-in. | 10b7a1b |
+| G-A7 | The email dialog asked for the password again for a new server even with no user name, so email couldn't move to a relay that needs no sign-in. | It asks only when there is a user name, as the saved password is dropped otherwise. | cd58331 |
+| G-A2 | The restore dialog said servers up to 0.19.0 keep everyone signed in. They put back the backup's history and sessions instead. | The dialog and the Restore card say what each server version does. | 9143c92 |
+
+### Gap-closing pass
+
+The first pass and its reviews left a few things for later. This pass took 14 of them, five on the server (G-S) and nine in the app (G-A). All 14 are fixed. At the end, every server gate (gofmt, go vet on Linux, Windows and macOS, go test) and every app gate (dart format, flutter analyze, flutter test with 735 passed and 1 skipped) passed.
+
+| ID | What was left | Outcome | Commit(s) |
+| --- | --- | --- | --- |
+| G-S1 | Changes that keep less video asked for no password: camera retention and recording, schedules, recording defaults, removing a camera, someone else's bookmark, and incident video (the rest of AUTH-1). | Fixed. Each asks for the password again only when it really keeps less video. The README lists what asks and what doesn't. | 8152a8f, 10b7a1b |
+| G-S2 | A DXF upload held its whole body, up to 15 MB, in memory while it waited to be drawn (INPUT-2). | Fixed. The server reads the first 2 KB. When three DXF uploads are already held (one being drawn, two waiting), it answers 503 with Retry-After before reading the rest. | ad76035 |
+| G-S3 | Nothing in System health said when an integration's points couldn't be saved (QUAL-5). | Fixed. A critical problem names the integration and what is lost, and clears once a save works. | cbcb54c, ba3536b, f9093f3 |
+| G-S4 | After a network change, the server moved a camera to any device that took its login, even one that gave no serial number. Video and snapshots could then send that device the password in plain text. | Fixed. A camera moves only on an exact serial number, or the same network card for a camera with none. Otherwise the move ends "unconfirmed", with an audit entry and a health warning asking an admin to check and use Replace. | 201f0c9 |
+| G-S5 | A clock jump of less than a day, or one across a restart, could still give a webhook delivery up after one try (QUAL-3). | Fixed. Jumps are left out of a delivery's age, and it is given up for age only once its receiver has failed for a day. | b14cc04 |
+| G-A1 | The app couldn't answer the new password request for camera, schedule and recording default changes. | Fixed. Camera settings, removing a camera, schedules and **Record on motion** go through **Confirm it's you**. | 6eedf87 |
+| G-A2 | The restore dialog said "Recordings stay", and a restore that needed the password sent the backup twice. | Fixed. The dialog says what a restore replaces and keeps, and what older servers do. The app asks for the password first and sends the file once. | 9c8f922, 9143c92 |
+| G-A3 | On a quiet server, the Live pill said Reconnecting until the first event. | Fixed. It shows Live as soon as the server answers. | c2dc6f1 |
+| G-A4 | At start, the board read before it listened, so an event in between was lost. | Fixed. It listens first. | 8286441 |
+| G-A5 | In a fleet with one server down, the healthy servers were followed live less than half the time. | Fixed. Healthy servers stay followed, a server that is down is tried again on its own, and the board reads it again when it answers. | 3e66d09 |
+| G-A6 | The app offered Reopen and Remove to people the server now refuses (INC-1). | Fixed. For anyone else, Reopen is turned off, with a lock icon and a note that only the owner or an admin can reopen it. Remove shows only to whoever added the item, or an admin. Taking video out and deleting an incident go through **Confirm it's you**. | ec74cce |
+| G-A7 | The app showed the server's 400 when the email, broker or relay server changed without the secret (SEC-4). | Fixed. The dialogs ask for the secret before saving, and say why. | eb20997, cd58331 |
+| G-A8 | If two-factor sign-in was on but the dialog thought it was off, setting up a new app asked for a code the dialog had no field for (SEC-3). | Fixed. The dialog keeps the password and asks for the code from the app in use. | 8a14482 |
+| G-A9 | Video closed by the MEDIA-1 changes showed "Reconnecting" or froze, and a tile kept trying after its sign-in had ended. | Fixed. A stream that played for 5 s reconnects once, at once, with no message. A tile whose sign-in has ended stops and says "Your sign-in has ended. Sign in again to watch." | 3b3ead8 |
+
+### Older apps and servers
+
+- **Apps 0.18.x and 0.19.0 with a 0.19.1 server** don't ask for the new password checks. They show the server's message: sign in again, then make the change within 10 minutes. Two-factor users can't change their own password from them, as the server now needs the code. They show the new System health problems, an "unconfirmed" camera move and a busy plan upload as plain messages. A restore signs everyone out, so they show sign-in.
+- **The 0.19.1 app with servers 0.18.x and 0.19.0** works. Those servers ignore the password headers and the setup code. Operators no longer see Reopen or Remove for items they didn't add, though those servers allow it. Admins are asked for the email, broker or relay secret when its server changes, though those servers would keep it. A restore asks for the password first, and on those servers puts back the backup's history and sessions, as the dialog says. Viewers on those servers learn that the media server stopped only at their next full reload.
+- **Webhooks, MQTT and other integrations** see no API change. A broker gets its acknowledgement after the save, and a reconnect after a failed save.
+
+### Known limits
+
+These were left on purpose, each for the reason given. Each was checked against the code as it stands after the gap-closing pass, and the ones a later commit closed were dropped.
+
+- **Removing someone else's bookmark** in Playback: the 0.19.1 app shows the server's message instead of asking for the password. Sign in again first, then remove it within 10 minutes. The Playback page needs the media player, which the app's tests can't run, so the change was left for a later release.
+- **Two changes sent at once.** The "keeps less video" check runs before the save, outside its transaction. Two requests sent together can each pass it against the same old settings, so a camera's recording times can be narrowed in two steps with no password. Done one after the other, the second asks. Retention, recording mode, streams and removal can't be split this way, and recorded video is kept. A fix means checking inside the save, which was too risky this close to release.
+- **What asks for the password.** Only changes that keep less video. Motion and analytics settings, picture, stream and privacy settings, rules, Replace and network changes can change future recording without it, by design: they change what is recorded or when an event is raised, not what is kept.
+- **Copying camera settings.** If only a copy keeps less video and you cancel the password, the camera itself and the copies before it stay saved, but the page still shows the changes as unsaved. Saving again or leaving does no harm; a fix needs the save to report what it saved. Copying to cameras on another fleet server where your password differs asks again until Cancel.
+- **Sign-in guessing.** While someone keeps guessing at a username, its owner may not get in from a place they haven't signed in from in 30 days, as each wait lets one check through to whoever asks first. A fair queue per place would put a bound on this. The back-off itself is kept in memory and starts again after a restart. Password checks share one pool of workers, with no fair share per address range. There is no trusted-proxy setting, so behind a reverse proxy every client shares the proxy's address limits.
+- **Wrong intake tokens.** A panel or access system refused for wrong tokens shows as `security.login_failed` and `security.login_blocked` events and in the audit log, not in System health.
+- **Open video.** Recording downloads from the playback port are single requests and are not cut off. Which session opened which stream is kept in memory, so after a server restart, streams opened before it are covered only by the 12-hour limit until they reopen.
+- **WebRTC streams the media server turns down.** The tile checks the sign-in with the API first, so on a slow link the switch to the small stream can take up to 45 s.
+- **Live events on one server.** After a dropped stream, the wait before reconnecting goes back to the shortest only once an event arrives, so a stream that keeps opening and failing doesn't reconnect over and over. On a quiet server the wait stays long until something happens. The event connection has no TCP keepalive; the 60-second watchdog finds a dead link.
+- **Fleet views.** A fleet server's cameras leave saved views only the next time the app opens its workspace after the server is removed from the list.
+- **Camera address changes.** For 4 minutes after an admin switches a camera to DHCP, each device that answers discovery and isn't already a camera gets the camera's login, as an ONVIF digest only. With a weak password, that digest could be cracked offline. The serial number and network card are what the device says they are. The move is kept in memory, so after a restart an "unconfirmed" warning goes and the camera shows as offline. Replace made during those 4 minutes doesn't end the move, so a warning or a "lost" banner can still follow. A camera with neither a serial number nor a network card address must be entered again with Replace after an address change. The app shows "unconfirmed" in its usual error banner, with an icon and the server's message.
+- **Saving points.** A serial panel can't send a line again, so a line that fails to save is lost; System health now says so. If reading a point back after its save fails with a database error, MQTT takes it for a message that can never be saved and acknowledges it, though its alarms weren't raised. The fix is one line, but the failure couldn't be made to happen in a test.
+- **Mail, MQTT and serial on the server's own computer** are still reached without `-allow-local-calls`, on purpose: a relay or broker on the same computer is a normal setup, and these protocols can't drive a local web service.
+- **Webhooks after a restart.** Deliveries that are already a day old are no longer dropped at the first failure. They wait, up to 10,000 per webhook, until the receiver has failed for a day. In a restart loop with a receiver that stays down, they drain about one per day of tries.
+- **DXF plans.** Three slow uploads, at the slowest rate the server allows (about an hour for 15 MB), can hold every place and hold up other DXF uploads. Only admins can upload plans.
+- **Restoring a backup from another server.** A backup row at an id this server used and has since deleted is dropped. Kept rows keep this server's camera, rule and data source ids, so if the other server used those ids for other cameras, old events show under them. Old audit text that names a moved row's id isn't rewritten. On the same server, the usual undo, the merge is exact.
+- **What a restore costs.** A restore copies the server's footage search pictures into the restored database, and the before-restore folder keeps the old one, so on a large site it takes more time and disk than before. A crash between the restore's commit and moving its files would repeat audit entries if it ran again; the window is small.
+- **Two-factor codes across a restore.** The last code used is carried over only when the user's id and name match. Otherwise a code given in the last 30 to 90 seconds before the restore could work once more.
+- **Windows install.** The recordings folder check and the grant read the folder at different times. The service is stopped while install runs, so this is theoretical.
+- **Email turned off.** The app can't tell which server the saved mail password was typed for, so it relies on the server's 400 message.
+- **Certificates.** At the first connection, before anything is pinned, a certificate the device already trusts (such as a TLS-inspection proxy's) is taken without asking. Pinning with no trusted authorities was tested on Linux only; macOS, iOS and Windows rely on Dart doing the same there.
+- **Not run.** The media player (RTSPS) view's quiet reconnect and its stop once the sign-in has ended share their logic with the WebRTC view and are tested there, but the view itself needs libmpv and wasn't run. Worth a check on desktop: end a user's sessions while their tile plays over RTSPS.
