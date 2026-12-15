@@ -109,6 +109,9 @@ func TestUpgradeFromV018KeepsWhatTheSiteHad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The deferred Close above closes the first store; this one must be
+	// closed too, or Windows can't remove the test's folder.
+	defer s.Close()
 	if set, _ := s.AuditSettings(ctx); set.RetentionDays != 365 {
 		t.Fatalf("audit settings after reopening: %+v", set)
 	}
