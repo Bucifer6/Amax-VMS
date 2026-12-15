@@ -267,8 +267,6 @@ func serve(ctx context.Context, args []string) error {
 	go engine.Run(ctx)
 	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log, Bus: bus}
 	go searchModel.Run(ctx)
-	go pruneAlarms(ctx, db, *retention, log)
-	go pruneAudit(ctx, db, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
 	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: &api.ONVIFRelays{Store: db}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
@@ -327,6 +325,10 @@ func serve(ctx context.Context, args []string) error {
 	go ruleEngine.Run(rulesCtx)
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
+	// clockHeld reports whether deleting by age is paused because the
+	// clock jumped ahead (media.Manager.RetentionPaused); without the
+	// media server nothing watches the clock, so nothing is held.
+	clockHeld := func() bool { return false }
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
 		log.Warn("live view and recording are off", "reason", err)
 	} else {
@@ -393,6 +395,9 @@ func serve(ctx context.Context, args []string) error {
 		// bookmarked ones; when the disk is nearly full, the oldest go first.
 		policy := retentionPolicy(db, *retention)
 		go mgr.RunRetention(ctx, 5*time.Minute, policy)
+		// Event history and the audit log wait, like video, while the
+		// clock has jumped ahead and nobody has said the new time is right.
+		clockHeld = func() bool { return mgr.RetentionPaused().Paused }
 		go mgr.RunStorageGuard(ctx, time.Minute, apiServer.MinFree, policy, func(files int, bytes int64, d media.Disk) {
 			bus.Publish(events.New(api.StoragePruned, 0, map[string]any{"files": files, "bytes": bytes, "free": d.Free, "total": d.Total}))
 		})
@@ -407,6 +412,9 @@ func serve(ctx context.Context, args []string) error {
 		// RTSPS where they can.
 		go apiServer.SecureCameras(ctx)
 	}
+
+	go pruneAlarms(ctx, db, *retention, clockHeld, log)
+	go pruneAudit(ctx, db, clockHeld, log)
 
 	// The health monitor checks every part of the system every 30
 	// seconds and raises health.problem events for what stays wrong.
@@ -644,11 +652,12 @@ func lastUntil(windows map[int64][][2]time.Time) map[int64]time.Time {
 // pruneAlarms deletes event history (alarms, the footage search index,
 // external data, recordings started on demand and door events) older
 // than its retention, daily: the admin's setting, or as long as any
-// camera keeps video (store.HistorySettings.Days).
-func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *slog.Logger) {
-	t := time.NewTicker(24 * time.Hour)
-	defer t.Stop()
-	for {
+// camera keeps video (store.HistorySettings.Days). While held reports
+// that the clock has jumped ahead, it deletes nothing and looks again
+// hourly, as a clock a year ahead would otherwise take a year of
+// history with it (see media.ClockJumpLimit).
+func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, held func() bool, log *slog.Logger) {
+	daily(ctx, held, "event history", log, func() {
 		cams, err := db.Cameras(ctx)
 		if err == nil {
 			var set store.HistorySettings
@@ -659,12 +668,7 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *s
 		if err != nil && ctx.Err() == nil {
 			log.Warn("cannot prune event history", "err", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
+	})
 }
 
 // pruneHistory deletes event history from more than days ago; 0 keeps it.
@@ -699,20 +703,43 @@ func pruneHistory(ctx context.Context, db *store.Store, days int, log *slog.Logg
 }
 
 // pruneAudit deletes audit entries older than the audit log's retention
-// (Settings, Audit log), daily. The deletion is itself in the log.
-func pruneAudit(ctx context.Context, db *store.Store, log *slog.Logger) {
-	t := time.NewTicker(24 * time.Hour)
-	defer t.Stop()
-	for {
+// (Settings, Audit log), daily, and not while held reports that the
+// clock has jumped ahead. The deletion is itself in the log.
+func pruneAudit(ctx context.Context, db *store.Store, held func() bool, log *slog.Logger) {
+	daily(ctx, held, "the audit log", log, func() {
 		if n, err := db.PruneAudit(ctx, time.Now()); err != nil && ctx.Err() == nil {
 			log.Warn("cannot prune the audit log", "err", err)
 		} else if n > 0 {
 			log.Info("pruned old audit entries", "entries", n)
 		}
+	})
+}
+
+// pruneEvery and pruneHeldEvery are how often daily runs prune, and how
+// soon they look again while the clock holds them.
+var pruneEvery, pruneHeldEvery = 24 * time.Hour, time.Hour
+
+// daily runs prune now and every pruneEvery until ctx ends. While held
+// reports true it skips the run, says so once, and tries again after
+// pruneHeldEvery, so pruning resumes soon after an admin accepts the
+// new time or the clock is set right.
+func daily(ctx context.Context, held func() bool, what string, log *slog.Logger, prune func()) {
+	wasHeld := false
+	for {
+		wait := pruneEvery
+		if held != nil && held() {
+			if !wasHeld {
+				log.Warn("old "+what+" is not deleted while the clock has jumped ahead", "until", "the clock is set right, an admin says the new time is right, or the server restarts")
+			}
+			wasHeld, wait = true, pruneHeldEvery
+		} else {
+			wasHeld = false
+			prune()
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(wait):
 		}
 	}
 }
