@@ -179,6 +179,8 @@ func newAuditSettingsView(a store.AuditSettings) auditSettingsView {
 		MinRetentionDays: store.MinAuditRetentionDays, MaxRetentionDays: store.MaxAuditRetentionDays}
 }
 
+// getAuditSettings returns how many days audit entries are kept, with the
+// default and the shortest and longest allowed.
 func (s *Server) getAuditSettings(w http.ResponseWriter, r *http.Request) {
 	set, err := s.Store.AuditSettings(r.Context())
 	if err != nil {

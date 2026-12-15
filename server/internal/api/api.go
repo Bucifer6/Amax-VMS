@@ -407,10 +407,14 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// health answers GET /api/v1/health, without signing in, with the server's
+// version, so apps and the admin tool can tell it is up.
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": Version})
 }
 
+// discover looks for ONVIF cameras on the local network for 3 seconds and
+// lists the ones that answered.
 func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -463,6 +467,7 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// writeJSON answers with status and v as JSON.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

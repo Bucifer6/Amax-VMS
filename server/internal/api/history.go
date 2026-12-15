@@ -37,6 +37,8 @@ func (s *Server) historyView(r *http.Request, h store.HistorySettings) (historyS
 		MinRetentionDays: store.MinHistoryDays, MaxRetentionDays: store.MaxHistoryDays}, nil
 }
 
+// getHistorySettings returns how long event history is kept, how many days
+// that is now, and the default and the shortest and longest allowed.
 func (s *Server) getHistorySettings(w http.ResponseWriter, r *http.Request) {
 	set, err := s.Store.HistorySettings(r.Context())
 	if err == nil {

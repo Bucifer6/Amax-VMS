@@ -115,6 +115,8 @@ func deviceAddress(deviceURL string) (string, bool) {
 	return u.Hostname(), u.Scheme == "https"
 }
 
+// getDevice returns a camera's address and its network interfaces as the
+// camera reports them. When the camera can't be asked, error says why.
 func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -147,6 +149,7 @@ func deviceError(err error) string {
 	return "cannot reach the camera over ONVIF"
 }
 
+// rebootDevice asks a camera to restart.
 func (s *Server) rebootDevice(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -170,6 +173,8 @@ func (s *Server) rebootDevice(w http.ResponseWriter, r *http.Request) {
 // MinCameraPassword is the shortest camera password the app sets.
 const MinCameraPassword = 8
 
+// setDevicePassword changes the password of the user the server signs in to
+// a camera as: first on the camera, then in the server.
 func (s *Server) setDevicePassword(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

@@ -53,6 +53,8 @@ func (s *Server) visibleSet(ctx context.Context, p principal) (map[int64]bool, e
 	return m, nil
 }
 
+// listAccessSystems lists the access control systems, with how each is
+// doing.
 func (s *Server) listAccessSystems(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.AccessSystems(r.Context())
 	if err != nil {
@@ -66,6 +68,9 @@ func (s *Server) listAccessSystems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"systems": out})
 }
 
+// addAccessSystem adds an access control system. Without a kind it is one
+// that sends its events with a token; with one, the server connects to it
+// (addConnectedSystem).
 func (s *Server) addAccessSystem(w http.ResponseWriter, r *http.Request) {
 	var req accessRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
@@ -88,6 +93,8 @@ func (s *Server) addAccessSystem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, sys)
 }
 
+// newAccessSystemToken gives a system that sends its events a new token. The
+// old one stops working at once.
 func (s *Server) newAccessSystemToken(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -105,6 +112,7 @@ func (s *Server) newAccessSystemToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sys)
 }
 
+// deleteAccessSystem removes an access control system and its doors.
 func (s *Server) deleteAccessSystem(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -161,6 +169,8 @@ func (s *Server) door(w http.ResponseWriter, r *http.Request) (store.Door, bool)
 	return d, true
 }
 
+// updateDoor changes a door's name, the cameras that show it or the address
+// that unlocks it. Fields left out are kept.
 func (s *Server) updateDoor(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -200,6 +210,8 @@ func (s *Server) updateDoor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// deleteDoor removes a door. It comes back if its system sends an event for
+// it again.
 func (s *Server) deleteDoor(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

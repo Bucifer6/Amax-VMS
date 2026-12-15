@@ -80,6 +80,8 @@ func (s *Server) moveOf(id int64) *networkMove {
 	return nil
 }
 
+// getCameraNetwork returns a camera's network settings as the camera reports
+// them, and how a move to a new address is going.
 func (s *Server) getCameraNetwork(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -101,6 +103,9 @@ func (s *Server) getCameraNetwork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// putCameraNetwork changes a camera's network settings. When that moves the
+// camera, the server follows it to its new address (status moving), as GET
+// .../network then shows.
 func (s *Server) putCameraNetwork(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

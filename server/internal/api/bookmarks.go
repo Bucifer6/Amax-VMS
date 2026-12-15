@@ -61,6 +61,8 @@ type bookmarkRequest struct {
 	Note     string     `json:"note"`
 }
 
+// addBookmark marks a moment, or a stretch, of a camera's video with an
+// optional note, in the user's name. It can't start in the future.
 func (s *Server) addBookmark(w http.ResponseWriter, r *http.Request) {
 	var req bookmarkRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {

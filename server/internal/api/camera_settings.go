@@ -385,6 +385,9 @@ func oneOf(v string, list []string) bool {
 	return false
 }
 
+// setCameraPicture changes a camera's picture settings, such as brightness,
+// day and night mode and white balance, after checking each is within what
+// the camera allows.
 func (s *Server) setCameraPicture(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -428,6 +431,9 @@ func (s *Server) setCameraPicture(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// setCameraStream changes one of a camera's streams (PUT
+// .../settings/streams/{token}), such as its size, frame rate and bitrate,
+// after checking the camera allows the change.
 func (s *Server) setCameraStream(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

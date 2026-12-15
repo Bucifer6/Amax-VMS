@@ -35,6 +35,8 @@ func (s *Server) reloadIntegrations() {
 	}
 }
 
+// listIntegrations lists the integrations with other systems, and how each
+// one's link is doing.
 func (s *Server) listIntegrations(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.Integrations(r.Context(), false)
 	if err != nil {
@@ -91,6 +93,8 @@ func (s *Server) testLine(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// addIntegration adds an integration with another system; the running
+// integrations are reloaded to take it up.
 func (s *Server) addIntegration(w http.ResponseWriter, r *http.Request) {
 	var in store.Integration
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
@@ -108,6 +112,9 @@ func (s *Server) addIntegration(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, in)
 }
 
+// updateIntegration replaces an integration's name, settings and whether
+// it is on, and reloads the running integrations. An empty password keeps
+// the saved one unless clear_password is set.
 func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -131,6 +138,7 @@ func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, in)
 }
 
+// deleteIntegration removes an integration and its points.
 func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -144,6 +152,8 @@ func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// newIntegrationToken gives an HTTP integration a new token. The old one
+// stops working at once.
 func (s *Server) newIntegrationToken(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -157,6 +167,9 @@ func (s *Server) newIntegrationToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, in)
 }
 
+// listPoints lists the points (inputs and states) integrations report. A
+// user limited to some cameras sees the points linked to at least one of
+// them.
 func (s *Server) listPoints(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.Points(r.Context(), 0)
 	if err != nil {
@@ -178,6 +191,8 @@ func (s *Server) listPoints(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+// updatePoint changes a point's name, kind or cameras. Its open alarms move
+// with it.
 func (s *Server) updatePoint(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -209,6 +224,7 @@ func (s *Server) updatePoint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
+// deletePoint removes a point and ends its alarms.
 func (s *Server) deletePoint(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -454,6 +470,8 @@ func (s *Server) pointAlarm(ctx context.Context, cam int64, kind string, p store
 	return err
 }
 
+// integrationError answers 400, 404 or 500 for err and reports true, or
+// reports false when err is nil.
 func (s *Server) integrationError(w http.ResponseWriter, what string, err error) bool {
 	switch {
 	case err == nil:

@@ -246,6 +246,8 @@ func (t *relayTimers) persist() {
 	}
 }
 
+// listRelays lists a camera's outputs (relays). A camera without any gives
+// an empty list.
 func (s *Server) listRelays(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

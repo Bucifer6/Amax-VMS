@@ -252,6 +252,9 @@ func serverBusy(w http.ResponseWriter) {
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": store.ErrBusy.Error()})
 }
 
+// login checks a username and password, and the authenticator app's code for
+// users with two-factor sign-in, and returns a session token. Failed
+// attempts are counted per address: too many block it for 15 minutes.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !s.limiter.begin(r.Context(), ip) {
@@ -309,6 +312,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
 
+// logout ends the session the request was made with.
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.Token != "" {
@@ -402,6 +406,8 @@ func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, passwor
 	return false
 }
 
+// me returns the signed-in user's name and role, and whether they have
+// two-factor sign-in.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	writeJSON(w, http.StatusOK, map[string]any{"username": p.Name, "role": p.Role, "two_factor": p.TwoFactor})
@@ -461,6 +467,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
 
+// listUsers lists every user account.
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.Store.Users(r.Context())
 	if err != nil {
@@ -470,6 +477,8 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
+// addUser adds a user account with a role and, optionally, the cameras it
+// may see.
 func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string     `json:"username"`
@@ -500,6 +509,9 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, u)
 }
 
+// updateUser changes a user's role, password, cameras or whether the account
+// is disabled, or turns off their two-factor sign-in. Fields left out are
+// kept.
 func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -552,6 +564,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, u)
 }
 
+// deleteUser removes a user account.
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -739,6 +752,9 @@ func (s *Server) disableTwoFactor(w http.ResponseWriter, r *http.Request) {
 	s.twoFactorCode(w, r, "2fa.disable", s.Store.DisableTwoFactor)
 }
 
+// twoFactorCode checks the signed-in user's authenticator code with
+// apply, which turns two-factor sign-in on or off, and audits it as action.
+// Wrong codes count towards the failed attempts from the address.
 func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action string, apply func(context.Context, int64, string) error) {
 	p := who(r)
 	if p.UserID == 0 {

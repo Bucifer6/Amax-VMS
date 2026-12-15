@@ -65,6 +65,9 @@ func (s *Server) setupNeeded(ctx context.Context) (bool, error) {
 	return !has, err
 }
 
+// setupInfo answers GET /api/v1/setup, without signing in: whether the
+// server still needs its first admin account and, while it does, the
+// computer's name, the version and where recordings can go.
 func (s *Server) setupInfo(w http.ResponseWriter, r *http.Request) {
 	needed, err := s.setupNeeded(r.Context())
 	if err != nil {
@@ -83,6 +86,10 @@ func (s *Server) setupInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+// runSetup makes the first admin account and signs it in. From another
+// computer it needs the setup code shown on the server computer. It can also
+// choose the recordings folder; the server then restarts, where it can, to
+// record there.
 func (s *Server) runSetup(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !s.limiter.begin(r.Context(), ip) {

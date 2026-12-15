@@ -191,6 +191,8 @@ func reply(w http.ResponseWriter, inner string) {
 	fmt.Fprintf(w, `<?xml version="1.0"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl" xmlns:wsa5="http://www.w3.org/2005/08/addressing"><env:Body>%s</env:Body></env:Envelope>`, inner)
 }
 
+// ServeHTTP answers ONVIF requests as a camera would, after checking the
+// WS-Security sign-in, and serves the picture at /snapshot.jpg.
 func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/snapshot.jpg" {
 		c.snapshot(w, r)

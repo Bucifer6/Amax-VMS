@@ -60,6 +60,8 @@ func (s *Server) clocksView(ctx context.Context) (map[string]any, error) {
 	}, nil
 }
 
+// clocksOff answers 409 and reports true when this server has no camera
+// clock sync.
 func (s *Server) clocksOff(w http.ResponseWriter) bool {
 	if s.Clocks == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "camera clock sync is not available on this server"})
@@ -68,6 +70,8 @@ func (s *Server) clocksOff(w http.ResponseWriter) bool {
 	return false
 }
 
+// getClocks returns how the server keeps camera clocks right, the server's
+// own time and time zone, and each camera's clock as last checked.
 func (s *Server) getClocks(w http.ResponseWriter, r *http.Request) {
 	if s.clocksOff(w) {
 		return
@@ -80,6 +84,8 @@ func (s *Server) getClocks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
+// putClocks saves how camera clocks are kept right and applies the new
+// settings now.
 func (s *Server) putClocks(w http.ResponseWriter, r *http.Request) {
 	if s.clocksOff(w) {
 		return

@@ -260,18 +260,21 @@ func (t *adminTool) goodToken(s string) bool {
 	return subtle.ConstantTimeCompare([]byte(s), []byte(t.token)) == 1
 }
 
+// page serves the admin tool's page.
 func (t *adminTool) page(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
 	w.Write(adminPage)
 }
 
+// adminJSON answers with code and v as JSON.
 func adminJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
 }
 
+// adminError answers with code and {"error": err}.
 func adminError(w http.ResponseWriter, code int, err error) {
 	adminJSON(w, code, map[string]string{"error": err.Error()})
 }
@@ -487,6 +490,9 @@ type backupFile struct {
 
 func backupsDir(dataDir string) string { return filepath.Join(dataDir, "backups") }
 
+// status says how the service is: whether it is installed and running, its
+// settings, its disks, certificate and ports, the setup code, the saved
+// backups, and whether the server answers.
 func (t *adminTool) status(w http.ResponseWriter, r *http.Request) {
 	host, _ := os.Hostname()
 	st := adminStatus{Version: api.Version, OS: runtime.GOOS + "/" + runtime.GOARCH, Host: host}
@@ -565,6 +571,8 @@ func (t *adminTool) health(ctx context.Context, listen string, cert *x509.Certif
 	return h.Version, resp.StatusCode == http.StatusOK
 }
 
+// control starts, stops or restarts the service (POST
+// /api/service/{action}).
 func (t *adminTool) control(w http.ResponseWriter, r *http.Request) {
 	a := r.PathValue("action")
 	if a != "start" && a != "stop" && a != "restart" {
@@ -585,6 +593,9 @@ type settingsRequest struct {
 	RecordingsDir *string `json:"recordings_dir"`
 }
 
+// settings changes the service's port, how long recordings are kept, the
+// free space to keep or the recordings folder. Settings left out are kept,
+// and the service starts again with the new ones.
 func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 	var req settingsRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
@@ -650,6 +661,8 @@ func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 	adminJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// logs returns the end of the server's log: 300 lines, or as many as ?lines=
+// asks for, up to 5000.
 func (t *adminTool) logs(w http.ResponseWriter, r *http.Request) {
 	c, err := t.config()
 	if err != nil {
@@ -668,6 +681,8 @@ func (t *adminTool) logs(w http.ResponseWriter, r *http.Request) {
 	adminJSON(w, http.StatusOK, map[string]string{"log": text})
 }
 
+// backup saves the server's settings, sealed with the passphrase, to a new
+// file in the backups folder and says where it is.
 func (t *adminTool) backup(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Passphrase string }
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {

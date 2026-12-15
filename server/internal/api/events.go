@@ -210,6 +210,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// listWebhooks lists the webhooks and how their deliveries are going,
+// without their secrets.
 func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
 	hooks, err := s.Store.Webhooks(r.Context(), false)
 	if err != nil {
@@ -219,6 +221,8 @@ func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"webhooks": hooks})
 }
 
+// addWebhook adds a webhook for some events. Its signing secret is in this
+// answer only.
 func (s *Server) addWebhook(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		URL    string   `json:"url"`
@@ -243,6 +247,7 @@ func (s *Server) addWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, hook)
 }
 
+// updateWebhook turns a webhook on or off.
 func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -267,6 +272,7 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, hook)
 }
 
+// deleteWebhook removes a webhook and the deliveries still waiting for it.
 func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -310,6 +316,8 @@ func (s *Server) webhooksChanged() {
 	}
 }
 
+// webhookResult answers 404 for a missing webhook or 500 for another
+// error, and reports whether err was nil.
 func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bool {
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "webhook not found"})

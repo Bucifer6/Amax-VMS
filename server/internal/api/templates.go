@@ -10,6 +10,8 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
+// listRecordingTemplates lists the saved recording schedules cameras can
+// follow.
 func (s *Server) listRecordingTemplates(w http.ResponseWriter, r *http.Request) {
 	ts, err := s.Store.RecordingTemplates(r.Context())
 	if err != nil {

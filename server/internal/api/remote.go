@@ -54,6 +54,8 @@ func (s *Server) remoteView(ctx context.Context) (map[string]any, error) {
 	return view, nil
 }
 
+// getRemote returns the remote access settings and how the link to the relay
+// is doing.
 func (s *Server) getRemote(w http.ResponseWriter, r *http.Request) {
 	if s.Remote == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "remote access is not available on this server"})
@@ -67,6 +69,8 @@ func (s *Server) getRemote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
+// putRemote saves the relay's address and join key and connects with them;
+// an empty address turns remote access off.
 func (s *Server) putRemote(w http.ResponseWriter, r *http.Request) {
 	if s.Remote == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "remote access is not available on this server"})
