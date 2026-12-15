@@ -398,6 +398,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     );
     String? hash;
     Object? error;
+    var received = 0;
     final out = file.openWrite();
     try {
       hash = await widget.client.exportClip(
@@ -405,7 +406,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         from,
         to,
         out,
-        onBytes: (n) => progress.value = (n, progress.value.$2),
+        onBytes: (n) => progress.value = (received = n, progress.value.$2),
         onTime: (t) => progress.value = (progress.value.$1, t),
         cancel: stop.future,
       );
@@ -414,7 +415,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
     try {
       await out.close();
-    } catch (_) {}
+    } catch (e) {
+      error ??= e;
+    }
+    // What arrived matched the server's SHA-256 and length; the file on
+    // disk must hold all of it too.
+    error ??= await checkSavedClip(file, received);
     if (error != null) {
       // A part of a clip is no evidence; don't leave it looking like one.
       try {
@@ -439,7 +445,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
               ? 'Saved to $path\n\nSHA-256: $hash\n\n'
                     'The server keeps the same fingerprint in its audit log, '
                     'so this copy can be checked later.'
-              : errorText(error),
+              : exportFailure(error, saved: received),
         ),
         actions: [
           if (error == null && hash != null && widget.incidents != null)
@@ -834,6 +840,31 @@ class _Message extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Checks that [file] holds all [bytes] of an exported clip once closed:
+/// a full disk can leave it short. Returns why it does not, or null.
+Future<ExportIncomplete?> checkSavedClip(File file, int bytes) async {
+  int saved;
+  try {
+    saved = await file.length();
+  } catch (_) {
+    return const ExportIncomplete('The saved clip could not be read back.');
+  }
+  if (saved == bytes) return null;
+  return ExportIncomplete(
+    'Only $saved of the clip’s $bytes bytes were saved. Check that the '
+    'disk has room.',
+  );
+}
+
+/// Why an export failed, for people, after the part of it already
+/// [saved] (in bytes) was deleted.
+String exportFailure(Object error, {required int saved}) {
+  final why = errorText(error);
+  if (saved == 0 && error is! ExportIncomplete) return why;
+  return '$why\n\nThe part already saved was deleted, so it can’t be taken '
+      'for the whole clip. Try the export again.';
 }
 
 /// How far an export has got: the bytes saved, and how far into the clip

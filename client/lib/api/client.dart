@@ -10,6 +10,7 @@ import 'audit.dart';
 import 'clocks.dart';
 import 'event_prefs.dart';
 import 'health.dart';
+import 'http_reader.dart';
 import 'models.dart';
 import 'mp4_clock.dart';
 import 'reports.dart';
@@ -36,6 +37,23 @@ class ExportCancelled implements Exception {
   @override
   String toString() => 'The export was cancelled.';
 }
+
+/// An exported clip did not arrive whole: the connection broke part way,
+/// or what arrived does not match the SHA-256 and length the server sent
+/// after it.
+class ExportIncomplete implements Exception {
+  const ExportIncomplete(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// The trailers that follow an exported clip from server 0.19: its SHA-256
+/// in hex, and its length in bytes.
+const exportSha256Trailer = 'Amax-Sha256';
+const exportBytesTrailer = 'Amax-Bytes';
 
 /// Words for an error, for people: the server's own message, or a plain
 /// explanation of a network failure instead of Dart's exception text.
@@ -2464,6 +2482,12 @@ class ApiClient
   /// [onTime] with how far into the clip the video has come, and returns
   /// the file's SHA-256, which the server also writes to its audit log.
   ///
+  /// From 0.19 the server sends the clip's SHA-256 and length after it, as
+  /// the trailers [exportSha256Trailer] and [exportBytesTrailer]. What
+  /// arrived must match both, and a clip whose connection broke before
+  /// them (the server breaks it when the recording can't be read to the
+  /// end) throws [ExportIncomplete]. Older servers send neither.
+  ///
   /// When [cancel] completes, the transfer stops, the connection closes
   /// (so the server stops reading the recording) and [ExportCancelled] is
   /// thrown.
@@ -2483,47 +2507,48 @@ class ApiClient
         'end': end.toUtc().toIso8601String(),
       },
     );
+    // Read straight off the connection: Dart's HttpClient can't read
+    // trailers, and fails on an answer that has them.
+    final finished = Completer<bool>();
+    // A cancel can come before anything waits for the answer.
+    unawaited(finished.future.then((_) {}, onError: (Object _) {}));
+    Socket? socket;
     var cancelled = false;
-    HttpClientRequest? pending;
-    StreamSubscription<List<int>>? sub;
-    Completer<void>? done;
     unawaited(
       cancel?.then((_) {
         cancelled = true;
-        final d = done;
-        if (d == null) {
-          // Still waiting for the server to answer.
-          pending?.abort(const ExportCancelled());
-        } else if (!d.isCompleted) {
-          d.completeError(const ExportCancelled());
-          sub?.cancel();
+        if (!finished.isCompleted) {
+          finished.completeError(const ExportCancelled());
         }
+        socket?.destroy();
       }),
     );
-    final req = pending = await _http.getUrl(url);
-    if (cancelled) {
-      req.abort(const ExportCancelled());
-      throw const ExportCancelled();
+    final Socket s;
+    try {
+      s = socket = await _connect(url);
+    } on HandshakeException {
+      final fp = _lastRejected;
+      if (fp == null) rethrow;
+      throw UntrustedCertificate(fp, changed: pinnedFingerprint != null);
     }
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    final res = await req.close();
-    if (res.statusCode != HttpStatus.ok) {
-      final text = await res.transform(utf8.decoder).join();
-      String msg;
-      try {
-        msg = (jsonDecode(text) as Map)['error'] as String;
-      } catch (_) {
-        msg = 'The server answered ${res.statusCode}.';
-      }
-      throw ApiException(res.statusCode, msg);
+    if (cancelled) {
+      s.destroy();
+      throw const ExportCancelled();
     }
     final digest = _DigestSink();
     final hash = sha256.startChunkedConversion(digest);
     final clock = onTime == null ? null : Mp4Clock();
+    final refusal = BytesBuilder(copy: false);
+    var ok = false;
     var n = 0;
-    final finished = done = Completer<void>();
-    sub = res.listen(
-      (chunk) {
+    final reader = HttpResponseReader(
+      onHead: (status, _) => ok = status == HttpStatus.ok,
+      onBody: (chunk) {
+        if (!ok) {
+          // The error a refused export comes with; never a whole clip.
+          if (refusal.length < 64 * 1024) refusal.add(chunk);
+          return;
+        }
         out.add(chunk);
         hash.add(chunk);
         n += chunk.length;
@@ -2534,22 +2559,135 @@ class ApiClient
           if (clock.received != before) onTime!(clock.received);
         }
       },
-      onError: (Object e, StackTrace s) {
-        if (!finished.isCompleted) finished.completeError(e, s);
+    );
+    s.listen(
+      (data) {
+        if (finished.isCompleted) return;
+        try {
+          reader.add(data);
+        } catch (e, st) {
+          finished.completeError(e, st);
+          s.destroy();
+          return;
+        }
+        if (reader.done) {
+          finished.complete(true);
+          s.destroy();
+        }
+      },
+      onError: (Object e, StackTrace st) {
+        if (finished.isCompleted) return;
+        // A connection that breaks once the clip has started is a clip
+        // that did not arrive whole, whatever the network said about it.
+        if (reader.headed && ok) {
+          finished.complete(false);
+        } else {
+          finished.completeError(e, st);
+        }
       },
       onDone: () {
-        if (!finished.isCompleted) finished.complete();
+        if (!finished.isCompleted) finished.complete(reader.close());
       },
       cancelOnError: true,
     );
-    if (cancelled) {
-      finished.completeError(const ExportCancelled());
-      await sub.cancel();
+    // A failed write breaks the connection, which the reading above sees.
+    unawaited(s.done.then((_) {}, onError: (Object _) {}));
+    final host = url.host.contains(':') ? '[${url.host}]' : url.host;
+    s.add(
+      latin1.encode(
+        'GET ${url.path}?${url.query} HTTP/1.1\r\n'
+        'Host: $host:${url.port}\r\n'
+        'Authorization: Bearer $token\r\n'
+        'Accept-Encoding: identity\r\n'
+        'TE: trailers\r\n'
+        'Connection: close\r\n'
+        '\r\n',
+      ),
+    );
+    final bool whole;
+    try {
+      whole = await finished.future;
+    } finally {
+      s.destroy();
     }
-    await finished.future;
+    final status = reader.status;
+    if (status == null || !reader.headed) {
+      throw const ExportIncomplete(
+        'The connection to the server closed before it answered.',
+      );
+    }
+    if (!ok) {
+      Object? json;
+      try {
+        json = jsonDecode(utf8.decode(refusal.takeBytes()));
+      } catch (_) {}
+      final err = apiError(status, json);
+      if (status == HttpStatus.unauthorized) _refused(url.path);
+      throw err;
+    }
     hash.close();
     await out.flush();
-    return digest.value.toString();
+    final sum = digest.value.toString();
+    _checkClip(reader, whole: whole, sha256: sum, bytes: n);
+    return sum;
+  }
+
+  /// Checks a clip that arrived ([whole] when its answer came to its end)
+  /// against the SHA-256 and length the server sent after it.
+  static void _checkClip(
+    HttpResponseReader r, {
+    required bool whole,
+    required String sha256,
+    required int bytes,
+  }) {
+    if (!whole) {
+      throw const ExportIncomplete(
+        'The connection broke before the whole clip arrived.',
+      );
+    }
+    final promised = {
+      for (final t in (r.headers['trailer'] ?? '').split(','))
+        t.trim().toLowerCase(),
+    };
+    if (!promised.contains(exportSha256Trailer.toLowerCase()) &&
+        !promised.contains(exportBytesTrailer.toLowerCase())) {
+      // A server before 0.19 sends neither.
+      return;
+    }
+    final wantSum = r.trailers[exportSha256Trailer.toLowerCase()];
+    final wantBytes = int.tryParse(
+      r.trailers[exportBytesTrailer.toLowerCase()] ?? '',
+    );
+    if (wantSum == null || wantBytes == null) {
+      throw const ExportIncomplete(
+        'The server did not send the clip’s SHA-256 and length after it, '
+        'so the clip can’t be checked.',
+      );
+    }
+    if (wantBytes != bytes) {
+      throw ExportIncomplete(
+        '$bytes bytes of the clip arrived, but the server sent $wantBytes.',
+      );
+    }
+    if (wantSum.trim().toLowerCase() != sha256) {
+      throw const ExportIncomplete(
+        'The clip that arrived does not match the SHA-256 the server sent '
+        'with it.',
+      );
+    }
+  }
+
+  Future<Socket> _connect(Uri url) {
+    const timeout = Duration(seconds: 10);
+    if (url.scheme == 'https') {
+      return SecureSocket.connect(
+        url.host,
+        url.port,
+        onBadCertificate: trusts,
+        timeout: timeout,
+      );
+    }
+    return Socket.connect(url.host, url.port, timeout: timeout);
   }
 
   /// Asks the server to scan its network for ONVIF cameras (admins only).
