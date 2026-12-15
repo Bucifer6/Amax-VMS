@@ -235,7 +235,7 @@ Three reviewers read the finished change set for defects it introduced, above al
 | F8 | Low | Lists of snoozed, in-hand, acknowledged and resolved alarms read the whole table (about 0.4 s with a million alarms). | Partial indexes for each list. |
 | R8 | Low | A door unlock answered with a redirect was reported as failed, though the door opened. | Device calls follow redirects on the same device. |
 | R9 | Low | Devices on link-local addresses (169.254.x.x, fe80::) could no longer be reached. | They are allowed again. Cloud metadata and credential addresses stay refused. |
-| R10 | Low | A clock set forward after start, or a computer waking from sleep, paused deleting old recordings until a restart. | Jumps in the first 15 minutes, and sleep, no longer count. |
+| R10 | Low | A clock set forward after start, or a computer waking from sleep, paused deleting old recordings until a restart. | Jumps in the first 15 minutes, and sleep, no longer count. An admin can accept a real jump from System health (see [section 7](#7-follow-ups-closed-before-release)). |
 | R11 | Low | On a Mac upgraded with the .pkg, restoring a backup failed because the service account didn't exist yet. | Restore uses the account the service actually runs as. |
 | R12 | Low | Moving a Windows service off LocalSystem didn't give it a recordings folder chosen in the app. | The chosen folder is granted too. |
 
@@ -253,7 +253,7 @@ Three reviewers read the finished change set for defects it introduced, above al
 
 ## 7. Follow-ups closed before release
 
-Integration left 22 follow-ups: app changes the new server contracts needed, fleet fixes, installer upgrades and documentation. All are done.
+Integration left 22 follow-ups: app changes the new server contracts needed, fleet fixes, installer upgrades and documentation. All are done. The engineers who closed them reported a few more gaps, which were closed too (the last table).
 
 ### App
 
@@ -287,6 +287,21 @@ Integration left 22 follow-ups: app changes the new server contracts needed, fle
 | S6 | Every API handler says what it does. |
 | S7 | The README matches this release: installer accounts, roles, events and endpoints. |
 
+### Gaps closed last
+
+These came out of the follow-up work. A last reviewer read the change set again and found no new defect. It did find one older risk, the first row, which was fixed too.
+
+| What was wrong | What was done |
+| --- | --- |
+| A clock that jumped ahead paused deleting old video, but event history and the audit log were still deleted by the new time. A clock a year ahead would have taken a year of alarms and audit entries. | They wait too, and resume once the clock is right. |
+| A real clock jump paused deleting old video until a restart. | An admin can choose **The new time is right** on the problem in System health, with their password. |
+| "Load older" alarms could still skip alarms that started in the same millisecond at a page boundary. | Paging goes by start time and then id (`before_id`). |
+| The new server options had no controls in the app: rules on a health problem clearing, and how often a push access system must send something. | Both are in the app, and a quiet access system shows as Silent in System health. |
+| Saving a rule on an event from a newer server changed it to another event. | The event is kept as it is. |
+| Exported clips on Android were saved where the user couldn't open them. | Android's own Save dialog, copying the clip without loading it into memory. |
+| A Windows service on an account the admin chose got no rights to a new data or recordings folder. | It is given them, along with the server's own account. |
+| Event history retention and audit log retention are on different tabs. | Each points to the other. |
+
 ## 8. What is left, and where it is planned
 
 The [feature catalog](feature-catalog.md#4-roadmap-after-v019) gives the roadmap in full. Every Planned feature belongs to one roadmap item, and every Partial feature names the item that completes it.
@@ -302,3 +317,14 @@ The [feature catalog](feature-catalog.md#4-roadmap-after-v019) gives the roadmap
 | [v0.26](feature-catalog.md#v026-accessibility-compliance-and-fleet-care) | Accessibility, compliance and fleet care | Accessibility and localisation; privacy and security compliance; fleet care |
 
 The [blueprint's gap list](ui-ux-blueprint.md#10-gap-list) has 54 design gaps. v0.19.0 addresses or partly addresses 14 of them, and 40 are still open, such as undoing an acknowledgement or a resolution (G36), which needs a new server endpoint.
+
+### Left from this release
+
+These are known and small. None stops the release.
+
+- **Checks on real machines.** The Windows and macOS upgrade from v0.18.4 (from LocalSystem and root to the server's own account), folder rights for a Windows service on an account the admin chose, and Android's Save dialog for CSVs, reports and clips were checked by tests and compiling, not on real devices.
+- **Signing out when the app closes** works on Windows, macOS and Linux. Android and iOS don't tell an app it is closing, so sessions there still end after 12 hours idle.
+- **Allowing local device calls** still needs the command line (`install -allow-local-calls`). A switch in the Admin Tool would be easier.
+- **MQTT.** When an integration's topics change, the old broker session is dropped in one try. If the broker can't be reached then, the old session lasts until the broker expires it.
+- **Saving a clip on Android** shows no progress while the copy runs, after the export itself is done.
+- **First-run setup** names the server's own Windows account in its folder hint, even when the service runs as an account the admin chose. That account still reaches the folder through the service.
