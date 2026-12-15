@@ -74,6 +74,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          # Gradle's downloads are kept between runs, so a build doesn't
+          # fetch every plugin from Maven Central again: its shared runner
+          # addresses are often turned away with 429 Too Many Requests.
+          cache: gradle
+          cache-dependency-path: |
+            client/android/**/*.gradle*
+            client/android/gradle/wrapper/gradle-wrapper.properties
+            client/pubspec.lock
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
