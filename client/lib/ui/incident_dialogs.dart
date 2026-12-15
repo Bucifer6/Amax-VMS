@@ -1,7 +1,4 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
@@ -712,24 +709,11 @@ class _AddToIncidentDialogState extends State<AddToIncidentDialog> {
 /// Where an incident's report went.
 typedef ReportSaver = Future<String?> Function(IncidentReport report);
 
-/// Saves a report where the person picks, or on phones and tablets into
-/// the app's documents, as clips are. Returns the path, or null when the
-/// person cancelled.
-Future<String?> saveIncidentReport(IncidentReport report) async {
-  String? path;
-  if (Platform.isAndroid || Platform.isIOS) {
-    final dir = await getApplicationDocumentsDirectory();
-    path = '${dir.path}/${report.fileName}';
-  } else {
-    final loc = await getSaveLocation(
-      suggestedName: report.fileName,
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'Web page', extensions: ['html', 'htm']),
-      ],
-    );
-    path = loc?.path;
-  }
-  if (path == null) return null;
-  await File(path).writeAsBytes(report.html, flush: true);
-  return path;
-}
+/// Saves a report where the person picks (see [saveMadeFile]). Returns
+/// where it went, or null when the person cancelled.
+Future<String?> saveIncidentReport(IncidentReport report) => saveMadeFile(
+  report.fileName,
+  report.html,
+  mimeType: 'text/html',
+  type: const XTypeGroup(label: 'Web page', extensions: ['html', 'htm']),
+);
