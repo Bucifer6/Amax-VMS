@@ -237,7 +237,7 @@ func (s *Server) unlockDoor(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("User-Agent", "amaxvms/"+Version)
 	client := s.DoorClient
 	if client == nil {
-		client = outbound.Client(10 * time.Second)
+		client = outbound.DeviceClient(10 * time.Second)
 	}
 	user := who(r).Name
 	resp, err := client.Do(req)
@@ -245,7 +245,7 @@ func (s *Server) unlockDoor(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		if resp.StatusCode/100 != 2 {
-			err = fmt.Errorf("the access control system answered %s", resp.Status)
+			err = fmt.Errorf("the access control system answered %s", outbound.Status(resp))
 		}
 	}
 	if err != nil {

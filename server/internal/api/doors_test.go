@@ -140,9 +140,16 @@ func TestDoors(t *testing.T) {
 		t.Errorf("unlock with no address: %d", res.StatusCode)
 	}
 	var calls atomic.Int32
-	var fail atomic.Bool
+	var fail, prg atomic.Bool
 	acs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if prg.Load() {
+			// A relay web page that answers the POST with its result page.
+			if r.URL.Path == "/open" {
+				http.Redirect(w, r, "/status", http.StatusSeeOther)
+			}
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Query().Get("key") != "s3cret" {
 			w.WriteHeader(http.StatusBadRequest)
 		}
@@ -172,6 +179,12 @@ func TestDoors(t *testing.T) {
 	}
 	if _, body := doAs(t, ts, token, "GET", "/api/v1/audit", nil); !strings.Contains(string(body), "door.unlock") || !strings.Contains(string(body), "door.unlock.failed") {
 		t.Errorf("audit: %s", body)
+	}
+	// The door opened, so a redirect to a result page on the same device
+	// is not a failure.
+	prg.Store(true)
+	if res, body := doAs(t, ts, token, "POST", fmt.Sprintf("/api/v1/doors/%d/unlock", door), nil); res.StatusCode != http.StatusOK {
+		t.Errorf("unlock answered with a redirect: %d %s", res.StatusCode, body)
 	}
 
 	// A viewer can't unlock; a new token stops the old one.

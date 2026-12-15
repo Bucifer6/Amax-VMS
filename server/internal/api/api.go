@@ -119,7 +119,7 @@ type Server struct {
 	// connects to none.
 	Access AccessRunner
 	// DoorClient calls door unlock addresses; nil uses an outbound client,
-	// which won't call the server's own or link-local addresses.
+	// which won't call the server's own addresses or cloud metadata services.
 	DoorClient *http.Client
 	// DataDir is the server's data directory, where a restored backup
 	// waits for a restart; empty turns restoring off.

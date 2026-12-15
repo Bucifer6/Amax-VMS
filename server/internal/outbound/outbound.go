@@ -5,12 +5,13 @@
 // The server usually sits on the camera network, so such an address must
 // not let someone who got hold of an admin session reach what only the
 // server can: its own services on this computer (the media server's API,
-// for one) and link-local addresses, which include the cloud metadata
-// service at 169.254.169.254. Clients from this package refuse to connect
-// to those, checking the address actually dialled so a name that changes
-// what it points to cannot get round it, and never follow a redirect.
-// Private addresses (10.x, 192.168.x and so on) are allowed: sirens, I/O
-// boxes and access systems live there.
+// for one) and the cloud metadata services, such as 169.254.169.254.
+// Clients from this package refuse to connect to those, checking the
+// address actually dialled so a name that changes what it points to
+// cannot get round it, and don't follow a redirect to another host.
+// Private and other link-local addresses (10.x, 192.168.x, 169.254.x and
+// so on) are allowed: sirens, I/O boxes and access systems live there,
+// some with the address a device gives itself without DHCP.
 package outbound
 
 import (
@@ -20,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -31,13 +33,30 @@ import (
 var AllowLoopback bool
 
 // ErrRefused is returned for an address the server will not call.
-var ErrRefused = errors.New("the server does not call its own or link-local addresses")
+var ErrRefused = errors.New("the server does not call its own addresses or cloud metadata services")
 
-// metadata are cloud metadata services outside the link-local range.
-var metadata = []net.IP{
-	net.ParseIP("fd00:ec2::254"),   // Amazon EC2 over IPv6
-	net.ParseIP("100.100.100.200"), // Alibaba Cloud
-}
+// metadata are the addresses of cloud metadata and credential services.
+// Devices that give themselves a link-local address without DHCP take
+// one from 169.254.1.0 to 169.254.254.255, outside 169.254.0.x.
+var metadata = func() []*net.IPNet {
+	var nets []*net.IPNet
+	for _, s := range []string{
+		"169.254.169.0/24",   // Amazon, Google, Azure, Oracle, OpenStack and most others
+		"169.254.170.0/24",   // Amazon ECS and EKS credentials
+		"169.254.0.0/24",     // Tencent Cloud
+		"fd00:ec2::254/128",  // Amazon EC2 over IPv6
+		"fd20:ce::254/128",   // Google Cloud over IPv6
+		"100.100.100.200/32", // Alibaba Cloud
+		"168.63.129.16/32",   // Azure's host services
+	} {
+		_, n, err := net.ParseCIDR(s)
+		if err != nil {
+			panic(err)
+		}
+		nets = append(nets, n)
+	}
+	return nets
+}()
 
 // Allowed reports whether the server may connect to ip.
 func Allowed(ip net.IP) bool {
@@ -45,14 +64,14 @@ func Allowed(ip net.IP) bool {
 		return false
 	}
 	for _, m := range metadata {
-		if ip.Equal(m) {
+		if m.Contains(ip) {
 			return false
 		}
 	}
 	switch {
 	case ip.IsLoopback():
 		return AllowLoopback
-	case ip.IsUnspecified(), ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsInterfaceLocalMulticast(), ip.IsMulticast():
+	case ip.IsUnspecified(), ip.IsLinkLocalMulticast(), ip.IsInterfaceLocalMulticast(), ip.IsMulticast():
 		return false
 	}
 	// IPv4 written inside IPv6, such as ::ffff:169.254.169.254, is
@@ -165,6 +184,41 @@ func Check(ctx context.Context, host string) error {
 // never ends up somewhere other than the address that was set.
 func NoRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// maxRedirects bounds the redirects SameHost follows on one call.
+const maxRedirects = 5
+
+// SameHost follows a redirect that stays on the host called, such as from
+// http to https, or to a result page after a POST, as the web interfaces
+// of I/O boxes and door controllers often answer. A redirect to another
+// host, or from https to http, comes back as it is, as with NoRedirects:
+// the call and its headers never go beyond the address set. Each
+// connection is checked as the first one is.
+func SameHost(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	first := via[0].URL
+	if !strings.EqualFold(req.URL.Hostname(), first.Hostname()) || first.Scheme == "https" && req.URL.Scheme != "https" {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+// Status describes a response that isn't a success, for an error: its
+// status, and where a redirect the client didn't follow pointed.
+func Status(res *http.Response) string {
+	loc := res.Header.Get("Location")
+	if res.StatusCode/100 != 3 || loc == "" {
+		return res.Status
+	}
+	if res.Request != nil {
+		if u, err := res.Request.URL.Parse(loc); err == nil {
+			loc = u.Redacted()
+		}
+	}
+	return fmt.Sprintf("%s, sending the server to %s, which it doesn't follow as it is another address; if that one is right, set it instead", res.Status, loc)
+}
+
 // shared is the transport of every Client, so calls reuse connections
 // as they did with http.DefaultTransport.
 var shared = sync.OnceValue(Transport)
@@ -173,4 +227,11 @@ var shared = sync.OnceValue(Transport)
 // redirects.
 func Client(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: shared(), Timeout: timeout, CheckRedirect: NoRedirects}
+}
+
+// DeviceClient returns a checked client with a timeout that follows
+// redirects on the same host only (see SameHost), for door unlock
+// addresses and rule actions.
+func DeviceClient(timeout time.Duration) *http.Client {
+	return &http.Client{Transport: shared(), Timeout: timeout, CheckRedirect: SameHost}
 }

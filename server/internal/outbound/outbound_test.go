@@ -21,9 +21,16 @@ func TestAllowed(t *testing.T) {
 	}{
 		{"169.254.169.254", false, false},
 		{"::ffff:169.254.169.254", false, false},
-		{"fe80::1", false, false},
+		{"169.254.170.2", false, false},
+		{"169.254.0.23", false, false},
 		{"fd00:ec2::254", false, false},
+		{"fd20:ce::254", false, false},
 		{"100.100.100.200", false, false},
+		{"168.63.129.16", false, false},
+		// Devices that gave themselves an address without DHCP.
+		{"169.254.12.34", true, true},
+		{"::ffff:169.254.12.34", true, true},
+		{"fe80::1", true, true},
 		{"0.0.0.0", false, false},
 		{"::", false, false},
 		{"224.0.0.1", false, false},
@@ -116,6 +123,71 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 	resp.Body.Close()
 	if followed || resp.StatusCode != http.StatusFound {
 		t.Fatalf("status %d, followed %v: a redirect must come back as it is", resp.StatusCode, followed)
+	}
+}
+
+// A device client follows a redirect on the same device, as an I/O box
+// answering a POST with a result page does, but not one to another host,
+// and says where that one pointed.
+func TestDeviceClientFollowsRedirectsOnTheSameHost(t *testing.T) {
+	defer func(v bool) { AllowLoopback = v }(AllowLoopback)
+	AllowLoopback = true
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		switch r.URL.Path {
+		case "/relay":
+			http.Redirect(w, r, "/done", http.StatusSeeOther)
+		case "/away":
+			http.Redirect(w, r, "http://203.0.113.9/login?token=secret", http.StatusFound)
+		}
+	}))
+	defer srv.Close()
+	resp, err := DeviceClient(5*time.Second).Post(srv.URL+"/relay", "text/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Join(paths, ",") != "POST /relay,GET /done" {
+		t.Errorf("status %d after %q", resp.StatusCode, paths)
+	}
+	resp, err = DeviceClient(5*time.Second).Post(srv.URL+"/away", "text/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Errorf("status %d: a redirect to another host must come back as it is", resp.StatusCode)
+	}
+	if got := Status(resp); !strings.Contains(got, "302 Found, sending the server to http://203.0.113.9/login?token=secret") {
+		t.Errorf("Status = %q", got)
+	}
+}
+
+func TestSameHost(t *testing.T) {
+	req := func(u string) *http.Request {
+		r, _ := http.NewRequest(http.MethodGet, u, nil)
+		return r
+	}
+	for _, c := range []struct {
+		from, to string
+		follow   bool
+	}{
+		{"http://10.0.0.5/relay", "http://10.0.0.5/done", true},
+		{"http://10.0.0.5/relay", "https://10.0.0.5/relay", true},
+		{"http://io-box.local/relay", "https://IO-BOX.local:8443/relay", true},
+		{"https://10.0.0.5/relay", "http://10.0.0.5/relay", false},
+		{"http://10.0.0.5/relay", "http://10.0.0.6/relay", false},
+		{"http://10.0.0.5/relay", "http://169.254.169.254/latest/meta-data/", false},
+	} {
+		err := SameHost(req(c.to), []*http.Request{req(c.from)})
+		if got := err == nil; got != c.follow {
+			t.Errorf("%s to %s: followed %v, want %v (%v)", c.from, c.to, got, c.follow, err)
+		}
+	}
+	via := []*http.Request{req("http://10.0.0.5/a"), req("http://10.0.0.5/b"), req("http://10.0.0.5/c"), req("http://10.0.0.5/d"), req("http://10.0.0.5/e")}
+	if err := SameHost(req("http://10.0.0.5/f"), via); err == nil {
+		t.Error("followed a sixth redirect")
 	}
 }
 

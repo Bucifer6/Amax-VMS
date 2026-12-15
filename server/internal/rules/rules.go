@@ -683,7 +683,7 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 	case store.ActionHTTP:
 		client := e.HTTP
 		if client == nil {
-			client = outbound.Client(10 * time.Second)
+			client = outbound.DeviceClient(10 * time.Second)
 		}
 		vals := e.values(r, cam, ev, kind, what)
 		var body io.Reader
@@ -708,7 +708,7 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		defer res.Body.Close()
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 		if res.StatusCode >= 300 {
-			return fmt.Errorf("the URL answered %s", res.Status)
+			return fmt.Errorf("the URL answered %s", outbound.Status(res))
 		}
 		return nil
 	case store.ActionAlarm:
@@ -935,7 +935,7 @@ func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) erro
 	}
 	client := e.HTTP
 	if client == nil {
-		client = outbound.Client(10 * time.Second)
+		client = outbound.DeviceClient(10 * time.Second)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.URL, bytes.NewReader(body))
 	if err != nil {
@@ -950,7 +950,7 @@ func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) erro
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 	if res.StatusCode >= 300 {
-		return fmt.Errorf("the chat answered %s", res.Status)
+		return fmt.Errorf("the chat answered %s", outbound.Status(res))
 	}
 	return nil
 }
