@@ -58,6 +58,12 @@ type Status struct {
 	// any line from a panel, matched or not, or any MQTT message on its
 	// topics (the broker's own keep-alive answers don't count).
 	LastMessage time.Time `json:"last_message_at,omitzero"`
+	// SaveError is why the server could not save the last point or alarm
+	// change it sent, such as the database refusing it, and
+	// SaveFailingSince when saving began to fail. Both clear when a save
+	// works again.
+	SaveError        string    `json:"save_error,omitempty"`
+	SaveFailingSince time.Time `json:"save_failing_since,omitzero"`
 }
 
 // touchEvery is how often a busy integration's last message time is
@@ -262,6 +268,21 @@ func (m *Manager) heard(ctx context.Context, id int64) {
 	}
 }
 
+// recordSave records whether the sink could save an integration's update, so
+// that its status says when the server can't.
+func (m *Manager) recordSave(id int64, err error) {
+	m.setStatus(id, func(s *Status) {
+		if err == nil {
+			s.SaveError, s.SaveFailingSince = "", time.Time{}
+			return
+		}
+		if s.SaveError == "" {
+			s.SaveFailingSince = time.Now().UTC()
+		}
+		s.SaveError = err.Error()
+	})
+}
+
 func (m *Manager) connected(id int64, err error) {
 	m.setStatus(id, func(s *Status) {
 		if err != nil {
@@ -278,10 +299,14 @@ func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg
 		if u.At.IsZero() {
 			u.At = time.Now().UTC()
 		}
-		if m.Sink != nil {
-			return m.Sink(ctx, in.ID, u)
+		if m.Sink == nil {
+			return nil
 		}
-		return nil
+		err := m.Sink(ctx, in.ID, u)
+		if ctx.Err() == nil {
+			m.recordSave(in.ID, err)
+		}
+		return err
 	}
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {

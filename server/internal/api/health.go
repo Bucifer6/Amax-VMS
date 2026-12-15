@@ -853,7 +853,7 @@ func (s *Server) checkIntegrations(ctx context.Context, ov *HealthOverview, now 
 	if s.Integrations != nil {
 		status = map[int64]integrationsStatus{}
 		for id, st := range s.Integrations.Status() {
-			status[id] = integrationsStatus{connected: st.Connected, err: st.Error, last: st.LastMessage}
+			status[id] = integrationsStatus{connected: st.Connected, err: st.Error, last: st.LastMessage, saveErr: st.SaveError, saveSince: st.SaveFailingSince}
 		}
 	}
 	for _, in := range list {
@@ -893,6 +893,9 @@ func (s *Server) checkIntegrations(ctx context.Context, ov *HealthOverview, now 
 						plainDuration(now.Sub(from)), plainDuration(window))})
 			}
 		}
+		if in.Enabled && st.saveErr != "" {
+			add(cannotSave(in, st, cams))
+		}
 		ov.Integrations = append(ov.Integrations, h)
 	}
 	return nil
@@ -902,6 +905,26 @@ type integrationsStatus struct {
 	connected bool
 	err       string
 	last      time.Time
+	// saveErr is why the last point or alarm it sent couldn't be saved,
+	// since saveSince; "" when the last save worked.
+	saveErr   string
+	saveSince time.Time
+}
+
+// cannotSave is the problem of an integration whose points or alarms the
+// server couldn't save, such as when the database refuses them. Its
+// alarms may not have come in, so it is critical. It clears when a save
+// works again.
+func cannotSave(in store.Integration, st integrationsStatus, cams []int64) HealthProblem {
+	again := "A panel can't send a line again, so once saving works, check its points at the panel."
+	if in.Type == store.IntegrationMQTT {
+		again = "The broker keeps the messages and sends them again until they are saved."
+	}
+	return HealthProblem{Key: fmt.Sprintf("integration.cannot_save:%d", in.ID), Severity: SeverityCritical, Area: store.HealthIntegrations,
+		IntegrationID: in.ID, cameras: cams, began: st.saveSince,
+		Title: in.Name + "'s points can't be saved",
+		Detail: "The server couldn't save the last change it sent (" + st.saveErr + "), so its points may be out of date and its alarms may not have come in. " +
+			again + " Check the server's disk and log. This clears once a save works."}
 }
 
 // checkAccess finds access systems the server connects to that it can't

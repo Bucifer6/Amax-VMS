@@ -444,6 +444,7 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | `storage` | Recording files the server can't open or read (no permission, a failing disk), which it keeps and checks again every minute (`storage.unchecked`) | warning |
 | `storage` | Recording files that can't be played but that a bookmark or an incident keeps were moved to the `unplayable` folder (`storage.set_aside`), until they are deleted by hand | warning |
 | `integrations` | An integration is not connected, or has sent nothing for longer than its **Expect a message every** setting | warning |
+| `integrations` | A serial panel's or MQTT broker's points and alarms can't be saved, such as when the database refuses them, so its alarms may not have come in (`integration.cannot_save`). It names the integration and clears once a save works again. An MQTT broker sends the messages again until they are saved; a panel's lines are lost | critical |
 | `access` | The server can't connect to an access control system it should, or one that sends its events has sent nothing for longer than its **Expect a message every** setting | warning |
 | `time` | A camera's clock was last measured further out than the allowed drift, even in **Measure only** or for a camera whose clock is left alone | warning |
 | `time` | The server's own clock is not kept right by a time server (Linux), so the cameras that follow it may all be wrong | warning |
@@ -886,7 +887,10 @@ under what it is now; deleting it ends them.
 such as a heartbeat or polling line. When nothing comes for that long, the
 integration shows `silent` and the [health page](#system-health) raises a
 problem. The list of integrations gives `last_message_at`, when it last
-sent anything, kept across restarts (saved at most once a minute).
+sent anything, kept across restarts (saved at most once a minute). When
+the server can't save what a serial panel or MQTT broker sent, its
+`status` gives `save_error` and `save_failing_since` until a save works
+again, and the health page raises a problem.
 
 ### External data
 
