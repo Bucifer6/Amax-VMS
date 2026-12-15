@@ -27,24 +27,27 @@ const serviceName = "amaxvms"
 const maxLogSize = 50 << 20
 
 // install copies the server and MediaMTX to the system location, writes
-// the service definition and starts it. Running it again updates them.
+// the service definition and starts it. Running it again updates them,
+// keeping the service's settings but for the flags given.
 func install(args []string) error {
-	fs := flag.NewFlagSet("install", flag.ExitOnError)
-	data := fs.String("data", defaultServiceDataDir(), "data directory: database, certificate and recordings")
-	listen := fs.String("listen", ":7443", "HTTPS listen address")
-	retention := fs.Int("retention-days", 30, "days to keep recordings")
-	minFreeGB := fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk (0: automatic)")
-	recordings := fs.String("recordings", "", "folder for recordings on a disk of their own, such as D:\\AmaxRecordings (default: in the data directory)")
-	allowLocal := fs.Bool("allow-local-calls", false, "let webhooks, rule actions, door unlock addresses and access systems call this computer itself (127.0.0.1)")
+	fs, data, listen, retention, minFreeGB, recordings, allowLocal := installFlags()
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	dataDir, err := filepath.Abs(*data)
-	if err != nil {
+	if err := checkAdmin(); err != nil {
 		return err
 	}
-	if err := checkAdmin(); err != nil {
+	// The settings of a service installed before.
+	var prev []string
+	if _, a, err := (systemService{}).Definition(); err == nil && len(a) > 0 && a[0] == "serve" {
+		prev = a
+		if !given(fs, "data") {
+			*data = parseServiceArgs("", a).DataDir
+		}
+	}
+	dataDir, err := filepath.Abs(*data)
+	if err != nil {
 		return err
 	}
 
@@ -78,25 +81,36 @@ func install(args []string) error {
 			return err
 		}
 	}
-	serveArgs := serviceArgs(dataDir, *listen, *retention, *minFreeGB)
-	if recDir != "" {
-		serveArgs = append(serveArgs, "-recordings", recDir)
+	var serveArgs []string
+	if prev == nil {
+		serveArgs = serviceArgs(dataDir, *listen, *retention, *minFreeGB)
+		if recDir != "" {
+			serveArgs = append(serveArgs, "-recordings", recDir)
+		}
+		if *allowLocal {
+			// Written with its value, as the Admin Tool reads every flag
+			// the service is given as taking one.
+			serveArgs = append(serveArgs, "-allow-local-calls=true")
+		}
+	} else {
+		serveArgs = reinstallArgs(fs, prev, dataDir, recDir)
 	}
-	if *allowLocal {
-		// Written with its value, as the Admin Tool reads every flag the
-		// service is given as taking one.
-		serveArgs = append(serveArgs, "-allow-local-calls=true")
+	c := parseServiceArgs(installed, serveArgs)
+	if c.RecordingsDir == "" && !given(fs, "recordings") {
+		// The folder picked at first-run setup, which the service needs
+		// rights to as well.
+		c.RecordingsDir = media.ChosenRecordingsDir(dataDir)
 	}
-	if err := installService(installed, dataDir, recDir, serveArgs); err != nil {
+	if err := installService(installed, dataDir, c.RecordingsDir, serveArgs); err != nil {
 		return err
 	}
 	fmt.Printf("Amax VMS is installed as a service and running.\n")
 	fmt.Printf("  Program: %s\n", binDir)
 	fmt.Printf("  Data:    %s\n", dataDir)
-	if recDir != "" {
-		fmt.Printf("  Video:   %s\n", recDir)
+	if c.RecordingsDir != "" {
+		fmt.Printf("  Video:   %s\n", c.RecordingsDir)
 	}
-	fmt.Printf("  Address: https://<this computer>%s\n", listenPort(*listen))
+	fmt.Printf("  Address: https://<this computer>%s\n", listenPort(c.Listen))
 	printSetupCode(dataDir, hadDB, 15*time.Second)
 	if hint := logHint(dataDir); hint != "" {
 		fmt.Println(hint)
@@ -154,6 +168,55 @@ func uninstall() error {
 	fmt.Printf("The Amax VMS service is removed. Its data is kept; delete it yourself if it is no longer needed.\n")
 	fmt.Printf("The program files in %s can be deleted.\n", serviceBinDir())
 	return nil
+}
+
+// installFlags are install's flags. Given again, each replaces the
+// service's setting; the defaults are for a new service.
+func installFlags() (fs *flag.FlagSet, data, listen *string, retention *int, minFreeGB *float64, recordings *string, allowLocal *bool) {
+	fs = flag.NewFlagSet("install", flag.ExitOnError)
+	data = fs.String("data", defaultServiceDataDir(), "data directory: database, certificate and recordings")
+	listen = fs.String("listen", ":7443", "HTTPS listen address")
+	retention = fs.Int("retention-days", 30, "days to keep recordings")
+	minFreeGB = fs.Float64("min-free-gb", 0, "free space to keep on the recordings disk (0: automatic)")
+	recordings = fs.String("recordings", "", "folder for recordings on a disk of their own, such as D:\\AmaxRecordings (default: in the data directory)")
+	allowLocal = fs.Bool("allow-local-calls", false, "let webhooks, rule actions, door unlock addresses and access systems call this computer itself (127.0.0.1)")
+	return
+}
+
+// given reports whether flag name was on the command line.
+func given(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) { found = found || f.Name == name })
+	return found
+}
+
+// reinstallArgs returns the arguments for a service installed before
+// with prev (from "serve" on): its own, with only the flags given to
+// install this time changed. So adding -allow-local-calls leaves the
+// retention, free space and recordings folder the service had. recDir
+// is the -recordings folder given, made absolute.
+func reinstallArgs(fs *flag.FlagSet, prev []string, dataDir, recDir string) []string {
+	set := map[string]string{"data": dataDir}
+	fs.Visit(func(f *flag.Flag) {
+		v := f.Value.String()
+		switch f.Name {
+		case "listen", "retention-days":
+			set[f.Name] = v
+		case "min-free-gb":
+			set[f.Name] = ""
+			if gb, _ := strconv.ParseFloat(v, 64); gb > 0 {
+				set[f.Name] = strconv.FormatFloat(gb, 'f', -1, 64)
+			}
+		case "recordings":
+			set[f.Name] = recDir
+		case "allow-local-calls":
+			set[f.Name] = ""
+			if v == "true" {
+				set[f.Name] = v
+			}
+		}
+	})
+	return setFlags(prev, set)
 }
 
 // serviceArgs are the command-line arguments the service starts with.

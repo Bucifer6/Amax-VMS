@@ -361,9 +361,14 @@ func setFlags(args []string, set map[string]string) []string {
 			out = append(out, "-"+name, val)
 		}
 	}
-	for _, name := range []string{"listen", "retention-days", "min-free-gb", "recordings"} {
+	for _, name := range []string{"data", "listen", "retention-days", "min-free-gb", "recordings", "allow-local-calls"} {
 		if v, ok := set[name]; ok && !done[name] && v != "" {
-			out = append(out, "-"+name, v)
+			if name == "allow-local-calls" {
+				// A true/false flag takes its value only in one word.
+				out = append(out, "-"+name+"="+v)
+			} else {
+				out = append(out, "-"+name, v)
+			}
 		}
 	}
 	return out

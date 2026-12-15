@@ -19,6 +19,44 @@ func TestServiceArgs(t *testing.T) {
 	}
 }
 
+// Running install again, as the README says to for -allow-local-calls,
+// changes only the flags given: retention, free space and the
+// recordings folder stay as the service had them.
+func TestReinstallKeepsTheServiceSettings(t *testing.T) {
+	prev := []string{"serve", "-data", "/srv/vms", "-listen", ":7443", "-retention-days", "365", "-min-free-gb", "20", "-recordings", "/mnt/video", "-log", "/srv/vms/amaxvms.log"}
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"-allow-local-calls"},
+			[]string{"serve", "-data", "/srv/vms", "-listen", ":7443", "-retention-days", "365", "-min-free-gb", "20", "-recordings", "/mnt/video", "-allow-local-calls=true"}},
+		{[]string{"-retention-days", "90", "-min-free-gb", "0"},
+			[]string{"serve", "-data", "/srv/vms", "-listen", ":7443", "-retention-days", "90", "-recordings", "/mnt/video"}},
+		{[]string{"-recordings", ""},
+			[]string{"serve", "-data", "/srv/vms", "-listen", ":7443", "-retention-days", "365", "-min-free-gb", "20"}},
+		{nil,
+			[]string{"serve", "-data", "/srv/vms", "-listen", ":7443", "-retention-days", "365", "-min-free-gb", "20", "-recordings", "/mnt/video"}},
+	} {
+		fs, _, _, _, _, _, _ := installFlags()
+		if err := fs.Parse(c.args); err != nil {
+			t.Fatal(err)
+		}
+		if got := reinstallArgs(fs, prev, "/srv/vms", ""); !slices.Equal(got, c.want) {
+			t.Errorf("install %q: args %q, want %q", c.args, got, c.want)
+		}
+	}
+	// Turning it off again takes it away.
+	fs, _, _, _, _, _, _ := installFlags()
+	fs.Parse([]string{"-allow-local-calls=false"})
+	got := reinstallArgs(fs, append(slices.Clone(prev[:7]), "-allow-local-calls=true"), "/srv/vms", "")
+	if slices.Contains(got, "-allow-local-calls=true") {
+		t.Errorf("args %q still allow local calls", got)
+	}
+	if c := parseServiceArgs("", reinstallArgs(fs, prev, "/srv/vms", "")); c.RetentionDays != 365 || c.RecordingsDir != "/mnt/video" || c.MinFreeGB != 20 {
+		t.Errorf("settings after reinstalling %+v", c)
+	}
+}
+
 func TestCopyBinaries(t *testing.T) {
 	from, to := t.TempDir(), filepath.Join(t.TempDir(), "bin")
 	for _, name := range []string{exeName("amaxvms"), exeName("mediamtx"), "README.md"} {
