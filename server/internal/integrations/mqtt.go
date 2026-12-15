@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -152,14 +153,16 @@ func readString(b []byte) (string, []byte, error) {
 // ends with the connection. Without a client id, it is a fresh session
 // with a random id.
 func mqttDial(ctx context.Context, cfg store.IntegrationConfig, clientID string, keep bool) (*mqttConn, error) {
-	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	// The broker may be on this computer, but not a cloud metadata
+	// service (see outbound.Dialer).
+	d := outbound.Dialer(10 * time.Second)
 	var (
 		conn net.Conn
 		err  error
 	)
 	if cfg.TLS {
 		host, _, _ := net.SplitHostPort(cfg.Address)
-		td := tls.Dialer{NetDialer: &d, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
+		td := tls.Dialer{NetDialer: d, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
 		conn, err = td.DialContext(ctx, "tcp", cfg.Address)
 	} else {
 		conn, err = d.DialContext(ctx, "tcp", cfg.Address)

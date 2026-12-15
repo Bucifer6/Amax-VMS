@@ -123,17 +123,37 @@ func Transport() *http.Transport {
 // Wrap checks the connections of a transport made elsewhere, such as one
 // with its own TLS settings, and returns it. It replaces the transport's
 // Proxy and DialContext.
-func Wrap(tr *http.Transport) *http.Transport {
+func Wrap(tr *http.Transport) *http.Transport { return wrap(tr, "") }
+
+// WrapDevice is Wrap for the transport of one device the server was set
+// up with, such as a camera at host. Connections to host itself, as it
+// was entered, are made as they always were, whatever it is: cameras live
+// on private and link-local networks, and test cameras on this computer.
+// Any other address, which only a redirect or an address the device
+// reports could lead to, is checked as Wrap's are.
+func WrapDevice(tr *http.Transport, host string) *http.Transport {
+	return wrap(tr, sameName(host))
+}
+
+// sameName writes a host name one way for comparing.
+func sameName(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+}
+
+func wrap(tr *http.Transport, own string) *http.Transport {
 	guarded := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: control}
 	plain := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	ours := func(host string) bool { return own != "" && sameName(host) == own }
 	var proxies sync.Map // host:port of the proxies in use
 	tr.Proxy = func(r *http.Request) (*url.URL, error) {
 		u, err := proxyFor(r)
 		if err != nil || u == nil {
 			return u, err
 		}
-		if err := Check(r.Context(), r.URL.Hostname()); err != nil {
-			return nil, err
+		if !ours(r.URL.Hostname()) {
+			if err := Check(r.Context(), r.URL.Hostname()); err != nil {
+				return nil, err
+			}
 		}
 		proxies.Store(hostPort(u), true)
 		return u, nil
@@ -142,9 +162,35 @@ func Wrap(tr *http.Transport) *http.Transport {
 		if _, ok := proxies.Load(addr); ok {
 			return plain.DialContext(ctx, network, addr)
 		}
+		if host, _, err := net.SplitHostPort(addr); err == nil && ours(host) {
+			return plain.DialContext(ctx, network, addr)
+		}
 		return guarded.DialContext(ctx, network, addr)
 	}
 	return tr
+}
+
+// Dialer returns a dialer for the servers an admin sets up for the server
+// to use over their own protocols: an email server, an MQTT broker, a
+// serial converter's TCP port. Like the HTTP clients it refuses cloud
+// metadata services, but it connects to this computer whatever
+// -allow-local-calls says, as it always has: a mail relay or broker
+// installed alongside is a usual setup, and these protocols wait for the
+// other side to speak first or send fixed packets, so they can't drive a
+// web service on this computer.
+func Dialer(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Control: serviceControl}
+}
+
+func serviceControl(network, address string, c syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return control(network, address, c)
 }
 
 func hostPort(u *url.URL) string {
