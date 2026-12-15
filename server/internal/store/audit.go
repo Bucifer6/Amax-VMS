@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -132,25 +133,55 @@ func (s *Store) AuditTruncated(ctx context.Context, f AuditFilter) (bool, error)
 	return err == nil, err
 }
 
+// eachAudit calls fn for up to limit entries f picks, newest first. It
+// reads them a page at a time (see eachPage).
 func (s *Store) eachAudit(ctx context.Context, f AuditFilter, limit int, fn func(AuditEntry) error) error {
 	where, args := f.where()
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at, actor, action, target, ip FROM audit WHERE `+where+` ORDER BY id DESC LIMIT ?`, append(args, limit)...)
+	var last int64
+	for n := 0; n < limit; {
+		want := min(eachPage, limit-n)
+		page, err := s.auditPage(ctx, where, args, last, want)
+		if err != nil {
+			return err
+		}
+		for _, e := range page {
+			n++
+			if err := fn(e); err != nil {
+				return err
+			}
+		}
+		if len(page) < want {
+			break
+		}
+		last = page[len(page)-1].ID
+	}
+	return nil
+}
+
+// auditPage reads up to size of the entries a filter picks, newest first,
+// older than the entry with id before (0 from the newest).
+func (s *Store) auditPage(ctx context.Context, where string, args []any, before int64, size int) ([]AuditEntry, error) {
+	args = slices.Clone(args)
+	if before != 0 {
+		where += " AND id < ?"
+		args = append(args, before)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, at, actor, action, target, ip FROM audit WHERE `+where+` ORDER BY id DESC LIMIT ?`, append(args, size)...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
+	page := make([]AuditEntry, 0, size)
 	for rows.Next() {
 		var e AuditEntry
 		var at int64
 		if err := rows.Scan(&e.ID, &at, &e.Actor, &e.Action, &e.Target, &e.IP); err != nil {
-			return err
+			return nil, err
 		}
 		e.At = time.Unix(at, 0).UTC()
-		if err := fn(e); err != nil {
-			return err
-		}
+		page = append(page, e)
 	}
-	return rows.Err()
+	return page, rows.Err()
 }
 
 // AuditSettings says how long the audit log is kept.

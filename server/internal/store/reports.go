@@ -131,32 +131,68 @@ func (s *Store) ReportTruncated(ctx context.Context, f ReportFilter) (bool, erro
 	return err == nil, err
 }
 
+// eachPage is how many rows a walk such as EachAudit reads at once. It
+// reads them all before handing them on, so a client slow to take a
+// download never holds a read open, which would stop the database's
+// write-ahead log being checkpointed and let it grow without end.
+const eachPage = 500
+
 // EachReportAlarm calls fn for each alarm f picks, newest first, up to
 // the limit. It reports whether there were more than that.
 func (s *Store) EachReportAlarm(ctx context.Context, f ReportFilter, fn func(ReportAlarm) error) (truncated bool, err error) {
 	where, args := f.where()
 	limit := f.limit()
+	nowMS := f.now().UTC().UnixMilli()
+	n := 0
+	var last *ReportAlarm
+	for {
+		// One more than the limit tells whether there are more.
+		want := min(eachPage, limit+1-n)
+		page, err := s.reportPage(ctx, where, args, last, want, nowMS)
+		if err != nil {
+			return false, err
+		}
+		for _, a := range page {
+			if n == limit {
+				return true, nil
+			}
+			n++
+			if err := fn(a); err != nil {
+				return false, err
+			}
+		}
+		if len(page) < want {
+			return false, nil
+		}
+		last = &page[len(page)-1]
+	}
+}
+
+// reportPage reads up to size of the alarms a report picks, newest first,
+// after last (nil from the newest).
+func (s *Store) reportPage(ctx context.Context, where string, args []any, last *ReportAlarm, size int, nowMS int64) ([]ReportAlarm, error) {
+	args = slices.Clone(args)
+	if last != nil {
+		at := last.Started.UnixMilli()
+		where += " AND (a.started_at < ? OR (a.started_at = ? AND a.id < ?))"
+		args = append(args, at, at, last.ID)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.camera_id, COALESCE(c.name, ''), a.kind, a.priority, a.started_at, a.ended_at,
 		a.acked_at, a.acked_by, a.resolved_at, a.resolved_by, a.disposition, a.escalations, a.snoozed_until
 		FROM alarms a LEFT JOIN cameras c ON c.id = a.camera_id
-		WHERE `+where+` ORDER BY a.started_at DESC, a.id DESC LIMIT ?`, append(args, limit+1)...)
+		WHERE `+where+` ORDER BY a.started_at DESC, a.id DESC LIMIT ?`, append(args, size)...)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer rows.Close()
-	nowMS := f.now().UTC().UnixMilli()
-	n := 0
+	page := make([]ReportAlarm, 0, size)
 	for rows.Next() {
-		if n == limit {
-			return true, nil
-		}
-		n++
 		var a ReportAlarm
 		var started int64
 		var ended, acked, resolved, snoozed sql.NullInt64
 		if err := rows.Scan(&a.ID, &a.CameraID, &a.CameraName, &a.Kind, &a.Priority, &started, &ended,
 			&acked, &a.AckedBy, &resolved, &a.ResolvedBy, &a.Disposition, &a.Escalations, &snoozed); err != nil {
-			return false, err
+			return nil, err
 		}
 		a.Started = time.UnixMilli(started).UTC()
 		for _, v := range []struct {
@@ -172,11 +208,9 @@ func (s *Store) EachReportAlarm(ctx context.Context, f ReportFilter, fn func(Rep
 			a.Priority = DefaultPriority(a.Kind)
 		}
 		a.Waiting = !acked.Valid && !resolved.Valid && (!snoozed.Valid || snoozed.Int64 <= nowMS) && NeedsAcknowledging(a.Kind)
-		if err := fn(a); err != nil {
-			return false, err
-		}
+		page = append(page, a)
 	}
-	return false, rows.Err()
+	return page, rows.Err()
 }
 
 // AlarmReport is what happened to the alarms in a range: how many, how
