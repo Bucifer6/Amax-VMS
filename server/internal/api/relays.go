@@ -1,13 +1,16 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +85,10 @@ func (o *ONVIFRelays) Resume(ctx context.Context) {
 	}
 }
 
+// StuckRelays lists the outputs a pulse could not switch off, which
+// are being tried again.
+func (o *ONVIFRelays) StuckRelays() []StuckRelay { return o.pulses().stuckList() }
+
 func (o *ONVIFRelays) pulses() *relayTimers {
 	o.timers.once.Do(func() {
 		o.timers.switchTo = func(ctx context.Context, cam store.Camera, token string, active bool) error {
@@ -93,9 +100,28 @@ func (o *ONVIFRelays) pulses() *relayTimers {
 		}
 		if o.Store != nil {
 			o.timers.save = o.Store.SetRelayOffs
+			o.timers.camera = o.Store.Camera
 		}
 	})
 	return &o.timers
+}
+
+// StuckRelay is a camera output a pulse could not switch off: it may
+// still be on.
+type StuckRelay struct {
+	Camera store.Camera
+	Token  string
+	// Since is when the pulse was to end; Tries how many times switching
+	// it off failed since, and Err the last reason.
+	Since time.Time
+	Tries int
+	Err   error
+}
+
+// relayWatcher is a RelayController that knows the outputs it could not
+// switch off, for System health.
+type relayWatcher interface {
+	StuckRelays() []StuckRelay
 }
 
 // relayTimers keeps one pending switch-off for each camera output. A new
@@ -103,13 +129,18 @@ func (o *ONVIFRelays) pulses() *relayTimers {
 // earlier, and switching the output on or off by hand cancels it: an
 // untracked timer per pulse turned a floodlight off when the first pulse
 // ended, and closed a gate latched open for an evacuation. Requests to
-// one output are made one at a time.
+// one output are made one at a time. A switch-off that fails is kept and
+// tried again, ever less often, until it works or the output is switched
+// by hand: a gate must not be left open with nothing said.
 type relayTimers struct {
 	once sync.Once
 	// switchTo switches an output on the camera.
 	switchTo func(ctx context.Context, cam store.Camera, token string, active bool) error
 	// save keeps the pending switch-offs; nil keeps none.
 	save func(ctx context.Context, offs []store.RelayOff) error
+	// camera reads a camera's current settings; nil uses the ones the
+	// pulse had.
+	camera func(ctx context.Context, id int64) (store.Camera, error)
 
 	mu      sync.Mutex
 	pending map[relayKey]*relayOff
@@ -130,6 +161,15 @@ type relayOff struct {
 	cam   store.Camera
 	at    time.Time
 	timer *time.Timer
+	// tries counts the switch-offs that failed; err is the last reason.
+	tries int
+	err   error
+}
+
+// relayRetry is how long after its tries-th failure a switch-off is
+// tried again: 5 s, doubling, then every minute.
+func relayRetry(tries int) time.Duration {
+	return time.Duration(min(5<<min(tries-1, 4), 60)) * relaySecond
 }
 
 // lock serialises requests to one output.
@@ -205,7 +245,8 @@ func (t *relayTimers) schedule(k relayKey, off *relayOff) {
 }
 
 // fire switches an output off when its pulse ends, unless the pulse was
-// replaced or cancelled meanwhile.
+// replaced or cancelled meanwhile. If the camera doesn't do it, the
+// switch-off is kept, here and in the store, and tried again later.
 func (t *relayTimers) fire(k relayKey, off *relayOff) {
 	l := t.lock(k)
 	l.Lock()
@@ -215,15 +256,79 @@ func (t *relayTimers) fire(k relayKey, off *relayOff) {
 		t.mu.Unlock()
 		return
 	}
-	delete(t.pending, k)
 	t.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	// Try twice: leaving a gate open is worse than one extra request.
-	if t.switchTo(ctx, off.cam, k.token, false) != nil {
-		_ = t.switchTo(ctx, off.cam, k.token, false)
+	cam := off.cam
+	if t.camera != nil {
+		// Its current settings, such as a password corrected since.
+		c, err := t.camera(ctx, k.camera)
+		if errors.Is(err, store.ErrNotFound) {
+			slog.Warn("a camera output a pulse switched on is not switched off: the camera has been removed",
+				"camera", k.camera, "output", k.token)
+			t.drop(k, off)
+			return
+		}
+		if err == nil {
+			cam = c
+		}
 	}
+	// Try twice: leaving a gate open is worse than one extra request.
+	err := t.switchTo(ctx, cam, k.token, false)
+	if err != nil {
+		err = t.switchTo(ctx, cam, k.token, false)
+	}
+	if err == nil {
+		if off.tries > 0 {
+			slog.Info("a camera output a pulse left on is switched off at last",
+				"camera", cam.ID, "name", cam.Name, "output", k.token, "failed_tries", off.tries)
+		}
+		t.drop(k, off)
+		return
+	}
+	t.mu.Lock()
+	if t.pending[k] != off {
+		t.mu.Unlock()
+		return
+	}
+	off.cam = cam
+	off.tries++
+	off.err = err
+	wait := relayRetry(off.tries)
+	off.timer = time.AfterFunc(wait, func() { t.fire(k, off) })
+	t.mu.Unlock()
+	slog.Error("a camera output could not be switched off after its pulse, so it may still be on; trying again",
+		"camera", cam.ID, "name", cam.Name, "output", k.token, "tries", off.tries, "again_in", wait, "err", err)
+}
+
+// drop forgets an output's switch-off, if it is still off, and saves the
+// list.
+func (t *relayTimers) drop(k relayKey, off *relayOff) {
+	t.mu.Lock()
+	if t.pending[k] != off {
+		t.mu.Unlock()
+		return
+	}
+	delete(t.pending, k)
+	t.mu.Unlock()
 	t.persist()
+}
+
+// stuckList returns the outputs whose switch-off has failed and is being
+// tried again.
+func (t *relayTimers) stuckList() []StuckRelay {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []StuckRelay
+	for k, off := range t.pending {
+		if off.tries > 0 {
+			out = append(out, StuckRelay{Camera: off.cam, Token: k.token, Since: off.at, Tries: off.tries, Err: off.err})
+		}
+	}
+	slices.SortFunc(out, func(a, b StuckRelay) int {
+		return cmp.Or(cmp.Compare(a.Camera.ID, b.Camera.ID), strings.Compare(a.Token, b.Token))
+	})
+	return out
 }
 
 // persist saves the pending switch-offs as they are now.

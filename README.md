@@ -413,6 +413,7 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | --- | --- | --- |
 | `server` | The media server (MediaMTX) is not installed, has stopped answering, or stopped 3 times in 10 minutes | critical |
 | `cameras` | A camera is offline, or gives no stream the server can record (no usable RTSP address) | critical |
+| `cameras` | A timed camera output (a pulse) ended but the camera did not switch it off, so a gate, door or light may still be on (`relay.stuck:<camera>:<output>`, until it is off) | critical |
 | `recording` | A camera should be recording now (by its schedule, or on demand) but isn't | critical |
 | `storage` | The recordings disk can't be read, or has less than half the free space the server keeps (`-min-free-gb`): deleting the oldest recordings can't keep up, so recording may stop | critical |
 | `storage` | The recordings disk is missing (unplugged or not mounted), so nothing records | critical |
@@ -594,7 +595,7 @@ A rule runs at most once per camera (and per door or point) in its cooldown (onc
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 
-**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer, and still goes off if the server restarts in between. Switching an output on again while it is timed lengthens the time, never shortens it; switching it off cancels it. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
+**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, and still goes off if the server restarts in between. If the camera doesn't answer then, the server tries again after 5, 10, 20 and 40 seconds and then every minute, with the camera's current settings (such as a corrected password), until it works, the output is switched by hand or the camera is removed. Meanwhile it logs each failure and System health lists the output as possibly still on (critical), which raises a `health.problem` event a minute later, and `health.resolved` once it is off. Switching an output on again while it is timed lengthens the time, never shortens it; switching it off cancels it. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
 
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
 

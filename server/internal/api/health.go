@@ -575,6 +575,7 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time) (*HealthOvervie
 	}
 	running := s.checkMedia(ov, len(cams) > 0, add)
 	s.checkCameras(ov, cams, running, now, add)
+	s.checkRelays(add)
 	if err := s.checkStorage(ov, cams, add); err != nil {
 		return nil, err
 	}
@@ -678,6 +679,22 @@ func (s *Server) checkCameras(ov *HealthOverview, cams []store.Camera, running b
 		}
 	}
 	ov.Cameras = countCameras(ov.cams)
+}
+
+// checkRelays lists the camera outputs a pulse could not switch off.
+// They may hold a gate or door open, so each is critical until it is off.
+func (s *Server) checkRelays(add func(HealthProblem)) {
+	w, ok := s.Relays.(relayWatcher)
+	if !ok {
+		return
+	}
+	for _, r := range w.StuckRelays() {
+		add(HealthProblem{Key: fmt.Sprintf("relay.stuck:%d:%s", r.Camera.ID, r.Token), Severity: SeverityCritical, Area: store.HealthCameras,
+			CameraID: r.Camera.ID, began: r.Since,
+			Title: fmt.Sprintf("%s's output %s may still be on", r.Camera.Name, r.Token),
+			Detail: fmt.Sprintf("A timed switch-on ended, but the camera did not switch the output off (%v), so a gate, door or light on it may still be on. "+
+				"The server keeps trying. Check the camera, and switch the output off by hand if you can.", r.Err)})
+	}
 }
 
 // checkStorage looks at the recordings disk: whether it can be read,
