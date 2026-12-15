@@ -239,9 +239,67 @@ func (systemService) Logs(dataDir string, lines int) (string, error) {
 	return tailFile(filepath.Join(dataDir, "amaxvms.log"), lines)
 }
 
-// Own gives a path the tool wrote, as root, to the server's account.
+// Own gives a path the tool wrote, as root, to the account the server
+// runs as. A service installed by a release before the server had an
+// account of its own still runs as root, which owns the path already, and
+// the account may not exist yet: it is made when the service moves to it
+// (Save and restart in the Admin Tool, or install).
 func (systemService) Own(path string) error {
-	return runCmd("chown", "-R", serviceUser+":"+serviceUser, path)
+	b, err := os.ReadFile(plistPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	owner, err := plistString(b, "UserName")
+	if err != nil || owner == "" || owner == "root" {
+		return err
+	}
+	if group, _ := plistString(b, "GroupName"); group != "" {
+		owner += ":" + group
+	}
+	return runCmd("chown", "-R", owner, path)
+}
+
+// plistString reads the string a launchd plist's top-level key has, or
+// "" when it has none.
+func plistString(b []byte, key string) (string, error) {
+	d := xml.NewDecoder(bytes.NewReader(b))
+	depth, found := 0, false
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			if t.Name.Local == "dict" {
+				depth--
+			}
+		case xml.StartElement:
+			switch {
+			case t.Name.Local == "dict":
+				depth++
+			case found:
+				var v string
+				if t.Name.Local != "string" {
+					return "", nil
+				}
+				err := d.DecodeElement(&v, &t)
+				return v, err
+			case t.Name.Local == "key" && depth == 1:
+				var k string
+				if err := d.DecodeElement(&k, &t); err != nil {
+					return "", err
+				}
+				found = k == key
+			}
+		}
+	}
 }
 
 // grantFolderHint says how to give a folder the server can't write to

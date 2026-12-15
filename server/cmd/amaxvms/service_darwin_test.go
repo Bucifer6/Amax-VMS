@@ -30,3 +30,31 @@ func TestPlistArgsReadBack(t *testing.T) {
 		t.Errorf("%q %v", got, err)
 	}
 }
+
+// Restoring a backup in the Admin Tool gives the files to the account
+// the service runs as: none for a service installed by a release that
+// ran it as root, whose account doesn't exist yet.
+func TestPlistString(t *testing.T) {
+	p := []byte(launchdPlist("/usr/local/amaxvms/amaxvms", "/x", []string{"serve"}))
+	for key, want := range map[string]string{"UserName": "_amaxvms", "GroupName": "_amaxvms", "Label": "com.amaxvms.server", "NumberOfFiles": "", "RunAtLoad": ""} {
+		if got, err := plistString(p, key); err != nil || got != want {
+			t.Errorf("plistString(%s) = %q, %v; want %q", key, got, err, want)
+		}
+	}
+	old := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amaxvms.server</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/amaxvms/amaxvms</string>
+		<string>serve</string>
+	</array>
+</dict>
+</plist>
+`)
+	if got, err := plistString(old, "UserName"); err != nil || got != "" {
+		t.Errorf("a root service's account: %q, %v", got, err)
+	}
+}
