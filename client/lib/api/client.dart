@@ -1049,6 +1049,28 @@ class ApiClient
     if (!_ended.isClosed) _ended.add(null);
   }
 
+  Future<bool>? _checkingSignIn;
+
+  /// Whether the server still takes this sign-in, asked with a small API
+  /// call: false once the API answers 401, which also ends the session
+  /// (see [onSessionEnded]). Live video asks when the media server turns
+  /// a stream down, as it does the same way when it is busy and when the
+  /// sign-in has ended. Any other failure counts as still signed in.
+  /// Views asking at once share one call.
+  Future<bool> stillSignedIn() {
+    if (sessionEnded) return Future.value(false);
+    return _checkingSignIn ??= () async {
+      try {
+        await _request('GET', '/api/v1/status');
+      } catch (_) {
+        // A 401 ended the session; anything else says nothing about it.
+      } finally {
+        _checkingSignIn = null;
+      }
+      return !sessionEnded;
+    }();
+  }
+
   Future<dynamic> _request(
     String method,
     String path, {

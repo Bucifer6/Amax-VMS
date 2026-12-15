@@ -80,6 +80,18 @@ class WhepServer extends ApiClient {
 
   void answer(int i) =>
       offers[i].$2.complete(WhepAnswer('answer $i', Uri.parse('/s/$i')));
+
+  /// Whether the API still takes the sign-in, as the media server can't
+  /// say: it turns a stream down the same way when busy.
+  bool signedIn = true;
+  int checks = 0;
+
+  @override
+  Future<bool> stillSignedIn() async {
+    checks++;
+    if (!signedIn) markSessionEnded();
+    return signedIn;
+  }
 }
 
 void main() {
@@ -96,6 +108,9 @@ void main() {
 
   tearDown(() => createPeer = createPeerConnection);
 
+  /// The renderer's events, to show a picture.
+  MockStreamHandlerEventSink? frames;
+
   /// The native side of the video renderer.
   void fakeRenderer(WidgetTester tester) {
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -108,17 +123,36 @@ void main() {
     );
     messenger.setMockStreamHandler(
       const EventChannel('FlutterWebRTC/Texture1'),
-      MockStreamHandler.inline(onListen: (args, events) {}),
+      MockStreamHandler.inline(
+        onListen: (args, events) {
+          frames = events;
+        },
+      ),
     );
   }
 
-  Widget view(ApiClient client, {String path = 'cam1_lo', bool on = true}) =>
-      MaterialApp(
-        home: TickerMode(
-          enabled: on,
-          child: LiveView(client: client, port: 8889, path: path),
-        ),
-      );
+  /// The picture shows.
+  Future<void> picture(WidgetTester tester) async {
+    frames!.success({'event': 'didFirstFrameRendered'});
+    await tester.pump();
+  }
+
+  Widget view(
+    ApiClient client, {
+    String path = 'cam1_lo',
+    bool on = true,
+    String? fallbackPath,
+  }) => MaterialApp(
+    home: TickerMode(
+      enabled: on,
+      child: LiveView(
+        client: client,
+        port: 8889,
+        path: path,
+        fallbackPath: fallbackPath,
+      ),
+    ),
+  );
 
   testWidgets('a reconnect ends the old peer connection for good', (
     tester,
@@ -200,6 +234,141 @@ void main() {
     await tester.pump(LiveView.dropGrace);
     expect(pc.disposed, isTrue);
     expect(find.text('The stream stopped. Reconnecting.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a stream that played and ends reconnects once at once, '
+      'quietly', (tester) async {
+    fakeRenderer(tester);
+    final server = WhepServer();
+    await tester.pumpWidget(view(server));
+    await tester.pump();
+    server.answer(0);
+    await tester.pump();
+    peers[0].onConnectionState!(
+      RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+    );
+    await picture(tester);
+    await tester.pump(const Duration(minutes: 10));
+
+    // The server ends it, as it does to check the sign-in again (MEDIA-1).
+    peers[0].onConnectionState!(
+      RTCPeerConnectionState.RTCPeerConnectionStateFailed,
+    );
+    await tester.pump();
+    expect(peers[0].disposed, isTrue);
+    await tester.pump(Duration.zero);
+    expect(peers, hasLength(2), reason: 'at once, not after 2 seconds');
+    expect(find.text('The stream stopped. Reconnecting.'), findsNothing);
+
+    // Only once: if that one fails before a picture, it says so and
+    // waits longer each time.
+    server.offers[1].$2.completeError(const ApiException(404, 'not yet'));
+    await tester.pump();
+    expect(find.text('not yet'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(peers, hasLength(2));
+    await tester.pump(const Duration(seconds: 1));
+    expect(peers, hasLength(3));
+
+    // Back to playing, a later end reconnects quietly again.
+    server.answer(2);
+    await tester.pump();
+    await picture(tester);
+    await tester.pump(const Duration(minutes: 1));
+    peers[2].onConnectionState!(
+      RTCPeerConnectionState.RTCPeerConnectionStateDisconnected,
+    );
+    await tester.pump(LiveView.dropGrace);
+    expect(peers, hasLength(4));
+    expect(find.text('The stream stopped. Reconnecting.'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a stream that ends just after it starts waits as before', (
+    tester,
+  ) async {
+    fakeRenderer(tester);
+    final server = WhepServer();
+    await tester.pumpWidget(view(server));
+    await tester.pump();
+    server.answer(0);
+    await tester.pump();
+    await picture(tester);
+    // A picture for a moment only, as from a camera that keeps dropping:
+    // no reconnecting at once over and over.
+    peers[0].onConnectionState!(
+      RTCPeerConnectionState.RTCPeerConnectionStateFailed,
+    );
+    await tester.pump();
+    expect(find.text('The stream stopped. Reconnecting.'), findsOneWidget);
+    expect(peers, hasLength(1));
+    await tester.pump(const Duration(seconds: 2));
+    expect(peers, hasLength(2));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a stream turned down because the sign-in ended stops', (
+    tester,
+  ) async {
+    fakeRenderer(tester);
+    final server = WhepServer()..signedIn = false;
+    await tester.pumpWidget(view(server, fallbackPath: 'cam1_lo2'));
+    await tester.pump();
+    server.offers[0].$2.completeError(const ApiException(401, 'turned down'));
+    await tester.pump();
+    await tester.pump();
+    expect(server.checks, 1);
+    expect(
+      find.text('Your sign-in has ended. Sign in again to watch.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(minutes: 5));
+    expect(server.offers, hasLength(1), reason: 'no more tries');
+    expect(peers.every((p) => p.disposed), isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a busy server still gets the small stream', (tester) async {
+    fakeRenderer(tester);
+    final server = WhepServer();
+    await tester.pumpWidget(view(server, fallbackPath: 'cam1_lo2'));
+    await tester.pump();
+    server.offers[0].$2.completeError(const ApiException(401, 'turned down'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(server.offers.map((o) => o.$1), ['cam1_lo', 'cam1_lo2']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('when the API ends the sign-in, the video stops too', (
+    tester,
+  ) async {
+    fakeRenderer(tester);
+    final server = WhepServer();
+    await tester.pumpWidget(view(server));
+    await tester.pump();
+    server.answer(0);
+    await tester.pump();
+    await picture(tester);
+
+    server.markSessionEnded();
+    await tester.pump();
+    expect(peers[0].disposed, isTrue);
+    expect(server.ended, [Uri.parse('/s/0')]);
+    expect(
+      find.text('Your sign-in has ended. Sign in again to watch.'),
+      findsOneWidget,
+    );
+    // Covered and shown again, it still doesn't try.
+    await tester.pumpWidget(view(server, on: false));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpWidget(view(server));
+    await tester.pump(const Duration(minutes: 1));
+    expect(peers, hasLength(1));
+    expect(
+      find.text('Your sign-in has ended. Sign in again to watch.'),
+      findsOneWidget,
+    );
     await tester.pumpWidget(const SizedBox());
   });
 
