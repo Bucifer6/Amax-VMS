@@ -273,6 +273,8 @@ func Open(dataDir string) (*Store, error) {
 		{"alarm_notes", "detail", "TEXT NOT NULL DEFAULT ''"},
 		// When an integration last sent anything, for the health page.
 		{"integrations", "last_message", "INTEGER"},
+		// How often a system that sends events must send something.
+		{"access_systems", "silent_minutes", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()

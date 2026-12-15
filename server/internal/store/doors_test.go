@@ -14,11 +14,11 @@ func TestDoorsStore(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	sys, err := s.AddAccessSystem(ctx, "ACS")
+	sys, err := s.AddAccessSystem(ctx, "ACS", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddAccessSystem(ctx, "  "); !errors.Is(err, ErrBadDoor) {
+	if _, err := s.AddAccessSystem(ctx, "  ", 0); !errors.Is(err, ErrBadDoor) {
 		t.Errorf("empty name: %v", err)
 	}
 	if got, err := s.AccessSystemForToken(ctx, sys.Token, time.Now()); err != nil || got.ID != sys.ID || got.LastSeen == nil {

@@ -173,13 +173,16 @@ type HealthAccessSystem struct {
 	// Kind is push (it sends events with its token) or the kind of
 	// system the server connects to (2n, net2, acm).
 	Kind string `json:"kind"`
-	// State is connected, disconnected or off (turned off). A system that
-	// sends events has no link the server can see, so it is connected.
+	// State is connected, disconnected, silent or off (turned off). A
+	// system that sends events has no link the server can see, so it is
+	// connected while it is on, unless it has sent nothing within
+	// SilentMinutes.
 	State string `json:"state"`
 	// LastEventAt is its last door event; LastContactAt the last time it
 	// sent anything or answered the server.
 	LastEventAt   *time.Time `json:"last_event_at"`
 	LastContactAt *time.Time `json:"last_contact_at"`
+	SilentMinutes int        `json:"silent_minutes"`
 	Error         string     `json:"error,omitempty"`
 
 	cameras []int64
@@ -563,7 +566,7 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time) (*HealthOvervie
 	if err := s.checkIntegrations(ctx, ov, now, add); err != nil {
 		return nil, err
 	}
-	if err := s.checkAccess(ctx, ov, add); err != nil {
+	if err := s.checkAccess(ctx, ov, now, add); err != nil {
 		return nil, err
 	}
 	if err := s.checkClocks(ctx, cams, add); err != nil {
@@ -852,8 +855,9 @@ type integrationsStatus struct {
 }
 
 // checkAccess finds access systems the server connects to that it can't
-// reach.
-func (s *Server) checkAccess(ctx context.Context, ov *HealthOverview, add func(HealthProblem)) error {
+// reach, and systems that send their events that have gone quiet for
+// longer than their admin expects.
+func (s *Server) checkAccess(ctx context.Context, ov *HealthOverview, now time.Time, add func(HealthProblem)) error {
 	list, err := s.Store.AccessSystems(ctx)
 	if err != nil {
 		return err
@@ -886,7 +890,8 @@ func (s *Server) checkAccess(ctx context.Context, ov *HealthOverview, add func(H
 		if kind == "" {
 			kind = store.AccessPush
 		}
-		h := HealthAccessSystem{ID: a.ID, Name: a.Name, Kind: kind, State: LinkConnected, LastContactAt: a.LastSeen, cameras: cams}
+		h := HealthAccessSystem{ID: a.ID, Name: a.Name, Kind: kind, State: LinkConnected, LastContactAt: a.LastSeen,
+			SilentMinutes: a.SilentMinutes, cameras: cams}
 		last := lastEvents[a.ID]
 		st := status[a.ID]
 		if st.lastEvent.After(last) {
@@ -897,7 +902,27 @@ func (s *Server) checkAccess(ctx context.Context, ov *HealthOverview, add func(H
 		case a.Disabled:
 			h.State = LinkOff
 		case !a.Connected():
-			// It sends events with its token: no link to watch.
+			// It sends events with its token: no link to watch, but it
+			// can be expected to send something every so often.
+			if a.SilentMinutes <= 0 {
+				break
+			}
+			var contact time.Time
+			if a.LastSeen != nil {
+				contact = *a.LastSeen
+			}
+			key := fmt.Sprintf("access.silent:%d", a.ID)
+			from := s.quietFrom(key, contact)
+			window := time.Duration(a.SilentMinutes) * time.Minute
+			if !from.IsZero() && now.Sub(from) > window {
+				h.State = LinkSilent
+				add(HealthProblem{Key: key, Severity: SeverityWarning, Area: store.HealthAccess,
+					AccessSystemID: a.ID, cameras: cams, began: from,
+					Title: a.Name + " has gone quiet",
+					Detail: fmt.Sprintf("Nothing has come from it for %s, and it should send something at least every %s, so door events may be missed. "+
+						"Check the system, or the script that sends its events, and its link to the server.",
+						plainDuration(now.Sub(from)), plainDuration(window))})
+			}
 		case !st.connected:
 			h.State, h.Error = LinkDisconnected, st.err
 			detail := "Door events from it aren't coming in, and its doors can't be opened from here. The server keeps trying to reconnect."

@@ -69,7 +69,7 @@ func TestDoorHistoryOutlivesDoors(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		sys, _ := s.AddAccessSystem(ctx, "ACS")
+		sys, _ := s.AddAccessSystem(ctx, "ACS", 0)
 		front, _ := s.EnsureDoor(ctx, sys.ID, "1", "Front door")
 		back, _ := s.EnsureDoor(ctx, sys.ID, "2", "Back door")
 		at := time.Now().Add(-time.Minute)

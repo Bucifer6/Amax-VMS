@@ -76,11 +76,15 @@ func (s *Server) addAccessSystem(w http.ResponseWriter, r *http.Request) {
 		s.addConnectedSystem(w, r, req)
 		return
 	}
-	sys, err := s.Store.AddAccessSystem(r.Context(), deref(req.Name))
+	silent := 0
+	if req.SilentMinutes != nil {
+		silent = *req.SilentMinutes
+	}
+	sys, err := s.Store.AddAccessSystem(r.Context(), deref(req.Name), silent)
 	if s.doorError(w, "add access system", err) {
 		return
 	}
-	s.audit(r, "", "access.system.add", fmt.Sprintf("system %d %q", sys.ID, sys.Name))
+	s.audit(r, "", "access.system.add", fmt.Sprintf("system %d %q silent_minutes=%d", sys.ID, sys.Name, sys.SilentMinutes))
 	writeJSON(w, http.StatusCreated, sys)
 }
 
@@ -384,9 +388,17 @@ func (s *Server) inboundDoorEvent(w http.ResponseWriter, r *http.Request) {
 		Person     string     `json:"person"`
 		Credential string     `json:"credential"`
 		At         *time.Time `json:"at"`
+		// Heartbeat says the system is there, with no event: one with
+		// silent minutes sends it when it has had nothing else to send.
+		Heartbeat bool `json:"heartbeat"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if req.Heartbeat && req.Event == "" && req.Door == "" {
+		// Its token was checked, which noted the contact.
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	at := now

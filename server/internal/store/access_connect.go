@@ -115,6 +115,9 @@ type AccessSystemUpdate struct {
 	// Connection, for a connected system, replaces how it is reached.
 	Connection *AccessConnection
 	Disabled   *bool
+	// SilentMinutes changes how often a system that sends its events
+	// must send something.
+	SilentMinutes *int
 	// ResetCertificate forgets the pinned certificate, so the next one
 	// the system shows is trusted.
 	ResetCertificate bool
@@ -142,6 +145,12 @@ func (s *Store) UpdateAccessSystem(ctx context.Context, id int64, u AccessSystem
 	}
 	if u.Disabled != nil {
 		a.Disabled = *u.Disabled
+	}
+	if u.SilentMinutes != nil {
+		if err := CheckAccessSilentMinutes(a.Kind, *u.SilentMinutes); err != nil {
+			return AccessSystem{}, err
+		}
+		a.SilentMinutes = *u.SilentMinutes
 	}
 	if u.ResetCertificate {
 		a.Fingerprint = ""
@@ -184,9 +193,9 @@ func (s *Store) UpdateAccessSystem(ctx context.Context, id int64, u AccessSystem
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE access_systems SET name = ?, address = ?, username = ?, password_enc = ?,
-		client_id = ?, tls_fingerprint = ?, disabled = ?,
+		client_id = ?, tls_fingerprint = ?, disabled = ?, silent_minutes = ?,
 		event_cursor = CASE WHEN ? THEN NULL ELSE event_cursor END WHERE id = ?`,
-		a.Name, a.Address, a.Username, enc, a.ClientID, a.Fingerprint, a.Disabled, newAddress, id); err != nil {
+		a.Name, a.Address, a.Username, enc, a.ClientID, a.Fingerprint, a.Disabled, a.SilentMinutes, newAddress, id); err != nil {
 		return AccessSystem{}, err
 	}
 	return s.AccessSystem(ctx, id)

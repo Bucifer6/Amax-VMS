@@ -257,9 +257,9 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/recording-templates`, `PUT /api/v1/recording-templates` `{"templates": [{"id", "name", "windows"}], "reassign": {"Office hours": "Nights"}}` | admin | Recording schedules cameras can share; `PUT` replaces them all and applies them to the cameras that use them. Send a schedule's `id` back to rename it: its cameras follow the new name. Removing a schedule that cameras use is refused (409, naming them) unless `reassign` says where they go: another schedule, or `""` for each camera's own. The answer lists the cameras `moved`; each gets a `camera.changed` event and is named in the audit log |
 | `GET /api/v1/access/systems`, `POST /api/v1/access/systems` | admin | List or add access control systems. See [Access control](#access-control) |
 | `POST /api/v1/access/systems/test` | admin | Connect to a system once, without saving, and show the doors found |
-| `PATCH /api/v1/access/systems/{id}`, `DELETE /api/v1/access/systems/{id}` | admin | Change a system (`name`, `address`, `username`, `password`, `client_id`, `disabled`, `trust_new_certificate`) or remove it |
+| `PATCH /api/v1/access/systems/{id}`, `DELETE /api/v1/access/systems/{id}` | admin | Change a system (`name`, `address`, `username`, `password`, `client_id`, `disabled`, `silent_minutes`, `trust_new_certificate`) or remove it |
 | `POST /api/v1/access/systems/{id}/token` | admin | A new token for a system that sends events, replacing the old one (shown once); 409 for a system the server connects to |
-| `POST /api/v1/access/events` | none | An event from an access control system, signed in with `Authorization: Bearer acs_...`: `{"door", "door_name", "event", "person", "credential", "at"}` |
+| `POST /api/v1/access/events` | none | An event from an access control system, signed in with `Authorization: Bearer acs_...`: `{"door", "door_name", "event", "person", "credential", "at"}`; `{"heartbeat": true}` says it is there with nothing to report (204) |
 | `GET /api/v1/doors` | viewer | The doors you can see, each with its last event |
 | `GET /api/v1/doors/events?door=1&kind=forced&person=...&after=...&before=...&limit=100` | viewer | Door events, newest first; `kind` can be given more than once. Each has `door_name`, the door's name when it happened; a deleted door's events stay with `door_id` 0 (shown to users who see every camera) |
 | `PATCH /api/v1/doors/{id}` `{"name", "cameras", "unlock_url"}` | admin | Rename a door, link it to cameras, or set its unlock address (stored encrypted and never shown) |
@@ -407,7 +407,7 @@ cd server/tools/loadtest && go run . -server https://<server> -user <name> -toke
 | `storage` | At today's rate the disk can't hold every camera's retention, so the oldest recordings go early | warning |
 | `storage` | The disk was full, so a camera's recordings were deleted before its retention was up: it keeps about this many days | warning |
 | `integrations` | An integration is not connected, or has sent nothing for longer than its **Expect a message every** setting | warning |
-| `access` | The server can't connect to an access control system it should | warning |
+| `access` | The server can't connect to an access control system it should, or one that sends its events has sent nothing for longer than its **Expect a message every** setting | warning |
 | `time` | A camera's clock was last measured further out than the allowed drift, even in **Measure only** or for a camera whose clock is left alone | warning |
 | `time` | The server's own clock is not kept right by a time server (Linux), so the cameras that follow it may all be wrong | warning |
 | `certificate` | The server's certificate has expired (critical), or expires within 30 days | warning |
@@ -419,7 +419,7 @@ A problem must last a minute before it is raised, so a camera rebooting or the m
 
 Someone limited to some cameras sees the problems and counts of their cameras, the integrations and access systems linked to them (through points and doors), and the problems of the whole server, such as the media server or the disk.
 
-**Integrations and access systems.** Each shows `connected`, `disconnected`, `silent` or `off` (turned off), with when it last sent something (`last_message_at`, `last_event_at`). A serial panel or MQTT broker counts any line or message on its topics (not retained ones, which the broker keeps from before); an HTTP integration any call with its token. An HTTP integration, or an access system that sends events, has no link the server can watch, so it shows connected while it is on. Give an HTTP integration an **Expect a message every** time to notice when it goes quiet.
+**Integrations and access systems.** Each shows `connected`, `disconnected`, `silent` or `off` (turned off), with when it last sent something (`last_message_at`, `last_event_at`). A serial panel or MQTT broker counts any line or message on its topics (not retained ones, which the broker keeps from before); an HTTP integration any call with its token. An HTTP integration, or an access system that sends events, has no link the server can watch, so it shows connected while it is on. Give it an **Expect a message every** time (`silent_minutes`) to notice when it goes quiet: an access system's quiet time counts any call with its token, such as an event or a heartbeat.
 
 ## Events and webhooks
 
@@ -767,6 +767,16 @@ without saving.
    door, from the access control system's own API. Operators then get an
    **Unlock** button; each unlock is recorded with who did it. The address
    is stored encrypted and never shown again.
+5. Optional: **Expect a message every** (`silent_minutes` when adding or
+   changing the system, 1 to 10080 minutes, or 0 for no check). The
+   server can't see a link to a system that sends its events, so it can't
+   tell a quiet night from a system or script that has stopped; with this
+   set, the system shows `silent` and the [health page](#system-health)
+   raises a problem when nothing comes with its token for that long. A
+   system with nothing to report can send `{"heartbeat": true}` with its
+   token now and then (the server answers 204), so a quiet site doesn't
+   look like a broken link. Systems the server connects to don't take this
+   setting: the server watches the connection itself.
 
 Live clients and webhooks get a `door.event` for each event. Users limited
 to some cameras only see the doors of those cameras. The list of systems

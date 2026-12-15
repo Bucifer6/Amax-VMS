@@ -95,9 +95,9 @@ func TestLastDoorEvents(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	a, _ := s.AddAccessSystem(ctx, "A")
-	b, _ := s.AddAccessSystem(ctx, "B")
-	quiet, _ := s.AddAccessSystem(ctx, "Quiet")
+	a, _ := s.AddAccessSystem(ctx, "A", 0)
+	b, _ := s.AddAccessSystem(ctx, "B", 0)
+	quiet, _ := s.AddAccessSystem(ctx, "Quiet", 0)
 	d1, _ := s.EnsureDoor(ctx, a.ID, "1", "")
 	d2, _ := s.EnsureDoor(ctx, a.ID, "2", "")
 	d3, _ := s.EnsureDoor(ctx, b.ID, "1", "")
@@ -183,5 +183,45 @@ func TestRaisedHealthProblemsKeptButNotBackedUp(t *testing.T) {
 	}
 	if cams, err := r.Cameras(ctx); err != nil || len(cams) != 1 {
 		t.Fatalf("the backup's cameras: %+v %v", cams, err)
+	}
+}
+
+// A system that sends its events can be expected to send something every
+// so often; the server watches its connection to the other kinds.
+func TestAccessSystemSilentMinutes(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	for _, n := range []int{-1, MaxSilentMinutes + 1} {
+		if _, err := s.AddAccessSystem(ctx, "Bad", n); !errors.Is(err, ErrBadDoor) {
+			t.Errorf("silent_minutes %d: %v", n, err)
+		}
+	}
+	sys, err := s.AddAccessSystem(ctx, "Reception", 30)
+	if err != nil || sys.SilentMinutes != 30 || sys.Kind != AccessPush {
+		t.Fatalf("add: %+v %v", sys, err)
+	}
+	if got, err := s.AccessSystem(ctx, sys.ID); err != nil || got.SilentMinutes != 30 {
+		t.Fatalf("read: %+v %v", got, err)
+	}
+	n := MaxSilentMinutes
+	if got, err := s.UpdateAccessSystem(ctx, sys.ID, AccessSystemUpdate{SilentMinutes: &n}); err != nil || got.SilentMinutes != n {
+		t.Fatalf("update: %+v %v", got, err)
+	}
+	// Renaming it keeps the setting.
+	name := "Front desk"
+	if got, err := s.UpdateAccessSystem(ctx, sys.ID, AccessSystemUpdate{Name: &name}); err != nil || got.SilentMinutes != n {
+		t.Fatalf("rename: %+v %v", got, err)
+	}
+	pw := "pw"
+	gate, err := s.AddConnectedAccessSystem(ctx, "Gate", AccessConnection{Kind: Access2N, Address: "10.0.0.5", Username: "api", Password: &pw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	five, zero := 5, 0
+	if _, err := s.UpdateAccessSystem(ctx, gate.ID, AccessSystemUpdate{SilentMinutes: &five}); !errors.Is(err, ErrBadDoor) {
+		t.Errorf("a connected system: %v", err)
+	}
+	if got, err := s.UpdateAccessSystem(ctx, gate.ID, AccessSystemUpdate{SilentMinutes: &zero}); err != nil || got.SilentMinutes != 0 {
+		t.Errorf("a connected system, no check: %+v %v", got, err)
 	}
 }

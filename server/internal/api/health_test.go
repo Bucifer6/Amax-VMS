@@ -164,7 +164,7 @@ func TestHealthOverview(t *testing.T) {
 	if err := st.AddDoorEvent(ctx, &store.DoorEvent{DoorID: door.ID, Kind: store.DoorGranted, At: time.Now().Add(-time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddAccessSystem(ctx, "Reception"); err != nil {
+	if _, err := st.AddAccessSystem(ctx, "Reception", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetLastBackup(ctx, time.Now().Add(-40*24*time.Hour)); err != nil {
@@ -271,6 +271,86 @@ func TestHealthOverview(t *testing.T) {
 	}
 	if len(ov.Integrations) != 1 || ov.Integrations[0].Name != "Plates" || len(ov.AccessSystems) != 0 {
 		t.Errorf("limited lists %+v %+v", ov.Integrations, ov.AccessSystems)
+	}
+}
+
+// A system that sends its events can be expected to send something
+// every so often; the health page says when it has gone quiet, and an
+// event or a heartbeat with its token ends that.
+func TestPushAccessSystemGoesQuiet(t *testing.T) {
+	ht := newHealthTest(t)
+	api := ht.api
+	api.Started = time.Now().Add(-2 * time.Hour)
+	for _, body := range []map[string]any{
+		{"name": "Reception", "silent_minutes": store.MaxSilentMinutes + 1},
+		{"name": "Reception", "silent_minutes": -1},
+		{"name": "Gate", "kind": "2n", "address": "10.0.0.50", "username": "vms", "password": "pw", "silent_minutes": 5},
+	} {
+		if res, b := doAs(t, ht.ts, token, "POST", "/api/v1/access/systems", body); res.StatusCode != http.StatusBadRequest {
+			t.Errorf("add %v: %d %s", body, res.StatusCode, b)
+		}
+	}
+	res, b := doAs(t, ht.ts, token, "POST", "/api/v1/access/systems", map[string]any{"name": "Reception", "silent_minutes": 30})
+	var sys store.AccessSystem
+	if res.StatusCode != http.StatusCreated || json.Unmarshal(b, &sys) != nil || sys.SilentMinutes != 30 || sys.Token == "" {
+		t.Fatalf("add: %d %s", res.StatusCode, b)
+	}
+	quiet := fmt.Sprintf("access.silent:%d", sys.ID)
+	find := func() (HealthProblem, HealthAccessSystem) {
+		t.Helper()
+		ov := ht.overview(t, ht.op)
+		var p HealthProblem
+		for _, q := range ov.Problems {
+			if q.Key == quiet {
+				p = q
+			}
+		}
+		for _, a := range ov.AccessSystems {
+			if a.ID == sys.ID {
+				return p, a
+			}
+		}
+		t.Fatalf("no system %d in %+v", sys.ID, ov.AccessSystems)
+		return p, HealthAccessSystem{}
+	}
+	p, a := find()
+	if p.Severity != SeverityWarning || p.Area != store.HealthAccess || p.AccessSystemID != sys.ID || p.Title != "Reception has gone quiet" ||
+		!strings.Contains(p.Detail, "for 2 hours") || !strings.Contains(p.Detail, "every 30 minutes") || p.Since == nil || !p.Since.Equal(api.Started.UTC()) {
+		t.Errorf("problem %+v", p)
+	}
+	if a.State != LinkSilent || a.SilentMinutes != 30 || a.LastContactAt != nil {
+		t.Errorf("system %+v", a)
+	}
+
+	// A heartbeat says it is there, without an event.
+	send := func(body any) (*http.Response, []byte) {
+		return doAs(t, ht.ts, sys.Token, "POST", "/api/v1/access/events", body)
+	}
+	if res, b := send(map[string]any{"heartbeat": true}); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("heartbeat: %d %s", res.StatusCode, b)
+	}
+	if p, a := find(); p.Key != "" || a.State != LinkConnected || a.LastContactAt == nil {
+		t.Errorf("after a heartbeat: %+v %+v", p, a)
+	}
+	// A heartbeat with an event is the event.
+	if res, b := send(map[string]any{"heartbeat": true, "door": "1", "event": "granted"}); res.StatusCode != http.StatusCreated {
+		t.Errorf("event: %d %s", res.StatusCode, b)
+	}
+	if res, _ := doAs(t, ht.ts, "acs_wrong", "POST", "/api/v1/access/events", map[string]any{"heartbeat": true}); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("heartbeat with a wrong token: %d", res.StatusCode)
+	}
+
+	// The admin changes or turns off the check.
+	path := fmt.Sprintf("/api/v1/access/systems/%d", sys.ID)
+	if res, b := doAs(t, ht.ts, token, "PATCH", path, map[string]any{"silent_minutes": store.MaxSilentMinutes + 1}); res.StatusCode != http.StatusBadRequest ||
+		!strings.Contains(string(b), "expect a message every 1 to 10080 minutes") {
+		t.Errorf("too long: %d %s", res.StatusCode, b)
+	}
+	if res, b := doAs(t, ht.ts, token, "PATCH", path, map[string]any{"silent_minutes": 0}); res.StatusCode != http.StatusOK || !strings.Contains(string(b), `"silent_minutes":0`) {
+		t.Errorf("off: %d %s", res.StatusCode, b)
+	}
+	if _, a := find(); a.State != LinkConnected || a.SilentMinutes != 0 {
+		t.Errorf("check off: %+v", a)
 	}
 }
 

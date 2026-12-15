@@ -43,6 +43,11 @@ type AccessSystem struct {
 	// EventCursor is when the newest event recorded from a connected
 	// system happened (in the system's clock); zero if none was.
 	EventCursor time.Time `json:"-"`
+	// SilentMinutes, when not 0, is how often a system that sends its
+	// events must send something (an event or a heartbeat): the health
+	// page says when it has gone quiet for longer. The server watches its
+	// connection to the other kinds, which have none.
+	SilentMinutes int `json:"silent_minutes"`
 }
 
 // Access system kinds.
@@ -214,10 +219,14 @@ func newAccessToken() (string, error) {
 	return "acs_" + hex.EncodeToString(b), nil
 }
 
-// AddAccessSystem saves a system with a new token, returned in it.
-func (s *Store) AddAccessSystem(ctx context.Context, name string) (AccessSystem, error) {
+// AddAccessSystem saves a system that sends its events with a new token,
+// returned in it. silentMinutes is its SilentMinutes.
+func (s *Store) AddAccessSystem(ctx context.Context, name string, silentMinutes int) (AccessSystem, error) {
 	name, err := cleanName(name, 100, "system")
 	if err != nil {
+		return AccessSystem{}, err
+	}
+	if err := CheckAccessSilentMinutes(AccessPush, silentMinutes); err != nil {
 		return AccessSystem{}, err
 	}
 	tok, err := newAccessToken()
@@ -225,13 +234,26 @@ func (s *Store) AddAccessSystem(ctx context.Context, name string) (AccessSystem,
 		return AccessSystem{}, err
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO access_systems (name, token_hash, created_at) VALUES (?, ?, ?)`,
-		name, hashToken(tok), now.UnixMilli())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO access_systems (name, token_hash, created_at, silent_minutes) VALUES (?, ?, ?, ?)`,
+		name, hashToken(tok), now.UnixMilli(), silentMinutes)
 	if err != nil {
 		return AccessSystem{}, err
 	}
 	id, err := res.LastInsertId()
-	return AccessSystem{ID: id, Name: name, Token: tok, Created: now}, err
+	return AccessSystem{ID: id, Name: name, Kind: AccessPush, Token: tok, Created: now, SilentMinutes: silentMinutes}, err
+}
+
+// CheckAccessSilentMinutes checks a system's SilentMinutes: 0 to
+// MaxSilentMinutes for a system of kind that sends its events, and 0 for
+// one the server connects to.
+func CheckAccessSilentMinutes(kind string, minutes int) error {
+	if minutes < 0 || minutes > MaxSilentMinutes {
+		return badDoor(fmt.Sprintf("expect a message every 1 to %d minutes (a week), or 0 for no check", MaxSilentMinutes))
+	}
+	if minutes != 0 && kind != "" && kind != AccessPush {
+		return badDoor("the server watches its connection to this system; expecting a message every so often is for systems that send their events")
+	}
+	return nil
 }
 
 // NewAccessSystemToken replaces a system's token; the old one stops working.
@@ -272,7 +294,7 @@ func (s *Store) accessSystems(ctx context.Context, where string, args ...any) ([
 // readAccessSystems reads systems; withSecrets decrypts their passwords.
 func (s *Store) readAccessSystems(ctx context.Context, withSecrets bool, where string, args ...any) ([]AccessSystem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, last_seen, created_at, kind, address, username, password_enc,
-		client_id, tls_fingerprint, disabled, event_cursor FROM access_systems `+where, args...)
+		client_id, tls_fingerprint, disabled, event_cursor, silent_minutes FROM access_systems `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +306,7 @@ func (s *Store) readAccessSystems(ctx context.Context, withSecrets bool, where s
 		var created int64
 		var pass string
 		if err := rows.Scan(&a.ID, &a.Name, &seen, &created, &a.Kind, &a.Address, &a.Username, &pass,
-			&a.ClientID, &a.Fingerprint, &a.Disabled, &cursor); err != nil {
+			&a.ClientID, &a.Fingerprint, &a.Disabled, &cursor, &a.SilentMinutes); err != nil {
 			return nil, err
 		}
 		if cursor.Valid {
