@@ -215,7 +215,7 @@ func TestDispatcherDeliversSignedAndRetries(t *testing.T) {
 		if typ != CameraOffline {
 			t.Fatalf("event header = %q", typ)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(dbWait):
 		t.Fatal("no delivery")
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -266,7 +266,7 @@ func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
 		bus.Publish(New(CameraOffline, int64(i+1), nil))
 	}
 	var h store.Webhook
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(dbWait); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if h, _ = db.Webhook(context.Background(), hook.ID, false); h.Pending == 50 && h.LastFailure != nil {
 			break
 		}
@@ -285,7 +285,7 @@ func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
 	defer stop()
 	d = &Dispatcher{Source: db, Log: quiet, Backoff: []time.Duration{20 * time.Millisecond}}
 	go d.Run(ctx, &Bus{})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(dbWait)
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		n := len(got)
@@ -316,7 +316,7 @@ func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
 	go d2.Run(ctx2, &bus2)
 	time.Sleep(20 * time.Millisecond)
 	bus2.Publish(New(CameraOnline, 99, nil))
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(dbWait)
 	for time.Now().Before(deadline) {
 		h, _ = db.Webhook(context.Background(), hook.ID, false)
 		if h.GaveUp == 1 {
@@ -367,7 +367,7 @@ func TestDispatcherSkipsRefusedDeliveries(t *testing.T) {
 	for _, typ := range []string{CameraOffline, RecordingStart, CameraOnline} {
 		bus.Publish(New(typ, 1, nil))
 	}
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(dbWait); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		mu.Lock()
 		n := len(got)
 		mu.Unlock()
@@ -466,9 +466,15 @@ func (r *receiver) setDown(down bool) {
 	r.mu.Unlock()
 }
 
-// waitFor polls cond for up to 5 seconds.
+// dbWait is how long a test waits for the dispatcher to save or send
+// something. It returns as soon as that happens; the long limit is for
+// test machines whose disks commit slowly, such as GitHub's Windows
+// runners, where 50 saves can take more than 5 seconds.
+const dbWait = 30 * time.Second
+
+// waitFor polls cond for up to dbWait.
 func waitFor(cond func() bool) bool {
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(dbWait); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if cond() {
 			return true
 		}
