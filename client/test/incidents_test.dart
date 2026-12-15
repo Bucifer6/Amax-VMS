@@ -156,10 +156,12 @@ Future<(HttpServer, List<String>)> incidentServer() async {
   final seen = <String>[];
   server.listen((req) async {
     final body = await utf8.decodeStream(req);
+    final confirm = req.headers.value('x-confirm-password');
     seen.add(
       '${req.method} ${req.uri.path}'
       '${req.uri.hasQuery ? '?${req.uri.query}' : ''}'
-      '${body.isEmpty ? '' : ' $body'}',
+      '${body.isEmpty ? '' : ' $body'}'
+      '${confirm == null ? '' : ' confirm ${utf8.decode(base64Url.decode(confirm))} ${req.headers.value('x-confirm-code') ?? '-'}'}',
     );
     final res = req.response..headers.contentType = ContentType.json;
     switch ('${req.method} ${req.uri.path}') {
@@ -507,6 +509,19 @@ void main() {
       expect(seen.last, 'DELETE /api/v1/incidents/12/items/5');
       await c.deleteIncident(12);
       expect(seen.last, 'DELETE /api/v1/incidents/12');
+      // An admin's password, when the server asks for it again.
+      await c.removeIncidentItem(
+        12,
+        5,
+        confirmPassword: 'right',
+        confirmCode: '123456',
+      );
+      expect(
+        seen.last,
+        'DELETE /api/v1/incidents/12/items/5 confirm right 123456',
+      );
+      await c.deleteIncident(12, confirmPassword: 'right');
+      expect(seen.last, 'DELETE /api/v1/incidents/12 confirm right -');
     });
 
     test('the report comes with its file name', () async {

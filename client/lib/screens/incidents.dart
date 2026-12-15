@@ -4,6 +4,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/timeline.dart' show clock;
+import '../ui/confirm_identity.dart';
 import '../ui/incident_dialogs.dart';
 import '../ui/priority.dart';
 import '../ui/theme.dart';
@@ -658,8 +659,15 @@ class _IncidentPanelState extends State<IncidentPanel> {
     );
     if (ok != true || !mounted) return;
     await _attempt('Could not delete it', () async {
-      await widget.source.deleteIncident(i.id);
-      if (!mounted) return;
+      final done = await withIdentity(context, (password, code) async {
+        await widget.source.deleteIncident(
+          i.id,
+          confirmPassword: password,
+          confirmCode: code,
+        );
+        return true;
+      }, action: 'Delete incident');
+      if (done == null || !mounted) return;
       _say('${incidentName(i)} deleted.');
       widget.onDeleted?.call();
     });
@@ -693,19 +701,31 @@ class _IncidentPanelState extends State<IncidentPanel> {
     );
     if (ok != true || !mounted) return;
     await _attempt('Could not remove it', () async {
-      await widget.source.removeIncidentItem(i.id, item.id);
+      final done = await withIdentity(context, (password, code) async {
+        await widget.source.removeIncidentItem(
+          i.id,
+          item.id,
+          confirmPassword: password,
+          confirmCode: code,
+        );
+        return true;
+      }, action: 'Remove');
+      if (done == null || !mounted) return;
       await _load();
       widget.onChanged?.call();
     });
   }
 
+  /// Whoever added an item, or an admin, may take it out, as servers after
+  /// 0.19.0 insist.
   bool _canRemove(Incident i, IncidentItem item) {
     final user = widget.user;
     if (!user.canAcknowledge || !i.isOpen) return false;
-    if (item.type != IncidentItemType.note) return true;
-    return user.isAdmin ||
-        item.addedBy.toLowerCase() == user.username.toLowerCase();
+    return user.isAdmin || _isMe(item.addedBy);
   }
+
+  bool _isMe(String name) =>
+      name.toLowerCase() == widget.user.username.toLowerCase();
 
   /// Plays an item's video, or null when this app can't.
   VoidCallback? _player(IncidentItem item) {
@@ -755,6 +775,9 @@ class _IncidentPanelState extends State<IncidentPanel> {
     final theme = Theme.of(context);
     final user = widget.user;
     final canEdit = user.canAcknowledge;
+    // Servers after 0.19.0 let only the owner or an admin open a closed
+    // incident again.
+    final canReopen = user.isAdmin || _isMe(i.owner);
     final (statusIcon, status) = incidentStatus(i);
     final colors = StateColors.read(context);
     final muted = theme.textTheme.bodyMedium?.copyWith(
@@ -832,7 +855,7 @@ class _IncidentPanelState extends State<IncidentPanel> {
             ],
             if (canEdit && !i.isOpen)
               FilledButton.tonalIcon(
-                onPressed: _busy ? null : () => _reopen(i),
+                onPressed: _busy || !canReopen ? null : () => _reopen(i),
                 icon: const Icon(Icons.restart_alt),
                 label: const Text('Reopen'),
               ),
@@ -853,6 +876,27 @@ class _IncidentPanelState extends State<IncidentPanel> {
               ),
           ],
         ),
+        if (canEdit && !i.isOpen && !canReopen) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Icon(
+                Icons.lock_outline,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  i.owner.isEmpty
+                      ? 'Only an admin can reopen it.'
+                      : 'Only ${i.owner} or an admin can reopen it.',
+                  style: muted,
+                ),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: 20),
         Text('Summary', style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),

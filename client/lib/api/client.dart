@@ -600,11 +600,23 @@ abstract interface class IncidentSource {
 
   Future<IncidentItem> addIncidentItem(int id, NewIncidentItem item);
 
-  /// Removes an item; notes only by their writer or an admin.
-  Future<void> removeIncidentItem(int id, int itemId);
+  /// Removes an item, only by whoever added it or an admin. Servers after
+  /// 0.19.0 ask an admin for the password again before they take out an
+  /// alarm or clip someone else added.
+  Future<void> removeIncidentItem(
+    int id,
+    int itemId, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
-  /// Deletes an incident with its items (admins).
-  Future<void> deleteIncident(int id);
+  /// Deletes an incident with its items (admins). Servers after 0.19.0 ask
+  /// for the password again when it keeps video.
+  Future<void> deleteIncident(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
   /// The printable HTML report (operators and admins).
   Future<IncidentReport> incidentReport(int id);
@@ -2563,12 +2575,27 @@ class ApiClient
       );
 
   @override
-  Future<void> removeIncidentItem(int id, int itemId) =>
-      _request('DELETE', '/api/v1/incidents/$id/items/$itemId');
+  Future<void> removeIncidentItem(
+    int id,
+    int itemId, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/incidents/$id/items/$itemId',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
-  Future<void> deleteIncident(int id) =>
-      _request('DELETE', '/api/v1/incidents/$id');
+  Future<void> deleteIncident(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/incidents/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
   Future<IncidentReport> incidentReport(int id) async {
