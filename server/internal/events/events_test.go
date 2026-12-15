@@ -237,6 +237,12 @@ func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
 	var mu sync.Mutex
 	down := true
 	var got []string
+	// The receiver drops repeats by X-AmaxVMS-Delivery, as the README
+	// asks: a try that was on its way when the first dispatcher stopped
+	// can arrive after the receiver is back, and is sent again by the
+	// next one, which never heard it got there.
+	seen := map[string]bool{}
+	var repeats []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -246,6 +252,12 @@ func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
 		}
 		var e Event
 		json.NewDecoder(r.Body).Decode(&e)
+		id := r.Header.Get("X-AmaxVMS-Delivery")
+		if seen[id] {
+			repeats = append(repeats, fmt.Sprint(e.CameraID))
+			return
+		}
+		seen[id] = true
 		got = append(got, fmt.Sprint(e.CameraID))
 	}))
 	defer srv.Close()
@@ -303,6 +315,10 @@ func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
 	}
 	if len(got) != 50 {
 		t.Fatalf("got %d deliveries", len(got))
+	}
+	// Only the try on its way at the stop can come again.
+	if len(repeats) > 1 || (len(repeats) == 1 && repeats[0] != "1") {
+		t.Fatalf("sent again: %v", repeats)
 	}
 	down = true
 	mu.Unlock()
