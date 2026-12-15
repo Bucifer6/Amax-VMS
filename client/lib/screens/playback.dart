@@ -608,7 +608,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                 if (_loading)
                   const Center(child: CircularProgressIndicator())
                 else if (_error != null)
-                  _Message(_error!)
+                  _Message(_error!, onRetry: _loadDay)
                 else if (_spans.isEmpty)
                   const _Message('Nothing was recorded on this day.'),
               ],
@@ -802,18 +802,35 @@ class _Key extends StatelessWidget {
 }
 
 class _Message extends StatelessWidget {
-  const _Message(this.text);
+  const _Message(this.text, {this.onRetry});
 
   final String text;
+
+  /// Offers Try again under the text, for a load that failed.
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Center(
     child: Padding(
       padding: const EdgeInsets.all(24),
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: const TextStyle(color: Colors.white70),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white70),
+          ),
+          if (onRetry != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again'),
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+            ),
+          ],
+        ],
       ),
     ),
   );

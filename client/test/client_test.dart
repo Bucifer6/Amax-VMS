@@ -105,6 +105,13 @@ Future<HttpServer> fakeServer() async {
         }
       case 'GET /list'
           when auth == 'Basic ${base64Encode(utf8.encode('john:t0k'))}':
+        if (req.uri.queryParameters['path'] == 'cam3_hi') {
+          // What MediaMTX answers when one segment of the day is empty,
+          // as a full disk leaves them.
+          res.statusCode = 500;
+          res.write('{"status":"error","error":"EOF"}');
+          break;
+        }
         if (req.uri.queryParameters['path'] != 'cam1_hi') {
           res.statusCode = 404;
           break;
@@ -250,6 +257,16 @@ void main() {
       );
       expect(spans.map((s) => s.start.hour), [9, 11]); // sorted
       expect(await c.recordings(server.port, 'cam2_hi', day, day), isEmpty);
+      await expectLater(
+        c.recordings(server.port, 'cam3_hi', day, day),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.message,
+            'message',
+            contains('could not read one of the recording files'),
+          ),
+        ),
+      );
 
       final proxy = await PlaybackProxy.start(c, server.port);
       final clip = c.clipUrl(

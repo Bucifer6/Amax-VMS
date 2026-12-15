@@ -2973,12 +2973,16 @@ class ApiClient
       return const []; // nothing recorded
     }
     if (res.statusCode != HttpStatus.ok) {
-      throw ApiException(
-        res.statusCode,
-        res.statusCode == 401 || res.statusCode == 403
-            ? 'Not allowed to watch recordings of this camera.'
-            : 'The recording server answered ${res.statusCode}.',
-      );
+      throw ApiException(res.statusCode, switch (res.statusCode) {
+        401 || 403 => 'Not allowed to watch recordings of this camera.',
+        // The media server lists none of a day's recordings when it
+        // cannot read one of them, such as one a full disk left empty.
+        500 =>
+          'The server could not read one of the recording files for this '
+              'time, so it could not list any. It removes unreadable files '
+              'within a few minutes: try again shortly.',
+        _ => 'The recording server answered ${res.statusCode}.',
+      });
     }
     return [
       for (final e in jsonDecode(text) as List)

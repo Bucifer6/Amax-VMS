@@ -1,3 +1,4 @@
+import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/fleet.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/recording_strip.dart';
@@ -51,5 +52,38 @@ void main() {
     await tester.pumpWidget(strip(_stream(siteStride + 1, 'cam1_hi')));
     await tester.pump();
     expect(asked, hasLength(2));
+  });
+
+  testWidgets('the strip says why history is unavailable and tries again', (
+    tester,
+  ) async {
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: Scaffold(
+          body: RecordingStrip(
+            stream: _stream(1, 'cam1_hi'),
+            load: (s, from, to) async {
+              if (++calls == 1) {
+                throw ApiException(500, 'The server could not read it.');
+              }
+              return [RecordingSpan(from, const Duration(hours: 1))];
+            },
+            alarms: const [],
+            onSeek: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Recording history unavailable'), findsOneWidget);
+    expect(find.byTooltip('The server could not read it.'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Refresh recording history'));
+    await tester.pump();
+    await tester.pump();
+    expect(calls, 2);
+    expect(find.text('Recorded footage'), findsOneWidget);
   });
 }
