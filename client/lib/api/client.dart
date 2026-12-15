@@ -945,6 +945,10 @@ class ApiClient
   final HttpClient _http;
   String? _lastRejected;
 
+  /// How long live events may go without a byte before the connection is
+  /// taken as dead.
+  Duration eventsIdle = const Duration(seconds: 60);
+
   /// True once the server turned the session token down: it expired, or
   /// the user was signed out elsewhere. [onSessionEnded] says so once, so
   /// the app can ask the user to sign in again.
@@ -1797,24 +1801,41 @@ class ApiClient
       liveBoxesFromJson(await _request('GET', '/api/v1/analytics/live'));
 
   /// Live events until the connection drops; the caller reconnects.
+  ///
+  /// The server sends a comment every 25 seconds while it has nothing to
+  /// say. A connection that brings nothing at all, not even those, for
+  /// [eventsIdle] is taken as dead and the stream fails with a
+  /// [TimeoutException]: a link that broke without either end noticing
+  /// (a pulled cable, a Wi-Fi, VPN or relay drop, a server that lost
+  /// power) otherwise stays open and silent for good.
   @override
   Stream<VmsEvent> events() async* {
     final req = await _http.openUrl('GET', base.resolve('/api/v1/events'));
     req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
     req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    final res = await req.close();
+    final HttpClientResponse res;
+    try {
+      res = await req.close().timeout(eventsIdle);
+    } on TimeoutException {
+      req.abort();
+      rethrow;
+    }
     if (res.statusCode != 200) {
       await res.drain<void>();
       if (res.statusCode == 401) _refused('/api/v1/events');
       throw ApiException(res.statusCode, 'Live events are not available.');
     }
-    await for (final m in parseSse(res)) {
+    // Every piece read counts, the pings too, before the comments are
+    // taken out. Failing, or the caller stopping, ends the read, which
+    // closes the connection.
+    yield* parseSse(res.timeout(eventsIdle)).expand((m) {
       try {
-        yield VmsEvent.fromJson(jsonDecode(m.data) as Map<String, dynamic>);
+        return [VmsEvent.fromJson(jsonDecode(m.data) as Map<String, dynamic>)];
       } on FormatException {
         // Skip anything that isn't an event.
+        return const <VmsEvent>[];
       }
-    }
+    });
   }
 
   @override

@@ -88,6 +88,8 @@ Live video needs the server's ports 8889 (TCP) and 8189 (UDP) reachable from the
 
 It remembers the server address, username and trusted certificate. It never saves passwords or session tokens, so you log in each time it starts. Closing the app on Windows, macOS or Linux signs out of every server too, so its session tokens stop working at once; it waits at most 2 seconds for the servers, and a server that does not answer ends the session when it runs out. If a server ends the sign-in (it ran out, or you were signed out elsewhere), the app signs out of that server and asks you to sign in again; extra monitor windows close until you do. Extra monitor windows keep their own place and view, apart from the main window's settings.
 
+When live events stop, the top bar says **Reconnecting** until they come back. The server sends a sign of life every 25 seconds. When nothing at all has come for a minute, as when a cable, Wi-Fi, VPN or relay link drops without either end noticing, the app takes the connection as dead: it closes it, says **Reconnecting** and connects again, then reads what it missed. With several servers, it watches each one.
+
 ## Build and run
 
 Install Flutter 3.50 or later, then from this folder:
