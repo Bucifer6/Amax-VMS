@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 
 import 'dart:typed_data';
 
@@ -604,6 +605,70 @@ String formatBytes(int bytes) {
   if (u == 0) return '$bytes bytes';
   return '${v < 10 ? v.toStringAsFixed(1) : v.round()} ${units[u]}';
 }
+
+/// A number of minutes after "every", as people say it: "minute",
+/// "15 minutes", "hour", "2 hours", "day", "7 days".
+String formatEvery(int minutes) {
+  final m = minutes;
+  if (m % (24 * 60) == 0) {
+    final d = m ~/ (24 * 60);
+    return d == 1 ? 'day' : '$d days';
+  }
+  if (m % 60 == 0) {
+    final h = m ~/ 60;
+    return h == 1 ? 'hour' : '$h hours';
+  }
+  return m == 1 ? 'minute' : '$m minutes';
+}
+
+/// The longest wait a [silentMinutesField] takes: a week.
+const maxSilentMinutes = 7 * 24 * 60;
+
+/// What a [silentMinutesField] says when its minutes are out of range.
+const silentMinutesProblem =
+    'Expect a message every 1 to 10080 minutes (a week), or leave it '
+    'empty for no check.';
+
+/// The minutes typed in a [silentMinutesField]: empty is 0, for no
+/// check; null when out of range.
+int? parseSilentMinutes(String text) {
+  final t = text.trim();
+  if (t.isEmpty) return 0;
+  final n = int.tryParse(t);
+  return n == null || n < 0 || n > maxSilentMinutes ? null : n;
+}
+
+/// How often an integration or access system must send something before
+/// System health says it has gone quiet, in minutes; empty for no check.
+/// It says when the minutes are out of range; [onChanged] lets the form
+/// check again as they are typed.
+Widget silentMinutesField({
+  Key? key,
+  required TextEditingController controller,
+  required VoidCallback onChanged,
+  InputBorder? border,
+  bool isDense = false,
+}) => TextField(
+  key: key,
+  controller: controller,
+  keyboardType: TextInputType.number,
+  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+  decoration: InputDecoration(
+    labelText: 'Expect a message every (minutes)',
+    hintText: 'No check',
+    helperText:
+        'Quiet for longer, it shows as silent in System health. Leave it '
+        'empty for no check.',
+    helperMaxLines: 2,
+    errorText: parseSilentMinutes(controller.text) == null
+        ? silentMinutesProblem
+        : null,
+    errorMaxLines: 2,
+    border: border,
+    isDense: isDense,
+  ),
+  onChanged: (_) => onChanged(),
+);
 
 String formatLength(Duration d) {
   if (d.inSeconds < 60) return '${d.inSeconds} s';

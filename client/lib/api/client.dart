@@ -632,8 +632,10 @@ abstract interface class DoorSource {
 
   Future<List<AccessSystem>> accessSystems();
 
-  /// Adds a system; the result carries its token, shown once.
-  Future<AccessSystem> addAccessSystem(String name);
+  /// Adds a system that sends its events; the result carries its token,
+  /// shown once. [silentMinutes] is how often it must send something;
+  /// 0 for no check (servers before the check ignore it).
+  Future<AccessSystem> addAccessSystem(String name, {int silentMinutes = 0});
   Future<AccessSystem> newAccessToken(int id);
   Future<void> deleteAccessSystem(int id);
 
@@ -648,6 +650,7 @@ abstract interface class DoorSource {
   });
 
   /// Changes a system; a blank [password] keeps the saved one.
+  /// [silentMinutes] is only for systems that send their events.
   Future<AccessSystem> updateAccessSystem(
     int id, {
     String? name,
@@ -656,6 +659,7 @@ abstract interface class DoorSource {
     String? password,
     String? clientId,
     bool? disabled,
+    int? silentMinutes,
     bool trustNewCertificate = false,
   });
 
@@ -1237,11 +1241,16 @@ class ApiClient
   }
 
   @override
-  Future<AccessSystem> addAccessSystem(String name) async =>
-      AccessSystem.fromJson(
-        await _request('POST', '/api/v1/access/systems', body: {'name': name})
-            as Map<String, dynamic>,
-      );
+  Future<AccessSystem> addAccessSystem(
+    String name, {
+    int silentMinutes = 0,
+  }) async => AccessSystem.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/access/systems',
+      body: {'name': name, 'silent_minutes': silentMinutes},
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<AccessSystem> newAccessToken(int id) async => AccessSystem.fromJson(
@@ -1285,6 +1294,7 @@ class ApiClient
     String? password,
     String? clientId,
     bool? disabled,
+    int? silentMinutes,
     bool trustNewCertificate = false,
   }) async => AccessSystem.fromJson(
     await _request(
@@ -1297,6 +1307,7 @@ class ApiClient
         if (password != null && password.isNotEmpty) 'password': password,
         'client_id': ?clientId,
         'disabled': ?disabled,
+        'silent_minutes': ?silentMinutes,
         if (trustNewCertificate) 'trust_new_certificate': true,
       },
     ) as Map<String, dynamic>,

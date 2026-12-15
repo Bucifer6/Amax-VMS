@@ -6,7 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../ui/theme.dart';
-import '../ui/widgets.dart' show formatAgo;
+import '../ui/widgets.dart'
+    show
+        formatAgo,
+        parseSilentMinutes,
+        silentMinutesField,
+        silentMinutesProblem;
 
 String _message(Object e) => errorText(e);
 
@@ -494,17 +499,12 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
 
   /// The minutes typed for [Integration.silentMinutes]: empty is 0, for
   /// no check; null when out of range.
-  int? get _silentMinutes {
-    final t = _silent.text.trim();
-    if (t.isEmpty) return 0;
-    final n = int.tryParse(t);
-    return n == null || n < 0 || n > Integration.maxSilentMinutes ? null : n;
-  }
+  int? get _silentMinutes => parseSilentMinutes(_silent.text);
 
   Future<void> _save() async {
     final silent = _silentMinutes;
     if (silent == null) {
-      setState(() => _error = _silentProblem);
+      setState(() => _error = silentMinutesProblem);
       return;
     }
     setState(() {
@@ -546,29 +546,13 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
     }
   }
 
-  static const _silentProblem =
-      'Expect a message every 1 to 10080 minutes (a week), or leave it '
-      'empty for no check.';
-
   /// How often it must send something before System health calls it
   /// silent: for panels that print a regular test, and brokers that
   /// should never go quiet.
-  Widget _silentField() => TextField(
+  Widget _silentField() => silentMinutesField(
     key: const ValueKey('silent minutes'),
     controller: _silent,
-    keyboardType: TextInputType.number,
-    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-    decoration: InputDecoration(
-      labelText: 'Expect a message every (minutes)',
-      hintText: 'No check',
-      helperText:
-          'Quiet for longer, it shows as silent in System health. Leave it '
-          'empty for no check.',
-      helperMaxLines: 2,
-      errorText: _silentMinutes == null ? _silentProblem : null,
-      errorMaxLines: 2,
-    ),
-    onChanged: (_) => setState(() {}),
+    onChanged: () => setState(() {}),
   );
 
   Widget _kindField(String label) => DropdownButtonFormField<String>(

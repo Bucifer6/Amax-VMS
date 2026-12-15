@@ -2572,8 +2572,10 @@ class _Doors implements DoorSource {
     ),
   ];
   @override
-  Future<AccessSystem> addAccessSystem(String name) async =>
-      AccessSystem(id: 2, name: name, token: 'acs_example');
+  Future<AccessSystem> addAccessSystem(
+    String name, {
+    int silentMinutes = 0,
+  }) async => AccessSystem(id: 2, name: name, token: 'acs_example');
   @override
   Future<AccessSystem> newAccessToken(int id) async =>
       AccessSystem(id: id, name: 'x');
@@ -2599,6 +2601,7 @@ class _Doors implements DoorSource {
     String? password,
     String? clientId,
     bool? disabled,
+    int? silentMinutes,
     bool trustNewCertificate = false,
   }) async => AccessSystem(id: id, name: name ?? 'x');
 

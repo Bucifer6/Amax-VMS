@@ -677,14 +677,14 @@ class _Summary extends StatelessWidget {
           for (final i in o.integrations)
             _Item(
               name: i.name.isEmpty ? 'Integration ${i.id}' : i.name,
-              state: _linkState(i.state, silent: true),
+              state: _linkState(i.state),
               detail: [
                 integrationTypes[i.kind]?.$1 ?? i.kind,
                 i.lastMessageAt == null
                     ? 'no message yet'
                     : 'last message ${formatAgo(i.lastMessageAt!, now)}',
                 if (i.silentMinutes > 0)
-                  'expects one every ${_minutes(i.silentMinutes)}',
+                  'expects one every ${formatEvery(i.silentMinutes)}',
                 if (i.error.isNotEmpty) i.error,
               ].where((s) => s.isNotEmpty).join(' · '),
             ),
@@ -711,6 +711,14 @@ class _Summary extends StatelessWidget {
                 a.lastEventAt == null
                     ? 'no door event yet'
                     : 'last door event ${formatAgo(a.lastEventAt!, now)}',
+                // A system that sends its events may also send just to
+                // say it is there; that is what keeps it from going quiet.
+                if (a.silentMinutes > 0) ...[
+                  a.lastContactAt == null
+                      ? 'no message yet'
+                      : 'last message ${formatAgo(a.lastContactAt!, now)}',
+                  'expects a message every ${formatEvery(a.silentMinutes)}',
+                ],
                 if (a.error.isNotEmpty) a.error,
               ].where((s) => s.isNotEmpty).join(' · '),
             ),
@@ -776,29 +784,16 @@ class _Summary extends StatelessWidget {
     'acm': 'Avigilon ACM',
   };
 
-  static String _minutes(int m) {
-    if (m % (24 * 60) == 0) {
-      final d = m ~/ (24 * 60);
-      return d == 1 ? 'day' : '$d days';
-    }
-    if (m % 60 == 0) {
-      final h = m ~/ 60;
-      return h == 1 ? 'hour' : '$h hours';
-    }
-    return m == 1 ? 'minute' : '$m minutes';
-  }
-
   static String _day(BuildContext context, DateTime t) =>
       MaterialLocalizations.of(context).formatShortDate(t);
 
-  /// A link's state in a word, with its level; null level for off.
-  static (HealthLevel?, String) _linkState(
-    String state, {
-    bool silent = false,
-  }) => switch (state) {
+  /// An integration's or access system's state in a word, with its
+  /// level; null level for off. Silent: it sent nothing for longer than
+  /// it should.
+  static (HealthLevel?, String) _linkState(String state) => switch (state) {
     'connected' => (HealthLevel.ok, 'Connected'),
     'disconnected' => (HealthLevel.warning, 'Not connected'),
-    'silent' when silent => (HealthLevel.warning, 'Silent'),
+    'silent' => (HealthLevel.warning, 'Silent'),
     'off' => (null, 'Off'),
     '' => (null, 'Not known'),
     _ => (null, state),

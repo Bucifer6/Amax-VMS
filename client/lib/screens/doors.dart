@@ -731,6 +731,9 @@ class AccessSystemsDialog extends StatefulWidget {
 
 class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
   final _name = TextEditingController();
+
+  /// How often a new system that sends its events must send something.
+  final _silent = TextEditingController();
   List<AccessSystem>? _systems;
   String? _error;
 
@@ -746,7 +749,16 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
   @override
   void dispose() {
     _name.dispose();
+    _silent.dispose();
     super.dispose();
+  }
+
+  /// Whether the server can expect messages from systems that send their
+  /// events. Servers before the check leave it out of every system; with
+  /// none to tell by, the field shows and an older server ignores it.
+  bool get _watchesSilence {
+    final list = _systems ?? const <AccessSystem>[];
+    return list.isEmpty || list.any((s) => s.watchesSilence);
   }
 
   Future<void> _load() async {
@@ -795,6 +807,10 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
     final theme = Theme.of(context);
     final systems = _systems;
     final token = _token;
+    final heartbeat = _watchesSilence
+        ? ' Between events, a system can send {"heartbeat": true} to say it '
+              'is still there.'
+        : '';
     return AlertDialog(
       title: const Text('Access control systems'),
       content: SizedBox(
@@ -813,7 +829,7 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
                 '"Authorization: Bearer <token>" and a body such as '
                 '{"door": "12", "door_name": "Front door", "event": '
                 '"granted", "person": "Jane Smith"}. Events: granted, '
-                'denied, forced, held, opened, closed.',
+                'denied, forced, held, opened, closed.$heartbeat',
                 style: theme.textTheme.bodySmall,
               ),
               if (token != null) ...[
@@ -869,7 +885,16 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
                   trailing: PopupMenuButton<String>(
                     tooltip: 'System settings',
                     onSelected: (v) async {
-                      if (v == 'edit') {
+                      if (v == 'change') {
+                        final saved = await showDialog<bool>(
+                          context: context,
+                          builder: (_) => PushSystemDialog(
+                            source: widget.source,
+                            system: s,
+                          ),
+                        );
+                        if (saved == true) _load();
+                      } else if (v == 'edit') {
                         final saved = await showDialog<bool>(
                           context: context,
                           builder: (_) => ConnectSystemDialog(
@@ -936,11 +961,17 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
                             value: 'trust',
                             child: Text('Trust new certificate'),
                           ),
-                      ] else
+                      ] else ...[
+                        if (s.watchesSilence)
+                          const PopupMenuItem(
+                            value: 'change',
+                            child: Text('Change'),
+                          ),
                         const PopupMenuItem(
                           value: 'token',
                           child: Text('New token'),
                         ),
+                      ],
                       const PopupMenuItem(
                         value: 'remove',
                         child: Text('Remove'),
@@ -970,31 +1001,43 @@ class _AccessSystemsDialogState extends State<AccessSystemsDialog> {
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _name,
-                      decoration: const InputDecoration(
-                        labelText: 'New system name',
-                        hintText: 'Main building ACS',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: () => _do(() async {
+              TextField(
+                controller: _name,
+                decoration: const InputDecoration(
+                  labelText: 'New system name',
+                  hintText: 'Main building ACS',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              if (_watchesSilence) ...[
+                const SizedBox(height: 12),
+                silentMinutesField(
+                  key: const ValueKey('new system silent minutes'),
+                  controller: _silent,
+                  onChanged: () => setState(() {}),
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ],
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton(
+                  onPressed: switch (parseSilentMinutes(_silent.text)) {
+                    final minutes? => () => _do(() async {
                       final s = await widget.source.addAccessSystem(
                         _name.text.trim(),
+                        silentMinutes: _watchesSilence ? minutes : 0,
                       );
                       _name.clear();
+                      _silent.clear();
                       return s;
                     }),
-                    child: const Text('Add'),
-                  ),
-                ],
+                    null => null,
+                  },
+                  child: const Text('Add'),
+                ),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
@@ -1020,9 +1063,12 @@ String _message(Object e) => errorText(e);
 /// is doing.
 String _systemLine(BuildContext context, AccessSystem s, {DateTime? now}) {
   if (!s.connected) {
-    return s.lastSeen == null
+    final heard = s.lastSeen == null
         ? 'Has not sent anything yet'
         : 'Last event ${formatWhen(context, s.lastSeen!)}';
+    return s.silentMinutes > 0
+        ? '$heard · expects a message every ${formatEvery(s.silentMinutes)}'
+        : heard;
   }
   final kind = accessKindLabels[s.kind] ?? s.kind;
   final st = s.status;
@@ -1041,6 +1087,120 @@ String _systemLine(BuildContext context, AccessSystem s, {DateTime? now}) {
       ? ''
       : '. Last door event ${formatAgo(last, now ?? DateTime.now())}';
   return '$kind at ${s.address}\n$state$events';
+}
+
+/// Changes a system that sends its events: its name, and how often it
+/// must send something before System health says it has gone quiet.
+class PushSystemDialog extends StatefulWidget {
+  const PushSystemDialog({
+    super.key,
+    required this.source,
+    required this.system,
+  });
+
+  final DoorSource source;
+  final AccessSystem system;
+
+  @override
+  State<PushSystemDialog> createState() => _PushSystemDialogState();
+}
+
+class _PushSystemDialogState extends State<PushSystemDialog> {
+  late final _name = TextEditingController(text: widget.system.name);
+  late final _silent = TextEditingController(
+    text: widget.system.silentMinutes > 0
+        ? '${widget.system.silentMinutes}'
+        : '',
+  );
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _silent.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final minutes = parseSilentMinutes(_silent.text);
+    if (minutes == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.source.updateAccessSystem(
+        widget.system.id,
+        name: _name.text.trim(),
+        silentMinutes: minutes,
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = _message(e);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final valid = parseSilentMinutes(_silent.text) != null;
+    return AlertDialog(
+      title: Text('Change ${widget.system.name}'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _name,
+                decoration: const InputDecoration(
+                  labelText: 'Name',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+              silentMinutesField(
+                key: const ValueKey('silent minutes'),
+                controller: _silent,
+                onChanged: () => setState(() {}),
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Between events, it can send {"heartbeat": true} with its '
+                'token to say it is still there.',
+                style: theme.textTheme.bodySmall,
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _busy || !valid ? null : _save,
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
 }
 
 /// [address] as the server keeps a system's address, to tell whether it

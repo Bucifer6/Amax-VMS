@@ -262,6 +262,7 @@ class HealthAccessSystem {
     this.state = '',
     this.lastEventAt,
     this.lastContactAt,
+    this.silentMinutes = 0,
     this.error = '',
   });
 
@@ -271,8 +272,12 @@ class HealthAccessSystem {
   /// `push` (sends events with its token), `2n`, `net2` or `acm`.
   final String kind;
 
-  /// `connected`, `disconnected` or `off`.
+  /// `connected`, `disconnected`, `silent` (a push system that sent
+  /// nothing for longer than [silentMinutes]) or `off`.
   final String state;
+
+  /// How often a push system must send something; 0 for no check.
+  final int silentMinutes;
 
   /// Its newest door event.
   final DateTime? lastEventAt;
@@ -289,6 +294,7 @@ class HealthAccessSystem {
         state: _text(j['state']),
         lastEventAt: _time(j['last_event_at']),
         lastContactAt: _time(j['last_contact_at']),
+        silentMinutes: _int(j['silent_minutes']),
         error: _text(j['error']),
       );
 }

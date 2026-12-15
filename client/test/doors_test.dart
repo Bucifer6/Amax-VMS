@@ -77,14 +77,23 @@ class FakeDoors implements DoorSource {
   @override
   Future<List<AccessSystem>> accessSystems() async => List.of(systems);
 
+  final added = <Map<String, Object?>>[];
+
   @override
-  Future<AccessSystem> addAccessSystem(String name) async {
+  Future<AccessSystem> addAccessSystem(
+    String name, {
+    int silentMinutes = 0,
+  }) async {
+    added.add({'name': name, 'silent_minutes': silentMinutes});
     final s = AccessSystem(
       id: systems.length + 1,
       name: name,
       token: 'acs_secret',
+      silentMinutes: silentMinutes,
     );
-    systems.add(AccessSystem(id: s.id, name: name));
+    systems.add(
+      AccessSystem(id: s.id, name: name, silentMinutes: silentMinutes),
+    );
     return s;
   }
 
@@ -133,6 +142,7 @@ class FakeDoors implements DoorSource {
     String? password,
     String? clientId,
     bool? disabled,
+    int? silentMinutes,
     bool trustNewCertificate = false,
   }) async {
     updates.add({
@@ -140,8 +150,19 @@ class FakeDoors implements DoorSource {
       'disabled': disabled,
       'password': password,
       'address': ?address,
+      'name': ?(silentMinutes == null ? null : name),
+      'silent_minutes': ?silentMinutes,
     });
-    return systems.firstWhere((s) => s.id == id);
+    final i = systems.indexWhere((s) => s.id == id);
+    if (silentMinutes != null) {
+      final s = systems[i];
+      systems[i] = AccessSystem(
+        id: s.id,
+        name: name ?? s.name,
+        silentMinutes: silentMinutes,
+      );
+    }
+    return systems[i];
   }
 
   @override
@@ -438,6 +459,112 @@ void main() {
     expect(doors.updates.single['address'], '192.168.1.60');
     expect(doors.updates.single['password'], 'pw');
     expect(find.text(why), findsNothing);
+  });
+
+  testWidgets('a system that sends its events can be expected to send one '
+      'every so often', (tester) async {
+    final (_, doors) = await pumpDoors(tester);
+    await tester.tap(find.text('Access control systems'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'New system name'),
+      'Main ACS',
+    );
+    final minutes = find.byKey(const ValueKey('new system silent minutes'));
+    expect(
+      find.descendant(
+        of: minutes,
+        matching: find.text('Expect a message every (minutes)'),
+      ),
+      findsOneWidget,
+    );
+    // More than a week is refused before anything is sent.
+    await tester.enterText(minutes, '20000');
+    await tester.pump();
+    const tooLong =
+        'Expect a message every 1 to 10080 minutes (a week), or leave it '
+        'empty for no check.';
+    expect(find.text(tooLong), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Add'))
+          .onPressed,
+      isNull,
+    );
+    await tester.enterText(minutes, '60');
+    await tester.pump();
+    expect(find.text(tooLong), findsNothing);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(doors.added.single, {'name': 'Main ACS', 'silent_minutes': 60});
+    expect(
+      find.text('Has not sent anything yet · expects a message every hour'),
+      findsOneWidget,
+    );
+
+    // Changed from its menu; left empty, it is not checked.
+    await tester.tap(find.byTooltip('System settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change'));
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+      of: find.byType(PushSystemDialog),
+      matching: find.byKey(const ValueKey('silent minutes')),
+    );
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      '60',
+      reason: 'it starts from the saved minutes',
+    );
+    await tester.enterText(field, '');
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(PushSystemDialog),
+        matching: find.widgetWithText(TextField, 'Name'),
+      ),
+      'Head office ACS',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(doors.updates.last, {
+      'system': 1,
+      'disabled': null,
+      'password': null,
+      'name': 'Head office ACS',
+      'silent_minutes': 0,
+    });
+    expect(find.text('Has not sent anything yet'), findsOneWidget);
+    expect(find.text('Head office ACS'), findsOneWidget);
+  });
+
+  testWidgets('a server that can\'t expect messages from access systems '
+      'isn\'t asked to', (tester) async {
+    final (_, doors) = await pumpDoors(tester);
+    // As a server before the check sends its systems: no silent_minutes.
+    doors.systems.add(AccessSystem.fromJson({'id': 1, 'name': 'Old ACS'}));
+    await tester.tap(find.text('Access control systems'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('new system silent minutes')),
+      findsNothing,
+    );
+    await tester.tap(find.byTooltip('System settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Change'), findsNothing);
+  });
+
+  test('access systems read how often they must send something', () {
+    final push = AccessSystem.fromJson({
+      'id': 1,
+      'name': 'ACS',
+      'kind': 'push',
+      'silent_minutes': 90,
+    });
+    expect(push.silentMinutes, 90);
+    expect(push.watchesSilence, isTrue);
+    final old = AccessSystem.fromJson({'id': 2, 'name': 'Old'});
+    expect(old.silentMinutes, 0);
+    expect(old.watchesSilence, isFalse);
   });
 
   test('a system\'s status says when its last door event came', () {

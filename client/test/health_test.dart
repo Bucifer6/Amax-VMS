@@ -71,6 +71,15 @@ final gateDown = problem(
   'Front gate is not connected',
   access: 1,
 );
+final acsSilent = problem(
+  'access.silent:2',
+  'warning',
+  'access',
+  'Main ACS has gone quiet',
+  detail: 'Nothing has come from it for 2 hours.',
+  access: 2,
+  since: const Duration(hours: 1),
+);
 final noBackup = problem(
   'backup.none',
   'warning',
@@ -713,6 +722,71 @@ void main() {
         ),
       );
       expect(opened, ['integrations', 'access', 'backup', 'integrations']);
+      watch.dispose();
+      board.dispose();
+    });
+
+    testWidgets('an access system that has gone quiet shows like a quiet '
+        'integration', (tester) async {
+      final board = await loadedBoard();
+      final src = FakeHealth([acsSilent]);
+      src.answer = {
+        ...src.answer,
+        'access_systems': [
+          {
+            'id': 2,
+            'name': 'Main ACS',
+            'kind': 'push',
+            'state': 'silent',
+            'last_event_at': null,
+            'last_contact_at': ago(const Duration(hours: 2)),
+            'silent_minutes': 60,
+          },
+        ],
+      };
+      final watch = HealthWatch(src, board);
+      final opened = await pumpPage(tester, watch, admin: true);
+      final card = find.byKey(const ValueKey('problem access.silent:2'));
+      expect(
+        find.descendant(of: card, matching: find.text('Access control')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.byIcon(Icons.door_front_door_outlined),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.descendant(of: card, matching: find.text('Open access systems')),
+      );
+      expect(opened, ['access']);
+      expect(watch.overview!.accessSystems.single.silentMinutes, 60);
+      // In the summary: an icon and a word, as for integrations.
+      final summary = find.byKey(const ValueKey('health card Access systems'));
+      expect(
+        find.descendant(of: summary, matching: find.text('Silent')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: summary,
+          matching: find.byIcon(Icons.warning_amber_rounded),
+        ),
+        findsNWidgets(2),
+        reason: 'the card\'s level and the system\'s state',
+      );
+      expect(
+        find.descendant(
+          of: summary,
+          matching: find.text(
+            'Sends events to the server · no door event yet · last message '
+            '2 h ago · expects a message every hour',
+          ),
+        ),
+        findsOneWidget,
+      );
       watch.dispose();
       board.dispose();
     });

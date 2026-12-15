@@ -2816,6 +2816,8 @@ class AccessSystem {
     this.clientId = '',
     this.disabled = false,
     this.status,
+    this.silentMinutes = 0,
+    this.watchesSilence = true,
   });
 
   final int id;
@@ -2823,6 +2825,19 @@ class AccessSystem {
 
   /// push, 2n, net2 or acm.
   final String kind;
+
+  /// For a system that sends its events: how often, in minutes, it must
+  /// send something (an event or a heartbeat) before System health says
+  /// it has gone quiet; 0 for no check. Always 0 for the kinds the server
+  /// connects to, as it watches the connection itself.
+  final int silentMinutes;
+
+  /// Whether the server can expect messages every so often: false for
+  /// servers before the check, which leave [silentMinutes] out.
+  final bool watchesSilence;
+
+  /// The longest [silentMinutes] can be: a week.
+  static const maxSilentMinutes = 7 * 24 * 60;
 
   /// Only set when the system was just added or given a new token.
   final String token;
@@ -2859,6 +2874,8 @@ class AccessSystem {
     status: j['status'] == null
         ? null
         : AccessStatus.fromJson(j['status'] as Map<String, dynamic>),
+    silentMinutes: (j['silent_minutes'] as num?)?.toInt() ?? 0,
+    watchesSilence: j['silent_minutes'] is num,
   );
 }
 
