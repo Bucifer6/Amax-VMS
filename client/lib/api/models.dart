@@ -2062,6 +2062,11 @@ const ruleEvents = {
   'data.received': 'Another system sends data (plates, tills…)',
 };
 
+/// How the app names a rule's event, also one from a newer server that
+/// this app doesn't know.
+String ruleEventLabel(String event) =>
+    ruleEvents[event] ?? 'An event this app doesn\'t know ($event)';
+
 /// [ruleEvents] in the groups the rule editor shows them in.
 const ruleEventGroups = {
   'Video and detection': [
@@ -2182,6 +2187,7 @@ class Rule {
     this.sources = const [],
     this.match = '',
     this.broken = '',
+    this.whenJson,
   });
 
   final int id;
@@ -2194,6 +2200,16 @@ class Rule {
   final String broken;
 
   bool get isBroken => broken.isNotEmpty;
+
+  /// The rule's "when" as the server sent it, kept so that a rule on an
+  /// event this app doesn't know goes back unchanged; null for a rule
+  /// made in the app.
+  final Map<String, dynamic>? whenJson;
+
+  /// Whether the event is one a newer server knows and this app doesn't.
+  /// The app leaves such an event, and all its settings, as they are.
+  bool get isUnknownEvent =>
+      !isBroken && event.isNotEmpty && !ruleEvents.containsKey(event);
 
   /// What the rule is for, for other admins.
   final String description;
@@ -2286,6 +2302,7 @@ class Rule {
     sources: sources,
     match: match,
     broken: broken,
+    whenJson: whenJson,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -2338,6 +2355,7 @@ class Rule {
       ],
       match: when['match'] as String? ?? '',
       broken: j['broken'] as String? ?? '',
+      whenJson: j['when'] is Map ? {...when} : null,
     );
   }
 
@@ -2347,19 +2365,23 @@ class Rule {
     'plan': plan,
     'enabled': enabled,
     'cooldown': cooldown,
-    'when': {
-      'event': event,
-      'kinds': hasKinds ? kinds : const <String>[],
-      'cameras': hasCameras ? cameras : const <int>[],
-      'groups': hasCameras ? groups : const <String>[],
-      'schedule': schedule?.toJson(),
-      'doors': isDoor ? doors : const <int>[],
-      'points': isPoint ? points : const <int>[],
-      'conditions': [for (final c in conditions) c.toJson()],
-      if (isTime) 'times': times,
-      if (isData) 'sources': sources,
-      if (isData) 'match': match,
-    },
+    // An event this app doesn't know goes back as the server sent it, so
+    // saving the rule here loses none of its settings.
+    'when': isUnknownEvent && whenJson != null
+        ? {...whenJson!}
+        : {
+            'event': event,
+            'kinds': hasKinds ? kinds : const <String>[],
+            'cameras': hasCameras ? cameras : const <int>[],
+            'groups': hasCameras ? groups : const <String>[],
+            'schedule': schedule?.toJson(),
+            'doors': isDoor ? doors : const <int>[],
+            'points': isPoint ? points : const <int>[],
+            'conditions': [for (final c in conditions) c.toJson()],
+            if (isTime) 'times': times,
+            if (isData) 'sources': sources,
+            if (isData) 'match': match,
+          },
     'actions': [for (final a in actions) a.toJson()],
   };
 }

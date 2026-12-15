@@ -31,7 +31,7 @@ String describeRule(
   List<Integration> integrations = const [],
 }) {
   final parts = <String>[];
-  var when = ruleEvents[r.event] ?? r.event;
+  var when = ruleEventLabel(r.event);
   if (r.isAlarm && r.kinds.isNotEmpty) {
     final verb = switch (r.event) {
       'alarm.started' => 'Starts',
@@ -657,11 +657,23 @@ class _RuleDialogState extends State<RuleDialog> {
     text: widget.rule?.description ?? '',
   );
   // A broken rule comes back with no event, as its settings can't be
-  // read, so it starts again from the usual one.
-  late String _event = switch (widget.rule?.event) {
-    final e? when ruleEvents.containsKey(e) => e,
+  // read, so it starts again from the usual one. An event from a newer
+  // server that this app doesn't know stays as it is.
+  late String _event = switch (widget.rule) {
+    final r? when ruleEvents.containsKey(r.event) || r.isUnknownEvent =>
+      r.event,
     _ => 'alarm.started',
   };
+
+  /// The rule's own event when this app doesn't know it, offered in the
+  /// event list so it can be kept; null otherwise.
+  late final String? _unknownEvent = (widget.rule?.isUnknownEvent ?? false)
+      ? widget.rule!.event
+      : null;
+
+  /// Whether the rule is on the event this app doesn't know, so its
+  /// settings are left as the server sent them.
+  bool get _keepsUnknown => _unknownEvent != null && _event == _unknownEvent;
   late final Set<String> _kinds = {...?widget.rule?.kinds};
   late final Set<int> _cams = {...?widget.rule?.cameras};
   late final Set<String> _groups = {...?widget.rule?.groups};
@@ -729,7 +741,8 @@ class _RuleDialogState extends State<RuleDialog> {
     }
     // No cameras and no groups is saved as any camera, which is not what
     // turning "Any camera" off asked for.
-    if (Rule(name: '', event: _event).hasCameras &&
+    if (!_keepsUnknown &&
+        Rule(name: '', event: _event).hasCameras &&
         !_anyCamera &&
         _cams.isEmpty &&
         _groups.isEmpty) {
@@ -796,6 +809,7 @@ class _RuleDialogState extends State<RuleDialog> {
         : const [],
     sources: _sources.toList()..sort(),
     match: _match.text.trim(),
+    whenJson: _keepsUnknown ? widget.rule!.whenJson : null,
     actions: [for (final a in _actions) a.action],
     cooldown: _cooldown,
     doors: _doors.toList()..sort(),
@@ -829,6 +843,7 @@ class _RuleDialogState extends State<RuleDialog> {
     final theme = Theme.of(context);
     final probe = Rule(name: '', event: _event);
     final isAlarm = probe.isAlarm;
+    final keep = _keepsUnknown;
     final kindChoices = <String, String>{
       if (isAlarm) ...{
         for (final k in alarmKinds)
@@ -908,6 +923,8 @@ class _RuleDialogState extends State<RuleDialog> {
               initialValue: _event,
               decoration: const InputDecoration(labelText: 'Event'),
               items: [
+                if (_unknownEvent case final e?)
+                  DropdownMenuItem(value: e, child: Text(ruleEventLabel(e))),
                 for (final g in ruleEventGroups.entries) ...[
                   DropdownMenuItem(
                     value: '#${g.key}',
@@ -931,6 +948,7 @@ class _RuleDialogState extends State<RuleDialog> {
                 ],
               ],
               selectedItemBuilder: (_) => [
+                if (_unknownEvent case final e?) Text(ruleEventLabel(e)),
                 for (final g in ruleEventGroups.entries) ...[
                   Text(g.key),
                   for (final k in g.value) Text(ruleEvents[k] ?? k),
@@ -945,6 +963,16 @@ class _RuleDialogState extends State<RuleDialog> {
                 _event = v;
               }),
             ),
+            if (keep) ...[
+              const SizedBox(height: 8),
+              Text(
+                'This app doesn\'t know this event, so it leaves the event '
+                'and its settings as they are. You can change the name, '
+                'how often it runs, what it does and the response plan, or '
+                'pick another event.',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
             if (probe.isTaught && kindChoices.isEmpty) ...[
               const SizedBox(height: 8),
               Text(
@@ -1125,7 +1153,7 @@ class _RuleDialogState extends State<RuleDialog> {
                 ],
               ),
             ],
-            if (probe.hasCameras) ...[
+            if (probe.hasCameras && !keep) ...[
               _section('Cameras'),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -1149,7 +1177,7 @@ class _RuleDialogState extends State<RuleDialog> {
                 onChanged: (v) => setState(() => _anyCamera = v),
               ),
             ],
-            if (probe.hasCameras && !_anyCamera) ...[
+            if (probe.hasCameras && !keep && !_anyCamera) ...[
               if (_allGroups.isNotEmpty) ...[
                 Text('Groups', style: theme.textTheme.bodySmall),
                 const SizedBox(height: 4),
@@ -1186,93 +1214,99 @@ class _RuleDialogState extends State<RuleDialog> {
                 ],
               ),
             ],
-            _section('Only while'),
-            for (final (i, c) in _conditions.indexed)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: DropdownButtonFormField<int>(
-                        isExpanded: true,
-                        initialValue: points.any((p) => p.id == c.pointId)
-                            ? c.pointId
-                            : null,
-                        decoration: const InputDecoration(
-                          labelText: 'Detector or zone',
-                        ),
-                        items: [
-                          for (final p in points)
-                            DropdownMenuItem(value: p.id, child: Text(p.name)),
-                        ],
-                        onChanged: (v) => setState(
-                          () => _conditions[i] = RuleCondition(
-                            pointId: v!,
-                            state: c.state,
+            if (!keep) ...[
+              _section('Only while'),
+              for (final (i, c) in _conditions.indexed)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: DropdownButtonFormField<int>(
+                          isExpanded: true,
+                          initialValue: points.any((p) => p.id == c.pointId)
+                              ? c.pointId
+                              : null,
+                          decoration: const InputDecoration(
+                            labelText: 'Detector or zone',
                           ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 2,
-                      child: DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: c.state,
-                        decoration: const InputDecoration(labelText: 'Is'),
-                        items: [
-                          for (final e in _pointStates.entries)
-                            DropdownMenuItem(
-                              value: e.key,
-                              child: Text(e.value),
+                          items: [
+                            for (final p in points)
+                              DropdownMenuItem(
+                                value: p.id,
+                                child: Text(p.name),
+                              ),
+                          ],
+                          onChanged: (v) => setState(
+                            () => _conditions[i] = RuleCondition(
+                              pointId: v!,
+                              state: c.state,
                             ),
-                        ],
-                        onChanged: (v) => setState(
-                          () => _conditions[i] = RuleCondition(
-                            pointId: c.pointId,
-                            state: v!,
                           ),
                         ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: 'Remove this condition',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () => setState(() => _conditions.removeAt(i)),
-                    ),
-                  ],
-                ),
-              ),
-            if (points.isEmpty && _conditions.isEmpty)
-              Text(
-                'Conditions use detectors and zones from integrations, such '
-                'as “only while the intruder alarm is set”. Add an '
-                'integration first.',
-                style: theme.textTheme.bodySmall,
-              )
-            else if (_conditions.length < 10)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () => setState(
-                    () => _conditions.add(
-                      RuleCondition(pointId: points.first.id),
-                    ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: c.state,
+                          decoration: const InputDecoration(labelText: 'Is'),
+                          items: [
+                            for (final e in _pointStates.entries)
+                              DropdownMenuItem(
+                                value: e.key,
+                                child: Text(e.value),
+                              ),
+                          ],
+                          onChanged: (v) => setState(
+                            () => _conditions[i] = RuleCondition(
+                              pointId: c.pointId,
+                              state: v!,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove this condition',
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () =>
+                            setState(() => _conditions.removeAt(i)),
+                      ),
+                    ],
                   ),
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add a condition'),
                 ),
-              ),
-            if (!probe.isTime) _section('Times'),
-            if (!probe.isTime)
+              if (points.isEmpty && _conditions.isEmpty)
+                Text(
+                  'Conditions use detectors and zones from integrations, such '
+                  'as “only while the intruder alarm is set”. Add an '
+                  'integration first.',
+                  style: theme.textTheme.bodySmall,
+                )
+              else if (_conditions.length < 10)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => setState(
+                      () => _conditions.add(
+                        RuleCondition(pointId: points.first.id),
+                      ),
+                    ),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add a condition'),
+                  ),
+                ),
+            ],
+            if (!probe.isTime && !keep) _section('Times'),
+            if (!probe.isTime && !keep)
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Only at some times'),
                 value: _scheduled,
                 onChanged: (v) => setState(() => _scheduled = v),
               ),
-            if (_scheduled && !probe.isTime)
+            if (_scheduled && !probe.isTime && !keep)
               ScheduleEditor(
                 schedule: _schedule,
                 onChanged: (v) => setState(() => _schedule = v),
@@ -1286,7 +1320,7 @@ class _RuleDialogState extends State<RuleDialog> {
                     ? 'How often, for each door'
                     : probe.isPoint
                     ? 'How often, for each detector or zone'
-                    : probe.hasCameras
+                    : probe.hasCameras && !keep
                     ? 'How often, for each camera'
                     : 'How often',
               ),

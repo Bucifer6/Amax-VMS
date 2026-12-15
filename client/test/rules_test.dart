@@ -777,6 +777,106 @@ void main() {
     expect(find.textContaining('Broken, so it never runs'), findsNothing);
   });
 
+  testWidgets('a rule on an event from a newer server keeps it when saved', (
+    tester,
+  ) async {
+    // As a newer server sends a rule on an event this app doesn't know,
+    // with settings this app doesn't know either.
+    final when = {
+      'event': 'lift.stuck',
+      'kinds': ['lift_a', 'lift_b'],
+      'cameras': [1],
+      'groups': <String>[],
+      'schedule': {
+        'days': [1, 2],
+        'from': '08:00',
+        'to': '18:00',
+      },
+      'doors': [4],
+      'points': <int>[],
+      'conditions': <Map<String, dynamic>>[],
+      'floors': [3, 4],
+    };
+    final rule = Rule.fromJson({
+      'id': 7,
+      'name': 'Lift stuck',
+      'enabled': true,
+      'cooldown': 300,
+      'when': when,
+      'actions': [
+        {'type': 'bookmark', 'camera_id': 0},
+      ],
+    });
+    final f = await pump(tester, rules: [rule]);
+    expect(
+      find.textContaining("An event this app doesn't know (lift.stuck)"),
+      findsOne,
+    );
+    // Turning it off from the list keeps the event too.
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Lift stuck'),
+        matching: find.byType(Switch),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(f.saved.last['when'], when);
+    expect(f.saved.last['enabled'], isFalse);
+
+    await tester.tap(find.text('Lift stuck'));
+    await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(
+        DropdownButtonFormField<String>,
+        "An event this app doesn't know (lift.stuck)",
+      ),
+      findsOne,
+    );
+    expect(find.textContaining('leaves the event and its settings'), findsOne);
+    // Its settings can't be changed here, so they aren't shown.
+    expect(find.widgetWithText(SwitchListTile, 'Any camera'), findsNothing);
+    expect(find.text('Only at some times'), findsNothing);
+    // Everything else can change.
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Lift stuck at night',
+    );
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Raise an alarm'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final j = f.saved.last;
+    expect(j['name'], 'Lift stuck at night');
+    expect(j['cooldown'], 300);
+    expect(j['when'], when);
+    expect((j['actions'] as List).map((a) => a['type']), ['bookmark', 'alarm']);
+    expect(
+      f.rules_.singleWhere((r) => r.id == 7).event,
+      'lift.stuck',
+      reason: 'the saved rule still has the event',
+    );
+
+    // Picking a known event makes it an ordinary rule.
+    await tester.tap(find.text('Lift stuck at night'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A camera goes offline').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('leaves the event and its settings'),
+      findsNothing,
+    );
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    expect(f.saved.last['when']['event'], 'camera.offline');
+    expect(f.saved.last['when'], isNot(contains('floors')));
+  });
+
   testWidgets('a rule acknowledges only the kinds of alarm picked', (
     tester,
   ) async {
