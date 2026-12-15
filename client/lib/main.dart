@@ -134,7 +134,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     final list = _sessions.signedIn;
     if (list.isEmpty) return;
     final n = ++_opening;
-    final ws = await Workspace.open(list);
+    final ws = await Workspace.open(list, servers: _sessions.book.servers);
     if (!mounted || n != _opening) {
       ws.dispose();
       return;

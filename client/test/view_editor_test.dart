@@ -412,4 +412,27 @@ void main() {
     expect(find.text('Camera not available'), findsOneWidget);
     board.dispose();
   });
+
+  testWidgets('a tile whose server is signed out says so', (tester) async {
+    setSize(tester, const Size(1600, 1000));
+    final board = Board(FakeSource());
+    await board.refresh();
+    final views = Views([
+      CameraView(name: 'Site', columns: 2, cells: [1, 99]),
+    ]);
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        admin,
+        actions: VmsActions(
+          missingText: (id) => id == 99 ? 'Not signed in to Depot' : null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Not signed in to Depot'), findsOneWidget);
+    expect(find.text('Camera not available'), findsNothing);
+    board.dispose();
+  });
 }

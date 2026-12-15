@@ -8,6 +8,7 @@ import 'screens/playback.dart';
 import 'state/alarm_tiles.dart';
 import 'state/board.dart';
 import 'state/data_saver.dart';
+import 'state/servers.dart';
 import 'state/sessions.dart';
 import 'state/views.dart';
 import 'ui/privacy.dart';
@@ -21,7 +22,7 @@ typedef CameraRoute = ({ApiClient client, MediaInfo media, User user, int id});
 
 /// What the app shows once signed in: one server, or several together.
 class Workspace {
-  Workspace._(this.sessions, this.board, this.views, this.fleet);
+  Workspace._(this.sessions, this.board, this.views, this.fleet, this._servers);
 
   /// The servers shown, home first. The home server answers everything
   /// that is not about one camera: settings, maps, doors, search.
@@ -41,9 +42,14 @@ class Workspace {
   /// Loads the cameras of [sessions] (home first) and the saved views.
   /// With [readOnlyViews], changes to views are not saved: for extra
   /// windows, which show the views the main window keeps.
+  ///
+  /// [servers] is the server list: it names the servers of a fleet's
+  /// views that are not signed in now, and the cameras of servers no
+  /// longer in it leave the views. Without it, those cameras stay.
   static Future<Workspace> open(
     List<Session> sessions, {
     bool readOnlyViews = false,
+    List<ServerEntry>? servers,
   }) async {
     final home = sessions.first;
     FleetSource? fleet;
@@ -66,11 +72,30 @@ class Workspace {
     final views =
         (saved == null ? null : Views.decode(saved, onSave: save)) ??
         Views.starter([for (final c in board.cameras) c.id], onSave: save);
-    keepViewsInStep(board, views, fleet: fleet);
+    keepViewsInStep(
+      board,
+      views,
+      fleet: fleet,
+      savedSlots: servers == null ? null : {for (final e in servers) e.slot},
+    );
     // New alarms come up on live tiles until acknowledged.
     AlarmTiles(board, views);
-    return Workspace._(sessions, board, views, fleet);
+    return Workspace._(
+      sessions,
+      board,
+      views,
+      fleet,
+      List<ServerEntry>.unmodifiable(servers ?? const <ServerEntry>[]),
+    );
   }
+
+  /// The server list as it was when the workspace opened.
+  final List<ServerEntry> _servers;
+
+  /// Why a view's camera can't be shown, when the app knows; see
+  /// [missingCameraText].
+  String? missingText(int cameraId) =>
+      missingCameraText(cameraId, fleet, _servers);
 
   CameraRoute route(int cameraId) {
     final f = fleet;
@@ -120,13 +145,25 @@ String viewStoreAddress(List<Session> sessions) {
 /// camera list loads. Nothing is taken out when the list did not load, and
 /// in a [fleet] cameras of a server that did not answer stay: they come
 /// back when it does, rather than being lost while it restarts.
-void keepViewsInStep(Board board, Views views, {FleetSource? fleet}) {
+///
+/// The fleet's views are kept for the same home server whichever others
+/// are signed in, so cameras of a server not signed in to now stay too:
+/// they come back when it is signed in again. Only once it is removed
+/// from the list, so that its slot is not in [savedSlots], do they go.
+/// Without [savedSlots] they always stay.
+void keepViewsInStep(
+  Board board,
+  Views views, {
+  FleetSource? fleet,
+  Set<int>? savedSlots,
+}) {
   int? seen;
   bool unanswered(int id) {
     for (final s in fleet?.sites ?? const <FleetSite>[]) {
       if (s.owns(id)) return s.error != null;
     }
-    return false;
+    final away = _awaySlot(id, fleet);
+    return away != null && (savedSlots == null || savedSlots.contains(away));
   }
 
   void prune() {
@@ -140,6 +177,26 @@ void keepViewsInStep(Board board, Views views, {FleetSource? fleet}) {
 
   prune();
   board.addListener(prune);
+}
+
+/// Why a view's camera can't be shown, when the app knows: its server is
+/// one of the [fleet]'s, kept in the [saved] list, but not signed in to
+/// now. Null otherwise.
+String? missingCameraText(int id, FleetSource? fleet, List<ServerEntry> saved) {
+  final slot = _awaySlot(id, fleet);
+  if (slot == null) return null;
+  final e = saved.where((e) => e.slot == slot).firstOrNull;
+  return e == null ? null : 'Not signed in to ${e.label}';
+}
+
+/// The slot of the server an app-wide camera id in a [fleet]'s views
+/// belongs to, when that server is not part of the fleet now; else null.
+/// The home server keeps its own ids, and the others' ids carry their
+/// slot (see [fleetSites]).
+int? _awaySlot(int id, FleetSource? fleet) {
+  if (fleet == null || isHomeId(id)) return null;
+  if (fleet.sites.any((s) => s.owns(id))) return null;
+  return id ~/ siteStride;
 }
 
 /// What the Live page and tiles do, with calls about each camera sent to
@@ -214,6 +271,7 @@ VmsActions workspaceActions(Workspace ws) {
 
   return VmsActions(
     webPage: platformWebPage,
+    missingText: ws.missingText,
     recordedSpans: (stream, from, to) {
       final r = ws.route(stream.cameraId);
       return r.client.recordings(r.media.playbackPort, stream.path, from, to);

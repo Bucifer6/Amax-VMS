@@ -1402,6 +1402,7 @@ class _Cell extends StatelessWidget {
           body = _EmptyCell(
             selected: selected || hovering,
             missing: id != null,
+            missingText: id == null ? null : actions.missingText?.call(id),
             armed: armed,
             onArm: () => views.arm(index, !armed),
             onPanel: (kind) => _pickPanel(context, kind: kind),
@@ -1931,6 +1932,7 @@ class _EmptyCell extends StatelessWidget {
   const _EmptyCell({
     required this.selected,
     this.missing = false,
+    this.missingText,
     this.armed = false,
     this.onArm,
     this.onPanel,
@@ -1950,6 +1952,9 @@ class _EmptyCell extends StatelessWidget {
   /// True when the tile holds a camera the app can't find now, such as
   /// one on a server that is not answering.
   final bool missing;
+
+  /// Why the camera is missing, when the app knows.
+  final String? missingText;
 
   /// True when alarms come up on this tile; [onArm] switches it.
   final bool armed;
@@ -1982,7 +1987,7 @@ class _EmptyCell extends StatelessWidget {
                     ),
                   Text(
                     missing
-                        ? 'Camera not available'
+                        ? missingText ?? 'Camera not available'
                         : armed
                         ? 'Alarms come up here'
                         : selected

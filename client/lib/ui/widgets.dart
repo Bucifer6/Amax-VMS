@@ -44,7 +44,12 @@ class VmsActions {
     this.buttons,
     this.recordTemplates,
     this.webPage,
+    this.missingText,
   });
+
+  /// Why a tile's camera can't be shown, when the app knows, such as its
+  /// server not being signed in to; null says only that it isn't there.
+  final String? Function(int cameraId)? missingText;
 
   /// Shows a web page inside a live tile; null shows its address with an
   /// Open in browser button, as in tests.
