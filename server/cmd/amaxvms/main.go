@@ -408,6 +408,9 @@ func serve(ctx context.Context, args []string) error {
 			APIUser: apiServer.MediaAPIUser, APIPass: apiServer.MediaAPIPass}
 		apiServer.Monitor = mon
 		go mon.Run(ctx, 3*time.Second)
+		// Open video whose viewer was signed out, disabled, removed or
+		// had the camera taken away closes.
+		go apiServer.RunVideoRevocation(ctx, 30*time.Second)
 		// Cameras added before encrypted links existed move to HTTPS and
 		// RTSPS where they can.
 		go apiServer.SecureCameras(ctx)

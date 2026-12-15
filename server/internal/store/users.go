@@ -486,6 +486,18 @@ func (s *Store) UserForToken(ctx context.Context, token string) (User, time.Time
 // and the session. A session past its lifetime, or unused for
 // SessionIdle, has ended. Using it moves its last use on.
 func (s *Store) UserForSession(ctx context.Context, token string) (User, Session, error) {
+	return s.userForSession(ctx, token, true)
+}
+
+// SessionUser is UserForSession for the server's own checks, such as
+// whether a stream opened with the token may still play: it doesn't move
+// the session's last use on, so the check doesn't keep a session nobody
+// uses from ending.
+func (s *Store) SessionUser(ctx context.Context, token string) (User, Session, error) {
+	return s.userForSession(ctx, token, false)
+}
+
+func (s *Store) userForSession(ctx context.Context, token string, touch bool) (User, Session, error) {
 	if len(token) != 64 {
 		return User{}, Session{}, ErrNotFound
 	}
@@ -503,7 +515,7 @@ func (s *Store) UserForSession(ctx context.Context, token string) (User, Session
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
 		return User{}, Session{}, ErrNotFound
 	}
-	if now.Sub(ses.LastUsed) >= sessionTouch {
+	if touch && now.Sub(ses.LastUsed) >= sessionTouch {
 		ses.LastUsed = now.UTC().Truncate(time.Second)
 		_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET last_seen = ? WHERE token_hash = ?`, ses.LastUsed.Unix(), hashToken(token))
 	}

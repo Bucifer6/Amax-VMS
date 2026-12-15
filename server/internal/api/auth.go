@@ -368,6 +368,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r, "", "logout", "")
+		s.closeRevokedVideoSoon()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -386,6 +387,7 @@ func (s *Server) endMySessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "sessions.end", fmt.Sprintf("%d other sessions", n))
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
 }
 
@@ -409,6 +411,7 @@ func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "sessions.end", fmt.Sprintf("%s: %d sessions", u.Username, n))
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
 }
 
@@ -547,6 +550,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "password.change", "")
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
 
@@ -682,6 +686,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		changed = append(changed, "cameras:"+accessNote(u.Access))
 	}
 	s.audit(r, "", "user.update", u.Username+": "+strings.Join(changed, ", "))
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, u)
 }
 
@@ -702,6 +707,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "user.delete", u.Username)
+	s.closeRevokedVideoSoon()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -751,6 +757,9 @@ func (s *Server) MediaAuthHandler() http.Handler {
 			return
 		}
 		var req struct {
+			// ID is MediaMTX's id for the session, to close the stream
+			// if the viewer's access ends.
+			ID       string `json:"id"`
 			IP       string `json:"ip"`
 			User     string `json:"user"`
 			Password string `json:"password"`
@@ -808,10 +817,14 @@ func (s *Server) MediaAuthHandler() http.Handler {
 				}
 				// Who watched what is in the audit log.
 				s.auditVideo(r.Context(), p, req.Action, req.Path, req.Query, req.IP)
+				// MediaMTX closes the stream when the session would end
+				// by itself; the server closes it sooner if the viewer's
+				// access ends (video_revoke.go).
 				var exp *time.Time
 				if p.Token != "" {
-					if _, e, err := s.Store.UserForToken(r.Context(), token); err == nil {
-						exp = &e
+					exp = s.mediaExpiry(r.Context(), p.Token)
+					if req.Action == "read" {
+						s.noteVideo(req.ID, p.Token, req.Path)
 					}
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"expireAt": exp})

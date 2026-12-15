@@ -164,7 +164,10 @@ type Server struct {
 	accounts accountGuard
 	// intake counts bad tokens sent to the endpoints other systems send
 	// to, apart from sign-ins (see badIntakeToken).
-	intake     loginLimiter
+	intake loginLimiter
+	// video notes the open streams, to close those whose viewer may no
+	// longer watch them (see CloseRevokedVideo).
+	video      videoStreams
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
 	// videoAudited is when each user's live and recorded video was last
 	// audited, by camera.

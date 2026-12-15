@@ -444,6 +444,9 @@ func (m *Monitor) get(ctx context.Context, client *http.Client, path string, out
 		return err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("media API returned %d: %w", res.StatusCode, errNoList)
+	}
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("media API returned %d", res.StatusCode)
 	}
