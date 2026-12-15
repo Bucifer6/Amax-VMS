@@ -445,11 +445,7 @@ func (s *Store) EndAlarm(ctx context.Context, cameraID int64, kind, source strin
 	if err != nil {
 		return Alarm{}, false, err
 	}
-	// An incident that took the alarm while it was going keeps its video
-	// to the end.
-	if _, err := tx.ExecContext(ctx, `UPDATE bookmarks SET end_at = ?
-		WHERE id IN (SELECT bookmark_id FROM incident_items WHERE type = 'alarm' AND ref_id = ? AND bookmark_id != 0) AND start_at < ? AND (end_at IS NULL OR end_at < ?)`,
-		ended, id, ended, ended); err != nil {
+	if err := keepIncidentVideo(ctx, tx, id, ended); err != nil {
 		return Alarm{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -459,11 +455,50 @@ func (s *Store) EndAlarm(ctx context.Context, cameraID int64, kind, source strin
 	return a, err == nil, err
 }
 
+// keepIncidentVideo runs the bookmark of an incident that took an alarm
+// while it was going on to the alarm's end, in Unix milliseconds, so the
+// incident keeps its video to the end.
+func keepIncidentVideo(ctx context.Context, tx *sql.Tx, alarmID, ended int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE bookmarks SET end_at = ?
+		WHERE id IN (SELECT bookmark_id FROM incident_items WHERE type = 'alarm' AND ref_id = ? AND bookmark_id != 0) AND start_at < ? AND (end_at IS NULL OR end_at < ?)`,
+		ended, alarmID, ended, ended)
+	return err
+}
+
 // CloseOpenAlarms ends every open alarm at the given time. The server
 // calls it at start, since it can't know what happened while it was down.
+// Like EndAlarm, it keeps the video of incidents that took them.
 func (s *Store) CloseOpenAlarms(ctx context.Context, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE alarms SET ended_at = MAX(started_at, ?) WHERE ended_at IS NULL`, at.UTC().UnixMilli())
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `UPDATE alarms SET ended_at = MAX(started_at, ?) WHERE ended_at IS NULL RETURNING id, ended_at`, at.UTC().UnixMilli())
+	if err != nil {
+		return err
+	}
+	var closed [][2]int64
+	for rows.Next() {
+		var id, ended int64
+		if err := rows.Scan(&id, &ended); err != nil {
+			rows.Close()
+			return err
+		}
+		closed = append(closed, [2]int64{id, ended})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, c := range closed {
+		if err := keepIncidentVideo(ctx, tx, c[0], c[1]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // AlarmFilter picks which alarms Alarms lists. CameraID 0 means every camera.

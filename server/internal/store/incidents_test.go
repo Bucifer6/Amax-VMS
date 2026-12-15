@@ -461,3 +461,33 @@ func TestIncidentBookmarksAndRetention(t *testing.T) {
 		t.Fatalf("ended alarm: %+v bookmark %+v", items[0], mark)
 	}
 }
+
+// An alarm still going when the server stops is closed at the next start,
+// and an incident that took it keeps its video to then (review F3).
+func TestClosingOpenAlarmsKeepsIncidentVideo(t *testing.T) {
+	is := newIncidentStore(t)
+	ctx := context.Background()
+	in := is.create(t, "Fire", alarmItem(is.alarmB))
+	end := is.t0.Add(2 * time.Hour)
+	if err := is.st.CloseOpenAlarms(ctx, end); err != nil {
+		t.Fatal(err)
+	}
+	_, items, _ := is.st.Incident(ctx, in.ID, nil)
+	mark, err := is.st.Bookmark(ctx, items[0].BookmarkID)
+	if err != nil || mark.End == nil || !mark.End.Equal(end) {
+		t.Fatalf("bookmark: %+v %v", mark, err)
+	}
+	ranges, err := is.st.BookmarkedRanges(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept bool
+	for _, r := range ranges[is.camB] {
+		if !r[0].After(is.alarmB.Started) && !r[1].Before(end) {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("the alarm's video is not all kept: %v", ranges[is.camB])
+	}
+}
