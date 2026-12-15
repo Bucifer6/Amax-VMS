@@ -18,6 +18,25 @@ type RelaySettings struct {
 	// JoinKeySet says whether there is one.
 	JoinKey    string `json:"join_key,omitempty"`
 	JoinKeySet bool   `json:"join_key_set"`
+	// keyFor is the relay the join key was typed for.
+	keyFor string
+}
+
+// storedRelay is the relay settings as saved.
+type storedRelay struct {
+	Address string `json:"address"`
+	JoinKey string `json:"join_key,omitempty"`
+	// KeyFor is the relay the join key was typed for; settings saved
+	// before v0.19.1 have none, and mean their own address.
+	KeyFor string `json:"key_for,omitempty"`
+}
+
+// relayEndpoint is the relay an address names.
+func relayEndpoint(address string) string {
+	if address == "" {
+		return ""
+	}
+	return endpoint(address, "443")
 }
 
 const relayKey = "relay"
@@ -35,21 +54,27 @@ func (s *Store) Relay(ctx context.Context) (RelaySettings, error) {
 	if err != nil {
 		return RelaySettings{}, err
 	}
-	var r RelaySettings
-	if err := json.Unmarshal([]byte(v), &r); err != nil {
+	var saved storedRelay
+	if err := json.Unmarshal([]byte(v), &saved); err != nil {
 		return RelaySettings{}, err
 	}
-	if r.JoinKey != "" {
-		if r.JoinKey, err = s.decrypt(r.JoinKey); err != nil {
+	r := RelaySettings{Address: saved.Address, keyFor: saved.KeyFor}
+	if saved.JoinKey != "" {
+		if r.JoinKey, err = s.decrypt(saved.JoinKey); err != nil {
 			return RelaySettings{}, err
 		}
 		r.JoinKeySet = true
+		if r.keyFor == "" {
+			r.keyFor = relayEndpoint(r.Address)
+		}
 	}
 	return r, nil
 }
 
 // SetRelay saves the relay settings. An empty join key keeps the old one
-// unless clearKey is set.
+// unless clearKey is set, but only for the relay it was typed for: another
+// relay needs it again (ErrJoinKeyAgain). Turning remote access off keeps
+// it for that relay.
 func (s *Store) SetRelay(ctx context.Context, r RelaySettings, clearKey bool) (RelaySettings, error) {
 	r.Address = strings.TrimSpace(r.Address)
 	r.Address = strings.TrimSuffix(strings.TrimPrefix(r.Address, "https://"), "/")
@@ -57,14 +82,20 @@ func (s *Store) SetRelay(ctx context.Context, r RelaySettings, clearKey bool) (R
 		return RelaySettings{}, ErrBadRelay
 	}
 	r.JoinKey = strings.TrimSpace(r.JoinKey)
-	if r.JoinKey == "" && !clearKey {
+	stored := storedRelay{Address: r.Address}
+	switch {
+	case r.JoinKey != "":
+		stored.KeyFor = relayEndpoint(r.Address)
+	case !clearKey:
 		old, err := s.Relay(ctx)
 		if err != nil {
 			return RelaySettings{}, err
 		}
-		r.JoinKey = old.JoinKey
+		if old.JoinKey != "" && r.Address != "" && relayEndpoint(r.Address) != old.keyFor {
+			return RelaySettings{}, ErrJoinKeyAgain
+		}
+		r.JoinKey, stored.KeyFor = old.JoinKey, old.keyFor
 	}
-	stored := RelaySettings{Address: r.Address}
 	if r.JoinKey != "" {
 		enc, err := s.encrypt(r.JoinKey)
 		if err != nil {

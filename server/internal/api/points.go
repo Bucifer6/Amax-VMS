@@ -114,7 +114,8 @@ func (s *Server) addIntegration(w http.ResponseWriter, r *http.Request) {
 
 // updateIntegration replaces an integration's name, settings and whether
 // it is on, and reloads the running integrations. An empty password keeps
-// the saved one unless clear_password is set.
+// the saved one unless clear_password is set; another address, or turning
+// TLS off, needs it again.
 func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -130,6 +131,9 @@ func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ID = id
 	in, err := s.Store.UpdateIntegration(r.Context(), req.Integration, req.ClearPassword)
+	if errors.Is(err, store.ErrIntegrationPasswordAgain) {
+		s.audit(r, "", "integration.update.refused", fmt.Sprintf("integration %d saved password not sent to %s (TLS %v)", id, req.Config.Address, req.Config.TLS))
+	}
 	if s.integrationError(w, "update integration", err) {
 		return
 	}

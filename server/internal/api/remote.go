@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -70,7 +71,8 @@ func (s *Server) getRemote(w http.ResponseWriter, r *http.Request) {
 }
 
 // putRemote saves the relay's address and join key and connects with them;
-// an empty address turns remote access off.
+// an empty address turns remote access off. Another relay needs the join
+// key again.
 func (s *Server) putRemote(w http.ResponseWriter, r *http.Request) {
 	if s.Remote == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "remote access is not available on this server"})
@@ -93,7 +95,10 @@ func (s *Server) putRemote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	set, err := s.Store.SetRelay(r.Context(), store.RelaySettings{Address: req.Address, JoinKey: req.JoinKey}, req.ClearJoinKey)
-	if errors.Is(err, store.ErrBadRelay) {
+	if errors.Is(err, store.ErrJoinKeyAgain) {
+		s.audit(r, "", "remote.update.refused", "saved join key not sent to "+strings.TrimSpace(req.Address))
+	}
+	if errors.Is(err, store.ErrBadRelay) || errors.Is(err, store.ErrJoinKeyAgain) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}

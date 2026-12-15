@@ -287,7 +287,9 @@ func (s *Store) AddIntegration(ctx context.Context, in Integration) (Integration
 
 // UpdateIntegration replaces an integration's name, settings and enabled
 // flag; its type stays. An empty password keeps the saved one unless
-// clearPassword.
+// clearPassword, but only for the address it was typed for, and only
+// while TLS stays on if it was: otherwise it is needed again
+// (ErrIntegrationPasswordAgain).
 func (s *Store) UpdateIntegration(ctx context.Context, in Integration, clearPassword bool) (Integration, error) {
 	old, err := s.Integration(ctx, in.ID, true)
 	if err != nil {
@@ -295,6 +297,9 @@ func (s *Store) UpdateIntegration(ctx context.Context, in Integration, clearPass
 	}
 	in.Type, in.Created = old.Type, old.Created
 	if in.Config.Password == "" && !clearPassword {
+		if old.Config.Password != "" && (endpoint(in.Config.Address, "") != endpoint(old.Config.Address, "") || old.Config.TLS && !in.Config.TLS) {
+			return Integration{}, ErrIntegrationPasswordAgain
+		}
 		in.Config.Password = old.Config.Password
 	}
 	if err := in.Validate(); err != nil {

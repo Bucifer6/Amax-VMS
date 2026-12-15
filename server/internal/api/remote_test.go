@@ -38,10 +38,16 @@ func TestRemoteAccessSettings(t *testing.T) {
 	if fr.address != "relay.example.com" || fr.key != "secret key" {
 		t.Errorf("applied %q %q", fr.address, fr.key)
 	}
-	// Saving without a key keeps it; the media info offers the relay's STUN.
-	doAs(t, ts, token, "PUT", "/api/v1/remote", map[string]any{"address": "relay.example.com:8443"})
-	if fr.key != "secret key" || fr.address != "relay.example.com:8443" {
+	// Saving the same relay without a key keeps it; another port is
+	// another relay, which needs it again (SEC-4). The media info offers
+	// the relay's STUN.
+	doAs(t, ts, token, "PUT", "/api/v1/remote", map[string]any{"address": "relay.example.com:443"})
+	if fr.key != "secret key" || fr.address != "relay.example.com:443" {
 		t.Errorf("kept key: %q %q", fr.address, fr.key)
+	}
+	doAs(t, ts, token, "PUT", "/api/v1/remote", map[string]any{"address": "relay.example.com:8443", "join_key": "secret key"})
+	if fr.key != "secret key" || fr.address != "relay.example.com:8443" {
+		t.Errorf("new port: %q %q", fr.address, fr.key)
 	}
 	if got := s.iceServers(context.Background()); len(got) != 1 || got[0] != "stun:relay.example.com:3478" {
 		t.Errorf("ice servers = %v", got)
