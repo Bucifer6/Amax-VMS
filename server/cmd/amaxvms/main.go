@@ -416,6 +416,9 @@ func serve(ctx context.Context, args []string) error {
 		go apiServer.SecureCameras(ctx)
 	}
 
+	// Webhook deliveries aren't given up for looking old while the clock
+	// has jumped ahead, only after being tried for a day.
+	hooks.SetClockHeld(clockHeld)
 	go pruneAlarms(ctx, db, *retention, clockHeld, log)
 	go pruneAudit(ctx, db, clockHeld, log)
 
