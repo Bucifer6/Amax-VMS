@@ -34,12 +34,17 @@ type segment struct {
 }
 
 // segmentStart reads a segment's start time from its name, which MediaMTX
-// writes in the server's local time followed by its UTC offset (names
-// from before v0.16 have no offset and are read as local time).
+// writes in the server's local time followed by its UTC offset, or Z when
+// that is zero (names from before v0.16 have no offset and are read as
+// local time).
 func segmentStart(name string) (time.Time, bool) {
 	m := segmentFile.FindStringSubmatch(name)
 	if m == nil {
 		return time.Time{}, false
+	}
+	if m[1] == "Z" {
+		t, err := time.ParseInLocation("2006-01-02_15-04-05", name[:19], time.UTC)
+		return t, err == nil
 	}
 	if z := m[1]; z != "" {
 		t, err := time.Parse("2006-01-02_15-04-05-0700", name[:19]+z)
@@ -213,12 +218,14 @@ func FreeUp(dir string, want uint64, space func() (Disk, error), keep Retention,
 // interval until ctx ends. minFree of 0 uses MinFree. policy gives the
 // bookmarked recordings to keep and each camera's retention. report is
 // called after old recordings were deleted. Each pass also checks that
-// the recordings disk is connected (see CheckRecordingsDisk).
+// the recordings disk is connected (see CheckRecordingsDisk), and deletes
+// recordings that a full disk left unreadable (see RemoveUnreadable).
 func (m *Manager) RunStorageGuard(ctx context.Context, interval time.Duration, minFree uint64, policy func(context.Context) (Retention, error), report func(files int, bytes int64, d Disk)) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		m.guard(ctx, minFree, policy, report)
+		m.removeUnreadable(time.Now())
 		select {
 		case <-ctx.Done():
 			return

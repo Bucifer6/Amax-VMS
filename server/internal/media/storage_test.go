@@ -126,6 +126,13 @@ func TestSegmentStartReadsTimeZone(t *testing.T) {
 	if !ok || !got.Equal(time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC)) {
 		t.Fatalf("with zone: %v %v", got, ok)
 	}
+	// MediaMTX writes Z, not +0000, when the server's time is UTC, as it
+	// is in the UK in winter: those names were not read, so retention and
+	// the storage guard left the recordings to fill the disk.
+	got, ok = segmentStart("2026-12-15_07-20-56-410508Z.mp4")
+	if !ok || !got.Equal(time.Date(2026, 12, 15, 7, 20, 56, 0, time.UTC)) {
+		t.Fatalf("UTC: %v %v", got, ok)
+	}
 	got, ok = segmentStart("2026-03-29_01-30-00-000123.mp4")
 	if !ok || !got.Equal(time.Date(2026, 3, 29, 1, 30, 0, 0, time.Local)) {
 		t.Fatalf("old name: %v %v", got, ok)

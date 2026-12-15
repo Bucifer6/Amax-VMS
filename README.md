@@ -351,6 +351,8 @@ Retention goes by the server's clock. If the clock jumps more than a day ahead (
 
 The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes recordings, across all cameras, until there is that much free and another 1% of the disk (at most 10 GB), so it doesn't have to start again a minute later. It takes first from the cameras furthest through their retention, not simply the oldest files, so cameras kept for 90 days don't lose their video to those kept for 14. It never deletes the file a camera is recording into, or recording a bookmark covers. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
 
+If the disk does fill up, recording stops with nowhere to write, and the files the media server was starting are left empty or cut off. One such file makes the media server refuse to list any of that day's recordings for the camera. So each minute the server also deletes the recording files the media server cannot read, once they have gone two minutes without a change. These files hold no video. It logs how many it deleted. The first check after the server starts looks at every recording.
+
 A recordings folder on a disk of its own (one chosen in the app or with `-recordings-dir`) is marked. If that disk drops out (a USB, iSCSI or network disk that unmounts), every camera stops recording until it is back, so the system disk doesn't fill and no video is hidden under the disk once it returns.
 
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).

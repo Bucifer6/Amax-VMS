@@ -23,7 +23,8 @@ import (
 var (
 	pathDir = regexp.MustCompile(`^cam\d+_(hi|lo)$`)
 	// Segments written before v0.16 have no time zone in their name.
-	segmentFile = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d+([+-]\d{4})?\.mp4$`)
+	// MediaMTX writes Z for UTC, not +0000.
+	segmentFile = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d+([+-]\d{4}|Z)?\.mp4$`)
 )
 
 // Retention says how long recordings are kept.

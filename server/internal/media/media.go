@@ -376,6 +376,10 @@ type Manager struct {
 	// early is, by camera, the end of the newest recording the storage
 	// guard deleted before its retention was up.
 	early map[int64]time.Time
+	// unreadableTo is how far the storage guard has checked recordings for
+	// files MediaMTX cannot read (see removeUnreadable). Only the guard's
+	// goroutine uses it.
+	unreadableTo time.Time
 	// diskSpace reads free space; nil uses DiskSpace. Tests replace it.
 	diskSpace func(dir string) (Disk, error)
 }
