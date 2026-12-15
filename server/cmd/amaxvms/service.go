@@ -203,19 +203,66 @@ func isLocalSystem(account string) bool {
 // them already, and warn says why, so an upgrade still starts the server.
 // A service on its own account is given only the folders it didn't have
 // (had), and fails if one can't be given. An account an administrator
-// chose keeps its rights as they are.
-func serviceAccountFor(cur, own string, had, dirs []string, give func(...string) error, warn io.Writer) (string, error) {
+// chose keeps the rights it has to the folders it had, and is given its
+// new folders with own; give's account is the one given them besides
+// own ("" for none).
+func serviceAccountFor(cur, own string, had, dirs []string, give func(account string, dirs ...string) error, warn io.Writer) (string, error) {
 	switch {
 	case isLocalSystem(cur):
-		if err := give(dirs...); err != nil {
+		if err := give("", dirs...); err != nil {
 			fmt.Fprintf(warn, "The service runs as LocalSystem for now: its folders could not be given to %s: %v\n", own, err)
 			return cur, nil
 		}
 		return own, nil
 	case strings.EqualFold(cur, own):
-		return cur, give(newFolders(had, dirs...)...)
+		return cur, give("", newFolders(had, dirs...)...)
+	}
+	// Its rights may come from elsewhere, such as a NAS share that takes
+	// no Windows permissions, so a folder that can't be given doesn't
+	// stop the server.
+	if add := newFolders(had, dirs...); len(add) > 0 {
+		if err := give(cur, add...); err != nil {
+			fmt.Fprintf(warn, "The service runs as %s: its new folders could not be given to it: %v\n", cur, err)
+			for _, d := range add {
+				fmt.Fprintf(warn, "If it can't use one, give it with\n  icacls \"%s\" /grant \"%s\"\n", d, icaclsAccount(cur)+":(OI)(CI)F")
+			}
+		}
 	}
 	return cur, nil
+}
+
+// folderGrants is the icacls command line that limits a folder to the
+// system, administrators and the service's own account, and, when the
+// service runs as an account an administrator chose, that account too.
+// Only they may read the data folder: it holds the admin token, the TLS
+// key and the recordings. The service's own account may change files
+// but not their permissions; an account an administrator chose has full
+// control, as it may be one they use for other things too.
+func folderGrants(dir, own, account string) []string {
+	args := []string{dir, "/inheritance:r",
+		"/grant:r", "*S-1-5-18:(OI)(CI)F",
+		"/grant:r", "*S-1-5-32-544:(OI)(CI)F",
+		"/grant:r", own + ":(OI)(CI)M"}
+	if account != "" && !isLocalSystem(account) && !strings.EqualFold(account, own) {
+		args = append(args, "/grant:r", icaclsAccount(account)+":(OI)(CI)F")
+	}
+	return args
+}
+
+// icaclsAccount names a service's account as icacls takes it: the
+// service manager writes a local account as .\name and the built-in
+// service accounts by names icacls doesn't know, so those go by SID.
+func icaclsAccount(account string) string {
+	switch strings.ToLower(account) {
+	case `nt authority\networkservice`:
+		return "*S-1-5-20"
+	case `nt authority\localservice`:
+		return "*S-1-5-19"
+	}
+	if name, ok := strings.CutPrefix(account, `.\`); ok {
+		return name
+	}
+	return account
 }
 
 // newFolders returns those of dirs that are not in had, leaving out "".

@@ -174,28 +174,19 @@ func stopAndWait(s *mgr.Service) error {
 // installed by earlier releases ran as.
 const serviceAccount = `NT SERVICE\` + serviceName
 
-// folderGrants is the icacls command line that limits a folder to the
-// system, administrators and the service's own account. Only they may
-// read the data folder: it holds the admin token, the TLS key and the
-// recordings. The service may change files but not their permissions.
-func folderGrants(dir string) []string {
-	return []string{dir, "/inheritance:r",
-		"/grant:r", "*S-1-5-18:(OI)(CI)F",
-		"/grant:r", "*S-1-5-32-544:(OI)(CI)F",
-		"/grant:r", serviceAccount + ":(OI)(CI)M"}
-}
-
 // giveFolders gives the data and recordings folders to the service's
-// account. The account exists once the service does, so this comes after
-// the service is created and before it is moved to that account. Giving
-// a folder goes through every file in it, which takes a while on a large
-// recordings disk, so a folder is given once.
-func giveFolders(dirs ...string) error {
+// own account and, when it runs as an account an administrator chose,
+// to that account too (see folderGrants). Its own account exists once
+// the service does, so this comes after the service is created and
+// before it is moved to that account. Giving a folder goes through every
+// file in it, which takes a while on a large recordings disk, so a
+// folder is given once.
+func giveFolders(account string, dirs ...string) error {
 	for _, d := range dirs {
 		if d == "" {
 			continue
 		}
-		if err := runCmd("icacls", folderGrants(d)...); err != nil {
+		if err := runCmd("icacls", folderGrants(d, serviceAccount, account)...); err != nil {
 			return err
 		}
 	}
@@ -205,7 +196,8 @@ func giveFolders(dirs ...string) error {
 // installService sets the service up, or updates the one there, and
 // starts it. Installers run it on an upgrade too, so it keeps an account
 // an administrator chose, such as one with rights to a NAS share for the
-// recordings, and moves only a service on LocalSystem to its own account.
+// recordings, giving it only new folders, and moves only a service on
+// LocalSystem to its own account.
 func installService(exe, dataDir, recDir string, args []string) error {
 	args = append(args, "-log", filepath.Join(dataDir, "amaxvms.log"))
 	m, err := mgr.Connect()
