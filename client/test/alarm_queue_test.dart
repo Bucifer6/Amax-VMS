@@ -12,7 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'alarm_lifecycle_test.dart'
     show LifecycleSource, standardOutcomes, waitingAlarm;
-import 'board_test.dart' show alarmEv;
+import 'board_test.dart' show PagedSource, alarmEv;
 import 'shell_test.dart' show app, setSize, videoActions;
 
 const op = User(id: 3, username: 'op', role: 'operator');
@@ -115,6 +115,93 @@ void main() {
     expect(find.text('Resolve'), findsOneWidget);
     board.dispose();
   });
+
+  testWidgets(
+    'older alarms follow on from the newest, not the oldest waiting',
+    (tester) async {
+      setSize(tester, const Size(1500, 1000));
+      final now = DateTime.now();
+      DateTime ago(int minutes) => now.subtract(Duration(minutes: minutes));
+      // Pages of two: the board holds the newest two and a tamper alarm
+      // still waiting from long ago, with four handled ones in between.
+      final src = PagedSource(pageSize: 2)
+        ..alarmList = [
+          Alarm(
+            id: 99,
+            cameraId: 1,
+            kind: 'tamper',
+            started: now.subtract(const Duration(days: 100)),
+          ),
+          for (var i = 1; i <= 6; i++)
+            Alarm(
+              id: i,
+              cameraId: 1,
+              kind: 'tamper',
+              started: ago(i),
+              ended: now,
+              acked: now,
+            ),
+        ];
+      final board = Board(src);
+      await board.refresh();
+      await tester.pumpWidget(
+        app(board, Views.starter([1]), op, actions: videoActions()),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Alarms').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlarmCard), findsNWidgets(3));
+
+      Future<void> older() async {
+        await tester.scrollUntilVisible(
+          find.text('Load older alarms'),
+          300,
+          scrollable: find
+              .ancestor(
+                of: find.byType(AlarmCard).first,
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.ensureVisible(find.text('Load older alarms'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Load older alarms'));
+        await tester.pumpAndSettle();
+      }
+
+      await older();
+      expect(src.asked.last, ago(2), reason: 'not the waiting alarm\'s start');
+      expect(find.byType(AlarmCard), findsNWidgets(5));
+      await older();
+      expect(src.asked.last, ago(4));
+      expect(find.byType(AlarmCard), findsNWidgets(7));
+      await older();
+      await older();
+      expect(find.text('Load older alarms'), findsNothing);
+      expect(find.byType(AlarmCard), findsNWidgets(7), reason: 'each once');
+
+      // A reload that brings a newer alarm moves where the board's run
+      // starts, so the older ones go rather than leave a gap.
+      src.alarmList.add(
+        Alarm(
+          id: 7,
+          cameraId: 1,
+          kind: 'tamper',
+          started: now,
+          ended: now,
+          acked: now,
+        ),
+      );
+      await board.refresh();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlarmCard), findsNWidgets(3));
+      await older();
+      expect(src.asked.last, ago(1));
+      board.dispose();
+    },
+  );
 
   testWidgets('filters narrow the queue and say what they hide', (
     tester,

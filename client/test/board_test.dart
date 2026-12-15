@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/event_prefs.dart';
@@ -145,6 +146,40 @@ VmsEvent alarmEv(
   data: {'alarm_id': id, 'kind': kind, ...extra},
 );
 
+/// A server that answers alarms a page at a time, newest first, as the
+/// real one does, but with pages of at most [pageSize]. It notes where
+/// each history page (not the waiting list) was asked to end.
+class PagedSource extends FakeSource {
+  PagedSource({this.pageSize = 1 << 30});
+
+  final int pageSize;
+  final asked = <DateTime?>[];
+
+  @override
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    bool unacked = false,
+    int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
+  }) async {
+    if (!unacked) asked.add(before);
+    final list = await super.alarms(
+      cameraId: cameraId,
+      before: before,
+      unacked: unacked,
+      byPriority: byPriority,
+      minPriority: minPriority,
+      state: state,
+    );
+    if (!byPriority) list.sort((a, b) => b.started.compareTo(a.started));
+    return list.take(min(limit, pageSize)).toList();
+  }
+}
+
 VmsEvent ev(String type, int cam, [String role = 'hi']) => VmsEvent(
   id: 'x',
   type: type,
@@ -154,6 +189,64 @@ VmsEvent ev(String type, int cam, [String role = 'hi']) => VmsEvent(
 );
 
 void main() {
+  group('where the history runs unbroken from', () {
+    final now = DateTime.now();
+    Alarm handled(int minutesAgo) => Alarm(
+      id: minutesAgo,
+      cameraId: 1,
+      kind: 'tamper',
+      started: now.subtract(Duration(minutes: minutesAgo)),
+      ended: now,
+      acked: now,
+    );
+
+    test('the oldest of the newest alarms, not the oldest waiting', () async {
+      final src = PagedSource(pageSize: 200)
+        ..alarmList = [
+          Alarm(
+            id: 9999,
+            cameraId: 1,
+            kind: 'tamper',
+            started: now.subtract(const Duration(days: 100)),
+          ),
+          for (var i = 1; i <= 250; i++) handled(i),
+        ];
+      final board = Board(src);
+      await board.refresh();
+      expect(board.alarm(9999)?.waiting, isTrue);
+      expect(board.alarms, hasLength(201));
+      expect(board.historyFrom, now.subtract(const Duration(minutes: 200)));
+      board.dispose();
+    });
+
+    test('just after the newest alarm the board let go of', () async {
+      final src = PagedSource()
+        ..alarmList = [for (var i = 1; i <= 200; i++) handled(i)];
+      final board = Board(src);
+      await board.refresh();
+      final from = now.subtract(const Duration(minutes: 200));
+      expect(board.historyFrom, from);
+      // 801 more motion alarms come and go: the board keeps 1000, so the
+      // oldest handled one goes.
+      for (var id = 1001; id <= 1801; id++) {
+        board.apply(alarmEv('alarm.started', 1, id, 'motion'));
+        board.apply(alarmEv('alarm.ended', 1, id, 'motion'));
+      }
+      expect(board.alarm(200), isNull);
+      expect(board.alarm(199), isNotNull);
+      expect(board.historyFrom, from.add(const Duration(milliseconds: 1)));
+      board.dispose();
+    });
+
+    test('nowhere when the server has no alarms', () async {
+      final board = Board(PagedSource());
+      await board.refresh();
+      expect(board.alarmsLoaded, isTrue);
+      expect(board.historyFrom, isNull);
+      board.dispose();
+    });
+  });
+
   test('tiles follow status and events', () async {
     final src = FakeSource();
     final board = Board(src);

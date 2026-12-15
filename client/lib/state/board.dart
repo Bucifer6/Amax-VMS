@@ -401,6 +401,12 @@ class Board extends ChangeNotifier {
   /// True once the alarms waiting for acknowledgement have been loaded.
   bool alarmsLoaded = false;
 
+  /// Where the board's unbroken run of alarms starts: it holds every
+  /// alarm started from then on, and older ones only while they wait, so
+  /// older alarms are asked for from before it. Null until alarms load,
+  /// and when the server had none.
+  DateTime? historyFrom;
+
   /// An alarm this board knows, by id.
   Alarm? alarmById(int id) => _alarms[id];
 
@@ -691,6 +697,13 @@ class Board extends ChangeNotifier {
       _alarms
         ..clear()
         ..addEntries(results.expand((l) => l).map((a) => MapEntry(a.id, a)));
+      // The newest alarms run unbroken back to the oldest of them; the
+      // waiting ones may be far older, with gaps between.
+      DateTime? from;
+      for (final a in results[0]) {
+        if (from == null || a.started.isBefore(from)) from = a.started;
+      }
+      historyFrom = from;
       alarmsLoaded = true;
       _catchUp();
     } catch (_) {
@@ -1091,8 +1104,16 @@ class Board extends ChangeNotifier {
     // Keep memory bounded: drop the oldest acknowledged or motion alarms.
     if (_alarms.length > 1000) {
       final old = alarms.reversed.where((a) => !a.needsAck && !a.active);
-      for (final a in old.take(_alarms.length - 1000).toList()) {
+      final drop = old.take(_alarms.length - 1000).toList();
+      for (final a in drop) {
         _alarms.remove(a.id);
+      }
+      // The unbroken run now starts after the newest one dropped (the
+      // server's "before" leaves out alarms at that very millisecond).
+      final from = historyFrom;
+      if (drop.isNotEmpty &&
+          (from == null || !drop.last.started.isBefore(from))) {
+        historyFrom = drop.last.started.add(const Duration(milliseconds: 1));
       }
     }
   }

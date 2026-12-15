@@ -292,8 +292,11 @@ class _AlarmsPageState extends State<AlarmsPage> {
   /// Counts the waiting time up while the page is open.
   Timer? _tick;
 
-  /// Older alarms loaded on request, beyond what the board keeps.
+  /// Older alarms loaded on request, beyond what the board keeps, and
+  /// where the board's own run of alarms started when they were: once it
+  /// starts elsewhere (after a reload), they no longer follow on from it.
   final List<Alarm> _older = [];
+  DateTime? _olderFrom;
   bool _loadingOlder = false;
   bool _noMore = false;
   String? _olderError;
@@ -434,13 +437,18 @@ class _AlarmsPageState extends State<AlarmsPage> {
     _kinds.addAll(alarmKinds);
   });
 
-  /// Loads the alarms before the oldest one the page has, whether the
-  /// filters show it or not.
+  /// Loads the alarms before the ones the page has without a break,
+  /// whether the filters show them or not: before the older ones loaded,
+  /// or else before where the board's run of alarms starts. Alarms still
+  /// waiting can be far older than that, so they don't count.
   Future<void> _loadOlder() async {
+    final board = widget.board;
+    final from = board.historyFrom;
     DateTime? before;
-    for (final a in [...widget.board.alarms, ..._older]) {
+    for (final a in _older.isEmpty && from == null ? board.alarms : _older) {
       if (before == null || a.started.isBefore(before)) before = a.started;
     }
+    before ??= from;
     if (before == null) return;
     setState(() {
       _loadingOlder = true;
@@ -456,6 +464,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
       // The operator may have left the page while the server answered.
       if (!mounted) return;
       setState(() {
+        if (_older.isEmpty) _olderFrom = from;
         _older.addAll(more);
         _noMore = more.isEmpty;
       });
@@ -533,6 +542,11 @@ class _AlarmsPageState extends State<AlarmsPage> {
         );
         _hiddenWaiting =
             board.unacknowledged.length - board.shownWaiting.length;
+        if (_older.isNotEmpty && _olderFrom != board.historyFrom) {
+          // The board reloaded: there may be a gap before the older ones.
+          _older.clear();
+          _noMore = false;
+        }
         final seen = <int>{};
         final all = [
           for (final a in [...board.alarms, ..._older])
