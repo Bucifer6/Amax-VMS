@@ -218,11 +218,14 @@ Future<FakeRules> pump(
   WidgetTester tester, {
   List<Point> points = const [],
   List<Camera> cameras = cams,
+  List<Rule> rules = const [],
 }) async {
   tester.view.physicalSize = const Size(1000, 2400);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final f = FakeRules()..points_ = [...points];
+  final f = FakeRules()
+    ..points_ = [...points]
+    ..rules_.addAll(rules);
   await tester.pumpWidget(
     MaterialApp(
       theme: buildTheme(Brightness.light),
@@ -654,6 +657,174 @@ void main() {
       RuleAction.fromJson({'type': 'popup', 'priority': 4}).toJson(),
       isNot(contains('priority')),
     );
+  });
+
+  testWidgets('a rule the server cannot read shows as broken, to set up '
+      'again or remove', (tester) async {
+    // As the server sends a rule whose saved settings it can't read.
+    Rule broken(int id, String name) => Rule.fromJson({
+      'id': id,
+      'name': name,
+      'enabled': true,
+      'when': {'event': '', 'kinds': null, 'cameras': null},
+      'actions': [],
+      'broken':
+          "the rule's saved settings cannot be read; set it up again and "
+          'save it',
+    });
+    expect(broken(3, 'Old gate rule').isBroken, isTrue);
+    final f = await pump(
+      tester,
+      rules: [broken(3, 'Old gate rule'), broken(4, 'Old door rule')],
+    );
+    expect(
+      find.text(
+        "Broken, so it never runs: the rule's saved settings cannot be "
+        'read; set it up again and save it.',
+      ),
+      findsNWidgets(2),
+    );
+    expect(
+      find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Broken'),
+      findsNWidgets(2),
+    );
+    // It never runs, so there is nothing to turn on or off.
+    Switch switchOf(String name) => tester.widget<Switch>(
+      find.descendant(
+        of: find.widgetWithText(ListTile, name),
+        matching: find.byType(Switch),
+      ),
+    );
+    final sw = switchOf('Old gate rule');
+    expect(sw.value, isFalse);
+    expect(sw.onChanged, isNull);
+
+    // Setting it up again says why, and starts from the usual event.
+    await tester.tap(find.byTooltip('More for Old gate rule'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set up again'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining("The server can't read this rule's saved settings"),
+      findsOne,
+    );
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Raise an alarm'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    expect(f.rules_.singleWhere((r) => r.id == 3).isBroken, isFalse);
+    expect(f.saved.last['when']['event'], 'alarm.started');
+    expect(f.saved.last['cooldown'], 60);
+    expect(find.textContaining('Broken, so it never runs'), findsOne);
+    expect(switchOf('Old gate rule').onChanged, isNotNull);
+    expect(switchOf('Old door rule').onChanged, isNull);
+
+    // The other is removed.
+    await tester.tap(find.byTooltip('More for Old door rule'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove rule'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove rule'));
+    await tester.pumpAndSettle();
+    expect(f.rules_.map((r) => r.id), [3]);
+    expect(find.textContaining('Broken, so it never runs'), findsNothing);
+  });
+
+  testWidgets('a rule acknowledges only the kinds of alarm picked', (
+    tester,
+  ) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Gate open');
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Acknowledge a camera's alarms"));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Alarms of the kind that started the rule'),
+      findsOne,
+    );
+    expect(
+      find.text('Critical alarms, such as fire, always wait for a person.'),
+      findsOne,
+    );
+    // Fire and other critical kinds are never on offer.
+    expect(find.widgetWithText(FilterChip, 'Fire'), findsNothing);
+    await tester.tap(find.widgetWithText(FilterChip, 'Loitering').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'Raised by a rule').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Alarms of the kind that started the rule'),
+      findsNothing,
+    );
+    expect(
+      find.textContaining(
+        'acknowledge the alarms on its camera (only Loitering, Raised by a '
+        'rule)',
+      ),
+      findsOne,
+    );
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    expect(f.saved.last['actions'], [
+      {
+        'type': 'ack_alarm',
+        'camera_id': 0,
+        'kinds': ['loitering', 'rule'],
+      },
+    ]);
+    expect(find.textContaining('Then: acknowledge alarms'), findsOne);
+
+    // They are still picked when the rule is changed.
+    await tester.tap(find.text('Gate open'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<FilterChip>(find.widgetWithText(FilterChip, 'Loitering').last)
+          .selected,
+      isTrue,
+    );
+    await tester.tap(find.widgetWithText(FilterChip, 'Loitering').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'Raised by a rule').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    // None picked: the kind of the alarm that started the rule.
+    expect(f.saved.last['actions'], [
+      {'type': 'ack_alarm', 'camera_id': 0},
+    ]);
+  });
+
+  test('ack_alarm kinds survive a round trip; other actions have none', () {
+    final a = RuleAction.fromJson({
+      'type': 'ack_alarm',
+      'camera_id': 2,
+      'kinds': ['tamper', 'rule'],
+    });
+    expect(a.kinds, ['tamper', 'rule']);
+    expect(a.toJson(), {
+      'type': 'ack_alarm',
+      'camera_id': 2,
+      'kinds': ['tamper', 'rule'],
+    });
+    expect(RuleAction.fromJson({'type': 'ack_alarm'}).toJson(), {
+      'type': 'ack_alarm',
+      'camera_id': 0,
+    });
+    expect(
+      RuleAction.fromJson({
+        'type': 'reboot',
+        'camera_id': 1,
+        'kinds': ['tamper'],
+      }).toJson(),
+      {'type': 'reboot', 'camera_id': 1},
+    );
+    expect(Rule.fromJson({'id': 1, 'name': 'x'}).isBroken, isFalse);
   });
 
   testWidgets('the server error shows in the rule dialog', (tester) async {

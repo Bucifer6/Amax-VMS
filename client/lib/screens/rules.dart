@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
+import '../ui/confirm_identity.dart' show sentence;
 import '../ui/priority.dart' show priorityLabel;
 import '../ui/theme.dart';
 import '../ui/schedule_editor.dart';
@@ -128,7 +129,9 @@ String ruleSentence(
     'sound' => 'play an alert sound in the app',
     'view' => 'open the view “${a.view}” in the app',
     'reboot' => 'restart ${cam(a.cameraId, 'its camera')}',
-    'ack_alarm' => 'acknowledge the alarms on ${cam(a.cameraId, 'its camera')}',
+    'ack_alarm' =>
+      'acknowledge the alarms on ${cam(a.cameraId, 'its camera')}'
+          '${a.kinds.isEmpty ? '' : ' (only ${a.kinds.map(alarmKindLabel).join(', ')})'}',
     'mqtt' => 'publish to ${a.topic.isEmpty ? 'MQTT' : a.topic}',
     'record' => 'record ${cam(a.cameraId, 'its camera')} for ${a.seconds} s',
     'set_point' => 'set a virtual input ${a.state == 'active' ? 'on' : 'off'}',
@@ -400,47 +403,70 @@ class _RulesTabState extends State<RulesTab> {
                       for (final r in rules)
                         ListTile(
                           minTileHeight: 64,
-                          leading: Icon(
-                            r.enabled ? Icons.bolt : Icons.bolt_outlined,
-                          ),
+                          leading: r.isBroken
+                              ? Icon(
+                                  Icons.error_outline,
+                                  color: StateColors.read(context).fault,
+                                  semanticLabel: 'Broken',
+                                )
+                              : Icon(
+                                  r.enabled ? Icons.bolt : Icons.bolt_outlined,
+                                ),
                           title: Text(r.name),
-                          subtitle: Text(
-                            [
-                              describeRule(
-                                r,
-                                _cameras,
-                                points: _points,
-                                doors: _doors,
-                                integrations: _integrations,
-                              ),
-                              'Then: ${r.actions.map((a) => _actionShort(a.type)).join(', ')}',
-                              if (!r.enabled) 'Off',
-                            ].join('\n'),
-                            style: r.enabled
-                                ? null
-                                : TextStyle(
-                                    color: theme.colorScheme.onSurfaceVariant,
+                          subtitle: r.isBroken
+                              ? Text(
+                                  brokenRuleText(r),
+                                  style: TextStyle(
+                                    color: StateColors.read(context).fault,
                                   ),
-                          ),
+                                )
+                              : Text(
+                                  [
+                                    describeRule(
+                                      r,
+                                      _cameras,
+                                      points: _points,
+                                      doors: _doors,
+                                      integrations: _integrations,
+                                    ),
+                                    'Then: ${r.actions.map((a) => _actionShort(a.type)).join(', ')}',
+                                    if (!r.enabled) 'Off',
+                                  ].join('\n'),
+                                  style: r.enabled
+                                      ? null
+                                      : TextStyle(
+                                          color: theme
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                ),
                           isThreeLine: true,
                           onTap: () => _edit(r),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              // A broken rule can't run, so there is
+                              // nothing to turn on until it is set up.
                               Switch(
-                                value: r.enabled,
-                                onChanged: (v) => _toggle(r, v),
+                                value: r.enabled && !r.isBroken,
+                                onChanged: r.isBroken
+                                    ? null
+                                    : (v) => _toggle(r, v),
                               ),
                               PopupMenuButton<String>(
                                 tooltip: 'More for ${r.name}',
                                 onSelected: (v) =>
                                     v == 'edit' ? _edit(r) : _remove(r),
-                                itemBuilder: (_) => const [
+                                itemBuilder: (_) => [
                                   PopupMenuItem(
                                     value: 'edit',
-                                    child: Text('Change rule'),
+                                    child: Text(
+                                      r.isBroken
+                                          ? 'Set up again'
+                                          : 'Change rule',
+                                    ),
                                   ),
-                                  PopupMenuItem(
+                                  const PopupMenuItem(
                                     value: 'remove',
                                     child: Text('Remove rule'),
                                   ),
@@ -470,8 +496,24 @@ String _actionShort(String type) => switch (type) {
   'mqtt' => 'publish MQTT',
   'record' => 'record',
   'set_point' => 'set input',
+  'ack_alarm' => 'acknowledge alarms',
   _ => type,
 };
+
+/// Why a broken rule never runs, as the rules list says it.
+String brokenRuleText(Rule r) {
+  final why = sentence(r.broken);
+  return 'Broken, so it never runs: '
+      '${why.isEmpty ? 'its settings can\'t be read.' : why[0].toLowerCase() + why.substring(1)}';
+}
+
+/// The kinds of alarm a rule can acknowledge by itself: those cameras
+/// and detections raise, and alarms rules raise. Critical kinds, such as
+/// fire, are left out, as the server never lets a rule acknowledge them.
+const ackAlarmKinds = [...alarmKinds, 'rule'];
+
+/// The most kinds one ack_alarm action takes.
+const maxAckKinds = 20;
 
 /// Adds or changes a rule. It pops the saved rule.
 class RuleDialog extends StatefulWidget {
@@ -548,7 +590,8 @@ class _ActionDraft {
       popup = a.popup,
       priority = a.priority,
       message = TextEditingController(text: a.message),
-      view = TextEditingController(text: a.view);
+      view = TextEditingController(text: a.view),
+      kinds = {...a.kinds};
 
   final String type;
   int cameraId, integrationId, pointId, priority;
@@ -557,6 +600,9 @@ class _ActionDraft {
   final TextEditingController preset, note, to, url, relay, seconds;
   final TextEditingController body, headers, topic, view, message;
   final Set<String> groups;
+
+  /// For ack_alarm: the kinds it acknowledges; empty for the alarm's own.
+  final Set<String> kinds;
 
   RuleAction get action => RuleAction(
     type: type,
@@ -587,6 +633,7 @@ class _ActionDraft {
     popup: type == 'alarm' && popup,
     message: message.text.trim(),
     priority: type == 'alarm' ? priority : 0,
+    kinds: type == 'ack_alarm' ? (kinds.toList()..sort()) : const [],
   );
 
   void dispose() {
@@ -609,7 +656,12 @@ class _RuleDialogState extends State<RuleDialog> {
   late final _description = TextEditingController(
     text: widget.rule?.description ?? '',
   );
-  late String _event = widget.rule?.event ?? 'alarm.started';
+  // A broken rule comes back with no event, as its settings can't be
+  // read, so it starts again from the usual one.
+  late String _event = switch (widget.rule?.event) {
+    final e? when ruleEvents.containsKey(e) => e,
+    _ => 'alarm.started',
+  };
   late final Set<String> _kinds = {...?widget.rule?.kinds};
   late final Set<int> _cams = {...?widget.rule?.cameras};
   late final Set<String> _groups = {...?widget.rule?.groups};
@@ -618,7 +670,9 @@ class _RuleDialogState extends State<RuleDialog> {
       (widget.rule!.cameras.isEmpty && widget.rule!.groups.isEmpty);
   late bool _scheduled = widget.rule?.schedule != null;
   late RuleSchedule _schedule = widget.rule?.schedule ?? const RuleSchedule();
-  late int _cooldown = widget.rule?.cooldown ?? 60;
+  late int _cooldown = (widget.rule?.isBroken ?? true)
+      ? 60
+      : widget.rule!.cooldown;
   late final _plan = TextEditingController(
     text: (widget.rule?.plan ?? const []).join('\n'),
   );
@@ -808,6 +862,27 @@ class _RuleDialogState extends State<RuleDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (widget.rule?.isBroken ?? false) ...[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    color: StateColors.read(context).fault,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'The server can\'t read this rule\'s saved settings, '
+                      'so it never runs. Set it up again below and save it, '
+                      'or cancel and remove it.',
+                      style: TextStyle(color: StateColors.read(context).fault),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
             TextField(
               controller: _name,
               decoration: InputDecoration(
@@ -1231,6 +1306,7 @@ class _RuleDialogState extends State<RuleDialog> {
                 ptz: widget.ptz,
                 mailReady: widget.mailReady,
                 emailGroups: widget.emailGroups,
+                siteKinds: widget.siteKinds,
                 onChanged: () => setState(() {}),
                 onRemove: () => setState(() => _actions.removeAt(i).dispose()),
               ),
@@ -1344,9 +1420,13 @@ class _ActionCard extends StatefulWidget {
     this.ptz,
     this.mailReady = true,
     this.emailGroups = const [],
+    this.siteKinds = const [],
   });
 
   final List<String> emailGroups;
+
+  /// Kinds the site's own detector finds, for ack_alarm to pick from.
+  final List<String> siteKinds;
   final _ActionDraft draft;
   final List<Camera> cameras;
   final List<Point> points;
@@ -1377,6 +1457,49 @@ class _ActionCardState extends State<_ActionCard> {
     _relays = d.type == 'relay' && d.cameraId != 0 && widget.ptz != null
         ? widget.ptz!.relays(d.cameraId)
         : null;
+  }
+
+  /// The kinds of alarm an ack_alarm action acknowledges, as chips.
+  List<Widget> _ackKinds(BuildContext context, _ActionDraft d) {
+    final choices = <String>{
+      ...ackAlarmKinds,
+      ...widget.siteKinds,
+      // Kinds saved before, such as from the API, stay on offer.
+      ...d.kinds,
+    };
+    return [
+      const SizedBox(height: 8),
+      Text(
+        d.kinds.isEmpty
+            ? 'Alarms of the kind that started the rule, or of any kind when '
+                  'something else did. Pick kinds to choose.'
+            : 'Only these kinds:',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (final k in choices)
+            FilterChip(
+              label: Text(alarmKindLabel(k)),
+              selected: d.kinds.contains(k),
+              onSelected: d.kinds.length >= maxAckKinds && !d.kinds.contains(k)
+                  ? null
+                  : (v) => setState(() {
+                      v ? d.kinds.add(k) : d.kinds.remove(k);
+                      widget.onChanged();
+                    }),
+            ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text(
+        'Critical alarms, such as fire, always wait for a person.',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    ];
   }
 
   @override
@@ -1604,6 +1727,7 @@ class _ActionCardState extends State<_ActionCard> {
             }),
           ),
         );
+        if (d.type == 'ack_alarm') fields.addAll(_ackKinds(context, d));
       case 'alarm' || 'popup':
         fields.addAll([
           DropdownButtonFormField<int>(

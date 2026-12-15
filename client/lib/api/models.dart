@@ -2179,11 +2179,19 @@ class Rule {
     this.times = const [],
     this.sources = const [],
     this.match = '',
+    this.broken = '',
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// Why the server can't read the rule's saved settings (after a hand
+  /// edit or a downgrade, say); empty when it can. A broken rule never
+  /// runs until it is set up again and saved, or removed.
+  final String broken;
+
+  bool get isBroken => broken.isNotEmpty;
 
   /// What the rule is for, for other admins.
   final String description;
@@ -2274,6 +2282,7 @@ class Rule {
     times: times,
     sources: sources,
     match: match,
+    broken: broken,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -2325,6 +2334,7 @@ class Rule {
           (s as num).toInt(),
       ],
       match: when['match'] as String? ?? '',
+      broken: j['broken'] as String? ?? '',
     );
   }
 
@@ -2561,9 +2571,15 @@ class RuleAction {
     this.popup = false,
     this.message = '',
     this.priority = 0,
+    this.kinds = const [],
   });
 
   final String type;
+
+  /// For ack_alarm: the alarm kinds it acknowledges. Empty means the kind
+  /// of the alarm that started the rule, or any kind when something else
+  /// did. Critical alarms are never acknowledged by a rule.
+  final List<String> kinds;
 
   /// For alarm: also bring up a window on every open app showing
   /// [message] (or, when empty, what happened).
@@ -2636,6 +2652,7 @@ class RuleAction {
       final num p when p >= 1 && p <= 4 => p.toInt(),
       _ => 0,
     },
+    kinds: [for (final k in (j['kinds'] as List? ?? const [])) k as String],
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -2647,9 +2664,12 @@ class RuleAction {
       if (groups.isNotEmpty) 'groups': groups,
     },
     'view' => {'type': type, 'view': view},
-    'reboot' ||
-    'ptz_home' ||
-    'ack_alarm' => {'type': type, 'camera_id': cameraId},
+    'reboot' || 'ptz_home' => {'type': type, 'camera_id': cameraId},
+    'ack_alarm' => {
+      'type': type,
+      'camera_id': cameraId,
+      if (kinds.isNotEmpty) 'kinds': kinds,
+    },
     'http' => {
       'type': type,
       'method': method,
