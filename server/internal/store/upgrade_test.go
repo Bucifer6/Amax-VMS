@@ -33,8 +33,11 @@ func openV018(t *testing.T, dir string) string {
 	if _, err := s.db.Exec(`DELETE FROM audit`); err != nil {
 		t.Fatal(err)
 	}
+	// Entries sit half a day off each day's boundary, so a test that
+	// reads the clock again later still finds the same ones a year old.
 	for d := range 730 {
-		if _, err := s.db.Exec(`INSERT INTO audit (at, actor, action) VALUES (?, 'sam', 'user.login')`, now.AddDate(0, 0, -d).Unix()); err != nil {
+		at := now.AddDate(0, 0, -d).Add(-12 * time.Hour)
+		if _, err := s.db.Exec(`INSERT INTO audit (at, actor, action) VALUES (?, 'sam', 'user.login')`, at.Unix()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -109,7 +112,8 @@ func TestUpgradeFromV018KeepsWhatTheSiteHad(t *testing.T) {
 	if set, _ := s.AuditSettings(ctx); set.RetentionDays != 365 {
 		t.Fatalf("audit settings after reopening: %+v", set)
 	}
-	if n, err := s.PruneAudit(ctx, now); err != nil || n != 364 {
+	// Entries from 365 days and 12 hours ago onwards go: 365 of them.
+	if n, err := s.PruneAudit(ctx, now); err != nil || n != 365 {
 		t.Fatalf("pruned %d audit entries once an admin chose a year: %v", n, err)
 	}
 }
