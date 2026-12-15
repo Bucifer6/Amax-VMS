@@ -883,6 +883,7 @@ class _EventsOnly implements VmsSource {
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,

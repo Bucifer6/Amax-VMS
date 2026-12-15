@@ -27,13 +27,14 @@ class _Response extends FakeSource implements AlarmResponseSource {
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
   }) async {
-    if (before != null) {
+    if (before != null || olderThan != null) {
       await olderGate?.future;
       if (olderError != null) throw olderError!;
     }
@@ -41,6 +42,7 @@ class _Response extends FakeSource implements AlarmResponseSource {
       cameraId: cameraId,
       after: after,
       before: before,
+      olderThan: olderThan,
       unacked: unacked,
       limit: limit,
     );

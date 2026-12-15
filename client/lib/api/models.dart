@@ -978,6 +978,7 @@ class Alarm {
     this.forwardedTo = '',
     this.history = const [],
     this.lifecycle = false,
+    this.startedText = '',
   });
 
   final int id;
@@ -989,6 +990,11 @@ class Alarm {
   /// Which input or detector, when the camera has several.
   final String source;
   final DateTime started;
+
+  /// [started] exactly as the server wrote it, so asking for the alarms
+  /// before this one sends back the very same moment; empty for an alarm
+  /// not read from a server.
+  final String startedText;
 
   /// Null while the alarm is still active.
   final DateTime? ended;
@@ -1081,6 +1087,7 @@ class Alarm {
     kind: kind,
     source: source,
     started: started,
+    startedText: startedText,
     ended: ended,
     acked: acked,
     ackedBy: ackedBy,
@@ -1128,6 +1135,7 @@ class Alarm {
     kind: kind,
     source: source,
     started: started,
+    startedText: startedText,
     ended: ended ?? this.ended,
     acked: acked ?? this.acked,
     ackedBy: ackedBy ?? this.ackedBy,
@@ -1178,6 +1186,9 @@ class Alarm {
     kind: j['kind'] as String? ?? '',
     source: j['source'] as String? ?? '',
     started: _time(j['started_at']) ?? DateTime.now(),
+    startedText: _time(j['started_at']) == null
+        ? ''
+        : j['started_at'] as String,
     ended: _time(j['ended_at']),
     acked: _time(j['acked_at']),
     ackedBy: j['acked_by'] as String? ?? '',
@@ -1202,6 +1213,67 @@ class Alarm {
     // Servers from 0.19 always send both; older ones neither.
     lifecycle: j['state'] is String || j['priority'] is num,
   );
+}
+
+/// Alarm history's order, newest first: by start, then by id, as the
+/// server lists it, so alarms that start together keep one order.
+int newestFirst(Alarm a, Alarm b) {
+  final t = b.started.compareTo(a.started);
+  return t != 0 ? t : b.id.compareTo(a.id);
+}
+
+/// Where a page of alarm history stops, in the newest-first order
+/// ([newestFirst]): the next page holds the alarms after it in that
+/// order, which are older.
+class AlarmCursor {
+  /// Before [started]: the alarms that started earlier, and with [id],
+  /// also those that started at that very moment with a lower id.
+  const AlarmCursor(this.started, {this.text = '', this.id = 0});
+
+  /// Just past [a]: the alarms older than it, including those that
+  /// started at the same moment with a lower id.
+  AlarmCursor.after(Alarm a) : this(a.started, text: a.startedText, id: a.id);
+
+  final DateTime started;
+
+  /// [started] as the server wrote it; empty when not known.
+  final String text;
+
+  /// The alarm's id, sent as before_id; 0 for none. Servers before
+  /// before_id ignore it and list only the alarms started earlier.
+  final int id;
+
+  /// [started] as sent to the server: as the server wrote it when known,
+  /// so no precision is lost on the way back.
+  String get wire => text.isNotEmpty ? text : started.toUtc().toIso8601String();
+
+  /// Whether [a] belongs after this point, as a server with before_id
+  /// lists it.
+  bool isOlder(Alarm a) =>
+      a.started.isBefore(started) ||
+      id > 0 && a.started.isAtSameMomentAs(started) && a.id < id;
+
+  /// The same point for the server whose ids the app shows moved up by
+  /// [offset] (see the fleet): the alarms of that server older than it in
+  /// the app's order.
+  AlarmCursor forOffset(int offset) {
+    if (id == 0 || offset == 0) return this;
+    final local = id - offset;
+    return AlarmCursor(started, text: text, id: local > 0 ? local : 0);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AlarmCursor &&
+      other.started.isAtSameMomentAs(started) &&
+      other.text == text &&
+      other.id == id;
+
+  @override
+  int get hashCode => Object.hash(started.microsecondsSinceEpoch, text, id);
+
+  @override
+  String toString() => 'AlarmCursor($wire, id: $id)';
 }
 
 /// Where an alarm is in its handling, in the order it gets there.

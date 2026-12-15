@@ -97,6 +97,7 @@ class FakeSource implements VmsSource {
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,
@@ -107,6 +108,7 @@ class FakeSource implements VmsSource {
       for (final a in alarmList)
         if ((!unacked || a.acked == null) &&
             (before == null || a.started.isBefore(before)) &&
+            (olderThan == null || olderThan.isOlder(a)) &&
             (cameraId == null || a.cameraId == cameraId) &&
             a.priority >= minPriority &&
             // As the server: waiting takes in alarms someone has in hand.
@@ -118,7 +120,7 @@ class FakeSource implements VmsSource {
     if (byPriority) {
       list.sort((a, b) {
         final p = b.priority.compareTo(a.priority);
-        return p != 0 ? p : b.started.compareTo(a.started);
+        return p != 0 ? p : newestFirst(a, b);
       });
     }
     return list;
@@ -148,34 +150,46 @@ VmsEvent alarmEv(
 
 /// A server that answers alarms a page at a time, newest first, as the
 /// real one does, but with pages of at most [pageSize]. It notes where
-/// each history page (not the waiting list) was asked to end.
+/// each history page (not the waiting list) was asked to end. Like a
+/// server with before_id, a page after an alarm also holds the alarms
+/// that started at the same moment with lower ids.
 class PagedSource extends FakeSource {
   PagedSource({this.pageSize = 1 << 30});
 
   final int pageSize;
+
+  /// Where each history page was asked to end: its time.
   final asked = <DateTime?>[];
+
+  /// And the whole of it, null for the first page.
+  final askedPast = <AlarmCursor?>[];
 
   @override
   Future<List<Alarm>> alarms({
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
   }) async {
-    if (!unacked) asked.add(before);
+    if (!unacked) {
+      asked.add(olderThan?.started ?? before);
+      askedPast.add(olderThan);
+    }
     final list = await super.alarms(
       cameraId: cameraId,
       before: before,
+      olderThan: olderThan,
       unacked: unacked,
       byPriority: byPriority,
       minPriority: minPriority,
       state: state,
     );
-    if (!byPriority) list.sort((a, b) => b.started.compareTo(a.started));
+    if (!byPriority) list.sort(newestFirst);
     return list.take(min(limit, pageSize)).toList();
   }
 }
@@ -215,7 +229,10 @@ void main() {
       await board.refresh();
       expect(board.alarm(9999)?.waiting, isTrue);
       expect(board.alarms, hasLength(201));
-      expect(board.historyFrom, now.subtract(const Duration(minutes: 200)));
+      expect(
+        board.historyFrom,
+        AlarmCursor(now.subtract(const Duration(minutes: 200)), id: 200),
+      );
       board.dispose();
     });
 
@@ -225,7 +242,7 @@ void main() {
       final board = Board(src);
       await board.refresh();
       final from = now.subtract(const Duration(minutes: 200));
-      expect(board.historyFrom, from);
+      expect(board.historyFrom, AlarmCursor(from, id: 200));
       // 801 more motion alarms come and go: the board keeps 1000, so the
       // oldest handled one goes.
       for (var id = 1001; id <= 1801; id++) {
@@ -234,7 +251,10 @@ void main() {
       }
       expect(board.alarm(200), isNull);
       expect(board.alarm(199), isNotNull);
-      expect(board.historyFrom, from.add(const Duration(milliseconds: 1)));
+      expect(
+        board.historyFrom,
+        AlarmCursor(from.add(const Duration(milliseconds: 1))),
+      );
       board.dispose();
     });
 
@@ -971,6 +991,7 @@ class SlowSource extends FakeSource {
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,
@@ -981,6 +1002,7 @@ class SlowSource extends FakeSource {
       cameraId: cameraId,
       after: after,
       before: before,
+      olderThan: olderThan,
       unacked: unacked,
       limit: limit,
     );

@@ -299,7 +299,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
   /// where the board's own run of alarms started when they were: once it
   /// starts elsewhere (after a reload), they no longer follow on from it.
   final List<Alarm> _older = [];
-  DateTime? _olderFrom;
+  AlarmCursor? _olderFrom;
   int _olderResync = 0;
   bool _loadingOlder = false;
   bool _noMore = false;
@@ -442,26 +442,28 @@ class _AlarmsPageState extends State<AlarmsPage> {
   });
 
   /// Loads the alarms before the ones the page has without a break,
-  /// whether the filters show them or not: before the older ones loaded,
-  /// or else before where the board's run of alarms starts. Alarms still
-  /// waiting can be far older than that, so they don't count.
+  /// whether the filters show them or not: past the oldest of the older
+  /// ones loaded (with its id, so alarms that started at the same moment
+  /// aren't lost), or else past where the board's run of alarms starts.
+  /// Alarms still waiting can be far older than that, so they don't
+  /// count.
   Future<void> _loadOlder() async {
     final board = widget.board;
     final from = board.historyFrom;
     final resync = board.resyncVersion;
-    DateTime? before;
+    Alarm? oldest;
     for (final a in _older.isEmpty && from == null ? board.alarms : _older) {
-      if (before == null || a.started.isBefore(before)) before = a.started;
+      if (oldest == null || newestFirst(a, oldest) > 0) oldest = a;
     }
-    before ??= from;
-    if (before == null) return;
+    final olderThan = oldest == null ? from : AlarmCursor.after(oldest);
+    if (olderThan == null) return;
     setState(() {
       _loadingOlder = true;
       _olderError = null;
     });
     try {
       final more = await widget.board.source.alarms(
-        before: before,
+        olderThan: olderThan,
         limit: 100,
         minPriority: _minPriority,
         state: _state?.wire ?? '',

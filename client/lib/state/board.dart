@@ -453,10 +453,12 @@ class Board extends ChangeNotifier {
   bool alarmsLoaded = false;
 
   /// Where the board's unbroken run of alarms starts: it holds every
-  /// alarm started from then on, and older ones only while they wait, so
-  /// older alarms are asked for from before it. Null until alarms load,
-  /// and when the server had none.
-  DateTime? historyFrom;
+  /// alarm after it in the newest-first order, and older ones only while
+  /// they wait, so older alarms are asked for from past it. It is just
+  /// past the oldest of the newest alarms, so alarms that started at the
+  /// same moment aren't lost across the page. Null until alarms load, and
+  /// when the server had none.
+  AlarmCursor? historyFrom;
 
   /// An alarm this board knows, by id.
   Alarm? alarmById(int id) => _alarms[id];
@@ -476,8 +478,7 @@ class Board extends ChangeNotifier {
   final Map<int, Alarm> _alarms = {};
 
   /// Recent alarms, newest first.
-  List<Alarm> get alarms =>
-      _alarms.values.toList()..sort((a, b) => b.started.compareTo(a.started));
+  List<Alarm> get alarms => _alarms.values.toList()..sort(newestFirst);
 
   /// The alarm with this id, if the board holds it.
   Alarm? alarm(int id) => _alarms[id];
@@ -775,11 +776,11 @@ class Board extends ChangeNotifier {
         ..addEntries(results.expand((l) => l).map((a) => MapEntry(a.id, a)));
       // The newest alarms run unbroken back to the oldest of them; the
       // waiting ones may be far older, with gaps between.
-      DateTime? from;
+      Alarm? oldest;
       for (final a in results[0]) {
-        if (from == null || a.started.isBefore(from)) from = a.started;
+        if (oldest == null || newestFirst(a, oldest) > 0) oldest = a;
       }
-      historyFrom = from;
+      historyFrom = oldest == null ? null : AlarmCursor.after(oldest);
       alarmsLoaded = true;
       _catchUp();
     } catch (_) {
@@ -1232,12 +1233,15 @@ class Board extends ChangeNotifier {
       for (final a in drop) {
         _alarms.remove(a.id);
       }
-      // The unbroken run now starts after the newest one dropped (the
-      // server's "before" leaves out alarms at that very millisecond).
+      // The unbroken run now starts after the newest one dropped: the
+      // next page starts a millisecond later, so it takes in the alarms
+      // that started with it, on servers with or without before_id (the
+      // page leaves out the ones the board still has).
       final from = historyFrom;
-      if (drop.isNotEmpty &&
-          (from == null || !drop.last.started.isBefore(from))) {
-        historyFrom = drop.last.started.add(const Duration(milliseconds: 1));
+      if (drop.isNotEmpty && (from == null || !from.isOlder(drop.last))) {
+        historyFrom = AlarmCursor(
+          drop.last.started.add(const Duration(milliseconds: 1)),
+        );
       }
     }
   }

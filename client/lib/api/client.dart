@@ -195,11 +195,15 @@ abstract interface class VmsSource {
   /// Alarms that started between [after] and [before], newest first, or
   /// with [byPriority] the most urgent first. [minPriority] (1 to 4) and
   /// [state] (an [AlarmState]'s wire name) narrow them down on servers
-  /// from 0.19; older servers ignore them.
+  /// from 0.19; older servers ignore them. [olderThan], in place of
+  /// [before], asks for the page after an alarm already listed: servers
+  /// with before_id also list the alarms that started at the same moment
+  /// with a lower id, older ones only those that started earlier.
   Future<List<Alarm>> alarms({
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,
@@ -1800,6 +1804,7 @@ class ApiClient
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,
@@ -1809,7 +1814,11 @@ class ApiClient
     final q = {
       if (cameraId != null) 'camera': '$cameraId',
       if (after != null) 'after': after.toUtc().toIso8601String(),
-      if (before != null) 'before': before.toUtc().toIso8601String(),
+      if (olderThan != null) ...{
+        'before': olderThan.wire,
+        if (olderThan.id > 0) 'before_id': '${olderThan.id}',
+      } else if (before != null)
+        'before': before.toUtc().toIso8601String(),
       if (unacked) 'unacked': 'true',
       if (byPriority) 'sort': 'priority',
       if (minPriority > 1) 'priority_min': '${min(minPriority, 4)}',

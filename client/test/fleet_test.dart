@@ -331,6 +331,27 @@ void main() {
     expect(acked.id, 3 * siteStride + 1);
   });
 
+  test('older alarms go on from the same place on every server', () async {
+    final at = DateTime(2026, 1, 1, 9);
+    Alarm alarm(int id) =>
+        Alarm(id: id, cameraId: 1, kind: 'tamper', started: at);
+    a.alarmList = [alarm(5), alarm(6)];
+    b.alarmList = [alarm(1), alarm(2)];
+    // Alarms that start together go by id: the depot's ids are higher.
+    final all = await fleet.alarms();
+    expect(
+      [for (final x in all) x.id],
+      [3 * siteStride + 2, 3 * siteStride + 1, 6, 5],
+    );
+    // The page after the depot's alarm 2 holds its alarm 1 and every one
+    // of the head office's that started with it.
+    final next = await fleet.alarms(olderThan: AlarmCursor.after(all[0]));
+    expect([for (final x in next) x.id], [3 * siteStride + 1, 6, 5]);
+    // After the head office's 6, the depot has none left at that moment.
+    final last = await fleet.alarms(olderThan: AlarmCursor.after(all[2]));
+    expect([for (final x in last) x.id], [5]);
+  });
+
   test('bookmarks merge newest first and change on their server', () async {
     a.marks = [
       Bookmark(id: 1, cameraId: 1, start: DateTime(2026, 1, 1), note: 'Van'),

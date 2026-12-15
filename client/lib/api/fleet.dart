@@ -386,6 +386,7 @@ class FleetSource
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
     bool byPriority = false,
@@ -399,6 +400,7 @@ class FleetSource
           cameraId: s.local(cameraId),
           after: after,
           before: before,
+          olderThan: olderThan?.forOffset(s.offset),
           unacked: unacked,
           limit: limit,
           byPriority: byPriority,
@@ -412,6 +414,7 @@ class FleetSource
       (s) => s.source.alarms(
         after: after,
         before: before,
+        olderThan: olderThan?.forOffset(s.offset),
         unacked: unacked,
         limit: limit,
         byPriority: byPriority,
@@ -423,9 +426,11 @@ class FleetSource
       for (final (s, list) in all)
         for (final a in list) s.alarm(a),
     ];
+    // Alarms that start together go by id, as on one server, so a page
+    // ends at one place in one order.
     merged.sort((a, b) {
       final p = byPriority ? b.priority.compareTo(a.priority) : 0;
-      return p != 0 ? p : b.started.compareTo(a.started);
+      return p != 0 ? p : newestFirst(a, b);
     });
     return merged.take(limit).toList();
   }

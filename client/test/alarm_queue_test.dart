@@ -203,6 +203,59 @@ void main() {
     },
   );
 
+  testWidgets('alarms that start together across a page each show once', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1500, 1000));
+    final now = DateTime.now();
+    final together = now.subtract(const Duration(minutes: 2));
+    Alarm handled(int id, DateTime started) => Alarm(
+      id: id,
+      cameraId: 1,
+      kind: 'tamper',
+      started: started,
+      ended: now,
+      acked: now,
+    );
+    // Pages of two: alarms 2 and 3 start in the same millisecond, and the
+    // first page ends between them (3 comes first, by id).
+    final src = PagedSource(pageSize: 2)
+      ..alarmList = [
+        handled(1, now.subtract(const Duration(minutes: 1))),
+        handled(2, together),
+        handled(3, together),
+        handled(4, now.subtract(const Duration(minutes: 3))),
+      ];
+    final board = Board(src);
+    await board.refresh();
+    await tester.pumpWidget(
+      app(board, Views.starter([1]), op, actions: videoActions()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alarms').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlarmCard), findsNWidgets(2));
+
+    Future<void> older() async {
+      await tester.ensureVisible(find.text('Load older alarms'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Load older alarms'));
+      await tester.pumpAndSettle();
+    }
+
+    await older();
+    // Past alarm 3: its start, and its id for the ones that start with it.
+    expect(src.askedPast.last, AlarmCursor(together, id: 3));
+    expect(find.byType(AlarmCard), findsNWidgets(4));
+    await older();
+    expect(src.askedPast.last!.id, 4);
+    expect(find.text('Load older alarms'), findsNothing);
+    expect(find.byType(AlarmCard), findsNWidgets(4), reason: 'each once');
+    board.dispose();
+  });
+
   testWidgets('filters narrow the queue and say what they hide', (
     tester,
   ) async {
