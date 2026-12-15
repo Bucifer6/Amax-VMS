@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"image"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/dxf"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -22,6 +24,13 @@ const MapChanged = "map.changed"
 
 // MaxMapImage is the largest plan image accepted.
 const MaxMapImage = 15 << 20
+
+// dxfSlot lets one DXF plan be drawn at a time: drawing one takes a core,
+// and up to a few hundred megabytes, for up to a few seconds.
+var dxfSlot = make(chan struct{}, 1)
+
+// dxfTimeout is the longest a DXF upload waits for its turn and is drawn.
+var dxfTimeout = time.Minute
 
 // listMaps lists the site maps.
 func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
@@ -160,14 +169,9 @@ func (s *Server) putMapImage(w http.ResponseWriter, r *http.Request) {
 	}
 	if dxf.Looks(data) {
 		// A CAD plan: draw it once here and keep the picture.
-		d, err := dxf.Parse(bytes.NewReader(data))
+		img, status, err := drawDXF(r.Context(), data)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimPrefix(err.Error(), "dxf: ")})
-			return
-		}
-		img, err := d.Render(4000)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimPrefix(err.Error(), "dxf: ")})
+			writeJSON(w, status, map[string]string{"error": err.Error()})
 			return
 		}
 		var buf bytes.Buffer
@@ -197,6 +201,29 @@ func (s *Server) putMapImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, m)
+}
+
+// drawDXF draws a DXF plan, one at a time and for at most dxfTimeout. It
+// stops early when the request ends. On error it gives the status to
+// answer with.
+func drawDXF(ctx context.Context, data []byte) (image.Image, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, dxfTimeout)
+	defer cancel()
+	select {
+	case dxfSlot <- struct{}{}:
+		defer func() { <-dxfSlot }()
+	case <-ctx.Done():
+		return nil, http.StatusServiceUnavailable, errors.New("another plan is being drawn; try again in a minute")
+	}
+	d, err := dxf.Parse(ctx, bytes.NewReader(data))
+	if err != nil {
+		return nil, http.StatusBadRequest, errors.New(strings.TrimPrefix(err.Error(), "dxf: "))
+	}
+	img, err := d.Render(ctx, 4000)
+	if err != nil {
+		return nil, http.StatusBadRequest, errors.New(strings.TrimPrefix(err.Error(), "dxf: "))
+	}
+	return img, 0, nil
 }
 
 // getMapImage sends a site map's plan image.

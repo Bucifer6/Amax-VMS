@@ -7,15 +7,18 @@ package dxf
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"io"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/goregular"
@@ -29,44 +32,81 @@ func Looks(data []byte) bool {
 	return bytes.Contains(head, []byte("SECTION")) && (bytes.Contains(data, []byte("ENTITIES")))
 }
 
-type pair struct {
-	code int
-	val  string
+// kind is an entity type the walker draws or reads; others are skipped
+// when parsing.
+type kind uint8
+
+const (
+	kLine kind = iota + 1
+	kLWPolyline
+	kPolyline
+	kVertex
+	kSeqEnd
+	kCircle
+	kArc
+	kText
+	kMText
+	kInsert
+)
+
+var kinds = map[string]kind{
+	"LINE": kLine, "LWPOLYLINE": kLWPolyline, "POLYLINE": kPolyline, "VERTEX": kVertex, "SEQEND": kSeqEnd,
+	"CIRCLE": kCircle, "ARC": kArc, "TEXT": kText, "MTEXT": kMText, "INSERT": kInsert,
 }
 
-type entity struct {
-	typ   string
-	codes []pair
+// numCodes lists, for each kind, the group codes the walker reads
+// numbers from, in the order the entity keeps them.
+var numCodes = [...][]int{
+	kLine:       {10, 20, 11, 21},
+	kLWPolyline: {70},
+	kPolyline:   {70},
+	kVertex:     {10, 20},
+	kCircle:     {10, 20, 40},
+	kArc:        {10, 20, 40, 50, 51},
+	kText:       {10, 20, 40},
+	kMText:      {10, 20, 40},
+	kInsert:     {10, 20, 41, 42, 50},
 }
 
-func (e *entity) f(code int) float64 {
-	for _, p := range e.codes {
-		if p.code == code {
-			v, _ := strconv.ParseFloat(strings.TrimSpace(p.val), 64)
-			return v
+func slot(k kind, code int) int {
+	for i, c := range numCodes[k] {
+		if c == code {
+			return i
 		}
+	}
+	return -1
+}
+
+// noBlock is an INSERT's ref when the block it names isn't in the file.
+const noBlock = math.MaxUint32
+
+// entity is one entity the walker draws, read out of its group codes
+// once when the file is parsed: looking up a number, the text or the
+// block costs the same however the entity was written.
+type entity struct {
+	kind    kind
+	set, ok uint8 // per slot: given, and given as a number
+	// ref is, for TEXT and MTEXT, the label in Drawing.texts; for INSERT,
+	// the block in Drawing.list; for LWPOLYLINE, the first vertex's x in
+	// Drawing.pts, with n vertices.
+	ref, n uint32
+	num    [5]float64
+}
+
+// f is the entity's first number for code, or 0.
+func (e *entity) f(code int) float64 {
+	if i := slot(e.kind, code); i >= 0 {
+		return e.num[i]
 	}
 	return 0
 }
 
+// fOr is the entity's first number for code, or def if it gave none.
 func (e *entity) fOr(code int, def float64) float64 {
-	for _, p := range e.codes {
-		if p.code == code {
-			if v, err := strconv.ParseFloat(strings.TrimSpace(p.val), 64); err == nil {
-				return v
-			}
-		}
+	if i := slot(e.kind, code); i >= 0 && e.ok&(1<<i) != 0 {
+		return e.num[i]
 	}
 	return def
-}
-
-func (e *entity) s(code int) string {
-	for _, p := range e.codes {
-		if p.code == code {
-			return p.val
-		}
-	}
-	return ""
 }
 
 type block struct {
@@ -76,98 +116,207 @@ type block struct {
 
 // Drawing is a parsed DXF file.
 type Drawing struct {
-	ents   []entity
-	blocks map[string]*block
+	ents  []entity
+	list  []*block  // the blocks, as INSERTs refer to them
+	texts []string  // the labels
+	pts   []float64 // the vertices of the polylines: x, y, x, y...
 }
 
-const maxPairs = 20_000_000
+const (
+	maxPairs = 20_000_000
+	maxEnts  = 1_000_000 // entities kept; a 15 MB plan has well under half this
+	maxText  = 16 << 10  // bytes of one label's text kept, before cleaning
+)
 
-// Parse reads a text DXF file.
-func Parse(r io.Reader) (*Drawing, error) {
+// Parse reads a text DXF file. It stops with ErrTooComplex once ctx is
+// done.
+func Parse(ctx context.Context, r io.Reader) (*Drawing, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	var pairs []pair
-	for {
-		if !sc.Scan() {
-			break
+	d := &Drawing{}
+	blocks := map[string]uint32{} // block names
+	var names []string            // each INSERT's block name, in the order read
+	var (
+		section       string
+		blk           *block
+		inBlockHeader bool
+		open          bool   // an entity is being read
+		cur           entity // the entity being read, if it is one to keep
+		text          []byte // its text so far: an MTEXT's code-3 parts, in order
+		text1, name   string // its first code 1 (a TEXT's text, the end of an MTEXT's) and 2
+		has1, has2    bool
+		xs, ys        []float64 // its vertices so far
+		seen, kept    int
+	)
+	flush := func() error {
+		if !open {
+			return nil
 		}
-		codeLine := strings.TrimSpace(sc.Text())
-		if !sc.Scan() {
-			break
+		open = false
+		switch cur.kind {
+		case 0:
+			return nil
+		case kText, kMText:
+			cur.ref = uint32(len(d.texts))
+			d.texts = append(d.texts, cleanMText(string(appendText(text, []byte(text1)))))
+		case kInsert:
+			cur.ref = uint32(len(names))
+			names = append(names, name)
+		case kLWPolyline:
+			n := min(len(xs), len(ys))
+			cur.ref, cur.n = uint32(len(d.pts)), uint32(n)
+			for j := range n {
+				d.pts = append(d.pts, xs[j], ys[j])
+			}
 		}
-		code, err := strconv.Atoi(codeLine)
-		if err != nil {
-			return nil, fmt.Errorf("dxf: line %d is not a group code; is this a binary DXF? Save it as ASCII DXF", len(pairs)*2+1)
-		}
-		pairs = append(pairs, pair{code, strings.TrimRight(sc.Text(), "\r")})
-		if len(pairs) > maxPairs {
-			return nil, errors.New("dxf: the file is too big")
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	d := &Drawing{blocks: map[string]*block{}}
-	section := ""
-	var cur *entity
-	var blk *block
-	var inBlockHeader bool
-	flush := func() {
-		if cur == nil {
-			return
+		if kept++; kept > maxEnts {
+			return ErrTooComplex
 		}
 		if section == "BLOCKS" && blk != nil {
-			blk.ents = append(blk.ents, *cur)
-		} else if section == "ENTITIES" {
-			d.ents = append(d.ents, *cur)
+			blk.ents = append(blk.ents, cur)
+		} else {
+			d.ents = append(d.ents, cur)
 		}
-		cur = nil
+		return nil
 	}
-	for i := 0; i < len(pairs); i++ {
-		p := pairs[i]
-		if p.code != 0 {
-			if inBlockHeader && blk != nil {
-				switch p.code {
+	for n := 0; ; n++ {
+		if !sc.Scan() {
+			break
+		}
+		code, err := strconv.Atoi(string(bytes.TrimSpace(sc.Bytes())))
+		if !sc.Scan() {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("dxf: line %d is not a group code; is this a binary DXF? Save it as ASCII DXF", n*2+1)
+		}
+		if n >= maxPairs {
+			return nil, errors.New("dxf: the file is too big")
+		}
+		if n%(1<<16) == 0 && ctx.Err() != nil {
+			return nil, ErrTooComplex
+		}
+		val := bytes.TrimRight(sc.Bytes(), "\r")
+		if code != 0 {
+			switch {
+			case inBlockHeader && blk != nil:
+				switch code {
 				case 2:
-					d.blocks[p.val] = blk
+					blocks[string(val)] = uint32(len(d.list) - 1)
 				case 10:
-					blk.baseX, _ = strconv.ParseFloat(strings.TrimSpace(p.val), 64)
+					blk.baseX, _ = strconv.ParseFloat(string(bytes.TrimSpace(val)), 64)
 				case 20:
-					blk.baseY, _ = strconv.ParseFloat(strings.TrimSpace(p.val), 64)
+					blk.baseY, _ = strconv.ParseFloat(string(bytes.TrimSpace(val)), 64)
 				}
-			} else if cur != nil {
-				cur.codes = append(cur.codes, p)
-			} else if p.code == 2 && section == "" {
-				section = p.val
+			case open:
+				switch k := cur.kind; {
+				case k == 0:
+				case k == kLWPolyline && (code == 10 || code == 20):
+					v, _ := strconv.ParseFloat(string(bytes.TrimSpace(val)), 64)
+					if code == 10 {
+						xs = append(xs, v)
+					} else {
+						ys = append(ys, v)
+					}
+				case code == 1 && (k == kText || k == kMText):
+					if !has1 {
+						has1, text1 = true, string(val)
+					}
+				case code == 2 && k == kInsert:
+					if !has2 {
+						has2, name = true, string(val)
+					}
+				case code == 3 && k == kMText:
+					text = appendText(text, val)
+				default:
+					if i := slot(k, code); i >= 0 && cur.set&(1<<i) == 0 {
+						v, err := strconv.ParseFloat(string(bytes.TrimSpace(val)), 64)
+						cur.num[i] = v
+						cur.set |= 1 << i
+						if err == nil {
+							cur.ok |= 1 << i
+						}
+					}
+				}
+			case code == 2 && section == "":
+				section = string(val)
 			}
 			continue
 		}
-		flush()
+		if err := flush(); err != nil {
+			return nil, err
+		}
 		inBlockHeader = false
-		v := strings.TrimSpace(p.val)
-		switch v {
+		v := bytes.TrimSpace(val)
+		switch string(v) {
 		case "SECTION":
 			section = ""
 		case "ENDSEC":
 			section = "-"
 		case "BLOCK":
 			blk = &block{}
+			d.list = append(d.list, blk)
 			inBlockHeader = true
 		case "ENDBLK":
 			blk = nil
 		case "EOF":
-			i = len(pairs)
+			return d.done(seen, blocks, names)
 		default:
 			if section == "ENTITIES" || (section == "BLOCKS" && blk != nil) {
-				cur = &entity{typ: v}
+				if section == "ENTITIES" {
+					seen++
+				}
+				open = true
+				cur = entity{kind: kinds[string(v)]}
+				text, text1, name, has1, has2 = text[:0], "", "", false, false
+				xs, ys = xs[:0], ys[:0]
 			}
 		}
 	}
-	flush()
-	if len(d.ents) == 0 {
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return d.done(seen, blocks, names)
+}
+
+// done finishes parsing: each INSERT, which has its block's name in
+// names, gets the block itself, so drawing it needn't look up the name
+// each time.
+func (d *Drawing) done(seen int, blocks map[string]uint32, names []string) (*Drawing, error) {
+	if seen == 0 {
 		return nil, errors.New("dxf: the drawing has nothing in it")
 	}
+	resolve := func(ents []entity) {
+		for i := range ents {
+			if e := &ents[i]; e.kind == kInsert {
+				b, ok := blocks[names[e.ref]]
+				if !ok {
+					b = noBlock
+				}
+				e.ref = b
+			}
+		}
+	}
+	for _, b := range d.list {
+		resolve(b.ents)
+	}
+	resolve(d.ents)
 	return d, nil
+}
+
+// appendText adds s to a label's text, up to maxText bytes in all and
+// without cutting a character in two.
+func appendText(text, s []byte) []byte {
+	if room := max(maxText-len(text), 0); len(s) > room {
+		for room > 0 && !utf8.RuneStart(s[room]) {
+			room--
+		}
+		s = s[:room]
+	}
+	return append(text, s...)
 }
 
 // xf maps drawing coordinates through block inserts.
@@ -205,17 +354,19 @@ var ErrTooComplex = errors.New("dxf: the drawing is too complex")
 
 // What drawing one file may take. A real floor plan of the largest file
 // accepted (15 MB) stays well inside these; a crafted one is stopped
-// after about a second's work instead of running the server out of
+// after a few seconds' work instead of running the server out of
 // memory.
 const (
-	maxVisits = 2_000_000   // entities walked, counting each block insert's again
-	maxSegs   = 4_000_000   // line segments
-	maxLabels = 50_000      // labels drawn; more are left out
-	maxInk    = 200_000_000 // pixel steps drawing the lines
+	maxVisits  = 2_000_000   // entities walked, counting each block insert's again
+	maxSegs    = 4_000_000   // line segments
+	maxLabels  = 50_000      // labels drawn; more are left out
+	maxInk     = 200_000_000 // pixel steps drawing the lines
+	maxTextInk = 200_000_000 // work drawing the labels (see drawLabel); more are left out
 )
 
 // walker collects the segments and labels of a drawing within the limits.
 type walker struct {
+	ctx    context.Context
 	d      *Drawing
 	segs   []seg
 	labels []label
@@ -264,40 +415,31 @@ func (w *walker) walk(ents []entity, t xf, depth int) error {
 		if full {
 			return ErrTooComplex
 		}
-		if w.visits++; w.visits > maxVisits {
+		if w.visits++; w.visits > maxVisits || (w.visits%(1<<16) == 0 && w.ctx.Err() != nil) {
 			return ErrTooComplex
 		}
 		e := &ents[i]
-		switch e.typ {
-		case "LINE":
+		switch e.kind {
+		case kLine:
 			add(e.f(10), e.f(20), e.f(11), e.f(21))
-		case "LWPOLYLINE":
-			var xs, ys []float64
-			for _, p := range e.codes {
-				v, _ := strconv.ParseFloat(strings.TrimSpace(p.val), 64)
-				switch p.code {
-				case 10:
-					xs = append(xs, v)
-				case 20:
-					ys = append(ys, v)
-				}
-			}
-			n := min(len(xs), len(ys))
-			for j := 1; j < n; j++ {
-				add(xs[j-1], ys[j-1], xs[j], ys[j])
+		case kLWPolyline:
+			p := w.d.pts[e.ref : e.ref+2*e.n]
+			n := int(e.n)
+			for j := 1; j < n && !full; j++ {
+				add(p[2*j-2], p[2*j-1], p[2*j], p[2*j+1])
 			}
 			if int(e.f(70))&1 == 1 && n > 2 {
-				add(xs[n-1], ys[n-1], xs[0], ys[0])
+				add(p[2*n-2], p[2*n-1], p[0], p[1])
 			}
-		case "POLYLINE":
+		case kPolyline:
 			closed := int(e.f(70))&1 == 1
 			var xs, ys []float64
-			for i+1 < len(ents) && ents[i+1].typ == "VERTEX" {
+			for i+1 < len(ents) && ents[i+1].kind == kVertex {
 				i++
 				xs = append(xs, ents[i].f(10))
 				ys = append(ys, ents[i].f(20))
 			}
-			if i+1 < len(ents) && ents[i+1].typ == "SEQEND" {
+			if i+1 < len(ents) && ents[i+1].kind == kSeqEnd {
 				i++
 			}
 			for j := 1; j < len(xs); j++ {
@@ -306,31 +448,22 @@ func (w *walker) walk(ents []entity, t xf, depth int) error {
 			if closed && len(xs) > 2 {
 				add(xs[len(xs)-1], ys[len(ys)-1], xs[0], ys[0])
 			}
-		case "CIRCLE":
+		case kCircle:
 			arc(e.f(10), e.f(20), e.f(40), 0, 360)
-		case "ARC":
+		case kArc:
 			arc(e.f(10), e.f(20), e.f(40), e.f(50), e.f(51))
-		case "TEXT", "MTEXT":
-			text := e.s(1)
-			for _, p := range e.codes {
-				if p.code == 3 && e.typ == "MTEXT" {
-					text = p.val + text
-				}
-			}
-			text = cleanMText(text)
-			if text == "" {
-				continue
-			}
-			if len(w.labels) == maxLabels {
+		case kText, kMText:
+			text := w.d.texts[e.ref]
+			if text == "" || len(w.labels) == maxLabels {
 				continue
 			}
 			x, y := t.apply(e.f(10), e.f(20))
 			w.labels = append(w.labels, label{x, y, e.fOr(40, 1) * t.scale(), text})
-		case "INSERT":
-			b := w.d.blocks[e.s(2)]
-			if b == nil {
+		case kInsert:
+			if e.ref == noBlock {
 				continue
 			}
+			b := w.d.list[e.ref]
 			sx, sy := e.fOr(41, 1), e.fOr(42, 1)
 			rot := e.f(50) * math.Pi / 180
 			cos, sin := math.Cos(rot), math.Sin(rot)
@@ -378,22 +511,36 @@ func cleanMText(s string) string {
 }
 
 // Render draws the drawing at most maxSide pixels on its longer side,
-// black on white.
-func (d *Drawing) Render(maxSide int) (image.Image, error) {
-	wk := walker{d: d}
-	if err := wk.walk(d.ents, identity, 0); err != nil {
+// black on white. It stops with ErrTooComplex once ctx is done.
+func (d *Drawing) Render(ctx context.Context, maxSide int) (image.Image, error) {
+	img, _, err := d.render(ctx, maxSide)
+	if err != nil {
 		return nil, err
+	}
+	return img, nil
+}
+
+// labelCount says how many labels render drew, and how many it left out
+// to keep within maxTextInk.
+type labelCount struct{ drawn, left int }
+
+// render is Render, also counting the labels.
+func (d *Drawing) render(ctx context.Context, maxSide int) (*image.Gray, labelCount, error) {
+	var n labelCount
+	wk := walker{ctx: ctx, d: d}
+	if err := wk.walk(d.ents, identity, 0); err != nil {
+		return nil, n, err
 	}
 	segs, labels := wk.segs, wk.labels
 	if len(segs) == 0 {
-		return nil, errors.New("dxf: the drawing has no lines")
+		return nil, n, errors.New("dxf: the drawing has no lines")
 	}
 	// Bounds from the lines, leaving out far-off stray points: use the 0.5
 	// and 99.5 percentiles when there are many.
 	minX, minY, maxX, maxY := bounds(segs)
 	w, h := maxX-minX, maxY-minY
 	if w <= 0 && h <= 0 {
-		return nil, errors.New("dxf: the drawing has no size")
+		return nil, n, errors.New("dxf: the drawing has no size")
 	}
 	scale := float64(maxSide-40) / math.Max(w, h)
 	W, H := int(w*scale)+40, int(h*scale)+40
@@ -405,16 +552,19 @@ func (d *Drawing) Render(maxSide int) (image.Image, error) {
 		return (x-minX)*scale + 20, float64(H) - ((y-minY)*scale + 20)
 	}
 	ink := 0
-	for _, s := range segs {
+	for i, s := range segs {
+		if i%(1<<16) == 0 && ctx.Err() != nil {
+			return nil, n, ErrTooComplex
+		}
 		x1, y1 := px(s.x1, s.y1)
 		x2, y2 := px(s.x2, s.y2)
 		if ink += line(img, x1, y1, x2, y2); ink > maxInk {
-			return nil, ErrTooComplex
+			return nil, n, ErrTooComplex
 		}
 	}
 	f, err := opentype.Parse(goregular.TTF)
 	if err != nil {
-		return img, nil
+		return img, n, nil
 	}
 	faces := map[int]font.Face{}
 	defer func() {
@@ -422,12 +572,24 @@ func (d *Drawing) Render(maxSide int) (image.Image, error) {
 			f.Close()
 		}
 	}()
-	for _, l := range labels {
+	textInk := 0
+	for i, l := range labels {
+		if i%256 == 0 && ctx.Err() != nil {
+			return nil, n, ErrTooComplex
+		}
 		size := int(math.Round(l.h * scale * 1.3))
 		if size < 7 {
 			continue
 		}
 		size = min(size, 200)
+		x, y := px(l.x, l.y)
+		if !(x < float64(W) && x > -1e6 && y+float64(size) > 0 && y-float64(size) < float64(H)) {
+			continue // off the picture
+		}
+		if textInk >= maxTextInk {
+			n.left++
+			continue
+		}
 		face := faces[size]
 		if face == nil {
 			face, err = opentype.NewFace(f, &opentype.FaceOptions{Size: float64(size), DPI: 72, Hinting: font.HintingFull})
@@ -436,11 +598,51 @@ func (d *Drawing) Render(maxSide int) (image.Image, error) {
 			}
 			faces[size] = face
 		}
-		x, y := px(l.x, l.y)
-		dr := font.Drawer{Dst: img, Src: image.NewUniform(color.Gray{0x30}), Face: face, Dot: fixed.P(int(x), int(y))}
-		dr.DrawString(l.text)
+		textInk += drawLabel(img, face, size, fixed.P(int(x), int(y)), l.text, maxTextInk-textInk)
+		n.drawn++
 	}
-	return img, nil
+	return img, n, nil
+}
+
+// What drawLabel counts for each character it looks at, and for each
+// glyph it draws on top of the glyph's size squared: about what each
+// takes, in units of the time drawing one pixel of a glyph takes.
+const (
+	textLook  = 100
+	textGlyph = 500
+)
+
+// drawLabel draws text from dot, as font.Drawer.DrawString does, but
+// leaves out the characters off the picture, and stops once its work
+// reaches budget. It returns the work done.
+func drawLabel(img *image.Gray, face font.Face, size int, dot fixed.Point26_6, text string, budget int) int {
+	src := image.NewUniform(color.Gray{0x30})
+	right := fixed.I(img.Rect.Max.X)
+	work := 0
+	prev := rune(-1)
+	for _, c := range text {
+		if work >= budget || dot.X >= right {
+			break
+		}
+		work += textLook
+		if prev >= 0 {
+			dot.X += face.Kern(prev, c)
+		}
+		if adv, _ := face.GlyphAdvance(c); dot.X+adv <= 0 {
+			dot.X += adv // left of the picture
+			prev = c
+			continue
+		}
+		dr, mask, maskp, adv, ok := face.Glyph(dot, c)
+		if !ok {
+			continue
+		}
+		work += textGlyph + size*size
+		draw.DrawMask(img, dr, src, image.Point{}, mask, maskp, draw.Over)
+		dot.X += adv
+		prev = c
+	}
+	return work
 }
 
 func bounds(segs []seg) (minX, minY, maxX, maxY float64) {
