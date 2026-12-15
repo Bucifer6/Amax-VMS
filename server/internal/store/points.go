@@ -453,12 +453,18 @@ func (s *Store) SetPointState(ctx context.Context, integrationID int64, key, kin
 	if err != nil {
 		return p, false, err
 	}
-	if err := tx.Commit(); err != nil {
+	// The point is read back before the commit, so a read that fails
+	// leaves the state as it was: a message sent again then changes it,
+	// and raises its alarms, instead of finding it already changed.
+	list, err := readPoints(ctx, tx, `WHERE integration_id = ? AND key = ?`, integrationID, key)
+	if err != nil {
 		return p, false, err
 	}
-	list, err := s.points(ctx, `WHERE integration_id = ? AND key = ?`, integrationID, key)
-	if err != nil || len(list) == 0 {
-		return p, false, errors.Join(err, ErrNotFound)
+	if len(list) == 0 {
+		return p, false, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return p, false, err
 	}
 	return list[0], changed, nil
 }
@@ -528,7 +534,12 @@ func (s *Store) DeletePoint(ctx context.Context, id int64) error {
 }
 
 func (s *Store) points(ctx context.Context, tail string, args ...any) ([]Point, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, integration_id, key, name, kind, cameras, state, text, changed_at FROM points `+tail, args...)
+	return readPoints(ctx, s.db, tail, args...)
+}
+
+// readPoints reads points from the database or a transaction.
+func readPoints(ctx context.Context, q querier, tail string, args ...any) ([]Point, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, integration_id, key, name, kind, cameras, state, text, changed_at FROM points `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
