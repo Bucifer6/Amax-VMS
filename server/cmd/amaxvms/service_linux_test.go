@@ -37,3 +37,20 @@ func TestUnitExecReadsBack(t *testing.T) {
 		t.Errorf("%q %q %v", exe, got, err)
 	}
 }
+
+// A line break in a path given to the service can't add lines to its
+// definition, and the path reads back as it was.
+func TestSystemdQuoteEscapesControlCharacters(t *testing.T) {
+	evil := "/var/lib/amaxvms/x\nExecStartPre=+/var/lib/amaxvms/x.sh"
+	args := []string{"serve", "-data", "/var/lib/amaxvms", "-recordings", evil + "\r\t\x7f"}
+	unit := systemdUnit("/opt/amaxvms/amaxvms", "/var/lib/amaxvms", args, evil)
+	for _, l := range strings.Split(unit, "\n") {
+		if strings.HasPrefix(l, "ExecStartPre") || strings.Contains(l, "\r") {
+			t.Errorf("unit has a line of its own: %q\n%s", l, unit)
+		}
+	}
+	exe, got, err := unitExec(unit)
+	if err != nil || exe != "/opt/amaxvms/amaxvms" || strings.Join(got, "|") != strings.Join(args, "|") {
+		t.Errorf("read back %q %q %v", exe, got, err)
+	}
+}

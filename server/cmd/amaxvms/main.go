@@ -781,6 +781,12 @@ func chooseRecordings(dataDir, dir string) error {
 	if dir != "" && !filepath.IsAbs(dir) {
 		return fmt.Errorf("give the recordings folder's full path, such as %s", exampleFolder())
 	}
+	if hasControl(dir) {
+		return errors.New("the recordings folder's name can't hold a line break or other control character")
+	}
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
 	err := media.ChooseRecordingsDir(dataDir, dir)
 	if err != nil && errors.Is(err, os.ErrPermission) {
 		if hint := grantFolderHint(dir); hint != "" {

@@ -634,6 +634,11 @@ func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 		set["min-free-gb"] = strconv.FormatFloat(req.MinFreeGB, 'f', -1, 64)
 	}
 	recDir := c.RecordingsDir
+	if parseServiceArgs(c.Exe, c.args).RecordingsDir == "" {
+		// Only the recordings-folder file names it, which the service's
+		// account may have written: given only as install would.
+		_, recDir = chosenRecordings(c.DataDir, io.Discard)
+	}
 	if req.RecordingsDir != nil {
 		recDir = strings.TrimSpace(*req.RecordingsDir)
 		if recDir != "" {
