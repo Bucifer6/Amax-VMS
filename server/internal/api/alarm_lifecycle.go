@@ -290,7 +290,7 @@ func (s *Server) forwardAlarm(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "forward alarm", err)
 		return
 	}
-	if why := forwardRefusal(u, cam); why != "" {
+	if why := forwardRefusal(u, a, cam); why != "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": why})
 		return
 	}
@@ -315,16 +315,18 @@ func (s *Server) alarmCamera(r *http.Request, a store.Alarm) (store.Camera, erro
 	return cam, err
 }
 
-// forwardRefusal says why an alarm on cam can't go to u, or "" when it
-// can: they must be enabled, handle alarms and see the camera.
-func forwardRefusal(u store.User, cam store.Camera) string {
+// forwardRefusal says why alarm a, on cam (empty when it has gone), can't
+// go to u, or "" when it can: they must be enabled, handle alarms and see
+// the camera. An alarm with no camera is for everyone who handles alarms,
+// as it is in their queue.
+func forwardRefusal(u store.User, a store.Alarm, cam store.Camera) string {
 	switch {
 	case u.Disabled:
 		return u.Username + "'s account is disabled"
 	case !u.Role.AtLeast(store.RoleOperator):
 		return u.Username + " is a viewer and can't handle alarms"
 	}
-	if p := (principal{Name: u.Username, Role: u.Role, UserID: u.ID, Access: u.Access}); !p.allowsAll() && (cam.ID == 0 || !p.mayUse(cam)) {
+	if p := (principal{Name: u.Username, Role: u.Role, UserID: u.ID, Access: u.Access}); a.CameraID != 0 && !p.allowsAll() && (cam.ID == 0 || !p.mayUse(cam)) {
 		return u.Username + " can't see this alarm's camera"
 	}
 	return ""
@@ -353,7 +355,7 @@ func (s *Server) forwardTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []target{}
 	for _, u := range users {
-		if !strings.EqualFold(u.Username, who(r).Name) && forwardRefusal(u, cam) == "" {
+		if !strings.EqualFold(u.Username, who(r).Name) && forwardRefusal(u, a, cam) == "" {
 			out = append(out, target{u.Username, u.Role})
 		}
 	}

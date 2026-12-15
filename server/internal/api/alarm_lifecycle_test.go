@@ -364,6 +364,19 @@ func TestForwardAlarmAPI(t *testing.T) {
 	if res, body := doAs(t, ts, at.op, "POST", fmt.Sprintf("/api/v1/alarms/%d/forward", b), map[string]string{"to": "kim"}); res.StatusCode != http.StatusOK {
 		t.Fatalf("forward to kim: %d %s", res.StatusCode, body)
 	}
+	// An alarm with no camera is in her queue, so it can go to her too,
+	// and she can put it in an incident (review F6).
+	z := at.start(t, "Panel", 0, "panic")
+	if got := targets(at.op, z); !strings.Contains(got, `{"username":"kim","role":"operator"}`) {
+		t.Fatalf("targets for an alarm with no camera: %s", got)
+	}
+	if res, body := doAs(t, ts, at.op, "POST", fmt.Sprintf("/api/v1/alarms/%d/forward", z), map[string]string{"to": "kim"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("forward an alarm with no camera to kim: %d %s", res.StatusCode, body)
+	}
+	res, body = doAs(t, ts, at.limited, "POST", "/api/v1/incidents", map[string]any{"title": "Panic at the panel", "alarm_ids": []int64{z}})
+	if res.StatusCode != http.StatusCreated || !strings.Contains(string(body), fmt.Sprintf(`"ref_id":%d`, z)) {
+		t.Fatalf("kim's incident: %d %s", res.StatusCode, body)
+	}
 	doAs(t, ts, at.op2, "POST", fmt.Sprintf("/api/v1/alarms/%d/ack", id), nil)
 	if res, _ := doAs(t, ts, at.op, "POST", path, map[string]string{"to": "alex"}); res.StatusCode != http.StatusConflict {
 		t.Fatalf("forward acknowledged: %d", res.StatusCode)

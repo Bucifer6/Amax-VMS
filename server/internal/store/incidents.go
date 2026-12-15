@@ -154,17 +154,22 @@ CREATE INDEX IF NOT EXISTS incident_items_ref ON incident_items (type, ref_id);
 CREATE INDEX IF NOT EXISTS incident_items_bookmark ON incident_items (bookmark_id) WHERE bookmark_id != 0;
 `
 
+// itemNoCamera is SQL, for an item row t, that is true when the item is
+// about no camera: a note, or an alarm with no camera (a point or door
+// linked to none, a rule's own alarm), which every user who gets alarms
+// sees in their queue.
+const itemNoCamera = `(t.type = 'note' OR (t.type = 'alarm' AND t.camera_id = 0))`
+
 // incidentVisible is SQL, for an incident row i, that is true when a
 // user limited to the cameras in the JSON list (the second argument;
 // the first is 0 for no limit) may see it: it holds nothing about a
-// camera, only notes, or something about one of their cameras.
-const incidentVisible = `(? = 0 OR NOT EXISTS (SELECT 1 FROM incident_items t WHERE t.incident_id = i.id AND t.type != 'note')
-	OR EXISTS (SELECT 1 FROM incident_items t WHERE t.incident_id = i.id AND t.type != 'note' AND t.camera_id IN (SELECT value FROM json_each(?))))`
+// camera, or something about one of their cameras.
+const incidentVisible = `(? = 0 OR NOT EXISTS (SELECT 1 FROM incident_items t WHERE t.incident_id = i.id AND NOT ` + itemNoCamera + `)
+	OR EXISTS (SELECT 1 FROM incident_items t WHERE t.incident_id = i.id AND NOT ` + itemNoCamera + ` AND t.camera_id IN (SELECT value FROM json_each(?))))`
 
 // itemVisible is SQL, for an item row t, that is true when the same
-// user may see the item: a note, or an item about one of their cameras.
-// An alarm with no camera is hidden from them, as in the alarm list.
-const itemVisible = `(? = 0 OR t.type = 'note' OR t.camera_id IN (SELECT value FROM json_each(?)))`
+// user may see the item: one about no camera, or about one of theirs.
+const itemVisible = `(? = 0 OR ` + itemNoCamera + ` OR t.camera_id IN (SELECT value FROM json_each(?)))`
 
 const incidentColumns = `i.id, i.title, i.status, i.priority, i.owner, i.created_by, i.created_at, i.updated_at, i.closed_at, i.closed_by, i.summary, i.outcome`
 

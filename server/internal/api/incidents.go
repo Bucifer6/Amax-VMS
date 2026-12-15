@@ -106,7 +106,7 @@ func (s *Server) publishIncident(ctx context.Context, typ string, in store.Incid
 	cams, err := s.Store.IncidentCameras(ctx, in.ID)
 	if err != nil {
 		s.Log.Error("read incident cameras", "err", err)
-		cams = []int64{0} // nobody limited to some cameras hears of it
+		cams = []int64{-1} // a camera nobody has: only users who see every camera hear of it
 	}
 	s.publishIncidentWith(typ, in, by, cams, more)
 }
@@ -121,7 +121,7 @@ func (s *Server) publishIncidentChange(ctx context.Context, in store.Incident, b
 	after, err := s.Store.IncidentCameras(ctx, in.ID)
 	if err != nil {
 		s.Log.Error("read incident cameras", "err", err)
-		after = []int64{0}
+		after = []int64{-1}
 	}
 	s.publishIncidentWith(IncidentChanged, in, by, eitherCameras(camsBefore, after), more)
 }
@@ -139,7 +139,7 @@ func (s *Server) publishIncidentWith(typ string, in store.Incident, by string, c
 // items were on before and are on after: anyone who could see it before
 // or can now. Empty means everyone.
 func eitherCameras(before, after []int64) []int64 {
-	if len(before) == 0 || len(after) == 0 {
+	if !aboutCameras(before) || !aboutCameras(after) {
 		return []int64{}
 	}
 	out := slices.Clone(before)
@@ -157,7 +157,13 @@ func eitherCameras(before, after []int64) []int64 {
 // it holds nothing about a camera.
 func incidentAllowed(allowed []int64, cams any) bool {
 	ids, _ := cams.([]int64)
-	return len(ids) == 0 || anyAllowed(allowed, ids)
+	return !aboutCameras(ids) || anyAllowed(allowed, ids)
+}
+
+// aboutCameras reports whether an incident whose items are on cams holds
+// anything about a camera: 0, an alarm with no camera, is for everyone.
+func aboutCameras(cams []int64) bool {
+	return slices.ContainsFunc(cams, func(c int64) bool { return c != 0 })
 }
 
 // listIncidents answers GET /api/v1/incidents?status=open&q=&limit=:
@@ -196,10 +202,11 @@ func (s *Server) getIncident(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-// visibleAlarm reads an alarm the user limited to allowed may see.
+// visibleAlarm reads an alarm the user limited to allowed may see: one on
+// their cameras, or with no camera, as in their alarm queue.
 func (s *Server) visibleAlarm(ctx context.Context, allowed store.Restriction, id int64) (store.Alarm, error) {
 	a, err := s.Store.Alarm(ctx, id)
-	if err == nil && allowed != nil && !slices.Contains(allowed, a.CameraID) {
+	if err == nil && allowed != nil && a.CameraID != 0 && !slices.Contains(allowed, a.CameraID) {
 		return store.Alarm{}, store.ErrNotFound
 	}
 	return a, err

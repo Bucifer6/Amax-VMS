@@ -160,24 +160,26 @@ func TestIncidentListAndScoping(t *testing.T) {
 		}
 	}
 
-	// Someone limited to camera B sees incidents about it and ones with
-	// only notes, and counts only the items they may see. An alarm with
-	// no camera is hidden from them, as in the alarm list.
+	// Someone limited to camera B sees incidents about it and ones about
+	// no camera (notes, alarms with no camera, which are in their alarm
+	// queue too), and counts only the items they may see.
 	limited := Restriction{is.camB}
 	list, _ := is.st.Incidents(ctx, IncidentFilter{Only: limited})
-	if len(list) != 2 || list[0].ID != notes.ID || list[0].ItemCount != 1 || list[1].ID != both.ID || list[1].ItemCount != 1 {
+	if len(list) != 3 || list[0].ID != notes.ID || list[0].ItemCount != 1 || list[1].ID != both.ID || list[1].ItemCount != 1 ||
+		list[2].ID != panic.ID || list[2].ItemCount != 1 {
 		t.Fatalf("limited: %+v", list)
 	}
 	if list, _ := is.st.Incidents(ctx, IncidentFilter{}); list[2].ItemCount != 2 {
 		t.Fatalf("unlimited count: %+v", list[2])
 	}
-	if got := ids(IncidentFilter{Only: Restriction{}}); !slices.Equal(got, []int64{notes.ID}) {
+	if got := ids(IncidentFilter{Only: Restriction{}}); !slices.Equal(got, []int64{notes.ID, panic.ID}) {
 		t.Errorf("no cameras: %v", got)
 	}
-	for _, id := range []int64{yard.ID, panic.ID} {
-		if _, _, err := is.st.Incident(ctx, id, limited); !errors.Is(err, ErrNotFound) {
-			t.Errorf("hidden incident %d: %v", id, err)
-		}
+	if _, _, err := is.st.Incident(ctx, yard.ID, limited); !errors.Is(err, ErrNotFound) {
+		t.Errorf("hidden incident %d: %v", yard.ID, err)
+	}
+	if _, items, err := is.st.Incident(ctx, panic.ID, limited); err != nil || len(items) != 1 || items[0].RefID != is.alarm0.ID {
+		t.Errorf("incident about an alarm with no camera: %+v %v", items, err)
 	}
 	in, items, err := is.st.Incident(ctx, both.ID, limited)
 	if err != nil || in.ItemCount != 1 || len(items) != 1 || items[0].Type != IncidentAlarm || items[0].CameraID != is.camB {
