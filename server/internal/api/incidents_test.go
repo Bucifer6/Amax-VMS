@@ -406,7 +406,12 @@ func TestIncidentItemsAPI(t *testing.T) {
 	if code, _ := del(at.guard, fenceItem.ID); code != http.StatusForbidden {
 		t.Fatalf("viewer removes: %d", code)
 	}
-	if code, _ := del(at.op, fenceItem.ID); code != http.StatusNoContent {
+	// Only whoever added an item, or an admin, takes it out: it can hold
+	// the bookmark that keeps its video (INC-1).
+	if code, b := del(at.op, fenceItem.ID); code != http.StatusForbidden || !strings.Contains(string(b), "only alex or an admin can remove this alarm") {
+		t.Fatalf("someone else's alarm: %d %s", code, b)
+	}
+	if code, _ := del(at.op2, fenceItem.ID); code != http.StatusNoContent {
 		t.Fatalf("remove alarm: %d", code)
 	}
 	// Its bookmark goes with it.
@@ -503,7 +508,11 @@ func TestUpdateIncidentAPI(t *testing.T) {
 	if list, _ := doAs(t, ts, at.guard, "GET", "/api/v1/incidents?status=closed", nil); list.StatusCode != http.StatusOK {
 		t.Fatal(list.StatusCode)
 	}
-	code, b = patch(at.op, path, map[string]any{"status": "open"})
+	// Only its owner, or an admin, opens it again (INC-1).
+	if code, b := patch(at.op, path, map[string]any{"status": "open"}); code != http.StatusForbidden || !strings.Contains(string(b), "only kim or an admin") {
+		t.Fatalf("reopen someone else's: %d %s", code, b)
+	}
+	code, b = patch(at.limited, path, map[string]any{"status": "open"})
 	got = decodeIncident(t, b)
 	if code != http.StatusOK || got.Status != store.IncidentOpen || got.ClosedAt != nil || got.ClosedBy != "" || got.Outcome != "Fire brigade put it out" {
 		t.Fatalf("reopen: %d %s", code, b)

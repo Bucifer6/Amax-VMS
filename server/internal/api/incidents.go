@@ -341,7 +341,8 @@ func (s *Server) ownerRefusal(ctx context.Context, u store.User, id int64) (stri
 
 // updateIncident changes an incident's title, priority, summary, owner,
 // status or outcome. Closing needs an outcome; a closed incident must be
-// opened again to change.
+// opened again to change, by its owner or an admin, so nobody else can
+// open it to take out what others put in it.
 func (s *Server) updateIncident(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title    *string `json:"title"`
@@ -360,6 +361,11 @@ func (s *Server) updateIncident(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, user := r.Context(), who(r).Name
+	if req.Status != nil && *req.Status == store.IncidentOpen && v.Status == store.IncidentClosed &&
+		!who(r).Role.AtLeast(store.RoleAdmin) && !strings.EqualFold(user, v.Owner) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("only %s or an admin can open this incident again", v.Owner)})
+		return
+	}
 	if req.Owner != nil {
 		name := strings.TrimSpace(*req.Owner)
 		if name == "" {
@@ -585,8 +591,10 @@ func (s *Server) addIncidentItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, saved)
 }
 
-// deleteIncidentItem takes an item out of an open incident. A note can
-// be removed only by whoever wrote it, or an admin.
+// deleteIncidentItem takes an item out of an open incident. Only whoever
+// added it, or an admin, may: taking out a clip or an alarm can delete
+// the bookmark that keeps its video, and operators can't delete each
+// other's bookmarks.
 func (s *Server) deleteIncidentItem(w http.ResponseWriter, r *http.Request) {
 	itemID, ok := pathNumber(w, r, "item", "item")
 	if !ok {
@@ -609,8 +617,12 @@ func (s *Server) deleteIncidentItem(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "remove from incident", err)
 		return
 	}
-	if it.Type == store.IncidentNote && it.AddedBy != p.Name && !p.Role.AtLeast(store.RoleAdmin) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only an admin can remove someone else's note"})
+	if !strings.EqualFold(it.AddedBy, p.Name) && !p.Role.AtLeast(store.RoleAdmin) {
+		msg := fmt.Sprintf("only %s or an admin can remove this %s", it.AddedBy, it.Type)
+		if it.Type == store.IncidentNote {
+			msg = "only an admin can remove someone else's note"
+		}
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
 		return
 	}
 	camsBefore, err := s.Store.IncidentCameras(ctx, v.ID)
