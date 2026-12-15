@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'board_test.dart' show FakeSource;
+import 'confirm_identity_test.dart' show FakeHistory;
 import 'settings_test.dart' show FakeAdmin;
 import 'shell_test.dart' show setSize;
 
@@ -581,7 +582,83 @@ void main() {
       expect(find.byType(AuditLogTab), findsOneWidget);
       expect(find.textContaining('entry 20'), findsOneWidget);
     });
+
+    testWidgets('how long event history and the audit log are kept each '
+        'point to the other', (tester) async {
+      setSize(tester, const Size(1300, 900));
+      const me = User(id: 1, username: 'ann', role: 'admin');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsPage(
+            source: RetentionAdmin(),
+            me: me,
+            initialTab: SettingsTab.audit,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Entries are kept for 365 days, then deleted.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Event history has its own setting on the System tab.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, 'Open System'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SystemTab), findsOneWidget);
+      expect(find.byType(AuditLogTab), findsNothing);
+      expect(find.byKey(const ValueKey('history-retention')), findsOneWidget);
+      expect(
+        find.text('The audit log has its own setting on the Audit log tab.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, 'Open Audit log'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AuditLogTab), findsOneWidget);
+      expect(find.byType(SystemTab), findsNothing);
+    });
+
+    testWidgets('a server without the other setting gets no pointer to it', (
+      tester,
+    ) async {
+      setSize(tester, const Size(1300, 900));
+      const me = User(id: 1, username: 'ann', role: 'admin');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsPage(
+            source: AuditAdmin(),
+            me: me,
+            initialTab: SettingsTab.audit,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Entries are kept for 365 days, then deleted.'),
+        findsOneWidget,
+      );
+      expect(find.text('Open System'), findsNothing);
+    });
   });
+}
+
+/// Server settings with an audit log and event history, each kept for
+/// as long as an admin chooses.
+class RetentionAdmin extends AuditAdmin implements HistorySource {
+  final history = FakeHistory();
+
+  @override
+  Future<HistorySettings> historySettings() => history.historySettings();
+
+  @override
+  Future<HistorySettings> setHistorySettings(
+    int retentionDays, {
+    String password = '',
+    String code = '',
+  }) =>
+      history.setHistorySettings(retentionDays, password: password, code: code);
 }
 
 /// Server settings with an audit log.

@@ -4,13 +4,24 @@ import '../api/client.dart' show HistorySource, errorText, olderServer;
 import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/confirm_identity.dart';
+import '../ui/widgets.dart' show OtherTabLine;
 
 /// How long event history is kept, on the System tab, with a button to
 /// change it. Left out for servers before 0.19, which have no setting.
 class HistoryRetentionTile extends StatefulWidget {
-  const HistoryRetentionTile({super.key, required this.source, this.board});
+  const HistoryRetentionTile({
+    super.key,
+    required this.source,
+    this.board,
+    this.auditTab,
+  });
 
   final HistorySource source;
+
+  /// The settings tab of the audit log, which has its own setting for
+  /// how long it is kept: a line under the tile points to it. Null leaves
+  /// that out.
+  final int? auditTab;
 
   /// Live events, so a change another admin makes shows; null leaves
   /// that out.
@@ -103,7 +114,7 @@ class _HistoryRetentionTileState extends State<HistoryRetentionTile> {
   Widget build(BuildContext context) {
     if (_older) return const SizedBox.shrink();
     final s = _settings;
-    return ListTile(
+    final tile = ListTile(
       key: const ValueKey('history-retention'),
       contentPadding: EdgeInsets.zero,
       leading: const Icon(Icons.history),
@@ -117,6 +128,21 @@ class _HistoryRetentionTileState extends State<HistoryRetentionTile> {
               onPressed: () => _change(s),
               child: const Text('Change'),
             ),
+    );
+    final audit = widget.auditTab;
+    if (s == null || audit == null) return tile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        tile,
+        OtherTabLine(
+          icon: Icons.receipt_long_outlined,
+          text: 'The audit log has its own setting on the Audit log tab.',
+          action: 'Open Audit log',
+          tab: audit,
+          indent: true,
+        ),
+      ],
     );
   }
 }

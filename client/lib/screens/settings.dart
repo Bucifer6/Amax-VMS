@@ -86,10 +86,12 @@ class SettingsPage extends StatelessWidget {
       const Tab(icon: Icon(Icons.apps), text: 'Setup'),
       const SizedBox(),
     ));
+    // Its body comes once the Audit log tab, which it points to, has a
+    // place.
     final system = add(
       Icons.monitor_heart_outlined,
       'System',
-      SystemTab(source: source, cameras: cameras, board: board),
+      const SizedBox(),
     );
     final devices = s == null
         ? null
@@ -170,9 +172,22 @@ class SettingsPage extends StatelessWidget {
         ? add(
             Icons.receipt_long_outlined,
             'Audit log',
-            AuditLogTab(source: auditSource as AuditSource, board: board),
+            AuditLogTab(
+              source: auditSource as AuditSource,
+              board: board,
+              historyTab: auditSource is HistorySource ? system : null,
+            ),
           )
         : null;
+    tabs[system] = (
+      tabs[system].$1,
+      SystemTab(
+        source: source,
+        cameras: cameras,
+        board: board,
+        auditTab: audit,
+      ),
+    );
 
     groups['Site'] = [
       SetupTile(
@@ -1227,9 +1242,14 @@ class SystemTab extends StatefulWidget {
     required this.source,
     this.cameras = const [],
     this.board,
+    this.auditTab,
   });
 
   final AdminSource source;
+
+  /// The Audit log tab, which keeps its own setting for how long entries
+  /// are kept; null leaves the pointer to it out.
+  final int? auditTab;
 
   /// Live events, so settings other admins change show; null leaves that
   /// out.
@@ -1421,7 +1441,11 @@ class _SystemTabState extends State<SystemTab> {
                 ),
               ),
             if (widget.source case final HistorySource history)
-              HistoryRetentionTile(source: history, board: widget.board),
+              HistoryRetentionTile(
+                source: history,
+                board: widget.board,
+                auditTab: widget.auditTab,
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(

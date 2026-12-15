@@ -59,9 +59,15 @@ class AuditLogTab extends StatefulWidget {
     this.board,
     this.saveCsv = saveCsvFile,
     this.pageSize = 200,
+    this.historyTab,
   });
 
   final AuditSource source;
+
+  /// The settings tab with how long event history is kept, which has its
+  /// own setting: a line under this tab's setting points to it. Null
+  /// leaves that out.
+  final int? historyTab;
 
   /// Live events, to show another admin's change to how long entries are
   /// kept; null leaves that out.
@@ -519,6 +525,16 @@ class _AuditLogTabState extends State<AuditLogTab> {
             TextButton(
               onPressed: _changeRetention,
               child: const Text('Change'),
+            ),
+          ),
+        if (s != null && widget.historyTab != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: OtherTabLine(
+              icon: Icons.history,
+              text: 'Event history has its own setting on the System tab.',
+              action: 'Open System',
+              tab: widget.historyTab!,
             ),
           ),
       ],

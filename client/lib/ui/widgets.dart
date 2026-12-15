@@ -715,3 +715,49 @@ class _AckButtonState extends State<AckButton> {
         : OutlinedButton(onPressed: _busy ? null : _go, child: label);
   }
 }
+
+/// A short line saying where a related setting is, with a button that
+/// opens that settings [tab].
+class OtherTabLine extends StatelessWidget {
+  const OtherTabLine({
+    super.key,
+    required this.icon,
+    required this.text,
+    required this.action,
+    required this.tab,
+    this.indent = false,
+  });
+
+  final IconData icon;
+  final String text;
+
+  /// The button's words, naming the tab.
+  final String action;
+  final int tab;
+
+  /// Lines up with a list tile's words rather than its icon.
+  final bool indent;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Padding(
+      padding: EdgeInsetsDirectional.only(start: indent ? 40 : 0),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Expanded(child: Text(text, style: muted)),
+          TextButton(
+            onPressed: () =>
+                DefaultTabController.maybeOf(context)?.animateTo(tab),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
+  }
+}
