@@ -742,6 +742,30 @@ void main() {
     expect(board.recent, isEmpty);
   });
 
+  test(
+    'a server down when the board starts is left out, not the rest',
+    () async {
+      // The board opens live events before its first load, so the fleet
+      // doesn't know yet that the depot is down.
+      final depot = _Unreachable('B')..down = true;
+      final fleet = FleetSource(
+        fleetSites([
+          (slot: 0, name: 'Head office', source: a),
+          (slot: 3, name: 'Depot', source: depot),
+        ]),
+      );
+      final board = Board(fleet);
+      addTearDown(board.dispose);
+      await board.start();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(board.live, isTrue);
+      expect(a.eventOpens, 1);
+      a.feed.add(alarmEv('alarm.started', 1, 9, 'motion'));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.alarm(9), isNotNull);
+    },
+  );
+
   test('live events end at once when no server answers them', () async {
     final head = _Unreachable('A')..down = true;
     final depot = _Unreachable('B')..down = true;

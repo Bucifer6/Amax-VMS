@@ -241,6 +241,20 @@ void main() {
       expect(board.recent, isEmpty);
     });
 
+    test('an event while the board first loads is not lost', () async {
+      final src = SlowSource()..hold = Completer<void>();
+      final board = Board(src);
+      addTearDown(board.dispose);
+      final started = board.start();
+      await Future<void>.delayed(Duration.zero);
+      // Camera 2 comes online while the first load still waits.
+      src.feed.add(ev('camera.online', 2));
+      await Future<void>.delayed(Duration.zero);
+      src.hold!.complete();
+      await started;
+      expect(board.tiles.map((t) => t.online), [true, true]);
+    });
+
     test(
       'a stream that opens and fails at once waits longer each time',
       () async {

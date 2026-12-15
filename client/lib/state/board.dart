@@ -686,10 +686,12 @@ class Board extends ChangeNotifier {
   bool _online(int id) =>
       _status.values.any((s) => s.cameraId == id && s.online);
 
-  /// Loads cameras and status, then follows live events.
+  /// Follows live events, and loads cameras and status meanwhile. As
+  /// when reconnecting, events that come while it loads are applied again
+  /// over what it reads, so none is lost between the two.
   Future<void> start() async {
-    await refresh();
     _listen();
+    await refresh();
   }
 
   Future<void>? _refreshing;
