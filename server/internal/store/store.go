@@ -201,6 +201,13 @@ func Open(dataDir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
+	// When a session was last used, for ending idle ones; 0 means never
+	// since it started. It is the first column v0.19.0 added, so a
+	// database from before gets what it needs from that release with it.
+	if err := addColumn(db, "sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0", fromV018); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
 	// Columns added after a release: databases made before have none.
 	for _, col := range [][3]string{
 		{"cameras", "grp", "TEXT NOT NULL DEFAULT ''"},
@@ -229,9 +236,6 @@ func Open(dataDir string) (*Store, error) {
 		{"users", "totp_last", "INTEGER NOT NULL DEFAULT 0"},
 		// Cameras a user may see, as JSON; empty means all.
 		{"users", "camera_access", "TEXT NOT NULL DEFAULT ''"},
-		// When a session was last used, for ending idle ones; 0 means
-		// never since it started.
-		{"sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0"},
 		// Who is dealing with an alarm, and the rule whose plan applies.
 		{"alarms", "claimed_at", "INTEGER"},
 		{"alarms", "claimed_by", "TEXT NOT NULL DEFAULT ''"},
@@ -290,6 +294,21 @@ func Open(dataDir string) (*Store, error) {
 	}
 	return &Store{db: db, aead: aead, dir: dataDir}, nil
 }
+
+// fromV018 readies a database from v0.18.4 or before for this release.
+// It runs once, as sessions.last_seen is added, in the same transaction,
+// so a site upgrading keeps what it had:
+//   - sessions in use stay signed in: their idle time starts now rather
+//     than when they started;
+//   - the audit log, which v0.18.4 kept for ever, is still kept for ever
+//     until an admin chooses a time;
+//   - alarms from before the upgrade, which nobody had to acknowledge
+//     in time, never escalate.
+const fromV018 = `
+UPDATE sessions SET last_seen = CAST(strftime('%s', 'now') AS INTEGER);
+INSERT OR IGNORE INTO settings (key, value) SELECT '` + auditSettingsKey + `', '{"retention_days":0}' WHERE EXISTS (SELECT 1 FROM audit);
+INSERT OR IGNORE INTO settings (key, value) SELECT '` + escalateFromKey + `', CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE EXISTS (SELECT 1 FROM alarms);
+`
 
 // addColumn adds a column to a table unless it is there already, then
 // runs fill, if any, in the same transaction.

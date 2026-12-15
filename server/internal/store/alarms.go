@@ -133,6 +133,11 @@ const (
 	maxEscalationsPerRun = 200
 )
 
+// escalateFromKey, in settings, holds when a database from before
+// escalation was upgraded, in Unix milliseconds: older alarms never
+// escalate.
+const escalateFromKey = "alarms_escalate_from"
+
 // activityKinds report activity in view: motion, and the cameras'
 // analytics detections of a person, a vehicle or another object. Like
 // the app, the server treats them as needing no acknowledgement: they
@@ -737,11 +742,21 @@ func (s *Store) EscalateAlarms(ctx context.Context, now time.Time) ([]Alarm, err
 	}
 	defer tx.Rollback()
 	ms := now.UTC().UnixMilli()
+	from := ms - EscalationWindow.Milliseconds()
+	// Alarms from before the server was upgraded to a release that
+	// escalates were never meant to be acknowledged in time.
+	var upgraded sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?`, escalateFromKey).Scan(&upgraded); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if upgraded.Valid && upgraded.Int64 > from {
+		from = upgraded.Int64
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, priority, started_at, snoozed_until, escalated_at, escalations FROM alarms
 		WHERE acked_at IS NULL AND priority IN (SELECT value FROM json_each(?)) AND started_at >= ? AND started_at <= ?
 		AND escalations < ? AND (snoozed_until IS NULL OR snoozed_until <= ?)
 		AND kind NOT IN (SELECT value FROM json_each(?))
-		ORDER BY priority DESC, started_at, id`, string(pri), ms-EscalationWindow.Milliseconds(), ms, MaxEscalations, ms, string(activity))
+		ORDER BY priority DESC, started_at, id`, string(pri), from, ms, MaxEscalations, ms, string(activity))
 	if err != nil {
 		return nil, err
 	}
