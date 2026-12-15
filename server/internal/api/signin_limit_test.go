@@ -96,8 +96,8 @@ func TestIPv4MappedAddressSharesItsLimit(t *testing.T) {
 // few, each further one waits a short, growing time, so guessing an
 // admin's password (or code) from a botnet or a large IPv6 range goes at
 // about one a minute. The user, signing in from where they have signed
-// in before, is not held up meanwhile; someone at a new address waits
-// at most a minute.
+// in before, is not held up meanwhile; someone at a new address gets in
+// once a wait passes, if they ask first.
 func TestAccountBackOff(t *testing.T) {
 	s, h := signInServer(t)
 	if rec := signInFrom(h, "192.0.2.10:5000", "admin", "the real password"); rec.Code != http.StatusOK {
@@ -164,5 +164,39 @@ func TestAccountBackOffGrows(t *testing.T) {
 	}
 	if last != accountMaxBackoff {
 		t.Errorf("longest wait %v, want %v", last, accountMaxBackoff)
+	}
+}
+
+// Where a user signs in from is kept in the audit log, so a restart, or
+// an upgrade, doesn't forget it: while someone keeps guessing at the
+// account, the user still gets in from where they signed in before.
+// Before, those places were kept only in memory, and after a restart the
+// guesses kept the user out from everywhere for as long as they went on
+// (LIM-2).
+func TestAccountBackOffRemembersPlacesAfterRestart(t *testing.T) {
+	s, h := signInServer(t)
+	for _, addr := range []string{"192.0.2.10:5000", "[2001:db8:7:8::1]:5000"} {
+		if rec := signInFrom(h, addr, "admin", "the real password"); rec.Code != http.StatusOK {
+			t.Fatalf("sign-in from %s: %d", addr, rec.Code)
+		}
+	}
+	// Someone failed from here, which doesn't make it a place the user
+	// signs in from.
+	if rec := signInFrom(h, "198.51.100.200:5000", "admin", "guess"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("guess: %d", rec.Code)
+	}
+	// The server restarts: a new server on the same database.
+	s = &Server{testToken: token, Store: s.Store, Log: s.Log}
+	h = s.Handler()
+	for i := 1; i <= 20; i++ {
+		signInFrom(h, fmt.Sprintf("198.51.100.%d:5000", i), "admin", "guess")
+	}
+	if rec := signInFrom(h, "198.51.100.200:6000", "admin", "the real password"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("sign-in from where only guesses came from: %d, want 429", rec.Code)
+	}
+	for _, addr := range []string{"192.0.2.10:6000", "[2001:db8:7:8::99]:5000"} {
+		if rec := signInFrom(h, addr, "Admin", "the real password"); rec.Code != http.StatusOK {
+			t.Errorf("sign-in from %s, known before the restart, during the guessing: %d %s", addr, rec.Code, rec.Body)
+		}
 	}
 }

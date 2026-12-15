@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -24,10 +25,13 @@ import (
 //     anywhere, each further check of it waits a short time first, from 1
 //     second doubling to at most a minute, one at a time (s.accounts).
 //     That slows guessing one user's password or code from many addresses
-//     to about one a minute without locking the user out: the addresses
-//     they signed in from in the last 30 days are not held up, and anyone
-//     else waits a minute at most. The username is counted whether or not
-//     it exists, so the answers don't tell which usernames are real.
+//     to about one a minute without locking the user out where they sign
+//     in: the addresses they signed in from in the last 30 days are not
+//     held up. These come from the audit log, so a restart doesn't forget
+//     them. Anywhere else, each wait lets one check through, to whoever
+//     asks first, so while the guessing goes on a user at a new address
+//     may not get in. The username is counted whether or not it exists, so
+//     the answers don't tell which usernames are real.
 
 // prefixMaxFails is how many failures block an IPv6 /64.
 const prefixMaxFails = 20
@@ -88,6 +92,12 @@ type accountGuard struct {
 	acct map[string]*accountFails
 	// known is where each account signed in from, and when.
 	known map[string]map[string]time.Time
+
+	// loadMu guards loading known from the audit log (see loadPlaces):
+	// loaded is true once it has been, and tried is when it last failed.
+	loadMu sync.Mutex
+	loaded bool
+	tried  time.Time
 }
 
 type accountFails struct {
@@ -163,7 +173,7 @@ func (g *accountGuard) failed(name string, now time.Time) bool {
 	return len(a.fails) == accountFreeFails
 }
 
-// succeeded remembers that name signed in from place.
+// succeeded remembers that name signed in from place at now.
 func (g *accountGuard) succeeded(name, place string, now time.Time) {
 	name = accountName(name)
 	if name == "" || place == "" {
@@ -178,6 +188,9 @@ func (g *accountGuard) succeeded(name, place string, now time.Time) {
 	if places == nil {
 		places = map[string]time.Time{}
 		g.known[name] = places
+	}
+	if t, ok := places[place]; ok && t.After(now) {
+		return // known since later
 	}
 	places[place] = now
 	for len(places) > knownMax {
@@ -224,6 +237,35 @@ func (g *accountGuard) get(name string, now time.Time) *accountFails {
 	return a
 }
 
+// loadRetry is how soon loadPlaces tries again after it failed.
+const loadRetry = time.Minute
+
+// loadPlaces fills in, the first time it is called, where each user
+// signed in from in the last knownFor, from the audit log. Without it, a
+// restart or an upgrade would forget them, and guesses at an account
+// would hold its user up everywhere.
+func (s *Server) loadPlaces(ctx context.Context) {
+	g := &s.accounts
+	g.loadMu.Lock()
+	defer g.loadMu.Unlock()
+	now := time.Now()
+	if g.loaded || s.Store == nil || now.Sub(g.tried) < loadRetry {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	ins, err := s.Store.SignIns(ctx, now.Add(-knownFor))
+	if err != nil {
+		g.tried = now
+		s.Log.Error("cannot read where users signed in from", "err", err)
+		return
+	}
+	for _, in := range ins {
+		g.succeeded(in.Username, placeKey(in.IP), in.At)
+	}
+	g.loaded = true
+}
+
 // signInCheck is a check of a password or code under way, holding its
 // place in the limits on its address, its IPv6 /64 and its account.
 type signInCheck struct {
@@ -249,6 +291,9 @@ func (s *Server) beginCheck(w http.ResponseWriter, r *http.Request, account, msg
 		s.limiter.done(c.addr)
 		tooMany(w, s.prefixes.retryAfter(c.prefix, time.Now()), msg)
 		return nil
+	}
+	if account != "" {
+		s.loadPlaces(r.Context())
 	}
 	reserved, ok, wait := s.accounts.begin(account, placeKey(ip), time.Now())
 	if !ok {
