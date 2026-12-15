@@ -113,9 +113,9 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 	}
 }
 
-// loginLimiter slows password guessing: after 5 failures from one IP in
-// 15 minutes, further attempts from it are refused until the window
-// passes. An attempt holds its place while its password is checked, so
+// loginLimiter slows password guessing: after 5 failures from one
+// address (or another limit, see max) in 15 minutes, further attempts
+// from it are refused until the window passes. An attempt holds its place while its password is checked, so
 // requests sent together can't all get past the limit: with 5 checks
 // already under way, the next waits for one of them to finish.
 type loginLimiter struct {
@@ -247,12 +247,6 @@ func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
 	return keep
 }
 
-// tooManyAttempts answers a request from an address with too many
-// failed attempts, saying when to try again.
-func (s *Server) tooManyAttempts(w http.ResponseWriter, ip, msg string) {
-	tooMany(w, s.limiter.retryAfter(ip, time.Now()), msg)
-}
-
 // tooMany answers 429, asking the client to wait at least wait.
 func tooMany(w http.ResponseWriter, wait time.Duration, msg string) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
@@ -276,12 +270,13 @@ const intakeMaxFails = 5
 // noticed; system says what kind of token it was.
 func (s *Server) badIntakeToken(w http.ResponseWriter, r *http.Request, system, msg string) {
 	ip := clientIP(r)
+	key := addressKey(ip)
 	now := time.Now()
-	if s.intake.blocked(ip, now) {
-		tooMany(w, s.intake.retryAfter(ip, now), "too many requests with a wrong token; try again later")
+	if s.intake.blocked(key, now) {
+		tooMany(w, s.intake.retryAfter(key, now), "too many requests with a wrong token; try again later")
 		return
 	}
-	blocks := s.intake.failed(ip, now)
+	blocks := s.intake.failed(key, now)
 	s.audit(r, system, "intake.failed", r.URL.Path)
 	s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": "", "token": system})
 	if blocks {
@@ -299,14 +294,11 @@ func serverBusy(w http.ResponseWriter) {
 
 // login checks a username and password, and the authenticator app's code for
 // users with two-factor sign-in, and returns a session token. Failed
-// attempts are counted per address: too many block it for 15 minutes.
+// attempts are counted per address, per IPv6 /64 and per account (see
+// beginCheck): too many block the address for 15 minutes, or slow down
+// guesses at the account.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed logins; try again in 15 minutes")
-		return
-	}
-	defer s.limiter.done(ip)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -317,6 +309,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
+	}
+	check := s.beginCheck(w, r, req.Username, "too many failed logins; try again in 15 minutes")
+	if check == nil {
+		return
+	}
+	defer check.done()
+	// failed records a failed attempt and announces it, and anything it
+	// blocks.
+	failed := func(what string) {
+		blocked, slowed := check.failed()
+		s.audit(r, req.Username, "login.failed", what)
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
+		if blocked != "" {
+			// Sent once, when this failure is the one that blocks the address.
+			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": blocked})
+		} else if slowed {
+			// Sent once, when guesses at the account start to wait.
+			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
+		}
 	}
 	token, u, exp, err := s.Store.Login(r.Context(), req.Username, req.Password, req.Code)
 	if errors.Is(err, store.ErrTwoFactorRequired) {
@@ -329,23 +340,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrBadCode) {
-		blocks := s.limiter.failed(ip, time.Now())
-		s.audit(r, req.Username, "login.failed", "two-factor code")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
-		if blocks {
-			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
-		}
+		failed("two-factor code")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
 		return
 	}
 	if errors.Is(err, store.ErrBadLogin) {
-		blocks := s.limiter.failed(ip, time.Now())
-		s.audit(r, req.Username, "login.failed", "")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
-		if blocks {
-			// Sent once, when this failure is the one that blocks the address.
-			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
-		}
+		failed("")
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong username or password"})
 		return
 	}
@@ -353,6 +353,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "login", err)
 		return
 	}
+	check.succeeded()
 	s.audit(r, u.Username, "login", "")
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
@@ -426,12 +427,11 @@ func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, passwor
 			"password_required": true, "two_factor_required": p.TwoFactor})
 		return false
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return false
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	_, err := s.Store.CheckPassword(r.Context(), p.Name, password)
 	if err == nil && p.TwoFactor {
 		err = s.Store.CheckCode(r.Context(), p.UserID, code)
@@ -442,7 +442,7 @@ func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, passwor
 	case errors.Is(err, store.ErrBusy):
 		serverBusy(w)
 	case errors.Is(err, store.ErrBadLogin), errors.Is(err, store.ErrBadCode):
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		s.audit(r, "", "password.confirm_failed", what)
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "your password or code is wrong", "password_required": true, "two_factor_required": p.TwoFactor})
 	default:
@@ -467,12 +467,11 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no password to change"})
 		return
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	var req struct {
 		Current string `json:"current"`
 		New     string `json:"new"`
@@ -491,7 +490,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrBadLogin) {
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		s.audit(r, "", "password.change_failed", "")
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your current password is wrong"})
 		return
@@ -753,12 +752,11 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no account to protect"})
 		return
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -770,7 +768,7 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		serverBusy(w)
 		return
 	} else if errors.Is(err, store.ErrBadLogin) {
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your password is wrong"})
 		return
 	} else if err != nil {
@@ -799,19 +797,19 @@ func (s *Server) disableTwoFactor(w http.ResponseWriter, r *http.Request) {
 
 // twoFactorCode checks the signed-in user's authenticator code with
 // apply, which turns two-factor sign-in on or off, and audits it as action.
-// Wrong codes count towards the failed attempts from the address.
+// Wrong codes count towards the failed attempts from the address and as
+// the account.
 func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action string, apply func(context.Context, int64, string) error) {
 	p := who(r)
 	if p.UserID == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no account to protect"})
 		return
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	var req struct {
 		Code string `json:"code"`
 	}
@@ -822,7 +820,7 @@ func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action st
 	switch err := apply(r.Context(), p.UserID, req.Code); {
 	case err == nil:
 	case errors.Is(err, store.ErrBadCode):
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	case errors.Is(err, store.ErrNoTwoFactorSetup):

@@ -158,6 +158,10 @@ type Server struct {
 	// leave an alarm open on a point back to normal.
 	pointsMu sync.Mutex
 	limiter  loginLimiter
+	// prefixes limits failed sign-ins per IPv6 /64, and accounts per
+	// username (see beginCheck).
+	prefixes loginLimiter
+	accounts accountGuard
 	// intake counts bad tokens sent to the endpoints other systems send
 	// to, apart from sign-ins (see badIntakeToken).
 	intake     loginLimiter
@@ -171,6 +175,7 @@ type Server struct {
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
 	viewer, operator, admin := store.RoleViewer, store.RoleOperator, store.RoleAdmin
+	s.prefixes.max, s.intake.max = prefixMaxFails, intakeMaxFails
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
