@@ -32,6 +32,12 @@ var dxfSlot = make(chan struct{}, 1)
 // dxfTimeout is the longest a DXF upload waits for its turn and is drawn.
 var dxfTimeout = time.Minute
 
+// dxfHeld lets a few DXF uploads hold their file at once while they wait
+// for dxfSlot: the one being drawn and two more. Others are refused as
+// soon as the start of the file shows a DXF, before the rest is read, so
+// uploads waiting their turn hold at most this many times MaxMapImage.
+var dxfHeld = make(chan struct{}, 3)
+
 // listMaps lists the site maps.
 func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.Maps(r.Context())
@@ -162,11 +168,33 @@ func (s *Server) putMapImage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxMapImage))
-	if err != nil {
+	body := http.MaxBytesReader(w, r.Body, MaxMapImage)
+	tooBig := func() {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the image must be at most 15 MB"})
+	}
+	head := make([]byte, dxf.HeadLen)
+	n, err := io.ReadFull(body, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		tooBig()
 		return
 	}
+	if dxf.MightBe(head[:n]) {
+		// A DXF drawing waits its turn to be drawn holding all of it.
+		select {
+		case dxfHeld <- struct{}{}:
+			defer func() { <-dxfHeld }()
+		default:
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "other plans are being drawn; try again in a minute"})
+			return
+		}
+	}
+	buf := bytes.NewBuffer(head[:n])
+	if _, err := buf.ReadFrom(body); err != nil {
+		tooBig()
+		return
+	}
+	data := buf.Bytes()
 	if dxf.Looks(data) {
 		// A CAD plan: draw it once here and keep the picture.
 		img, status, err := drawDXF(r.Context(), data)

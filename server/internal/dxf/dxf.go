@@ -26,10 +26,19 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
+// HeadLen is how much of the start of a file MightBe needs.
+const HeadLen = 2048
+
+// MightBe reports whether a file that starts with head (its first
+// HeadLen bytes, or all of a shorter one) may be a text DXF file. Looks
+// is never true of a file MightBe rules out.
+func MightBe(head []byte) bool {
+	return bytes.Contains(head[:min(len(head), HeadLen)], []byte("SECTION"))
+}
+
 // Looks reports whether data seems to be a text DXF file.
 func Looks(data []byte) bool {
-	head := data[:min(len(data), 2048)]
-	return bytes.Contains(head, []byte("SECTION")) && (bytes.Contains(data, []byte("ENTITIES")))
+	return MightBe(data) && bytes.Contains(data, []byte("ENTITIES"))
 }
 
 // kind is an entity type the walker draws or reads; others are skipped
