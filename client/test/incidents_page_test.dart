@@ -873,6 +873,32 @@ void main() {
       expect(find.text('Timeline (1 item)'), findsOneWidget);
     });
 
+    testWidgets('Open still works after leaving a narrow alarm page', (
+      tester,
+    ) async {
+      await pumpApp(tester, size: const Size(950, 900));
+      await openPage(tester, 'Alarms');
+      await tester.tap(find.text('Tampering on Front').first);
+      await tester.pumpAndSettle();
+      // The alarm opens on a page of its own.
+      expect(find.byType(BackButton), findsOneWidget);
+      await tester.tap(find.text('Add to incident'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('#12 Break-in at the yard'));
+      await tester.pumpAndSettle();
+      expect(find.text('Added the alarm to incident #12.'), findsOneWidget);
+      // Back to the queue while the message still shows.
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.byType(BackButton), findsNothing);
+      expect(find.text('Added the alarm to incident #12.'), findsOneWidget);
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('#12 Break-in at the yard'), findsWidgets);
+      expect(find.text('Incidents'), findsWidgets);
+    });
+
     testWidgets('the picker adds to an open incident, and says when it '
         'already holds it', (tester) async {
       final (_, _, incidents) = await pumpApp(tester);

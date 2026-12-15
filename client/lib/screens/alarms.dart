@@ -239,6 +239,7 @@ class _AlarmPageState extends State<_AlarmPage> {
   @override
   Widget build(BuildContext context) {
     final a = widget.board.alarm(widget.alarmId);
+    final open = widget.openIncident;
     return Actions(
       actions: _keyActions,
       child: Focus(
@@ -257,11 +258,13 @@ class _AlarmPageState extends State<_AlarmPage> {
             actions: widget.actions,
             commands: _commands,
             incidents: widget.incidents,
-            openIncident: widget.openIncident == null
+            openIncident: open == null
                 ? null
                 : (id) {
-                    Navigator.of(context).pop();
-                    widget.openIncident!(id);
+                    // The message with Open stays when the operator goes
+                    // back to the list, so this page may be gone already.
+                    if (context.mounted) Navigator.of(context).pop();
+                    open(id);
                   },
           ),
         ),
