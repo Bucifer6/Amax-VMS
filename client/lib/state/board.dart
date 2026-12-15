@@ -1020,6 +1020,13 @@ class Board extends ChangeNotifier {
           );
         }
       case 'alarm.ended':
+        if (was == null && !isActivityKind(e.data['kind'] as String? ?? '')) {
+          // An alarm older than the board holds: the event doesn't say
+          // whether someone acknowledged it (most likely), so it is read
+          // rather than guessed and queued as waiting.
+          if (!quiet) _readAlarm(id);
+          break;
+        }
         _alarms[id] =
             (was ??
                     Alarm(
@@ -1115,6 +1122,28 @@ class Board extends ChangeNotifier {
           (from == null || !drop.last.started.isBefore(from))) {
         historyFrom = drop.last.started.add(const Duration(milliseconds: 1));
       }
+    }
+  }
+
+  /// Alarms being read because an event named them while the board
+  /// didn't hold them.
+  final Set<int> _reading = {};
+
+  /// Reads one alarm from the server and keeps it, unless the board has
+  /// it by then; nothing is announced, as it isn't new.
+  Future<void> _readAlarm(int id) async {
+    final r = response;
+    if (r == null || !_reading.add(id)) return;
+    try {
+      final a = await r.alarm(id);
+      if (_disposed || _alarms.containsKey(id)) return;
+      _alarms[id] = a;
+      _notify();
+    } catch (_) {
+      // Gone, or a server without it: the next refresh has it if it is
+      // still waiting.
+    } finally {
+      _reading.remove(id);
     }
   }
 

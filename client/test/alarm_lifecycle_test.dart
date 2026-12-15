@@ -650,6 +650,50 @@ void main() {
     });
     tearDown(() => board.dispose());
 
+    test('an alarm ending that the board doesn\'t hold is read, not '
+        'queued again', () async {
+      final long = DateTime.now().subtract(const Duration(days: 3));
+      src.alarmList = [
+        Alarm(
+          id: 50,
+          cameraId: 1,
+          kind: 'tamper',
+          started: long,
+          ended: DateTime.now(),
+          acked: long.add(const Duration(minutes: 1)),
+          ackedBy: 'sam',
+          priority: 3,
+        ),
+      ];
+      board.apply(
+        alarmEv(
+          'alarm.ended',
+          1,
+          50,
+          'tamper',
+          extra: {'priority': 3, 'started_at': long.toUtc().toIso8601String()},
+        ),
+      );
+      expect(board.unacknowledged, isEmpty, reason: 'not guessed as waiting');
+      await Future<void>.delayed(Duration.zero);
+      final a = board.alarm(50)!;
+      expect(a.ackedBy, 'sam');
+      expect(a.ended, isNotNull);
+      expect(board.unacknowledged, isEmpty);
+      expect(board.tile(1)!.alarms, 0);
+
+      // One the server no longer has leaves nothing behind.
+      board.apply(alarmEv('alarm.ended', 1, 51, 'input'));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.alarm(51), isNull);
+      expect(board.unacknowledged, isEmpty);
+
+      // Motion needs no acknowledging, so it is kept as it ended.
+      board.apply(alarmEv('alarm.ended', 1, 52, 'motion'));
+      expect(board.alarm(52)?.ended, isNotNull);
+      expect(board.unacknowledged, isEmpty);
+    });
+
     test('loads the alarm settings and the queue most urgent first', () {
       expect(board.alarmSettings, isNotNull);
       expect(board.priorityOf('tamper'), 3);
