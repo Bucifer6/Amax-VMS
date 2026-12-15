@@ -156,8 +156,20 @@ type Server struct {
 	// pointsMu makes each point change, with the alarms it starts and
 	// ends, happen as one: two changes to a point at once could otherwise
 	// leave an alarm open on a point back to normal.
-	pointsMu   sync.Mutex
-	limiter    loginLimiter
+	pointsMu sync.Mutex
+	limiter  loginLimiter
+	// prefixes limits failed sign-ins per IPv6 /64, accounts per
+	// username, and sessionChecks a signed-in user's own checks per
+	// session (see beginCheck).
+	prefixes      loginLimiter
+	accounts      accountGuard
+	sessionChecks accountGuard
+	// intake counts bad tokens sent to the endpoints other systems send
+	// to, apart from sign-ins (see badIntakeToken).
+	intake loginLimiter
+	// video notes the open streams, to close those whose viewer may no
+	// longer watch them (see CloseRevokedVideo).
+	video      videoStreams
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
 	// videoAudited is when each user's live and recorded video was last
 	// audited, by camera.
@@ -168,6 +180,7 @@ type Server struct {
 // Handler returns the API's HTTP handler.
 func (s *Server) Handler() http.Handler {
 	viewer, operator, admin := store.RoleViewer, store.RoleOperator, store.RoleAdmin
+	s.prefixes.max, s.intake.max = prefixMaxFails, intakeMaxFails
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)

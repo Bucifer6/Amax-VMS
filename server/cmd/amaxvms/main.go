@@ -145,10 +145,10 @@ func serve(ctx context.Context, args []string) error {
 	recent := logbuf.New(3000)
 	log := slog.New(slog.NewTextHandler(io.MultiWriter(out, recent), nil))
 
-	// A settings backup restored from the app replaces the database, key
-	// and certificate before anything opens them.
-	if ok, err := store.ApplyRestore(cfg.DataDir); errors.Is(err, store.ErrAuditNotKept) {
-		log.Warn("restored a settings backup", "err", err)
+	// A settings backup restored from the app replaces the settings, key
+	// and certificate before anything opens them, and keeps the history.
+	if ok, err := store.ApplyRestore(cfg.DataDir); errors.Is(err, store.ErrRestoreNotApplied) {
+		log.Error("did not restore the settings backup; its files are in a restore-failed folder in the data directory", "err", err)
 	} else if err != nil {
 		return fmt.Errorf("restore settings backup: %w", err)
 	} else if ok {
@@ -408,11 +408,17 @@ func serve(ctx context.Context, args []string) error {
 			APIUser: apiServer.MediaAPIUser, APIPass: apiServer.MediaAPIPass}
 		apiServer.Monitor = mon
 		go mon.Run(ctx, 3*time.Second)
+		// Open video whose viewer was signed out, disabled, removed or
+		// had the camera taken away closes.
+		go apiServer.RunVideoRevocation(ctx, 30*time.Second)
 		// Cameras added before encrypted links existed move to HTTPS and
 		// RTSPS where they can.
 		go apiServer.SecureCameras(ctx)
 	}
 
+	// Webhook deliveries aren't given up for looking old while the clock
+	// has jumped ahead, only after being tried for a day.
+	hooks.SetClockHeld(clockHeld)
 	go pruneAlarms(ctx, db, *retention, clockHeld, log)
 	go pruneAudit(ctx, db, clockHeld, log)
 
@@ -777,6 +783,12 @@ func loadAI(path, device string, log *slog.Logger) aiSetup {
 func chooseRecordings(dataDir, dir string) error {
 	if dir != "" && !filepath.IsAbs(dir) {
 		return fmt.Errorf("give the recordings folder's full path, such as %s", exampleFolder())
+	}
+	if hasControl(dir) {
+		return errors.New("the recordings folder's name can't hold a line break or other control character")
+	}
+	if dir != "" {
+		dir = filepath.Clean(dir)
 	}
 	err := media.ChooseRecordingsDir(dataDir, dir)
 	if err != nil && errors.Is(err, os.ErrPermission) {

@@ -56,10 +56,6 @@ var (
 	// ErrBackupTooBig means the settings are too big for a backup that
 	// could be restored; the error says by how much.
 	ErrBackupTooBig = errors.New("the settings are too big for a backup")
-	// ErrAuditNotKept means a restore was applied but the audit log
-	// from before it could not be carried over; the old database still
-	// has it, in the before-restore folder.
-	ErrAuditNotKept = errors.New("the restore was applied, but the audit log from before it could not be kept")
 )
 
 // RestoredBy says who restored a backup, for the audit log of the
@@ -373,14 +369,27 @@ func RestorePending(dataDir string) bool {
 }
 
 // ApplyRestore puts a staged restore in place, before the database is
-// opened. The files it replaces move to a "before-restore-<time>" folder
-// in the data directory, so nothing is lost, and the audit log is
-// carried over (see keepAudit). It reports whether a restore was
-// applied; an ErrAuditNotKept error means it was, all but the log.
+// opened. The backup's settings replace the server's, while what
+// happened on the server stays: its alarms, incidents, bookmarks,
+// exports and the rest of its history, its audit log, and the state it
+// keeps as it runs (see mergeRestore). Every session ends. The files it
+// replaces move to a "before-restore-<time>" folder in the data
+// directory, so nothing is lost. It reports whether a restore was
+// applied. If the server's history can't be kept, the restore is not
+// applied: the error is ErrRestoreNotApplied, and the backup's files
+// move to a "restore-failed-<time>" folder.
 func ApplyRestore(dataDir string) (bool, error) {
 	stage := filepath.Join(dataDir, restoreDir)
 	if !RestorePending(dataDir) {
 		return false, nil
+	}
+	var info restoreInfo
+	if b, err := os.ReadFile(filepath.Join(stage, restoreInfoFile)); err == nil {
+		_ = json.Unmarshal(b, &info)
+	}
+	current := filepath.Join(dataDir, "amaxvms.db")
+	if err := mergeRestore(stage, current, info); err != nil {
+		return false, restoreFailed(dataDir, stage, current, info, err)
 	}
 	old := filepath.Join(dataDir, "before-restore-"+time.Now().UTC().Format("20060102-150405"))
 	if err := os.MkdirAll(old, 0o700); err != nil {
@@ -401,10 +410,6 @@ func ApplyRestore(dataDir string) (bool, error) {
 			return false, err
 		}
 	}
-	var info restoreInfo
-	if b, err := os.ReadFile(filepath.Join(stage, restoreInfoFile)); err == nil {
-		_ = json.Unmarshal(b, &info)
-	}
 	entries, err := os.ReadDir(stage)
 	if err != nil {
 		return false, err
@@ -420,55 +425,5 @@ func ApplyRestore(dataDir string) (bool, error) {
 	if err := os.RemoveAll(stage); err != nil {
 		return true, err
 	}
-	if err := keepAudit(filepath.Join(dataDir, "amaxvms.db"), filepath.Join(old, "amaxvms.db"), info); err != nil {
-		return true, fmt.Errorf("%w: %v", ErrAuditNotKept, err)
-	}
 	return true, nil
-}
-
-// keepAudit carries the audit log over a restore. The backup's database
-// has the log as it was when the backup was made; every entry the server
-// wrote that is not in it (since then, or on another server) is added
-// after it, and then the restore itself. So a restore can't wind the
-// log back and hide what was done before it.
-func keepAudit(restored, before string, info restoreInfo) error {
-	db, err := sql.Open("sqlite", "file:"+restored+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	ctx := context.Background()
-	conn, err := db.Conn(ctx) // ATTACH holds for one connection only
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	kept := int64(0)
-	if _, err := os.Stat(before); err == nil {
-		if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS old`, "file:"+before); err != nil {
-			return fmt.Errorf("keep audit log: %w", err)
-		}
-		// An entry is in the backup when the same id has the same entry.
-		res, err := conn.ExecContext(ctx, `INSERT INTO main.audit (at, actor, action, target, ip)
-			SELECT o.at, o.actor, o.action, o.target, o.ip FROM old.audit o
-			LEFT JOIN main.audit m ON m.id = o.id AND m.at = o.at AND m.actor = o.actor AND m.action = o.action AND m.target = o.target AND m.ip = o.ip
-			WHERE m.id IS NULL ORDER BY o.id`)
-		if err != nil {
-			return fmt.Errorf("keep audit log: %w", err)
-		}
-		kept, _ = res.RowsAffected()
-		if _, err := conn.ExecContext(ctx, `DETACH DATABASE old`); err != nil {
-			return err
-		}
-	}
-	actor, ip := info.By.Actor, info.By.IP
-	if actor == "" {
-		actor = "server computer"
-	}
-	m := info.Manifest
-	target := fmt.Sprintf("backup of %s from %s (%s): %d cameras, %d users, %d rules; %d audit entries since kept",
-		m.Host, m.Created.Format(time.RFC3339), m.Version, m.Cameras, m.Users, m.Rules, kept)
-	_, err = conn.ExecContext(ctx, `INSERT INTO main.audit (at, actor, action, target, ip) VALUES (?, ?, ?, ?, ?)`,
-		time.Now().UTC().Unix(), actor, "settings.restored", target, ip)
-	return err
 }

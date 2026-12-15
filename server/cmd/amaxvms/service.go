@@ -97,12 +97,14 @@ func install(args []string) error {
 		serveArgs = reinstallArgs(fs, prev, dataDir, recDir)
 	}
 	c := parseServiceArgs(installed, serveArgs)
+	giveRec := c.RecordingsDir
 	if c.RecordingsDir == "" && !given(fs, "recordings") {
-		// The folder picked at first-run setup, which the service needs
-		// rights to as well.
-		c.RecordingsDir = media.ChosenRecordingsDir(dataDir)
+		// The folder picked at first-run setup. The service's account may
+		// have written that choice, so it is given the folder only when
+		// root wrote it (see chosenRecordings).
+		c.RecordingsDir, giveRec = chosenRecordings(dataDir, os.Stderr)
 	}
-	if err := installService(installed, dataDir, c.RecordingsDir, serveArgs); err != nil {
+	if err := installService(installed, dataDir, giveRec, serveArgs); err != nil {
 		return err
 	}
 	fmt.Printf("Amax VMS is installed as a service and running.\n")

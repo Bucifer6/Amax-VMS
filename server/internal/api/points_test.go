@@ -327,3 +327,46 @@ func TestPointChangesAtOnceAgree(t *testing.T) {
 		}
 	}
 }
+
+// TestPointSentAgainRaisesItsAlarm checks that an update sent again (an
+// MQTT message the broker sends again, as the server didn't acknowledge
+// it) raises the point's alarm if the state was saved last time but the
+// alarm wasn't (finding QUAL-5). A device repeating its state, not sent
+// again, still changes nothing.
+func TestPointSentAgainRaisesItsAlarm(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Bus = &events.Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	in, err := s.Store.AddIntegration(ctx, store.Integration{Type: store.IntegrationHTTP, Name: "BMS", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() int {
+		t.Helper()
+		list, err := s.Store.Alarms(ctx, store.AlarmFilter{Before: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, a := range list {
+			if a.Ended == nil && a.Kind == "smoke" {
+				n++
+			}
+		}
+		return n
+	}
+	// Saved as active, but the server stopped before raising its alarm.
+	if _, _, err := s.Store.SetPointState(ctx, in.ID, "z1", "smoke", store.PointActive, "", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	u := integrations.Update{Key: "z1", Kind: "smoke", State: store.PointActive, At: time.Now().UTC()}
+	if err := s.applyPoint(ctx, in.ID, u); err != nil || open() != 0 {
+		t.Fatalf("repeated: %v, %d open", err, open())
+	}
+	u.Again = true
+	for range 2 {
+		if err := s.applyPoint(ctx, in.ID, u); err != nil || open() != 1 {
+			t.Fatalf("sent again: %v, %d open", err, open())
+		}
+	}
+}

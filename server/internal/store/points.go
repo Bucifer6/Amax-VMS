@@ -287,7 +287,9 @@ func (s *Store) AddIntegration(ctx context.Context, in Integration) (Integration
 
 // UpdateIntegration replaces an integration's name, settings and enabled
 // flag; its type stays. An empty password keeps the saved one unless
-// clearPassword.
+// clearPassword, but only for the address it was typed for, and only
+// while TLS stays on if it was: otherwise it is needed again
+// (ErrIntegrationPasswordAgain).
 func (s *Store) UpdateIntegration(ctx context.Context, in Integration, clearPassword bool) (Integration, error) {
 	old, err := s.Integration(ctx, in.ID, true)
 	if err != nil {
@@ -295,6 +297,9 @@ func (s *Store) UpdateIntegration(ctx context.Context, in Integration, clearPass
 	}
 	in.Type, in.Created = old.Type, old.Created
 	if in.Config.Password == "" && !clearPassword {
+		if old.Config.Password != "" && (endpoint(in.Config.Address, "") != endpoint(old.Config.Address, "") || old.Config.TLS && !in.Config.TLS) {
+			return Integration{}, ErrIntegrationPasswordAgain
+		}
 		in.Config.Password = old.Config.Password
 	}
 	if err := in.Validate(); err != nil {
@@ -448,12 +453,18 @@ func (s *Store) SetPointState(ctx context.Context, integrationID int64, key, kin
 	if err != nil {
 		return p, false, err
 	}
-	if err := tx.Commit(); err != nil {
+	// The point is read back before the commit, so a read that fails
+	// leaves the state as it was: a message sent again then changes it,
+	// and raises its alarms, instead of finding it already changed.
+	list, err := readPoints(ctx, tx, `WHERE integration_id = ? AND key = ?`, integrationID, key)
+	if err != nil {
 		return p, false, err
 	}
-	list, err := s.points(ctx, `WHERE integration_id = ? AND key = ?`, integrationID, key)
-	if err != nil || len(list) == 0 {
-		return p, false, errors.Join(err, ErrNotFound)
+	if len(list) == 0 {
+		return p, false, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return p, false, err
 	}
 	return list[0], changed, nil
 }
@@ -523,7 +534,12 @@ func (s *Store) DeletePoint(ctx context.Context, id int64) error {
 }
 
 func (s *Store) points(ctx context.Context, tail string, args ...any) ([]Point, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, integration_id, key, name, kind, cameras, state, text, changed_at FROM points `+tail, args...)
+	return readPoints(ctx, s.db, tail, args...)
+}
+
+// readPoints reads points from the database or a transaction.
+func readPoints(ctx context.Context, q querier, tail string, args ...any) ([]Point, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, integration_id, key, name, kind, cameras, state, text, changed_at FROM points `+tail, args...)
 	if err != nil {
 		return nil, err
 	}

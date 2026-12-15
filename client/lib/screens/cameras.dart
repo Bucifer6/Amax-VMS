@@ -8,6 +8,7 @@ import 'camera_settings.dart';
 import 'camera_fields.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 import '../ui/live_controls.dart';
 import '../ui/widgets.dart';
@@ -230,12 +231,20 @@ class CameraPage extends StatelessWidget {
     );
     if (ok != true || !context.mounted) return;
     try {
-      await actions.removeCamera!(tile.camera);
-      if (context.mounted) Navigator.of(context).pop();
+      final done = await withIdentity(context, (password, code) async {
+        await actions.removeCamera!(
+          tile.camera,
+          password: password,
+          code: code,
+        );
+        return true;
+      }, action: 'Remove camera');
+      if (done != null && context.mounted) Navigator.of(context).pop();
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Could not remove it: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not remove it: ${errorText(e)}')),
+        );
       }
     }
   }

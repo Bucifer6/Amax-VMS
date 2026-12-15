@@ -44,7 +44,12 @@ class VmsActions {
     this.buttons,
     this.recordTemplates,
     this.webPage,
+    this.missingText,
   });
+
+  /// Why a tile's camera can't be shown, when the app knows, such as its
+  /// server not being signed in to; null says only that it isn't there.
+  final String? Function(int cameraId)? missingText;
 
   /// Shows a web page inside a live tile; null shows its address with an
   /// Open in browser button, as in tests.
@@ -80,12 +85,23 @@ class VmsActions {
   /// Opens the add-camera page; offered to admins only.
   final void Function(BuildContext context)? addCamera;
 
-  /// Removes a camera; offered to admins only.
-  final Future<void> Function(Camera camera)? removeCamera;
+  /// Removes a camera; offered to admins only. Servers after 0.19.0 may
+  /// want the admin's [password] again, and [code] with two-factor
+  /// sign-in (see withIdentity).
+  final Future<void> Function(Camera camera, {String password, String code})?
+  removeCamera;
 
   /// Saves a camera's name, group and recording settings; offered to
-  /// admins only.
-  final Future<void> Function(Camera camera, CameraEdit edit)? editCamera;
+  /// admins only. Servers after 0.19.0 may want the admin's [password]
+  /// again for a change that keeps less video, and [code] with two-factor
+  /// sign-in (see withIdentity).
+  final Future<void> Function(
+    Camera camera,
+    CameraEdit edit, {
+    String password,
+    String code,
+  })?
+  editCamera;
 
   /// Moves cameras that can pan, tilt or zoom; offered to operators and
   /// admins.

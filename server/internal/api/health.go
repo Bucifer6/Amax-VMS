@@ -3,7 +3,9 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -573,6 +574,8 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time) (*HealthOvervie
 	}
 	running := s.checkMedia(ov, len(cams) > 0, add)
 	s.checkCameras(ov, cams, running, now, add)
+	s.checkMoves(cams, add)
+	s.checkRelays(add)
 	if err := s.checkStorage(ov, cams, add); err != nil {
 		return nil, err
 	}
@@ -678,6 +681,39 @@ func (s *Server) checkCameras(ov *HealthOverview, cams []store.Camera, running b
 	ov.Cameras = countCameras(ov.cams)
 }
 
+// checkMoves lists the cameras the server did not move to a new address
+// after a network change, because the device that took the camera's
+// login there did not show it is the same camera. An admin confirms with
+// Replace.
+func (s *Server) checkMoves(cams []store.Camera, add func(HealthProblem)) {
+	for _, c := range cams {
+		m := s.moveOf(c.ID)
+		if m == nil || m.State != "unconfirmed" {
+			continue
+		}
+		add(HealthProblem{Key: fmt.Sprintf("camera.unconfirmed:%d", c.ID), Severity: SeverityWarning, Area: store.HealthCameras, CameraID: c.ID,
+			began:  m.Since,
+			Title:  c.Name + " needs its new address confirmed",
+			Detail: unconfirmedMessage(m.Address)})
+	}
+}
+
+// checkRelays lists the camera outputs a pulse could not switch off.
+// They may hold a gate or door open, so each is critical until it is off.
+func (s *Server) checkRelays(add func(HealthProblem)) {
+	w, ok := s.Relays.(relayWatcher)
+	if !ok {
+		return
+	}
+	for _, r := range w.StuckRelays() {
+		add(HealthProblem{Key: fmt.Sprintf("relay.stuck:%d:%s", r.Camera.ID, r.Token), Severity: SeverityCritical, Area: store.HealthCameras,
+			CameraID: r.Camera.ID, began: r.Since,
+			Title: fmt.Sprintf("%s's output %s may still be on", r.Camera.Name, r.Token),
+			Detail: fmt.Sprintf("A timed switch-on ended, but the camera did not switch the output off (%v), so a gate, door or light on it may still be on. "+
+				"The server keeps trying. Check the camera, and switch the output off by hand if you can.", r.Err)})
+	}
+}
+
 // checkStorage looks at the recordings disk: whether it can be read,
 // whether it is full, and whether it can hold every camera's retention.
 func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(HealthProblem)) error {
@@ -718,6 +754,24 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 			Detail: fmt.Sprintf("It moved %s further than the time that passed, so recordings would look older than they are. "+
 				"Old recordings are not deleted for now. Set the clock right. If the new time is right, "+
 				`an admin can choose "The new time is right" in System health, or restart the server.`, plainDuration(jump.By))})
+	}
+	if u := s.Media.UncheckedRecordings(); u.Count > 0 {
+		why := u.Err
+		var pe *fs.PathError
+		if errors.As(why, &pe) {
+			why = pe.Err
+		}
+		add(HealthProblem{Key: "storage.unchecked", Severity: SeverityWarning, Area: store.HealthStorage, began: u.Since,
+			Title: "Some recordings can't be read",
+			Detail: fmt.Sprintf("The server can't read %s, such as %s (%v), so it can't check that they play. They are kept, and checked again every minute. "+
+				"Check the disk, and that the server's account may read them.", plural(u.Count, "recording"), u.First, u.Err)})
+	}
+	if n, aside := s.Media.SetAsideRecordings(); n > 0 {
+		add(HealthProblem{Key: "storage.set_aside", Severity: SeverityWarning, Area: store.HealthStorage,
+			Title: "Recordings that can't be played were moved aside",
+			Detail: fmt.Sprintf("%s in a bookmark or an incident could not be played, and hid the recordings around them. "+
+				"They were moved to %s instead of being deleted, and are kept there. Keep them with the case if they are needed, then delete them.",
+				plural(n, "recording"), aside)})
 	}
 	dir := s.Media.RecordingsDir()
 	d, err := media.DiskSpace(dir)
@@ -817,7 +871,7 @@ func (s *Server) checkIntegrations(ctx context.Context, ov *HealthOverview, now 
 	if s.Integrations != nil {
 		status = map[int64]integrationsStatus{}
 		for id, st := range s.Integrations.Status() {
-			status[id] = integrationsStatus{connected: st.Connected, err: st.Error, last: st.LastMessage}
+			status[id] = integrationsStatus{connected: st.Connected, err: st.Error, last: st.LastMessage, saveErr: st.SaveError, saveSince: st.SaveFailingSince}
 		}
 	}
 	for _, in := range list {
@@ -857,6 +911,9 @@ func (s *Server) checkIntegrations(ctx context.Context, ov *HealthOverview, now 
 						plainDuration(now.Sub(from)), plainDuration(window))})
 			}
 		}
+		if in.Enabled && st.saveErr != "" {
+			add(cannotSave(in, st, cams))
+		}
 		ov.Integrations = append(ov.Integrations, h)
 	}
 	return nil
@@ -866,6 +923,28 @@ type integrationsStatus struct {
 	connected bool
 	err       string
 	last      time.Time
+	// saveErr is why the last point or alarm it sent couldn't be saved,
+	// since saveSince; "" when the last save worked.
+	saveErr   string
+	saveSince time.Time
+}
+
+// cannotSave is the problem of an integration whose points or alarms the
+// server couldn't save, such as when the database refuses them. Its
+// alarms may not have come in, so it is critical. It clears when a save
+// works again.
+func cannotSave(in store.Integration, st integrationsStatus, cams []int64) HealthProblem {
+	again := "A panel can't send a line again, so once saving works, check its points at the panel."
+	if in.Type == store.IntegrationMQTT {
+		// Only a QoS 1 message waits for its acknowledgement; one sent
+		// with QoS 0 comes once.
+		again = "The broker sends QoS 1 messages again until they are saved. QoS 0 messages are lost, so once saving works, check its points."
+	}
+	return HealthProblem{Key: fmt.Sprintf("integration.cannot_save:%d", in.ID), Severity: SeverityCritical, Area: store.HealthIntegrations,
+		IntegrationID: in.ID, cameras: cams, began: st.saveSince,
+		Title: in.Name + "'s points can't be saved",
+		Detail: "The server couldn't save the last change it sent (" + st.saveErr + "), so its points may be out of date and its alarms may not have come in. " +
+			again + " Check the server's disk and log. This clears once a save works."}
 }
 
 // checkAccess finds access systems the server connects to that it can't
@@ -1125,10 +1204,11 @@ func plainBytes(n uint64) string {
 }
 
 // forOperators reports whether operators (and admins) get an event that
-// viewers don't: the system's health.
+// viewers don't: the system's health. Viewers get media.down and media.up
+// (forViewers), as their tiles change with them.
 func forOperators(typ string) bool {
 	switch typ {
-	case HealthProblemRaised, HealthProblemResolved, events.MediaDown, events.MediaUp:
+	case HealthProblemRaised, HealthProblemResolved:
 		return true
 	}
 	return false

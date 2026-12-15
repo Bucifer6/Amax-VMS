@@ -196,7 +196,7 @@ class _Source
   );
 
   @override
-  Stream<VmsEvent> events() => const Stream.empty();
+  Stream<VmsEvent> events({void Function()? onOpen}) => const Stream.empty();
 
   final alarmList = [
     Alarm(
@@ -383,8 +383,13 @@ class _Admin implements AdminSource, AuditSource {
     UserAccount(id: 5, username: 'contractor', role: 'viewer', disabled: true),
   ];
   @override
-  Future<UserAccount> addUser(String u, String p, String r) =>
-      throw UnimplementedError();
+  Future<UserAccount> addUser(
+    String u,
+    String p,
+    String r, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => throw UnimplementedError();
   @override
   Future<UserAccount> updateUser(
     int id, {
@@ -394,6 +399,8 @@ class _Admin implements AdminSource, AuditSource {
     bool twoFactorOff = false,
     bool setAccess = false,
     CameraAccess? access,
+    String confirmPassword = '',
+    String confirmCode = '',
   }) => throw UnimplementedError();
   @override
   Future<List<Rule>> rules() async => const [
@@ -601,9 +608,17 @@ class _Admin implements AdminSource, AuditSource {
   @override
   Future<String?> testMail(String to) async => null;
   @override
-  Future<void> deleteUser(int id) async {}
+  Future<void> deleteUser(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {}
   @override
-  Future<int> endUserSessions(int id) async => 0;
+  Future<int> endUserSessions(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => 0;
   @override
   Future<List<Webhook>> webhooks() async => const [
     Webhook(
@@ -831,7 +846,11 @@ class _Bookmarks implements BookmarkSource {
     DateTime? end,
   }) => throw UnimplementedError();
   @override
-  Future<void> deleteBookmark(int id) async {}
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {}
 }
 
 const _john = User(id: 1, username: 'john', role: 'admin');
@@ -966,8 +985,8 @@ VmsActions _actions() => VmsActions(
   recordings: (context, camera, stream, {at}) {},
   ptz: FakePtz(),
   addCamera: (_) {},
-  removeCamera: (_) async {},
-  editCamera: (_, _) async {},
+  removeCamera: (_, {password = '', code = ''}) async {},
+  editCamera: (_, _, {password = '', code = ''}) async {},
 );
 
 Future<void> _precache(WidgetTester tester) async {
@@ -1449,7 +1468,7 @@ void main() {
               initialTab: tab,
               templates: const ['Office hours'],
               actions: VmsActions(
-                editCamera: (c, e) async {},
+                editCamera: (c, e, {password = '', code = ''}) async {},
                 video: _actions().video,
                 ptz: FakePtz(),
               ),
@@ -1507,7 +1526,7 @@ void main() {
           doors: _Doors(),
           reports: _Reports(),
           health: _Health(),
-          onChangePassword: (_, _) async {},
+          onChangePassword: (_, _, {code = ''}) async {},
         ),
       ),
     );
@@ -2472,7 +2491,10 @@ void main() {
 
 class _TwoFactor implements TwoFactorSource {
   @override
-  Future<TwoFactorSetup> setupTwoFactor(String password) async => (
+  Future<TwoFactorSetup> setupTwoFactor(
+    String password, {
+    String code = '',
+  }) async => (
     secret: 'K5XG2ZLTMFWGKYLNMF4HMZLTOVZWK4TT',
     uri: 'otpauth://totp/Amax%20VMS:john?secret=K5XG2ZLTMFWGKYLNMF4HMZLTOVZWK4TT&issuer=Amax+VMS',
   );

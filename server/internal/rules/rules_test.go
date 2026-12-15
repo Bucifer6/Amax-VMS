@@ -1026,3 +1026,13 @@ func TestChatTextFromOutsideIsPlain(t *testing.T) {
 		t.Errorf("teams = %q", tm)
 	}
 }
+
+// A wrong token sent to an intake endpoint is announced as a failed
+// sign-in; its message says what kind of token it was rather than an
+// empty username.
+func TestDescribeBadIntakeToken(t *testing.T) {
+	ev := events.New(store.RuleLoginFailed, 0, map[string]any{"ip": "10.0.0.9", "username": "", "token": "access system"})
+	if got := describe(ev, store.Camera{}, ""); got != "Wrong access system token from 10.0.0.9" {
+		t.Errorf("describe = %q", got)
+	}
+}

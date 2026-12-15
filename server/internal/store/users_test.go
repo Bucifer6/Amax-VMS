@@ -223,3 +223,32 @@ func TestSessionsEndWhenIdle(t *testing.T) {
 		t.Errorf("the kept session ended: %v", err)
 	}
 }
+
+// The server's own checks of a session, such as whether a stream opened
+// with it may still play, don't count as using it, so they don't keep a
+// session nobody uses from ending.
+func TestSessionUserDoesNotUseTheSession(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	u, err := s.AddUser(ctx, "amy", "amy's password", RoleOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, _, _ := s.NewSession(ctx, u.ID)
+	last := time.Now().Add(-5 * time.Minute).Unix()
+	s.db.Exec(`UPDATE sessions SET created_at = ?, last_seen = ? WHERE token_hash = ?`, last-60, last, hashToken(tok))
+	got, ses, err := s.SessionUser(ctx, tok)
+	if err != nil || got.ID != u.ID || ses.LastUsed.Unix() != last {
+		t.Fatalf("SessionUser: %+v %+v %v", got, ses, err)
+	}
+	var seen int64
+	s.db.QueryRow(`SELECT last_seen FROM sessions WHERE token_hash = ?`, hashToken(tok)).Scan(&seen)
+	if seen != last {
+		t.Errorf("checking the session moved its last use on")
+	}
+	idle := time.Now().Add(-SessionIdle - time.Minute).Unix()
+	s.db.Exec(`UPDATE sessions SET created_at = ?, last_seen = ? WHERE token_hash = ?`, idle, idle, hashToken(tok))
+	if _, _, err := s.SessionUser(ctx, tok); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an idle session still checks out: %v", err)
+	}
+}

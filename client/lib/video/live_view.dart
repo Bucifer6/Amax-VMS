@@ -7,6 +7,7 @@ import '../api/client.dart';
 import '../state/live_audio.dart';
 import '../ui/theme.dart';
 import 'seen.dart';
+import 'stream_keeper.dart';
 
 /// Makes the native peer connection for a stream; tests swap in a fake.
 @visibleForTesting
@@ -38,9 +39,12 @@ Future<void> closePeer(RTCPeerConnection pc) async {
 /// only streams while it can be seen: it stops when the app goes to the
 /// background or another page covers it, and starts again when it is back.
 /// A connection that drops for a moment is given a few seconds to come
-/// back before it reconnects. When the server refuses [path] (it is busy, or the user watches too
-/// many streams) it plays [fallbackPath], the camera's small stream, and
-/// tries [path] again a minute later.
+/// back before it reconnects, and one that played and ends (as servers
+/// after 0.19.0 end streams to check the sign-in again) reconnects once
+/// at once, quietly. When the server refuses [path] (it is busy, or the
+/// user watches too many streams) it plays [fallbackPath], the camera's
+/// small stream, and tries [path] again a minute later. When the sign-in
+/// has ended it stops and says so.
 class LiveView extends StatefulWidget {
   const LiveView({
     super.key,
@@ -107,6 +111,10 @@ class _LiveViewState extends State<LiveView> {
   String? _error;
   bool _disposed = false;
   Timer? _noPicture;
+  late StreamKeeper _keeper = StreamKeeper(
+    widget.client,
+    onSignedOut: _stopSignedOut,
+  );
 
   // Sound: asked for only while the user listens to this camera, so other
   // tiles don't play it or spend the bandwidth.
@@ -148,6 +156,7 @@ class _LiveViewState extends State<LiveView> {
       _renderer.onFirstFrameRendered = () {
         _failures = 0;
         _noPicture?.cancel();
+        _keeper.picture();
         if (mounted) setState(() => _playing = true);
       };
       _ready = true;
@@ -175,6 +184,12 @@ class _LiveViewState extends State<LiveView> {
   @override
   void didUpdateWidget(LiveView old) {
     super.didUpdateWidget(old);
+    if (old.client != widget.client) {
+      _keeper.dispose();
+      _keeper = StreamKeeper(widget.client, onSignedOut: _stopSignedOut);
+      if (mounted) setState(() => _error = null);
+      _restart(Duration.zero);
+    }
     if (old.path != widget.path || old.port != widget.port) {
       _backToBest?.cancel();
       _path = widget.path;
@@ -190,6 +205,10 @@ class _LiveViewState extends State<LiveView> {
 
   Future<void> _connect() async {
     if (_disposed || !_wanted || !_ready) return;
+    if (_keeper.signedOut) {
+      _stopSignedOut();
+      return;
+    }
     if (_pc != null) _teardown();
     final gen = ++_generation;
     bool stale() => _disposed || gen != _generation;
@@ -274,6 +293,9 @@ class _LiveViewState extends State<LiveView> {
     } on ApiException catch (e) {
       // A connect overtaken by a newer one says nothing.
       if (stale()) return;
+      // The media server turns a stream down the same way when the server
+      // is busy and when the sign-in has ended: the API tells which.
+      if (e.statusCode == 401 && (!await _keeper.check() || stale())) return;
       final fallback = widget.fallbackPath;
       if (e.statusCode == 401 && fallback != null && _path != fallback) {
         // Refused: most likely the server is busy. The small stream costs
@@ -303,13 +325,11 @@ class _LiveViewState extends State<LiveView> {
     if (_disposed || gen != _generation) return;
     switch (s) {
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
-        _fail('The stream stopped. Reconnecting.');
+        _ended();
       case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
         _dropped ??= Timer(LiveView.dropGrace, () {
           _dropped = null;
-          if (!_disposed && gen == _generation) {
-            _fail('The stream stopped. Reconnecting.');
-          }
+          if (!_disposed && gen == _generation) _ended();
         });
       case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
         _dropped?.cancel();
@@ -319,8 +339,39 @@ class _LiveViewState extends State<LiveView> {
     }
   }
 
+  /// The stream ended. One that was playing reconnects at once without a
+  /// message, once; else it says so and reconnects after a while.
+  void _ended() {
+    if (_disposed) return;
+    if (_keeper.quietReconnect()) {
+      if (mounted) setState(() => _playing = false);
+      _restart(Duration.zero);
+      return;
+    }
+    _fail('The stream stopped. Reconnecting.');
+  }
+
+  /// The sign-in has ended: stop for good and say so.
+  void _stopSignedOut() {
+    if (_disposed) return;
+    _retry?.cancel();
+    _backToBest?.cancel();
+    _noPicture?.cancel();
+    _teardown();
+    if (mounted) {
+      setState(() {
+        _playing = false;
+        _error = signedOutText;
+      });
+    }
+  }
+
   void _fail(String message) {
     if (_disposed) return;
+    if (_keeper.signedOut) {
+      _stopSignedOut();
+      return;
+    }
     _failures++;
     if (mounted) {
       setState(() {
@@ -336,12 +387,17 @@ class _LiveViewState extends State<LiveView> {
   void _restart(Duration after) {
     _retry?.cancel();
     _teardown();
+    if (_keeper.signedOut) {
+      _stopSignedOut();
+      return;
+    }
     if (!_wanted) return;
     _retry = Timer(after, _connect);
   }
 
   void _teardown() {
     _generation++;
+    _keeper.stopped();
     _dropped?.cancel();
     _dropped = null;
     final pc = _pc, session = _session;
@@ -363,6 +419,7 @@ class _LiveViewState extends State<LiveView> {
     _retry?.cancel();
     _noPicture?.cancel();
     _teardown();
+    _keeper.dispose();
     _renderer.dispose();
     super.dispose();
   }

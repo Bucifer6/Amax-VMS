@@ -189,13 +189,21 @@ func TestRulesAndMailStore(t *testing.T) {
 	if raw == "" || contains(raw, `"pw"`) {
 		t.Errorf("password stored in the clear: %s", raw)
 	}
-	// An empty password keeps the old one.
-	m, _ = s.SetMail(ctx, MailSettings{Host: "smtp.example.com", Port: 465, Security: "tls", Username: "u", From: "VMS <vms@example.com>"}, false)
-	if got, _ := s.Mail(ctx); got.Password != "pw" || !got.PasswordSet || got.Port != 465 {
+	// An empty password keeps the old one, for the same server.
+	m, _ = s.SetMail(ctx, MailSettings{Host: "SMTP.example.com", Port: 587, Security: "starttls", Username: "u", From: "VMS <vms@example.com>"}, false)
+	if got, _ := s.Mail(ctx); got.Password != "pw" || !got.PasswordSet || got.From != `"VMS" <vms@example.com>` {
 		t.Errorf("kept password: %+v", got)
 	}
 	if !m.PasswordSet {
 		t.Error("PasswordSet")
+	}
+	// Another port and security is another server: it needs the
+	// password again (SEC-4).
+	if _, err := s.SetMail(ctx, MailSettings{Host: "smtp.example.com", Port: 465, Security: "tls", Username: "u", From: "vms@example.com"}, false); err != ErrMailPasswordAgain {
+		t.Errorf("new port without the password: %v", err)
+	}
+	if _, err := s.SetMail(ctx, MailSettings{Host: "smtp.example.com", Port: 465, Security: "tls", Username: "u", Password: "pw", From: "vms@example.com"}, false); err != nil {
+		t.Errorf("new port with the password: %v", err)
 	}
 	if _, err := s.SetMail(ctx, MailSettings{Host: "smtp.example.com", Port: 0, Security: "tls", From: "a@b.c"}, false); err != ErrBadMail {
 		t.Errorf("bad port: %v", err)

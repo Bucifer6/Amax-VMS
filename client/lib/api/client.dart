@@ -132,8 +132,10 @@ typedef TwoFactorSetup = ({String secret, String uri});
 /// The signed-in user's own two-factor sign-in.
 abstract interface class TwoFactorSource {
   /// Starts setting up, after checking the password. Nothing changes
-  /// until [enableTwoFactor] confirms a code.
-  Future<TwoFactorSetup> setupTwoFactor(String password);
+  /// until [enableTwoFactor] confirms a code. When two-factor sign-in is
+  /// already on, servers after 0.19.0 also want a [code] from the app in
+  /// use, and throw [TwoFactorRequired] without it; older ones ignore it.
+  Future<TwoFactorSetup> setupTwoFactor(String password, {String code = ''});
   Future<void> enableTwoFactor(String code);
   Future<void> disableTwoFactor(String code);
 }
@@ -190,7 +192,12 @@ abstract interface class VmsSource {
   Future<List<Camera>> cameras();
   Future<ServerStatus> status();
   Future<MediaInfo> mediaInfo();
-  Stream<VmsEvent> events();
+
+  /// Live events until the stream ends or fails; the caller reconnects.
+  /// [onOpen] runs once, when the server has answered and the stream is
+  /// open, before any event: a quiet server may send none for a long
+  /// time, but signs of life every 25 seconds.
+  Stream<VmsEvent> events({void Function()? onOpen});
 
   /// Alarms that started between [after] and [before], newest first, or
   /// with [byPriority] the most urgent first. [minPriority] (1 to 4) and
@@ -367,8 +374,14 @@ abstract interface class BookmarkSource {
     DateTime? end,
   });
 
-  /// Operators can remove their own bookmarks, admins anyone's.
-  Future<void> deleteBookmark(int id);
+  /// Operators can remove their own bookmarks, admins anyone's. Servers
+  /// after 0.19.0 ask for the password again for someone else's, as a
+  /// bookmark keeps the video it marks.
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 }
 
 /// Site maps: what the Maps page reads and, for admins, changes.
@@ -595,11 +608,23 @@ abstract interface class IncidentSource {
 
   Future<IncidentItem> addIncidentItem(int id, NewIncidentItem item);
 
-  /// Removes an item; notes only by their writer or an admin.
-  Future<void> removeIncidentItem(int id, int itemId);
+  /// Removes an item, only by whoever added it or an admin. Servers after
+  /// 0.19.0 ask an admin for the password again before they take out an
+  /// alarm or clip someone else added.
+  Future<void> removeIncidentItem(
+    int id,
+    int itemId, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
-  /// Deletes an incident with its items (admins).
-  Future<void> deleteIncident(int id);
+  /// Deletes an incident with its items (admins). Servers after 0.19.0 ask
+  /// for the password again when it keeps video.
+  Future<void> deleteIncident(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
   /// The printable HTML report (operators and admins).
   Future<IncidentReport> incidentReport(int id);
@@ -723,6 +748,12 @@ abstract interface class SetupSource {
   /// Named weekly recording plans cameras pick.
   Future<List<RecordingTemplate>> recordingTemplates();
 
+  // Recording schedules and camera changes can keep less video: servers
+  // after 0.19.0 may want the admin's password again for them, as
+  // [confirmPassword], and the code from their authenticator app as
+  // [confirmCode] with two-factor sign-in, unless they signed in moments
+  // ago. [PasswordRequired] says so; run them with withIdentity.
+
   /// Replaces them all. A schedule keeps its cameras when renamed, by its
   /// id. Removing one that cameras use is refused (409, naming them)
   /// unless [reassign] says where they go, by the removed schedule's
@@ -730,12 +761,18 @@ abstract interface class SetupSource {
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> templates, {
     Map<String, String> reassign = const {},
+    String confirmPassword = '',
+    String confirmCode = '',
   });
 
   /// Puts cameras (all when [cameras] is empty) on the recording
   /// defaults: record on motion, main stream only, the server's motion
   /// detection on. Returns the cameras changed.
-  Future<List<int>> applyRecordingDefaults([List<int> cameras = const []]);
+  Future<List<int>> applyRecordingDefaults({
+    List<int> cameras = const [],
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
   /// An encrypted settings backup file. Unless the user signed in
   /// moments ago, it needs their [password], and [code] with two-factor
@@ -747,11 +784,15 @@ abstract interface class SetupSource {
   });
 
   /// Checks a backup and has the server use it from its next start;
-  /// [restart] restarts the server at once.
+  /// [restart] restarts the server at once. Servers after 0.19.0 want
+  /// the user's [password] again, and [code] with two-factor sign-in,
+  /// unless they signed in moments ago: [PasswordRequired] says so.
   Future<({BackupManifest manifest, bool restarting})> restore(
     List<int> file,
     String passphrase, {
     bool restart = false,
+    String password = '',
+    String code = '',
   });
 }
 
@@ -792,7 +833,20 @@ abstract interface class AdminSource {
   Future<SearchModelStatus> downloadSearchModel();
 
   Future<List<UserAccount>> users();
-  Future<UserAccount> addUser(String username, String password, String role);
+
+  // Adding, changing and removing users, and signing one out everywhere:
+  // servers after 0.19.0 want the admin's password again for these, as
+  // [confirmPassword], and the code from their authenticator app as
+  // [confirmCode] with two-factor sign-in, unless they signed in moments
+  // ago. [PasswordRequired] says so; run them with withIdentity.
+
+  Future<UserAccount> addUser(
+    String username,
+    String password,
+    String role, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
   Future<UserAccount> updateUser(
     int id, {
     String? role,
@@ -805,13 +859,23 @@ abstract interface class AdminSource {
     /// When true, sets the user's cameras to [access] (null: all cameras).
     bool setAccess = false,
     CameraAccess? access,
+    String confirmPassword = '',
+    String confirmCode = '',
   });
-  Future<void> deleteUser(int id);
+  Future<void> deleteUser(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
   /// Signs a user out on every device, without changing their account;
   /// returns how many sessions ended. Servers before 0.19 can't (see
   /// [olderServer]).
-  Future<int> endUserSessions(int id);
+  Future<int> endUserSessions(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
   Future<List<Rule>> rules();
 
   /// Adds the rule when its id is 0, or replaces it.
@@ -878,6 +942,14 @@ abstract interface class AdminSource {
 
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
 /// whose fingerprint was pinned.
+///
+/// Before a certificate is pinned, a server is reached as the computer's
+/// own trust allows, and one it doesn't trust throws
+/// [UntrustedCertificate] for the user to check. Once pinned (or through a
+/// relay, whose address names the certificate), no certificate authority
+/// counts: every connection to the server, for the API, live events, clip
+/// exports, playback and live video, must show the pinned certificate,
+/// even one a certificate authority the computer trusts signed for it.
 class ApiClient
     implements
         VmsSource,
@@ -909,11 +981,20 @@ class ApiClient
         CameraNetworkSource,
         EventPrefsSource,
         LiveBoxSource {
-  ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
-    : _http = http ?? HttpClient() {
-    _http.connectionTimeout = const Duration(seconds: 10);
-    _http.badCertificateCallback = (cert, host, port) => trusts(cert);
+  ApiClient(this.base, {this.pinnedFingerprint, this.tunnel})
+    : tlsContext = pinnedFingerprint != null || tunnel != null
+          // No trusted roots: every certificate goes to [trusts].
+          ? SecurityContext(withTrustedRoots: false)
+          : null {
+    _http = HttpClient(context: tlsContext)
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..badCertificateCallback = (cert, host, port) => trusts(cert);
   }
+
+  /// What other TLS connections to the server use with [trusts]: none but
+  /// the pinned certificate counts once there is one; null, the
+  /// computer's own trust, until then.
+  final SecurityContext? tlsContext;
 
   /// Whether [cert] is the server's pinned certificate (or, through a
   /// relay, the one its address names). Other connections to the server,
@@ -933,7 +1014,7 @@ class ApiClient
   final RelayTunnel? tunnel;
 
   /// The trusted certificate's fingerprint, or null before the first connection.
-  String? pinnedFingerprint;
+  final String? pinnedFingerprint;
 
   /// The session token, set by [login].
   String? token;
@@ -942,8 +1023,16 @@ class ApiClient
   /// with the session token as the password.
   String? username;
 
-  final HttpClient _http;
+  late final HttpClient _http;
   String? _lastRejected;
+
+  /// How long an answer from the API may take to start, and then go
+  /// without a byte.
+  Duration requestTimeout = const Duration(seconds: 45);
+
+  /// How long live events may go without a byte before the connection is
+  /// taken as dead.
+  Duration eventsIdle = const Duration(seconds: 60);
 
   /// True once the server turned the session token down: it expired, or
   /// the user was signed out elsewhere. [onSessionEnded] says so once, so
@@ -966,30 +1055,66 @@ class ApiClient
     if (!_ended.isClosed) _ended.add(null);
   }
 
-  Future<dynamic> _request(String method, String path, {Object? body}) async {
+  Future<bool>? _checkingSignIn;
+
+  /// Whether the server still takes this sign-in, asked with a small API
+  /// call: false once the API answers 401, which also ends the session
+  /// (see [onSessionEnded]). Live video asks when the media server turns
+  /// a stream down, as it does the same way when it is busy and when the
+  /// sign-in has ended. Any other failure counts as still signed in.
+  /// Views asking at once share one call.
+  Future<bool> stillSignedIn() {
+    if (sessionEnded) return Future.value(false);
+    return _checkingSignIn ??= () async {
+      try {
+        await _request('GET', '/api/v1/status');
+      } catch (_) {
+        // A 401 ended the session; anything else says nothing about it.
+      } finally {
+        _checkingSignIn = null;
+      }
+      return !sessionEnded;
+    }();
+  }
+
+  Future<dynamic> _request(
+    String method,
+    String path, {
+    Object? body,
+    Map<String, String> headers = const {},
+  }) async {
+    HttpClientRequest? sent;
     try {
-      final req = await _http.openUrl(method, base.resolve(path));
-      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      if (token != null) {
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      }
-      if (body != null) {
-        req.headers.contentType = ContentType.json;
-        req.write(jsonEncode(body));
-      }
-      final res = await req.close().timeout(const Duration(seconds: 45));
-      final text = await res.transform(utf8.decoder).join();
+      // The answer has [requestTimeout] to start, and fails once nothing
+      // more has come for as long: one that stops part way would otherwise
+      // never end, and hold up whatever waits for it. A large one over a
+      // slow link still arrives while it keeps coming.
+      final res = await () async {
+        final req = sent = await _http.openUrl(method, base.resolve(path));
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        if (token != null) {
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        }
+        headers.forEach(req.headers.set);
+        if (body != null) {
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(body));
+        }
+        return req.close();
+      }().timeout(requestTimeout);
+      final status = res.statusCode;
+      final text = utf8.decode(await _body(res));
       dynamic json;
       try {
         json = text.isEmpty ? null : jsonDecode(text);
       } on FormatException {
         // An error page that isn't JSON, such as an older server's "404
         // page not found", still reads as the status it came with.
-        if (res.statusCode < 400) rethrow;
+        if (status < 400) rethrow;
       }
-      if (res.statusCode >= 400) {
-        final err = apiError(res.statusCode, json);
-        if (res.statusCode == 401 &&
+      if (status >= 400) {
+        final err = apiError(status, json);
+        if (status == 401 &&
             err is! PasswordRequired &&
             err is! TwoFactorRequired) {
           _refused(path);
@@ -997,6 +1122,10 @@ class ApiClient
         throw err;
       }
       return json;
+    } on TimeoutException {
+      // Close the connection, so a stalled answer doesn't linger.
+      sent?.abort();
+      rethrow;
     } on HandshakeException {
       final fp = _lastRejected;
       if (fp != null && tunnel != null) {
@@ -1021,6 +1150,16 @@ class ApiClient
       rethrow;
     }
   }
+
+  /// The user's [password] and [code], for a change the server wants them
+  /// again for, in the headers servers after 0.19.0 read them from when
+  /// the body holds something else. Base64url, so any password fits.
+  /// Older servers ignore them. None when there is no password yet.
+  static Map<String, String> _confirmHeaders(String password, String code) => {
+    if (password.isNotEmpty)
+      'X-Confirm-Password': base64Url.encode(utf8.encode(password)),
+    if (code.trim().isNotEmpty) 'X-Confirm-Code': code.trim(),
+  };
 
   /// Logs in and keeps the session token for later calls. Throws
   /// [TwoFactorRequired] when the user also needs an authenticator [code].
@@ -1095,12 +1234,22 @@ class ApiClient
   }
 
   /// Changes the user's own password. Every other session of theirs ends;
-  /// this client gets a new token and stays signed in.
-  Future<void> changePassword(String current, String newPassword) async {
+  /// this client gets a new token and stays signed in. Servers after
+  /// 0.19.0 also want the [code] from the authenticator app of a user
+  /// with two-factor sign-in: [TwoFactorRequired] says so.
+  Future<void> changePassword(
+    String current,
+    String newPassword, {
+    String code = '',
+  }) async {
     final j = await _request(
       'POST',
       '/api/v1/me/password',
-      body: {'current': current, 'new': newPassword},
+      body: {
+        'current': current,
+        'new': newPassword,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      },
     );
     token = j['token'] as String;
   }
@@ -1118,12 +1267,15 @@ class ApiClient
   Future<UserAccount> addUser(
     String username,
     String password,
-    String role,
-  ) async => UserAccount.fromJson(
+    String role, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => UserAccount.fromJson(
     await _request(
       'POST',
       '/api/v1/users',
       body: {'username': username, 'password': password, 'role': role},
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     ) as Map<String, dynamic>,
   );
 
@@ -1511,6 +1663,8 @@ class ApiClient
     bool twoFactorOff = false,
     bool setAccess = false,
     CameraAccess? access,
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async => UserAccount.fromJson(
     await _request(
       'PATCH',
@@ -1522,15 +1676,19 @@ class ApiClient
         if (twoFactorOff) 'two_factor': false,
         if (setAccess) 'camera_access': access?.toJson(),
       },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     ) as Map<String, dynamic>,
   );
 
   @override
-  Future<TwoFactorSetup> setupTwoFactor(String password) async {
+  Future<TwoFactorSetup> setupTwoFactor(
+    String password, {
+    String code = '',
+  }) async {
     final j = await _request(
       'POST',
       '/api/v1/me/two-factor/setup',
-      body: {'password': password},
+      body: {'password': password, if (code.isNotEmpty) 'code': code},
     );
     return (secret: j['secret'] as String, uri: j['uri'] as String);
   }
@@ -1544,11 +1702,28 @@ class ApiClient
       _request('POST', '/api/v1/me/two-factor/disable', body: {'code': code});
 
   @override
-  Future<void> deleteUser(int id) => _request('DELETE', '/api/v1/users/$id');
+  Future<void> deleteUser(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/users/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
-  Future<int> endUserSessions(int id) async =>
-      _sessionCount(await _request('DELETE', '/api/v1/users/$id/sessions'));
+  Future<int> endUserSessions(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => _sessionCount(
+    await _request(
+      'DELETE',
+      '/api/v1/users/$id/sessions',
+      headers: _confirmHeaders(confirmPassword, confirmCode),
+    ),
+  );
 
   /// Signs the user out on every other device; this one stays signed in.
   /// Returns how many sessions ended. Servers before 0.19 can't (see
@@ -1797,24 +1972,103 @@ class ApiClient
       liveBoxesFromJson(await _request('GET', '/api/v1/analytics/live'));
 
   /// Live events until the connection drops; the caller reconnects.
+  ///
+  /// The server sends a comment every 25 seconds while it has nothing to
+  /// say. A connection that brings nothing at all, not even those, for
+  /// [eventsIdle] is taken as dead and the stream fails with a
+  /// [TimeoutException]: a link that broke without either end noticing
+  /// (a pulled cable, a Wi-Fi, VPN or relay drop, a server that lost
+  /// power) otherwise stays open and silent for good.
+  ///
+  /// When the reader stops, the connection closes, also while it is still
+  /// being made, and whatever happens to it afterwards is nobody's error.
+  ///
+  /// [onOpen] runs once the server has answered with the stream, unless
+  /// the reader stopped first.
   @override
-  Stream<VmsEvent> events() async* {
-    final req = await _http.openUrl('GET', base.resolve('/api/v1/events'));
-    req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    final res = await req.close();
-    if (res.statusCode != 200) {
-      await res.drain<void>();
-      if (res.statusCode == 401) _refused('/api/v1/events');
-      throw ApiException(res.statusCode, 'Live events are not available.');
+  Stream<VmsEvent> events({void Function()? onOpen}) {
+    // Not a generator: one that stops while it waits for the answer never
+    // reads it, so the connection would stay open with nobody reading it,
+    // and a failure after that would be reported as nobody's.
+    HttpClientRequest? req;
+    StreamSubscription<VmsEvent>? read;
+    var stopped = false;
+    late final StreamController<VmsEvent> out;
+    void fail(Object e, StackTrace s) {
+      if (stopped || out.isClosed) return;
+      out.addError(e, s);
+      out.close();
     }
-    await for (final m in parseSse(res)) {
-      try {
-        yield VmsEvent.fromJson(jsonDecode(m.data) as Map<String, dynamic>);
-      } on FormatException {
-        // Skip anything that isn't an event.
+
+    Future<void> open() async {
+      final r = req = await _http.openUrl(
+        'GET',
+        base.resolve('/api/v1/events'),
+      );
+      if (stopped) {
+        r.abort();
+        return;
       }
+      r.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      r.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final HttpClientResponse res;
+      try {
+        res = await r.close().timeout(eventsIdle);
+      } on TimeoutException {
+        r.abort();
+        rethrow;
+      }
+      if (stopped) {
+        r.abort();
+        return;
+      }
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        if (res.statusCode == 401) _refused('/api/v1/events');
+        throw ApiException(res.statusCode, 'Live events are not available.');
+      }
+      // Every piece read counts, the pings too, before the comments are
+      // taken out. Failing ends the read, which closes the connection.
+      read = parseSse(res.timeout(eventsIdle))
+          .expand((m) {
+            try {
+              return [
+                VmsEvent.fromJson(jsonDecode(m.data) as Map<String, dynamic>),
+              ];
+            } on FormatException {
+              // Skip anything that isn't an event.
+              return const <VmsEvent>[];
+            }
+          })
+          .listen(
+            out.add,
+            onError: (Object e, StackTrace s) {
+              read?.cancel();
+              fail(e, s);
+            },
+            onDone: out.close,
+          );
+      onOpen?.call();
     }
+
+    out = StreamController<VmsEvent>(
+      onListen: () async {
+        try {
+          await open();
+        } catch (e, s) {
+          fail(e, s);
+        }
+      },
+      onPause: () => read?.pause(),
+      onResume: () => read?.resume(),
+      onCancel: () {
+        stopped = true;
+        // Closes the connection, made or still being made.
+        req?.abort();
+        return read?.cancel();
+      },
+    );
+    return out.stream;
   }
 
   @override
@@ -2176,7 +2430,7 @@ class ApiClient
   @override
   Future<SiteDetector> installSiteDetector(List<int> zipped) async {
     final res = await _raw('PUT', '/api/v1/ai/detector', body: zipped);
-    final text = utf8.decode(await consolidateBytes(res));
+    final text = utf8.decode(await _body(res));
     final j = text.isEmpty ? null : jsonDecode(text);
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(
@@ -2271,8 +2525,15 @@ class ApiClient
   );
 
   @override
-  Future<void> deleteBookmark(int id) =>
-      _request('DELETE', '/api/v1/bookmarks/$id');
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/bookmarks/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
   Future<List<Incident>> incidents({
@@ -2354,17 +2615,32 @@ class ApiClient
       );
 
   @override
-  Future<void> removeIncidentItem(int id, int itemId) =>
-      _request('DELETE', '/api/v1/incidents/$id/items/$itemId');
+  Future<void> removeIncidentItem(
+    int id,
+    int itemId, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/incidents/$id/items/$itemId',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
-  Future<void> deleteIncident(int id) =>
-      _request('DELETE', '/api/v1/incidents/$id');
+  Future<void> deleteIncident(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/incidents/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
   Future<IncidentReport> incidentReport(int id) async {
     final res = await _raw('GET', '/api/v1/incidents/$id/report');
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       if (res.statusCode == HttpStatus.unauthorized) {
         _refused('/api/v1/incidents');
@@ -2419,7 +2695,7 @@ class ApiClient
   @override
   Future<Uint8List> mapImage(int id) async {
     final res = await _raw('GET', '/api/v1/maps/$id/image');
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(res.statusCode, 'This map has no plan image.');
     }
@@ -2429,7 +2705,7 @@ class ApiClient
   /// Reads a picture, or throws the server's error.
   Future<Uint8List> _bytes(String path) async {
     final res = await _raw('GET', path);
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) _fail(res.statusCode, bytes);
     return bytes;
   }
@@ -2460,7 +2736,7 @@ class ApiClient
       'GET',
       Uri(path: path, queryParameters: query.isEmpty ? null : query).toString(),
     );
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       if (res.statusCode == HttpStatus.unauthorized) _refused(path);
       _fail(res.statusCode, bytes);
@@ -2479,7 +2755,7 @@ class ApiClient
   @override
   Future<SiteMap> uploadMapImage(int id, List<int> image) async {
     final res = await _raw('PUT', '/api/v1/maps/$id/image', body: image);
-    final text = utf8.decode(await consolidateBytes(res));
+    final text = utf8.decode(await _body(res));
     final j = text.isEmpty ? null : jsonDecode(text);
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(
@@ -2507,13 +2783,24 @@ class ApiClient
     return req.close().timeout(const Duration(seconds: 60));
   }
 
-  static Future<Uint8List> consolidateBytes(Stream<List<int>> s) async {
+  /// Reads a whole body. With [idle], fails with a [TimeoutException]
+  /// (which closes the connection) once nothing has come for that long, so
+  /// an answer that stops part way doesn't hang its caller; a long one
+  /// still arrives while it keeps coming.
+  static Future<Uint8List> consolidateBytes(
+    Stream<List<int>> s, {
+    Duration? idle,
+  }) async {
     final b = BytesBuilder(copy: false);
-    await for (final c in s) {
+    await for (final c in idle == null ? s : s.timeout(idle)) {
       b.add(c);
     }
     return b.takeBytes();
   }
+
+  /// Reads a whole answer from the server, giving up when it stalls.
+  Future<Uint8List> _body(Stream<List<int>> s) =>
+      consolidateBytes(s, idle: requestTimeout);
 
   /// Downloads a recorded clip of [cameraId] from [start] to [end] into
   /// [out] (operators and admins). Calls [onBytes] as data arrives, and
@@ -2721,6 +3008,7 @@ class ApiClient
       return SecureSocket.connect(
         url.host,
         url.port,
+        context: tlsContext,
         onBadCertificate: trusts,
         timeout: timeout,
       );
@@ -2825,13 +3113,16 @@ class ApiClient
   );
 
   @override
-  Future<List<int>> applyRecordingDefaults([
+  Future<List<int>> applyRecordingDefaults({
     List<int> cameras = const [],
-  ]) async {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     final j = await _request(
       'POST',
       '/api/v1/cameras/recording-defaults',
       body: {'cameras': cameras},
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     );
     return [for (final id in (j['cameras'] as List? ?? const [])) id as int];
   }
@@ -2849,6 +3140,8 @@ class ApiClient
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> templates, {
     Map<String, String> reassign = const {},
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async {
     final j = await _request(
       'PUT',
@@ -2857,6 +3150,7 @@ class ApiClient
         'templates': [for (final t in templates) t.toJson()],
         if (reassign.isNotEmpty) 'reassign': reassign,
       },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     );
     return (
       templates: [
@@ -2945,7 +3239,7 @@ class ApiClient
       }),
     );
     final res = await req.close().timeout(const Duration(seconds: 120));
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       Object? j;
       try {
@@ -2962,6 +3256,8 @@ class ApiClient
     List<int> file,
     String passphrase, {
     bool restart = false,
+    String password = '',
+    String code = '',
   }) async {
     final req = await _http.openUrl(
       'POST',
@@ -2973,19 +3269,21 @@ class ApiClient
       'X-Backup-Passphrase',
       base64Url.encode(utf8.encode(passphrase)),
     );
+    _confirmHeaders(password, code).forEach(req.headers.set);
     req.headers.contentType = ContentType('application', 'octet-stream');
     req.contentLength = file.length;
     req.add(file);
     final res = await req.close().timeout(const Duration(seconds: 120));
-    final text = utf8.decode(await consolidateBytes(res));
-    final j = text.isEmpty ? null : jsonDecode(text);
+    final text = utf8.decode(await _body(res));
+    Object? j;
+    try {
+      j = text.isEmpty ? null : jsonDecode(text);
+    } on FormatException {
+      if (res.statusCode == HttpStatus.ok) rethrow;
+    }
     if (res.statusCode != HttpStatus.ok) {
-      throw ApiException(
-        res.statusCode,
-        j is Map && j['error'] is String
-            ? j['error'] as String
-            : 'The server answered ${res.statusCode}.',
-      );
+      // A request for the password again comes as [PasswordRequired].
+      throw apiError(res.statusCode, j);
     }
     final m = (j as Map).cast<String, dynamic>();
     return (
@@ -3000,9 +3298,18 @@ class ApiClient
   Future<Uint8List> snapshot(int cameraId) =>
       _bytes('/api/v1/cameras/$cameraId/snapshot');
 
-  /// Removes a camera. Its recordings are kept until the retention period ends.
-  Future<void> deleteCamera(int id) =>
-      _request('DELETE', '/api/v1/cameras/$id');
+  /// Removes a camera. Its recordings are kept until the retention period
+  /// ends. Servers after 0.19.0 may want the admin's password again, as
+  /// [confirmPassword] and [confirmCode]: [PasswordRequired] says so.
+  Future<void> deleteCamera(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/cameras/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   /// Sets a camera's privacy zones (admins); the camera is asked to hide
   /// them itself.
@@ -3045,6 +3352,11 @@ class ApiClient
 
     /// A recording schedule by name; "" uses the camera's own.
     String? recordTemplate,
+
+    /// Servers after 0.19.0 may want the admin's password again for a
+    /// change that keeps less video: [PasswordRequired] says so.
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -3065,6 +3377,7 @@ class ApiClient
         if (setAnalytics) 'analytics': analytics?.toJson(),
         'record_template': ?recordTemplate,
       },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     ) as Map<String, dynamic>,
   );
 
@@ -3234,7 +3547,7 @@ class ApiClient
       req.headers.contentType = ContentType('application', 'sdp');
       req.write(offerSdp);
       final res = await req.close().timeout(const Duration(seconds: 15));
-      final text = await res.transform(utf8.decoder).join();
+      final text = utf8.decode(await _body(res));
       if (res.statusCode != HttpStatus.created) {
         throw ApiException(res.statusCode, switch (res.statusCode) {
           // The media server turns a stream down the same way when the
@@ -3275,7 +3588,7 @@ class ApiClient
       },
     );
     final res = await openPlayback(url);
-    final text = await res.transform(utf8.decoder).join();
+    final text = utf8.decode(await _body(res));
     if (res.statusCode == HttpStatus.notFound) {
       return const []; // nothing recorded
     }

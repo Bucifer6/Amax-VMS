@@ -105,11 +105,12 @@ type collect struct {
 	ch chan struct{}
 }
 
-func (c *collect) sink(_ context.Context, _ int64, u Update) {
+func (c *collect) sink(_ context.Context, _ int64, u Update) error {
 	c.mu.Lock()
 	c.us = append(c.us, u)
 	c.mu.Unlock()
 	c.ch <- struct{}{}
+	return nil
 }
 
 func (c *collect) wait(t *testing.T, n int) []Update {

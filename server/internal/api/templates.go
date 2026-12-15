@@ -25,6 +25,9 @@ func (s *Server) listRecordingTemplates(w http.ResponseWriter, r *http.Request) 
 // applies them to the cameras that use them. A schedule keeps its id when
 // renamed and its cameras follow it. Cameras on a removed schedule move
 // where "reassign" says; removing one in use without that is refused.
+// When that makes a camera record at fewer times of the week, it asks
+// for the admin's password again, unless they signed in moments ago
+// (confirmIdentity).
 func (s *Server) putRecordingTemplates(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Templates []store.RecordingTemplate `json:"templates"`
@@ -36,16 +39,16 @@ func (s *Server) putRecordingTemplates(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
+	// What would be refused anyway is, before the password is asked for.
+	less, err := s.Store.RecordingTemplatesKeepLess(r.Context(), req.Templates, req.Reassign)
+	if !s.templatesError(w, err) {
+		return
+	}
+	if less && !s.confirmIdentity(w, r, "", "", "keep less video") {
+		return
+	}
 	ts, moves, err := s.Store.SetRecordingTemplates(r.Context(), req.Templates, req.Reassign)
-	switch {
-	case errors.Is(err, store.ErrBadTemplate):
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	case errors.Is(err, store.ErrTemplateInUse):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-		return
-	case err != nil:
-		s.internalError(w, "save recording schedules", err)
+	if !s.templatesError(w, err) {
 		return
 	}
 	s.syncMedia(r.Context())
@@ -63,4 +66,20 @@ func (s *Server) putRecordingTemplates(w http.ResponseWriter, r *http.Request) {
 		moves = []store.TemplateMove{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": ts, "moved": moves})
+}
+
+// templatesError answers for an error from saving recording schedules
+// and reports whether there was none.
+func (s *Server) templatesError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrBadTemplate):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, store.ErrTemplateInUse):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	default:
+		s.internalError(w, "save recording schedules", err)
+	}
+	return false
 }

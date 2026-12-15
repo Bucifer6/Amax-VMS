@@ -188,3 +188,51 @@ func TestAuditPruneGoesInBatches(t *testing.T) {
 		t.Errorf("left: %+v", log)
 	}
 }
+
+// SignIns lists where each user signed in from since a time, and when
+// they last did, from the audit log: not failed sign-ins or other
+// actions.
+func TestSignIns(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	base := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, e := range []struct {
+		hours             int
+		actor, action, ip string
+	}{
+		{0, "sam", "login", "10.0.0.5"},  // before since
+		{24, "sam", "login", "10.0.0.5"}, // since
+		{30, "sam", "login", "10.0.0.5"}, // the last from there
+		{25, "sam", "login", "10.0.0.6"},
+		{26, "jo", "login.failed", "10.0.0.7"},
+		{27, "jo", "user.add", "10.0.0.8"},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, ?, '', ?)`,
+			base.Add(time.Duration(e.hours)*time.Hour).Unix(), e.actor, e.action, e.ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins, err := s.SignIns(t.Context(), base.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]time.Time{}
+	for _, in := range ins {
+		got[in.Username+" "+in.IP] = in.At
+	}
+	want := map[string]time.Time{
+		"sam 10.0.0.5": base.Add(30 * time.Hour),
+		"sam 10.0.0.6": base.Add(25 * time.Hour),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("sign-ins %v, want %v", got, want)
+	}
+	for k, at := range want {
+		if !got[k].Equal(at) {
+			t.Errorf("%s: %v, want %v", k, got[k], at)
+		}
+	}
+}

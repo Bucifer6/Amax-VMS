@@ -328,53 +328,95 @@ class FleetSource
     );
   }
 
-  /// Live events from every server that answered at the last refresh.
-  /// The stream fails when any of them drops, so the board catches up on
-  /// all of them; while a server is unreachable it ends after
-  /// [retryAfter], so the board tries that server again.
+  /// Live events from every server. The stream fails when a server that
+  /// answered at the last refresh, and whose live events opened, drops,
+  /// so the board catches up on all of them. A server that did not answer
+  /// then, or whose live events don't open now, is left out while the
+  /// others go on, and tried again every [retryAfter]. Once its live
+  /// events open, an events.resync event asks the board to read what it
+  /// missed. The stream ends at once when no server is left to follow, so
+  /// the board goes on trying as it would for one server. [onOpen] runs
+  /// when the first server's stream opens.
+  ///
+  /// Up to 0.19.0 the whole stream ended every [retryAfter] while a
+  /// server was down, and on a quiet fleet the board's reconnect waits
+  /// grew each time, so the others went unheard for up to a minute.
   @override
-  Stream<VmsEvent> events() {
-    final subs = <StreamSubscription<VmsEvent>>[];
-    Timer? retry;
+  Stream<VmsEvent> events({void Function()? onOpen}) {
+    final subs = <StreamSubscription<VmsEvent>>{};
+    final retries = <Timer>{};
+    var opened = false;
     late final StreamController<VmsEvent> out;
     void stop() {
-      retry?.cancel();
+      for (final t in retries) {
+        t.cancel();
+      }
+      retries.clear();
       for (final s in subs) {
         s.cancel();
       }
       subs.clear();
     }
 
+    void end([Object? error]) {
+      if (out.isClosed) return;
+      stop();
+      if (error != null) out.addError(error);
+      out.close();
+    }
+
+    // [trusted]: the server answered at the last refresh, so the board
+    // has all its events until this stream opens.
+    void follow(FleetSite s, {required bool trusted}) {
+      if (out.isClosed) return;
+      var open = false;
+      StreamSubscription<VmsEvent>? sub;
+      void opens() {
+        if (open || out.isClosed || !subs.contains(sub)) return;
+        open = true;
+        if (!opened) {
+          opened = true;
+          onOpen?.call();
+        }
+        if (!trusted) {
+          // Its events since the last refresh may be missing.
+          out.add(VmsEvent(id: '', type: 'events.resync', at: DateTime.now()));
+        }
+      }
+
+      // Left out, and tried again in a while; the others go on.
+      void leave() {
+        subs.remove(sub);
+        if (subs.isEmpty) return end();
+        late final Timer t;
+        t = Timer(retryAfter, () {
+          retries.remove(t);
+          follow(s, trusted: false);
+        });
+        retries.add(t);
+      }
+
+      final listening = s.source
+          .events(onOpen: opens)
+          .listen(
+            (e) {
+              opens();
+              final mapped = event(s, e);
+              if (mapped != null) out.add(mapped);
+            },
+            onError: (Object e) => trusted && open ? end(e) : leave(),
+            onDone: () => trusted && open ? end() : leave(),
+            cancelOnError: true,
+          );
+      sub = listening;
+      subs.add(listening);
+    }
+
     out = StreamController<VmsEvent>(
       onListen: () {
-        final live = sites.where((s) => s.error == null).toList();
-        if (live.length < sites.length) {
-          retry = Timer(retryAfter, () {
-            stop();
-            out.close();
-          });
+        for (final s in sites) {
+          follow(s, trusted: s.error == null);
         }
-        for (final s in live) {
-          subs.add(
-            s.source.events().listen(
-              (e) {
-                final mapped = event(s, e);
-                if (mapped != null) out.add(mapped);
-              },
-              onError: (Object e) {
-                stop();
-                out.addError(e);
-                out.close();
-              },
-              onDone: () {
-                stop();
-                out.close();
-              },
-              cancelOnError: true,
-            ),
-          );
-        }
-        if (live.isEmpty) out.close();
       },
       onCancel: stop,
     );
@@ -686,9 +728,17 @@ class FleetSource
   }
 
   @override
-  Future<void> deleteBookmark(int id) {
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) {
     final s = siteOf(id);
-    return _as<BookmarkSource>(s).deleteBookmark(s.local(id));
+    return _as<BookmarkSource>(s).deleteBookmark(
+      s.local(id),
+      confirmPassword: confirmPassword,
+      confirmCode: confirmCode,
+    );
   }
 
   // ---- LiveBoxSource ----
@@ -1024,17 +1074,27 @@ class FleetSource
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> templates, {
     Map<String, String> reassign = const {},
-  }) =>
-      _as<SetupSource>(home)
-          .setRecordingTemplates(templates, reassign: reassign);
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _as<SetupSource>(home).setRecordingTemplates(
+    templates,
+    reassign: reassign,
+    confirmPassword: confirmPassword,
+    confirmCode: confirmCode,
+  );
 
   @override
-  Future<List<int>> applyRecordingDefaults([
+  Future<List<int>> applyRecordingDefaults({
     List<int> cameras = const [],
-  ]) async {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     if (cameras.isEmpty) {
       final all = await _all(
-        (s) => _as<SetupSource>(s).applyRecordingDefaults(),
+        (s) => _as<SetupSource>(s).applyRecordingDefaults(
+          confirmPassword: confirmPassword,
+          confirmCode: confirmCode,
+        ),
       );
       return [
         for (final (s, ids) in all)
@@ -1048,7 +1108,12 @@ class FleetSource
           if (s.owns(id)) s.local(id),
       ];
       if (mine.isEmpty) continue;
-      for (final id in await _as<SetupSource>(s).applyRecordingDefaults(mine)) {
+      final done = await _as<SetupSource>(s).applyRecordingDefaults(
+        cameras: mine,
+        confirmPassword: confirmPassword,
+        confirmCode: confirmCode,
+      );
+      for (final id in done) {
         out.add(s.global(id));
       }
     }
@@ -1068,7 +1133,11 @@ class FleetSource
     List<int> file,
     String passphrase, {
     bool restart = false,
-  }) => _as<SetupSource>(home).restore(file, passphrase, restart: restart);
+    String password = '',
+    String code = '',
+  }) => _as<SetupSource>(
+    home,
+  ).restore(file, passphrase, restart: restart, password: password, code: code);
 }
 
 /// Gives each signed-in server its id range: the one in the lowest slot

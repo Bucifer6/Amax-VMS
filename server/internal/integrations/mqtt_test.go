@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,5 +218,112 @@ func TestMQTTKeepsToItsTopics(t *testing.T) {
 	case bc := <-conns:
 		t.Errorf("connected again after being turned off: %+v", bc)
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// redeliverBroker sends one QoS 1 message on each connection that keeps
+// its session, marked as sent again (DUP) after the first, until the
+// client acknowledges it. Each connection reports to acks whether the
+// client acknowledged the message on it.
+func redeliverBroker(ln net.Listener, topic string, acks chan<- bool) {
+	for n := 0; ; n++ {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		c := &mqttConn{conn: conn, r: bufio.NewReader(conn)}
+		if typ, _, _, err := c.read(); err != nil || typ != mqttConnect {
+			conn.Close()
+			continue
+		}
+		c.write(mqttConnack, 0, []byte{0, 0})
+		if typ, _, _, _ := c.read(); typ != mqttSubscribe {
+			conn.Close()
+			continue
+		}
+		c.write(mqttSuback, 0, []byte{0, 1, 1})
+		msg := binary.BigEndian.AppendUint16(appendString(nil, topic), 7)
+		flags := byte(0x02)
+		if n > 0 {
+			flags |= 0x08 // DUP
+		}
+		c.write(mqttPublish, flags, append(msg, "ON"...))
+		acked := false
+		for {
+			typ, _, body, err := c.read()
+			if err != nil {
+				break
+			}
+			if typ == mqttPuback && binary.BigEndian.Uint16(body) == 7 {
+				acked = true
+				break
+			}
+		}
+		conn.Close()
+		acks <- acked
+		if acked {
+			return
+		}
+	}
+}
+
+// TestMQTTAcknowledgesOnlyWhatWasRecorded checks that a QoS 1 message is
+// acknowledged only once its point is saved: when saving fails, the
+// client leaves it unacknowledged and reconnects, so the broker sends it
+// again (finding QUAL-5). A message that could never be saved is
+// acknowledged, so it can't hold up the rest.
+func TestMQTTAcknowledgesOnlyWhatWasRecorded(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		acks []bool
+	}{
+		{"busy database", errors.New("database is locked"), []bool{false, true}},
+		{"bad point", fmt.Errorf("%w: a point key must be 1 to 100 characters", store.ErrBadIntegration), []bool{true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			acks := make(chan bool, 4)
+			go redeliverBroker(ln, "site/fire/1", acks)
+			in := store.Integration{ID: 3, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true, Created: time.UnixMilli(1700000000000),
+				Config: store.IntegrationConfig{Address: ln.Addr().String(), Topics: []string{"site/fire/+"}}}
+			var mu sync.Mutex
+			var got []Update
+			sink := func(_ context.Context, _ int64, u Update) error {
+				mu.Lock()
+				defer mu.Unlock()
+				got = append(got, u)
+				if len(got) == 1 {
+					return c.err
+				}
+				return nil
+			}
+			m := &Manager{Store: &fakeStore{list: []store.Integration{in}}, Sink: sink, Log: slog.New(slog.DiscardHandler), InstallID: "a1b2c3d4e5f6a7b8"}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m.Start(ctx)
+			for i, want := range c.acks {
+				select {
+				case acked := <-acks:
+					if acked != want {
+						t.Fatalf("connection %d: acknowledged %v, want %v", i+1, acked, want)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatalf("connection %d: the broker heard nothing", i+1)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(got) != len(c.acks) || got[0].Key != "site/fire/1" || got[0].Again {
+				t.Fatalf("updates %+v", got)
+			}
+			if len(got) == 2 && !got[1].Again {
+				t.Errorf("the message sent again isn't marked so: %+v", got[1])
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -20,12 +21,14 @@ import (
 // production Mailer.
 func SMTP(ctx context.Context, m store.MailSettings, to []string, subject, body string) error {
 	addr := net.JoinHostPort(m.Host, strconv.Itoa(m.Port))
-	d := net.Dialer{Timeout: 15 * time.Second}
+	// The email server may be on this computer, but not a cloud metadata
+	// service (see outbound.Dialer).
+	d := outbound.Dialer(15 * time.Second)
 	var conn net.Conn
 	var err error
 	tlsConf := &tls.Config{ServerName: m.Host, MinVersion: tls.VersionTLS12}
 	if m.Security == "tls" {
-		conn, err = (&tls.Dialer{NetDialer: &d, Config: tlsConf}).DialContext(ctx, "tcp", addr)
+		conn, err = (&tls.Dialer{NetDialer: d, Config: tlsConf}).DialContext(ctx, "tcp", addr)
 	} else {
 		conn, err = d.DialContext(ctx, "tcp", addr)
 	}

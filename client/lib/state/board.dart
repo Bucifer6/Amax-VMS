@@ -686,10 +686,12 @@ class Board extends ChangeNotifier {
   bool _online(int id) =>
       _status.values.any((s) => s.cameraId == id && s.online);
 
-  /// Loads cameras and status, then follows live events.
+  /// Follows live events, and loads cameras and status meanwhile. As
+  /// when reconnecting, events that come while it loads are applied again
+  /// over what it reads, so none is lost between the two.
   Future<void> start() async {
-    await refresh();
     _listen();
+    await refresh();
   }
 
   Future<void>? _refreshing;
@@ -790,12 +792,14 @@ class Board extends ChangeNotifier {
 
   /// Acknowledges an alarm; the server tells every client. A note, when
   /// given and the server takes them, is kept with it.
-  Future<void> acknowledge(Alarm a, {String note = ''}) async {
+  Future<void> acknowledge(Alarm a, {String note = ''}) {
     final r = response;
-    final done = r != null && note.trim().isNotEmpty
-        ? await r.acknowledgeWithNote(a.id, note.trim())
-        : await source.acknowledge(a.id);
-    _keep(done);
+    return _keep(
+      a.id,
+      () => r != null && note.trim().isNotEmpty
+          ? r.acknowledgeWithNote(a.id, note.trim())
+          : source.acknowledge(a.id),
+    );
   }
 
   /// Claims, notes and response plans, when the server has them.
@@ -803,34 +807,84 @@ class Board extends ChangeNotifier {
       source is AlarmResponseSource ? source as AlarmResponseSource : null;
 
   /// Says the user is dealing with an alarm, or no longer is.
-  Future<void> claim(Alarm a, {bool release = false}) async {
-    final done = await response!.claimAlarm(a.id, release: release);
-    _keep(done);
+  Future<void> claim(Alarm a, {bool release = false}) =>
+      _keep(a.id, () => response!.claimAlarm(a.id, release: release));
+
+  /// Makes a change to an alarm and keeps the alarm as the server returned
+  /// it after the change.
+  ///
+  /// The server's answer is the alarm as it was when the change was
+  /// stored. Another user's change stored just after can reach the board
+  /// over live events before the answer does. So when an event about the
+  /// alarm came while waiting, the board keeps what the events said and
+  /// takes from the answer only what can't be undone: that the alarm
+  /// ended, was acknowledged or resolved, and how often it escalated. The
+  /// change's own event follows and brings the rest.
+  Future<void> _keep(int id, Future<Alarm> Function() change) async {
+    _sending[id] = (_sending[id] ?? 0) + 1;
+    final before = _events[id];
+    try {
+      final a = await change();
+      final have = _alarms[a.id];
+      _alarms[a.id] = have == null || _events[id] == before
+          ? a
+          : _lasting(have, a);
+      _changed(a.id);
+      _notify();
+    } finally {
+      final left = _sending[id]! - 1;
+      if (left > 0) {
+        _sending[id] = left;
+      } else {
+        _sending.remove(id);
+        _events.remove(id);
+      }
+    }
   }
 
-  /// Keeps an alarm as the server returned it after a change.
-  void _keep(Alarm a) {
-    _alarms[a.id] = a;
-    _changed(a.id);
-    _notify();
+  /// Alarms with a change on its way to the server, with how many, and
+  /// how many events about each have come since, so an answer that events
+  /// overtook is noticed.
+  final Map<int, int> _sending = {}, _events = {};
+
+  /// [have], as live events left it, with what [answer] says that can't
+  /// be undone, and the detail only a single alarm read carries.
+  static Alarm _lasting(Alarm have, Alarm answer) {
+    final acked = have.acked == null && answer.acked != null;
+    final resolved = have.resolved == null && answer.resolved != null;
+    return have
+        .withDetail(answer)
+        .copyWith(
+          ended: have.ended ?? answer.ended,
+          acked: acked ? answer.acked : null,
+          ackedBy: acked ? answer.ackedBy : null,
+          resolved: resolved ? answer.resolved : null,
+          resolvedBy: resolved ? answer.resolvedBy : null,
+          disposition: resolved ? answer.disposition : null,
+          // As on the server, acknowledging ends a snooze.
+          snoozedUntil: acked || resolved ? () => null : null,
+          escalations: max(have.escalations, answer.escalations),
+          escalated: answer.escalations > have.escalations
+              ? answer.escalated
+              : null,
+        );
   }
 
   /// Closes an alarm with an outcome code (empty for none) and a note.
-  Future<void> resolve(
-    Alarm a, {
-    String disposition = '',
-    String note = '',
-  }) async => _keep(
-    await lifecycle!.resolveAlarm(a.id, disposition: disposition, note: note),
-  );
+  Future<void> resolve(Alarm a, {String disposition = '', String note = ''}) =>
+      _keep(
+        a.id,
+        () =>
+            lifecycle!.resolveAlarm(a.id, disposition: disposition, note: note),
+      );
 
   /// Sets an alarm aside for [minutes]; 0 brings it back now.
-  Future<void> snooze(Alarm a, int minutes, {String note = ''}) async =>
-      _keep(await lifecycle!.snoozeAlarm(a.id, minutes, note: note));
+  Future<void> snooze(Alarm a, int minutes, {String note = ''}) =>
+      _keep(a.id, () => lifecycle!.snoozeAlarm(a.id, minutes, note: note));
 
   /// Hands an alarm to another operator.
-  Future<void> forward(Alarm a, String to, {String note = ''}) async =>
-      _keep(await lifecycle!.forwardAlarm(a.id, to, note: note));
+  Future<void> forward(Alarm a, String to, {String note = ''}) =>
+      _keep(a.id, () => lifecycle!.forwardAlarm(a.id, to, note: note));
 
   /// Acknowledges many alarms at once. Those acknowledged leave the queue
   /// at once; their events then say who did it.
@@ -853,20 +907,40 @@ class Board extends ChangeNotifier {
 
   void _listen() {
     if (_disposed) return;
-    _sub = source.events().listen(
-      (e) {
-        if (!live) {
-          live = true;
-          _drops = 0;
-          _notify();
-        }
-        apply(e);
-      },
-      onError: (_) => _reconnect(),
-      onDone: _reconnect,
-      cancelOnError: true,
-    );
+    final stream = ++_streams;
+    var heard = false;
+    // Live once the stream is open: a quiet server may send no event for
+    // a long time, but the watchdog in [VmsSource.events] notices when
+    // even its signs of life stop.
+    void opened() {
+      if (stream != _streams || _disposed || live) return;
+      live = true;
+      _notify();
+    }
+
+    _sub = source
+        .events(onOpen: opened)
+        .listen(
+          (e) {
+            opened();
+            // The waits start again from the shortest only once an event
+            // came through: a stream that opens and fails at once still
+            // waits longer each time.
+            if (!heard) {
+              heard = true;
+              _drops = 0;
+            }
+            apply(e);
+          },
+          onError: (_) => _reconnect(),
+          onDone: _reconnect,
+          cancelOnError: true,
+        );
   }
+
+  /// Counts the live event streams opened, so a late word that an older
+  /// one opened is ignored.
+  int _streams = 0;
 
   /// Times in a row live events failed without an event coming through.
   int _drops = 0;
@@ -883,13 +957,18 @@ class Board extends ChangeNotifier {
 
   void _reconnect() {
     live = false;
+    // A late word that the stream that ended had opened changes nothing.
+    _streams++;
     _notify();
     _sub = null;
     if (_disposed) return;
-    _retry = Timer(reconnectDelay(_drops++), () async {
-      // Catch up on anything missed while disconnected.
-      await _missed();
+    _retry = Timer(reconnectDelay(_drops++), () {
+      // Live events first, then catch up on anything missed while
+      // disconnected: events that arrive during the catch-up are applied
+      // again over what it reads, and a catch-up that is slow to answer
+      // doesn't keep them away.
       _listen();
+      _missed();
     });
   }
 
@@ -1079,6 +1158,9 @@ class Board extends ChangeNotifier {
     final id = (e.data['alarm_id'] as num?)?.toInt();
     if (id == null) return;
     final was = _alarms[id];
+    if (!quiet && _sending.containsKey(id)) {
+      _events[id] = (_events[id] ?? 0) + 1;
+    }
     if (e.type != 'alarm.started' && e.type != 'alarm.ended') _changed(id);
     // Servers from 0.19 send each alarm's priority with its events.
     final priority = e.data['priority'] is num

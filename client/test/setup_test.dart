@@ -79,9 +79,11 @@ class FakeSetup implements SetupSource {
   Future<List<RecordingTemplate>> recordingTemplates() async => templates;
 
   @override
-  Future<List<int>> applyRecordingDefaults([
+  Future<List<int>> applyRecordingDefaults({
     List<int> cameras = const [],
-  ]) async {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     calls.add('defaults ${cameras.join(',')}');
     return cameras.isEmpty ? [1, 2] : cameras;
   }
@@ -99,6 +101,8 @@ class FakeSetup implements SetupSource {
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> t, {
     Map<String, String> reassign = const {},
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async {
     saves.add(
       [
@@ -165,8 +169,8 @@ class FakeSetup implements SetupSource {
     return groups = g;
   }
 
-  /// Whether a backup needs the password again, as after a sign-in more
-  /// than ten minutes old.
+  /// Whether a backup or a restore needs the password again, as after a
+  /// sign-in more than ten minutes old.
   bool stepUp = false;
 
   @override
@@ -192,8 +196,26 @@ class FakeSetup implements SetupSource {
     List<int> file,
     String passphrase, {
     bool restart = false,
-  }) async =>
-      (manifest: BackupManifest(created: DateTime(2026)), restarting: restart);
+    String password = '',
+    String code = '',
+  }) async {
+    calls.add(
+      'restore ${password.isEmpty ? '-' : password}'
+      '${code.isEmpty ? '' : ' $code'}',
+    );
+    if (stepUp && password != 'right') {
+      throw PasswordRequired(
+        403,
+        password.isEmpty
+            ? 'enter your password to restore a backup'
+            : 'your password or code is wrong',
+      );
+    }
+    return (
+      manifest: BackupManifest(created: DateTime(2026), host: 'old-nvr'),
+      restarting: restart,
+    );
+  }
 }
 
 const gate = Camera(

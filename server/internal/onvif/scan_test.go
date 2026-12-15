@@ -68,3 +68,61 @@ func TestScanFindsHTTPDevices(t *testing.T) {
 		t.Fatalf("found %+v", found)
 	}
 }
+
+// The whole IPv4 space as a span used to wrap the address count to 0
+// and slip past MaxScan, so the server filled memory with 2^32
+// addresses (finding INPUT-3).
+func TestExpandRangeRefusesHugeSpans(t *testing.T) {
+	try := func(in string) ([]string, error) {
+		type result struct {
+			hosts []string
+			err   error
+		}
+		done := make(chan result, 1)
+		go func() {
+			h, err := ExpandRange(in)
+			done <- result{h, err}
+		}()
+		select {
+		case r := <-done:
+			return r.hosts, r.err
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%q: still expanding after 5 s", in)
+			return nil, nil
+		}
+	}
+	for _, in := range []string{
+		"0.0.0.0-255.255.255.255",
+		"0.0.0.0 - 255.255.255.255",
+		"0.0.0.0 to 255.255.255.255",
+		"0.0.0.0..255.255.255.255",
+		"0.0.0.0/24-255.255.255.255/24",
+		"0.0.0.1-255.255.255.255",
+		"0.0.0.0-255.255.255.254",
+		"10.0.0.0-10.0.4.0",                 // MaxScan + 1
+		"10.0.0.1, 0.0.0.0-255.255.255.255", // after another part
+		"0.0.0.0-255.255.255.255, 10.0.0.1",
+		"10.0.0.0-10.0.3.255 10.0.4.0", // MaxScan + 1 over two parts
+		"255.255.255.255-0.0.0.0",      // reversed
+		"10.0.0.9-10.0.0.3",
+		"::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // IPv6 is not taken
+		"::ffff:0.0.0.0-::ffff:255.255.255.255",
+		"::/0",
+	} {
+		if h, err := try(in); err == nil {
+			t.Errorf("%q: %d addresses, no error", in, len(h))
+		}
+	}
+	// The edges that fit are still taken.
+	for in, want := range map[string]int{
+		"10.0.0.0-10.0.3.255":             MaxScan,
+		"255.255.255.255":                 1,
+		"255.255.252.0-255.255.255.255":   MaxScan,
+		"0.0.0.0-0.0.3.255":               MaxScan,
+		"255.255.255.254-255.255.255.255": 2,
+	} {
+		if h, err := try(in); err != nil || len(h) != want {
+			t.Errorf("%q: %d addresses, %v; want %d", in, len(h), err, want)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMapsAPI(t *testing.T) {
@@ -89,6 +90,20 @@ func TestMapsAPI(t *testing.T) {
 	}
 	if _, body := doAs(t, ts, guard, "GET", "/api/v1/maps", nil); !strings.Contains(string(body), `"width":4000`) || !strings.Contains(string(body), `"height":2020`) {
 		t.Fatalf("dxf size: %s", body)
+	}
+
+	// One plan is drawn at a time; an upload waits its turn for at most
+	// dxfTimeout (finding INPUT-2).
+	dxfSlot <- struct{}{}
+	defer func(d time.Duration) { dxfTimeout = d }(dxfTimeout)
+	dxfTimeout = 200 * time.Millisecond
+	start := time.Now()
+	if r := put(token, []byte(dxfPlan)); r.StatusCode != http.StatusServiceUnavailable || time.Since(start) > 5*time.Second {
+		t.Fatalf("dxf upload while another is drawn: %d after %v", r.StatusCode, time.Since(start))
+	}
+	<-dxfSlot
+	if r := put(token, []byte(dxfPlan)); r.StatusCode != http.StatusOK {
+		t.Fatalf("dxf upload after: %d", r.StatusCode)
 	}
 
 	if res, _ := doAs(t, ts, token, "DELETE", path, nil); res.StatusCode != http.StatusNoContent {

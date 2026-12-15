@@ -2134,36 +2134,57 @@ class _MailDialogState extends State<MailDialog> {
   late String _security = widget.mail.security;
   late final _user = TextEditingController(text: widget.mail.username);
   final _pw = TextEditingController();
+  final _pwFocus = FocusNode();
   late final _from = TextEditingController(text: widget.mail.from);
   final _testTo = TextEditingController();
   MailSettings? _saved;
   String? _error, _testResult;
-  bool _busy = false, _testOk = false;
+  bool _busy = false, _testOk = false, _pwMissing = false;
 
   @override
   void dispose() {
     for (final c in [_host, _port, _user, _pw, _from, _testTo]) {
       c.dispose();
     }
+    _pwFocus.dispose();
     super.dispose();
   }
 
+  MailSettings get _typed => MailSettings(
+    host: _host.text.trim(),
+    port: int.tryParse(_port.text.trim()) ?? 0,
+    security: _security,
+    username: _user.text.trim(),
+    from: _from.text.trim(),
+  );
+
+  /// Whether the saved password would go to another server, port or
+  /// security than it was typed for: servers after 0.19.0 refuse that
+  /// unless it is typed again. With email off the app can't tell which
+  /// server it was typed for, so the server says. With no user name there
+  /// is no sign-in, and the saved password is dropped, not sent.
+  bool get _passwordAgain {
+    final was = _saved ?? widget.mail;
+    final now = _typed;
+    return was.passwordSet &&
+        was.host.isNotEmpty &&
+        now.host.isNotEmpty &&
+        now.username.isNotEmpty &&
+        now.serverKey != was.serverKey;
+  }
+
   Future<bool> _save() async {
+    if (_passwordAgain && _pw.text.isEmpty) {
+      setState(() => _pwMissing = true);
+      _pwFocus.requestFocus();
+      return false;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final saved = await widget.source.setMail(
-        MailSettings(
-          host: _host.text.trim(),
-          port: int.tryParse(_port.text.trim()) ?? 0,
-          security: _security,
-          username: _user.text.trim(),
-          from: _from.text.trim(),
-        ),
-        password: _pw.text,
-      );
+      final saved = await widget.source.setMail(_typed, password: _pw.text);
       // The dialog may have been closed while the server answered.
       if (!mounted) return false;
       setState(() {
@@ -2214,6 +2235,10 @@ class _MailDialogState extends State<MailDialog> {
     final theme = Theme.of(context);
     final colors = StateColors.read(context);
     final hasPw = (_saved ?? widget.mail).passwordSet;
+    final again = _passwordAgain;
+    const why =
+        'The server, port or security has changed, so enter its password '
+        'again.';
     return AlertDialog(
       title: const Text('Email server'),
       scrollable: true,
@@ -2231,6 +2256,8 @@ class _MailDialogState extends State<MailDialog> {
             const SizedBox(height: 8),
             TextField(
               controller: _host,
+              // The password says when another server needs it.
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 labelText: 'Server',
                 hintText: 'smtp.office365.com',
@@ -2274,6 +2301,7 @@ class _MailDialogState extends State<MailDialog> {
                   child: TextField(
                     controller: _port,
                     keyboardType: TextInputType.number,
+                    onChanged: (_) => setState(() {}),
                     decoration: const InputDecoration(labelText: 'Port'),
                   ),
                 ),
@@ -2282,17 +2310,31 @@ class _MailDialogState extends State<MailDialog> {
             const SizedBox(height: 8),
             TextField(
               controller: _user,
+              // The password says whether another server needs it.
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 labelText: 'User name (optional)',
               ),
             ),
             const SizedBox(height: 8),
             TextField(
+              key: const ValueKey('mail-password'),
               controller: _pw,
+              focusNode: _pwFocus,
               obscureText: true,
+              onChanged: (_) {
+                if (_pwMissing) setState(() => _pwMissing = false);
+              },
               decoration: InputDecoration(
-                labelText: 'Password',
-                helperText: hasPw ? 'Saved. Leave empty to keep it.' : null,
+                labelText: again ? 'Password (required)' : 'Password',
+                helperText: again
+                    ? why
+                    : hasPw
+                    ? 'Saved. Leave empty to keep it.'
+                    : null,
+                helperMaxLines: 2,
+                errorText: again && _pwMissing ? why : null,
+                errorMaxLines: 2,
               ),
             ),
             const SizedBox(height: 8),

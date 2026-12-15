@@ -8,9 +8,13 @@ import '../api/client.dart';
 import '../state/live_audio.dart';
 import 'rtsp_tunnel.dart';
 import 'seen.dart';
+import 'stream_keeper.dart';
 
 /// Plays one live stream with the media player (libmpv) over the server's
-/// RTSPS port, and reconnects by itself if the stream stops.
+/// RTSPS port, and reconnects by itself if the stream stops: at once and
+/// quietly, once, when it was playing (as servers after 0.19.0 end
+/// streams to check the sign-in again). When the sign-in has ended it
+/// stops and says so.
 ///
 /// Like the WebRTC view, it only plays while it can be seen: it stops a
 /// couple of seconds after the app goes to the background or another
@@ -66,6 +70,10 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   String? _error;
   bool _disposed = false;
   String? _lastError;
+  late StreamKeeper _keeper = StreamKeeper(
+    widget.client,
+    onSignedOut: _stopSignedOut,
+  );
 
   late int? _camera = widget.cameraId ?? LiveAudio.cameraOfPath(widget.path);
   bool? _audioOn;
@@ -97,6 +105,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
           if (w != null && w > 0 && !_playing) {
             _failures = 0;
             _watchdog?.cancel();
+            _keeper.picture();
             if (mounted) {
               setState(() {
                 _playing = true;
@@ -116,7 +125,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
       )
       ..add(
         _player.stream.completed.listen((done) {
-          if (done) _fail('The stream stopped. Reconnecting.');
+          if (done) _ended();
         }),
       );
   }
@@ -142,6 +151,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
       _retry?.cancel();
       _watchdog?.cancel();
       _player.stop();
+      _keeper.stopped();
       if (mounted) {
         setState(() {
           _playing = false;
@@ -154,6 +164,13 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   @override
   void didUpdateWidget(PlayerLiveView old) {
     super.didUpdateWidget(old);
+    if (old.client != widget.client) {
+      _keeper.dispose();
+      _keeper = StreamKeeper(widget.client, onSignedOut: _stopSignedOut);
+      _failures = 0;
+      if (mounted) setState(() => _error = null);
+      _restart(Duration.zero);
+    }
     if (old.path != widget.path || old.port != widget.port) {
       final cam = widget.cameraId ?? LiveAudio.cameraOfPath(widget.path);
       if (cam != _camera) {
@@ -193,6 +210,10 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
 
   Future<void> _start() async {
     if (_disposed || !_seen.wanted) return;
+    if (_keeper.signedOut) {
+      _stopSignedOut();
+      return;
+    }
     try {
       if (!_configured) {
         await _configure();
@@ -222,8 +243,38 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
     }
   }
 
+  /// The stream ended. One that was playing reconnects at once without a
+  /// message, once; else it says so and reconnects after a while.
+  void _ended() {
+    if (_disposed || !_seen.wanted) return;
+    if (_keeper.quietReconnect()) {
+      if (mounted) setState(() => _playing = false);
+      _restart(Duration.zero);
+      return;
+    }
+    _fail('The stream stopped. Reconnecting.');
+  }
+
+  /// The sign-in has ended: stop for good and say so.
+  void _stopSignedOut() {
+    if (_disposed) return;
+    _retry?.cancel();
+    _watchdog?.cancel();
+    _player.stop();
+    if (mounted) {
+      setState(() {
+        _playing = false;
+        _error = signedOutText;
+      });
+    }
+  }
+
   void _fail(String message) {
     if (_disposed || !_seen.wanted) return;
+    if (_keeper.signedOut) {
+      _stopSignedOut();
+      return;
+    }
     _failures++;
     if (mounted) {
       setState(() {
@@ -231,6 +282,10 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
         _playing = false;
       });
     }
+    // The player can't say why the media server turned it down, which it
+    // does when the sign-in has ended: the first failure in a row asks
+    // the API, which stops the view if so.
+    if (_failures == 1) unawaited(_keeper.check());
     // Back off: 2, 4, 8, 16, then every 30 seconds.
     final secs = _failures >= 5 ? 30 : 1 << _failures;
     _restart(Duration(seconds: secs));
@@ -241,6 +296,11 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
     _watchdog?.cancel();
     _player.stop();
     _playing = false;
+    _keeper.stopped();
+    if (_keeper.signedOut) {
+      _stopSignedOut();
+      return;
+    }
     if (!_seen.wanted) return;
     _retry = Timer(after, _start);
   }
@@ -253,6 +313,7 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
     if (_camera != null) LiveAudio.instance.leave(_camera!, this);
     _retry?.cancel();
     _watchdog?.cancel();
+    _keeper.dispose();
     for (final s in _subs) {
       s.cancel();
     }

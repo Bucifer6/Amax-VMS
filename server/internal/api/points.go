@@ -114,7 +114,8 @@ func (s *Server) addIntegration(w http.ResponseWriter, r *http.Request) {
 
 // updateIntegration replaces an integration's name, settings and whether
 // it is on, and reloads the running integrations. An empty password keeps
-// the saved one unless clear_password is set.
+// the saved one unless clear_password is set; another address, or turning
+// TLS off, needs it again.
 func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -130,6 +131,9 @@ func (s *Server) updateIntegration(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ID = id
 	in, err := s.Store.UpdateIntegration(r.Context(), req.Integration, req.ClearPassword)
+	if errors.Is(err, store.ErrIntegrationPasswordAgain) {
+		s.audit(r, "", "integration.update.refused", fmt.Sprintf("integration %d saved password not sent to %s (TLS %v)", id, req.Config.Address, req.Config.TLS))
+	}
 	if s.integrationError(w, "update integration", err) {
 		return
 	}
@@ -287,23 +291,20 @@ func (s *Server) inboundPoint(w http.ResponseWriter, r *http.Request) {
 
 // integrationFromToken finds the HTTP integration whose token the request
 // carries ("Authorization: Bearer int_..."), or answers the request.
+//
+// The token is checked first: a valid one always gets through, whatever
+// else came from the same address. Bad ones are limited on their own
+// (see badIntakeToken).
 func (s *Server) integrationFromToken(w http.ResponseWriter, r *http.Request, what string) (store.Integration, bool) {
-	ip := clientIP(r)
 	now := time.Now()
-	if s.limiter.blocked(ip, now) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again later")
-		return store.Integration{}, false
-	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || !strings.HasPrefix(token, "int_") {
-		s.limiter.failed(ip, now)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "send the integration's token as Authorization: Bearer int_..."})
+		s.badIntakeToken(w, r, "integration", "send the integration's token as Authorization: Bearer int_...")
 		return store.Integration{}, false
 	}
 	in, err := s.Store.IntegrationForToken(r.Context(), token)
 	if errors.Is(err, store.ErrNotFound) {
-		s.limiter.failed(ip, now)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown token"})
+		s.badIntakeToken(w, r, "integration", "unknown token")
 		return store.Integration{}, false
 	}
 	if err != nil {
@@ -336,10 +337,12 @@ func (s *Server) SetVirtualPoint(ctx context.Context, pointID int64, state strin
 }
 
 // PointSink is the integrations manager's sink.
-func (s *Server) PointSink(ctx context.Context, integrationID int64, u integrations.Update) {
-	if err := s.applyPoint(ctx, integrationID, u); err != nil && ctx.Err() == nil {
+func (s *Server) PointSink(ctx context.Context, integrationID int64, u integrations.Update) error {
+	err := s.applyPoint(ctx, integrationID, u)
+	if err != nil && ctx.Err() == nil {
 		s.Log.Warn("integrations: cannot record point", "integration", integrationID, "point", u.Key, "err", err)
 	}
+	return err
 }
 
 // applyPoint saves a change, tells clients, and raises or ends the point's
@@ -361,6 +364,10 @@ func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrat
 		}
 		if ok {
 			changed = []store.Point{p}
+		} else if u.Again {
+			// Sent again because it may not have been recorded in full:
+			// the state was, so its alarms may not have been.
+			return s.pointAlarms(ctx, p)
 		}
 	}
 	for _, p := range changed {
@@ -374,11 +381,20 @@ func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrat
 			data[rules.RuleHops] = hops
 		}
 		s.publishAt(PointChanged, 0, p.Changed, data)
-		for _, cam := range pointCameras(p) {
-			for kind, on := range pointAlarmKinds(p) {
-				if err := s.pointAlarm(ctx, cam, kind, p, on); err != nil {
-					return err
-				}
+		if err := s.pointAlarms(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pointAlarms raises or ends a point's alarms, on its cameras, as its
+// state says. An alarm already open isn't raised again.
+func (s *Server) pointAlarms(ctx context.Context, p store.Point) error {
+	for _, cam := range pointCameras(p) {
+		for kind, on := range pointAlarmKinds(p) {
+			if err := s.pointAlarm(ctx, cam, kind, p, on); err != nil {
+				return err
 			}
 		}
 	}

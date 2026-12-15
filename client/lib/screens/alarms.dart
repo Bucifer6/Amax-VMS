@@ -427,13 +427,19 @@ class _AlarmsPageState extends State<AlarmsPage> {
       (_kinds.contains(a.kind) || !alarmKinds.contains(a.kind)) &&
       (!history || _state == null || a.state == _state);
 
-  /// Changes a filter; the older alarms loaded for the old one go.
+  /// Changes a filter; the older alarms loaded for the old one go, and so
+  /// do those still on their way.
   void _filter(VoidCallback change) => setState(() {
     change();
+    _filters++;
     _older.clear();
     _noMore = false;
     _olderError = null;
   });
+
+  /// Goes up with each change to the filters, so older alarms asked for
+  /// under other filters are dropped when they come.
+  int _filters = 0;
 
   void _clearFilters() => _filter(() {
     _minPriority = 0;
@@ -457,6 +463,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
     }
     final olderThan = oldest == null ? from : AlarmCursor.after(oldest);
     if (olderThan == null) return;
+    final filters = _filters;
     setState(() {
       _loadingOlder = true;
       _olderError = null;
@@ -470,6 +477,12 @@ class _AlarmsPageState extends State<AlarmsPage> {
       );
       // The operator may have left the page while the server answered.
       if (!mounted) return;
+      // Or changed the filters: alarms that match the new ones may lie
+      // between these, and the next page would go on past them.
+      if (filters != _filters) {
+        setState(() => _loadingOlder = false);
+        return;
+      }
       setState(() {
         if (_older.isEmpty) {
           _olderFrom = from;
@@ -480,7 +493,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _olderError = errorText(e));
+      if (filters == _filters) setState(() => _olderError = errorText(e));
     }
     if (mounted) setState(() => _loadingOlder = false);
   }

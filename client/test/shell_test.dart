@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
-import 'package:amax_vms/api/client.dart' show ApiException;
+import 'package:amax_vms/api/client.dart' show ApiException, TwoFactorRequired;
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/cameras.dart' show openCamera;
 import 'package:amax_vms/screens/shell.dart';
@@ -301,51 +301,56 @@ void main() {
     board.dispose();
   });
 
-  testWidgets('tiles say when the video server has stopped', (tester) async {
-    setSize(tester, const Size(1400, 900));
-    final (board, views, _) = await setUpBoard();
-    addTearDown(board.dispose);
-    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('tile:cam1_'), findsOneWidget);
-    expect(find.text('The video server has stopped'), findsNothing);
-    board.apply(
-      VmsEvent(
-        id: 'd',
-        type: 'media.down',
-        at: DateTime.now(),
-        data: {'since': DateTime.now().toUtc().toIso8601String()},
-      ),
-    );
-    await tester.pumpAndSettle();
-    // In place of a black picture or the last state it had.
-    expect(find.text('The video server has stopped'), findsOneWidget);
-    expect(find.textContaining('tile:cam1_'), findsNothing);
-    expect(find.text('Rec'), findsNothing);
+  // Servers after 0.19.0 send viewers media.down and media.up too, so a
+  // guard's wall says so as an operator's does.
+  for (final user in [admin, viewer]) {
+    testWidgets('tiles say when the video server has stopped, for '
+        '${user.role}s', (tester) async {
+      setSize(tester, const Size(1400, 900));
+      final (board, views, _) = await setUpBoard();
+      addTearDown(board.dispose);
+      await tester.pumpWidget(app(board, views, user, actions: videoActions()));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('tile:cam1_'), findsOneWidget);
+      expect(find.text('The video server has stopped'), findsNothing);
+      board.apply(
+        VmsEvent(
+          id: 'd',
+          type: 'media.down',
+          at: DateTime.now(),
+          data: {'since': DateTime.now().toUtc().toIso8601String()},
+        ),
+      );
+      await tester.pumpAndSettle();
+      // In place of a black picture or the last state it had.
+      expect(find.text('The video server has stopped'), findsOneWidget);
+      expect(find.textContaining('tile:cam1_'), findsNothing);
+      expect(find.text('Rec'), findsNothing);
 
-    // Full size, it says what happens next.
-    openCamera(
-      tester.element(find.byType(HomeShell)),
-      board,
-      admin,
-      videoActions(),
-      1,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('The video server has stopped'), findsOneWidget);
-    expect(
-      find.text('Live video and recording come back when it starts again.'),
-      findsOneWidget,
-    );
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+      // Full size, it says what happens next.
+      openCamera(
+        tester.element(find.byType(HomeShell)),
+        board,
+        user,
+        videoActions(),
+        1,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('The video server has stopped'), findsOneWidget);
+      expect(
+        find.text('Live video and recording come back when it starts again.'),
+        findsOneWidget,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
-    board.apply(
-      VmsEvent(id: 'u', type: 'media.up', at: DateTime.now(), data: const {}),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('The video server has stopped'), findsNothing);
-  });
+      board.apply(
+        VmsEvent(id: 'u', type: 'media.up', at: DateTime.now(), data: const {}),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('The video server has stopped'), findsNothing);
+    });
+  }
 
   testWidgets('focus shows each camera by state; selecting previews it', (
     tester,
@@ -671,6 +676,103 @@ void main() {
       find.text('Other devices are still signed in: database is locked'),
       findsOneWidget,
     );
+  });
+
+  // Servers after 0.19.0 want the code from a two-factor user's
+  // authenticator app to change their password.
+  group('changing your password', () {
+    late List<String> sent;
+
+    Future<void> open(WidgetTester tester, User user) async {
+      SharedPreferences.setMockInitialValues({});
+      setSize(tester, const Size(1400, 900));
+      final (board, views, _) = await setUpBoard();
+      sent = [];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: user,
+            theme: ThemeChoice(),
+            onLogout: () {},
+            onChangePassword: (current, next, {code = ''}) async {
+              sent.add('$current/$next/${code.isEmpty ? '-' : code}');
+              if (code.isEmpty && (user.twoFactor || sent.length == 1)) {
+                throw const TwoFactorRequired(
+                  403,
+                  'enter the code from your authenticator app too',
+                );
+              }
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> change(WidgetTester tester, {String? code}) async {
+      await tester.tap(find.byTooltip('Account and settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change my password'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Current password'),
+        'old password',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'New password (at least 10 characters)'),
+        'new password 1',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'New password again'),
+        'new password 1',
+      );
+      final field = find.widgetWithText(
+        TextField,
+        'Code from your authenticator app',
+      );
+      expect(field, code == null ? findsNothing : findsOneWidget);
+      if (code != null) await tester.enterText(field, code);
+      await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('with two-factor sign-in it takes the code too', (
+      tester,
+    ) async {
+      await open(
+        tester,
+        const User(id: 1, username: 'john', role: 'admin', twoFactor: true),
+      );
+      await change(tester, code: '123 456');
+      expect(sent, ['old password/new password 1/123456']);
+      expect(find.text('Password changed.'), findsOneWidget);
+    });
+
+    testWidgets('without it there is no code to give', (tester) async {
+      await open(tester, viewer);
+      // The first answer says two-factor sign-in was turned on elsewhere.
+      await change(tester);
+      expect(
+        find.text(
+          'Password not changed: enter the code from your authenticator '
+          'app too',
+        ),
+        findsOneWidget,
+      );
+      ScaffoldMessenger.of(tester.element(find.byType(HomeShell)))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      // So the next try asks for it.
+      await change(tester, code: '654321');
+      expect(sent, [
+        'old password/new password 1/-',
+        'old password/new password 1/654321',
+      ]);
+      expect(find.text('Password changed.'), findsOneWidget);
+    });
   });
 }
 

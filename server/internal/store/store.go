@@ -420,81 +420,107 @@ var ErrBadRetention = errors.New("keep recordings for 0 (the server default) to 
 // "hi".
 var ErrBadRecordStreams = errors.New(`record_streams is "" (both streams) or "hi" (main stream only)`)
 
-// UpdateCamera renames or regroups a camera and returns it as saved.
-func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Camera, error) {
+// clean checks an update and tidies its values: names trimmed, the
+// schedule and analytics checked on copies of their own. It is what
+// UpdateCamera refuses before it saves anything.
+func (u *CameraUpdate) clean() error {
 	if u.Name != nil {
 		n := strings.TrimSpace(*u.Name)
 		if n == "" || len([]rune(n)) > 100 {
-			return Camera{}, ErrBadName
+			return ErrBadName
 		}
 		u.Name = &n
 	}
 	if u.Group != nil {
 		g, err := CleanGroup(*u.Group)
 		if err != nil {
-			return Camera{}, err
+			return err
 		}
 		u.Group = &g
 	}
 	if u.Location != nil {
 		l := strings.Join(strings.Fields(*u.Location), " ")
 		if len(l) > MaxLocation || strings.ContainsAny(l, "\x00") {
-			return Camera{}, ErrBadLocation
+			return ErrBadLocation
 		}
 		u.Location = &l
 	}
 	if u.RecordStreams != nil && *u.RecordStreams != "" && *u.RecordStreams != "hi" {
-		return Camera{}, ErrBadRecordStreams
+		return ErrBadRecordStreams
 	}
 	if u.RecordMode != nil && !ValidRecordMode(*u.RecordMode) {
-		return Camera{}, ErrBadRecordMode
+		return ErrBadRecordMode
 	}
 	for _, v := range []*int{u.PreEventSeconds, u.PostEventSeconds} {
 		if v != nil && (*v < 0 || *v > MaxEventBuffer) {
-			return Camera{}, ErrBadRecordMode
+			return ErrBadRecordMode
 		}
 	}
 	if u.RetentionDays != nil && (*u.RetentionDays < 0 || *u.RetentionDays > MaxRetentionDays) {
-		return Camera{}, ErrBadRetention
+		return ErrBadRetention
 	}
 	if u.KeepAllDays != nil && (*u.KeepAllDays < 0 || *u.KeepAllDays > MaxRetentionDays) {
-		return Camera{}, ErrBadRetention
+		return ErrBadRetention
+	}
+	if u.SetSchedule && u.Schedule != nil {
+		sc := *u.Schedule
+		sc.Days = slices.Clone(sc.Days)
+		if err := sc.Validate(); err != nil {
+			return err
+		}
+		u.Schedule = &sc
+	}
+	if u.SetAnalytics && u.Analytics != nil {
+		a := *u.Analytics
+		a.Zones = slices.Clone(a.Zones)
+		if err := a.Validate(); err != nil {
+			return err
+		}
+		u.Analytics = &a
+	}
+	return nil
+}
+
+// templateNamed returns the recording template called name, in any case, or
+// an ErrBadTemplate error when there is none.
+func (s *Store) templateNamed(ctx context.Context, name string) (*RecordingTemplate, error) {
+	ts, err := s.RecordingTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := findTemplate(ts, name)
+	if i < 0 {
+		return nil, fmt.Errorf("%w: there is no schedule called %q", ErrBadTemplate, name)
+	}
+	return &ts[i], nil
+}
+
+// UpdateCamera renames or regroups a camera and returns it as saved.
+func (s *Store) UpdateCamera(ctx context.Context, id int64, u CameraUpdate) (Camera, error) {
+	if err := u.clean(); err != nil {
+		return Camera{}, err
 	}
 	var schedule *string
 	if u.SetSchedule {
 		enc := ""
 		if u.Schedule != nil {
-			sc := *u.Schedule
-			sc.Days = slices.Clone(sc.Days)
-			if err := sc.Validate(); err != nil {
-				return Camera{}, err
-			}
-			b, _ := json.Marshal(sc)
+			b, _ := json.Marshal(*u.Schedule)
 			enc = string(b)
 		}
 		schedule = &enc
 	}
 	if u.RecordTemplate != nil && *u.RecordTemplate != "" {
-		ts, err := s.RecordingTemplates(ctx)
+		t, err := s.templateNamed(ctx, *u.RecordTemplate)
 		if err != nil {
 			return Camera{}, err
 		}
-		i := findTemplate(ts, *u.RecordTemplate)
-		if i < 0 {
-			return Camera{}, fmt.Errorf("%w: there is no schedule called %q", ErrBadTemplate, *u.RecordTemplate)
-		}
-		u.RecordTemplate = &ts[i].Name
+		u.RecordTemplate = &t.Name
 	}
 	var analytics *string
 	if u.SetAnalytics {
 		enc := ""
 		if u.Analytics != nil {
-			a := *u.Analytics
-			a.Zones = slices.Clone(a.Zones)
-			if err := a.Validate(); err != nil {
-				return Camera{}, err
-			}
-			b, _ := json.Marshal(a)
+			b, _ := json.Marshal(*u.Analytics)
 			enc = string(b)
 		}
 		analytics = &enc

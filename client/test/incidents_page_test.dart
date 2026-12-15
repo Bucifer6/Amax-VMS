@@ -229,11 +229,43 @@ class FakeIncidents implements IncidentSource {
     return added;
   }
 
+  /// Whether removing an alarm or clip someone else added, or deleting an
+  /// incident, needs the password again, as on a server after 0.19.0 for
+  /// a sign-in a while ago.
+  bool stepUp = false;
+
+  /// The passwords given with those, '-' for none.
+  final confirmed = <String>[];
+
+  void _stepUp(String password) {
+    confirmed.add(password.isEmpty ? '-' : password);
+    if (stepUp && password != 'right') {
+      throw PasswordRequired(
+        403,
+        password.isEmpty
+            ? 'enter your password to do that'
+            : 'your password or code is wrong',
+      );
+    }
+  }
+
   @override
-  Future<void> removeIncidentItem(int id, int itemId) async {
+  Future<void> removeIncidentItem(
+    int id,
+    int itemId, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     calls.add('remove $id $itemId');
     _fail();
     final i = _get(id);
+    final item = i.items.where((x) => x.id == itemId).firstOrNull;
+    if (item != null &&
+        item.addedBy != me &&
+        (item.type == IncidentItemType.alarm ||
+            item.type == IncidentItemType.clip)) {
+      _stepUp(confirmPassword);
+    }
     put(
       _with(
         i,
@@ -246,9 +278,14 @@ class FakeIncidents implements IncidentSource {
   }
 
   @override
-  Future<void> deleteIncident(int id) async {
+  Future<void> deleteIncident(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     calls.add('delete $id');
     _fail();
+    _stepUp(confirmPassword);
     byId.remove(id);
   }
 
@@ -352,7 +389,11 @@ class AppSource extends LifecycleSource implements BookmarkSource {
   }) async => Bookmark(id: 1, cameraId: cameraId, start: start, note: note);
 
   @override
-  Future<void> deleteBookmark(int id) async {}
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {}
 }
 
 /// The whole app with incidents, for the pages that add to them.
@@ -697,25 +738,105 @@ void main() {
       expect(find.text('#12 Break-in at gate 2'), findsNWidgets(2));
     });
 
-    testWidgets('notes are removed only by their writer or an admin', (
+    testWidgets('items are removed only by whoever added them or an admin', (
       tester,
     ) async {
-      final (_, src, _) = await openIncident(
+      // Servers after 0.19.0 refuse anyone else; up to 0.19.0 the app
+      // offered every operator every item but others' notes.
+      await openIncident(
         tester,
         user: const User(id: 9, username: 'alex', role: 'operator'),
       );
-      // Four items can go; sam's note can't.
+      // John added the alarm, sam the rest: alex can take none out.
+      expect(find.byTooltip('Remove from incident'), findsNothing);
+    });
+
+    testWidgets('an operator removes what they added', (tester) async {
+      final (_, src, _) = await openIncident(tester);
+      // Sam added the bookmark, the clip, the export and the note; john
+      // the alarm.
       expect(find.byTooltip('Remove from incident'), findsNWidgets(4));
       await tester.tap(find.byTooltip('Remove from incident').first);
       await tester.pumpAndSettle();
-      expect(
-        find.textContaining('with the bookmark the incident made'),
-        findsOneWidget,
-      );
+      expect(find.text('It leaves the incident.'), findsOneWidget);
       await tester.tap(dialogButton('Remove'));
       await tester.pumpAndSettle();
-      expect(src.calls, contains('remove 12 1'));
+      expect(src.calls, contains('remove 12 2'));
+      expect(find.text('Bookmark: Van at the gate'), findsNothing);
+      expect(find.text('Tampering on Yard'), findsOneWidget);
+    });
+
+    testWidgets('an admin removes anyone\'s, with the password for video', (
+      tester,
+    ) async {
+      final (_, src, _) = await openIncident(tester, user: admin);
+      src.stepUp = true;
+      expect(find.byTooltip('Remove from incident'), findsNWidgets(5));
+      await tester.tap(find.byTooltip('Remove from incident').first);
+      await tester.pumpAndSettle();
+      await tester.tap(dialogButton('Remove'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm it’s you'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('identity-password')),
+        'right',
+      );
+      await tester.tap(find.byKey(const ValueKey('identity-confirm')));
+      await tester.pumpAndSettle();
+      expect(src.confirmed, ['-', 'right']);
       expect(find.text('Tampering on Yard'), findsNothing);
+      expect(find.textContaining('Could not remove'), findsNothing);
+    });
+
+    testWidgets('only the owner or an admin can reopen it', (tester) async {
+      // #7 is closed and alex's.
+      Future<void> open7(User user) async {
+        // A fresh page each time, not the last one's state.
+        await tester.pumpWidget(const SizedBox());
+        await pumpIncidents(tester, user: user);
+        await tester.tap(find.text('Closed'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('#7 Lost key'));
+        await tester.pumpAndSettle();
+      }
+
+      ButtonStyleButton reopen() => tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('Reopen'),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      );
+
+      await open7(sam);
+      expect(reopen().onPressed, isNull);
+      expect(find.text('Only alex or an admin can reopen it.'), findsOneWidget);
+
+      await open7(const User(id: 9, username: 'Alex', role: 'operator'));
+      expect(reopen().onPressed, isNotNull);
+      expect(find.textContaining('can reopen it'), findsNothing);
+
+      await open7(admin);
+      expect(reopen().onPressed, isNotNull);
+    });
+
+    testWidgets('an admin deletes an incident with the password', (
+      tester,
+    ) async {
+      final (_, src, _) = await openIncident(tester, user: admin);
+      src.stepUp = true;
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete incident'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm it’s you'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('identity-password')),
+        'right',
+      );
+      await tester.tap(find.byKey(const ValueKey('identity-confirm')));
+      await tester.pumpAndSettle();
+      expect(src.confirmed, ['-', 'right']);
+      expect(find.text('Pick an incident'), findsOneWidget);
     });
 
     testWidgets('the report is saved as the server names it', (tester) async {

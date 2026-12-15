@@ -97,7 +97,8 @@ func (s *Server) getMail(w http.ResponseWriter, r *http.Request) {
 }
 
 // putMail saves the email server settings. An empty password keeps the saved
-// one unless clear_password is set.
+// one unless clear_password is set; another server, port or security needs
+// it again.
 func (s *Server) putMail(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		store.MailSettings
@@ -110,6 +111,11 @@ func (s *Server) putMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := s.Store.SetMail(r.Context(), req.MailSettings, req.ClearPassword)
+	if errors.Is(err, store.ErrMailPasswordAgain) {
+		s.audit(r, "", "mail.update.refused", fmt.Sprintf("saved password not sent to %s:%d (%s)", strings.TrimSpace(req.Host), req.Port, req.Security))
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	if errors.Is(err, store.ErrBadMail) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

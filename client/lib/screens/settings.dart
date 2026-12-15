@@ -8,6 +8,7 @@ import '../api/clocks.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'alarm_settings.dart';
@@ -166,7 +167,11 @@ class SettingsPage extends StatelessWidget {
     );
     final backup = s == null
         ? null
-        : add(Icons.settings_backup_restore, 'Backup', BackupTab(setup: s));
+        : add(
+            Icons.settings_backup_restore,
+            'Backup',
+            BackupTab(setup: s, twoFactor: me.twoFactor),
+          );
     final auditSource = source;
     final audit = auditSource is AuditSource
         ? add(
@@ -403,13 +408,41 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
   @override
   Future<List<UserAccount>> fetch() => widget.source.users();
 
+  /// Runs a user change, then reloads. Servers after 0.19.0 can want the
+  /// admin's password again first: [withIdentity] asks for it. False
+  /// when the change failed (it says why) or the admin cancelled.
+  Future<bool> _confirmed(
+    Future<void> Function(String password, String code) f,
+  ) async {
+    try {
+      final done = await withIdentity(context, (password, code) async {
+        await f(password, code);
+        return true;
+      });
+      if (done == null) return false;
+      await load();
+      return true;
+    } catch (e) {
+      if (mounted) _snack(context, _message(e));
+      return false;
+    }
+  }
+
   Future<void> _add() async {
     final made = await showDialog<(String, String, String)>(
       context: context,
       builder: (_) => const _UserDialog(),
     );
     if (made == null) return;
-    if (await change(() => widget.source.addUser(made.$1, made.$2, made.$3))) {
+    if (await _confirmed(
+      (p, c) => widget.source.addUser(
+        made.$1,
+        made.$2,
+        made.$3,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
+    )) {
       if (mounted) _snack(context, 'Added ${made.$1}.');
     }
   }
@@ -420,7 +453,14 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
       builder: (_) => _NewPasswordDialog(username: u.username),
     );
     if (pw == null) return;
-    if (await change(() => widget.source.updateUser(u.id, password: pw))) {
+    if (await _confirmed(
+      (p, c) => widget.source.updateUser(
+        u.id,
+        password: pw,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
+    )) {
       if (mounted) {
         _snack(context, '${u.username} has a new password and is signed out.');
       }
@@ -449,8 +489,13 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
       ),
     );
     if (ok != true) return;
-    if (await change(
-      () => widget.source.updateUser(u.id, twoFactorOff: true),
+    if (await _confirmed(
+      (p, c) => widget.source.updateUser(
+        u.id,
+        twoFactorOff: true,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
     )) {
       if (mounted) {
         _snack(context, '${u.username} signs in with a password alone now.');
@@ -468,8 +513,14 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
       ),
     );
     if (picked == null) return;
-    if (await change(
-      () => widget.source.updateUser(u.id, setAccess: true, access: picked.$1),
+    if (await _confirmed(
+      (p, c) => widget.source.updateUser(
+        u.id,
+        setAccess: true,
+        access: picked.$1,
+        confirmPassword: p,
+        confirmCode: c,
+      ),
     )) {
       if (mounted) _snack(context, 'Saved the cameras ${u.username} sees.');
     }
@@ -508,8 +559,15 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
     );
     if (ok != true || !mounted) return;
     try {
-      final n = await widget.source.endUserSessions(u.id);
-      if (!mounted) return;
+      final n = await withIdentity(
+        context,
+        (p, c) => widget.source.endUserSessions(
+          u.id,
+          confirmPassword: p,
+          confirmCode: c,
+        ),
+      );
+      if (n == null || !mounted) return;
       _snack(
         context,
         n == 0
@@ -556,7 +614,12 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
         ],
       ),
     );
-    if (ok == true) await change(() => widget.source.deleteUser(u.id));
+    if (ok == true) {
+      await _confirmed(
+        (p, c) =>
+            widget.source.deleteUser(u.id, confirmPassword: p, confirmCode: c),
+      );
+    }
   }
 
   @override
@@ -615,16 +678,22 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                   'cameras' => _cameras(u),
                                   '2fa-off' => _twoFactorOff(u),
                                   'sessions' => _endSessions(u),
-                                  'disable' => change(
-                                    () => widget.source.updateUser(
+                                  'disable' => _confirmed(
+                                    (p, c) => widget.source.updateUser(
                                       u.id,
                                       disabled: !u.disabled,
+                                      confirmPassword: p,
+                                      confirmCode: c,
                                     ),
                                   ),
                                   'remove' => _remove(u),
-                                  _ => change(
-                                    () =>
-                                        widget.source.updateUser(u.id, role: v),
+                                  _ => _confirmed(
+                                    (p, c) => widget.source.updateUser(
+                                      u.id,
+                                      role: v,
+                                      confirmPassword: p,
+                                      confirmCode: c,
+                                    ),
                                   ),
                                 },
                                 itemBuilder: (_) => [
@@ -1150,10 +1219,15 @@ class _WebhookDialogState extends State<_WebhookDialog> {
   );
 }
 
-/// Asks for the current password and a new one, twice. Returns
-/// (current, new).
+/// Asks for the current password and a new one, twice, and with
+/// [twoFactor] the code from the user's authenticator app. Returns
+/// (current, new, code); the code is empty without two-factor sign-in.
 class ChangePasswordDialog extends StatefulWidget {
-  const ChangePasswordDialog({super.key});
+  const ChangePasswordDialog({super.key, this.twoFactor = false});
+
+  /// The user signs in with an authenticator app too, so changing the
+  /// password takes a code from it.
+  final bool twoFactor;
 
   @override
   State<ChangePasswordDialog> createState() => _ChangePasswordDialogState();
@@ -1163,6 +1237,7 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
   final _current = TextEditingController();
   final _new = TextEditingController();
   final _again = TextEditingController();
+  final _code = TextEditingController();
   String? _error;
 
   @override
@@ -1170,6 +1245,7 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
     _current.dispose();
     _new.dispose();
     _again.dispose();
+    _code.dispose();
     super.dispose();
   }
 
@@ -1182,11 +1258,15 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
     } else if (_new.text != _again.text) {
       err = 'The new passwords are not the same.';
     }
+    final code = widget.twoFactor ? _code.text.replaceAll(' ', '') : '';
+    if (err == null && widget.twoFactor && code.isEmpty) {
+      err = 'Enter the code from your authenticator app.';
+    }
     if (err != null) {
       setState(() => _error = err);
       return;
     }
-    Navigator.pop(context, (_current.text, _new.text));
+    Navigator.pop(context, (_current.text, _new.text, code));
   }
 
   @override
@@ -1213,6 +1293,19 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
             field(_current, 'Current password', first: true),
             field(_new, 'New password (at least 10 characters)'),
             field(_again, 'New password again'),
+            if (widget.twoFactor)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: TextField(
+                  controller: _code,
+                  keyboardType: TextInputType.number,
+                  autofillHints: const [AutofillHints.oneTimeCode],
+                  style: AmaxType.field,
+                  decoration: const InputDecoration(
+                    labelText: 'Code from your authenticator app',
+                  ),
+                ),
+              ),
             const Text('Your other devices will be signed out.'),
             if (_error != null) ...[
               const SizedBox(height: 8),
@@ -1880,20 +1973,41 @@ class _RemoteDialog extends StatefulWidget {
 class _RemoteDialogState extends State<_RemoteDialog> {
   late final _address = TextEditingController(text: widget.current.address);
   final _key = TextEditingController();
-  bool _saving = false;
+  final _keyFocus = FocusNode();
+  bool _saving = false, _keyMissing = false;
   String? _error;
+
+  static const _why = 'The relay has changed, so enter its join key again.';
 
   @override
   void dispose() {
     _address.dispose();
     _key.dispose();
+    _keyFocus.dispose();
     super.dispose();
+  }
+
+  /// Whether the saved join key would go to another relay, or another
+  /// port, than it was typed for: servers after 0.19.0 refuse that unless
+  /// it is typed again.
+  bool get _keyAgain {
+    final c = widget.current;
+    final address = _address.text.trim();
+    return c.joinKeySet &&
+        c.address.isNotEmpty &&
+        address.isNotEmpty &&
+        relayKey(address) != relayKey(c.address);
   }
 
   Future<void> _save({bool off = false}) async {
     final address = off ? '' : _address.text.trim();
     if (!off && address.isEmpty) {
       setState(() => _error = 'Enter the relay address');
+      return;
+    }
+    if (!off && _keyAgain && _key.text.trim().isEmpty) {
+      setState(() => _keyMissing = true);
+      _keyFocus.requestFocus();
       return;
     }
     setState(() {
@@ -1929,6 +2043,8 @@ class _RemoteDialogState extends State<_RemoteDialog> {
           TextField(
             controller: _address,
             autofocus: true,
+            // The join key says when another relay needs it.
+            onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
               labelText: 'Relay address',
               hintText: 'relay.example.com',
@@ -1937,13 +2053,23 @@ class _RemoteDialogState extends State<_RemoteDialog> {
           ),
           const SizedBox(height: 12),
           TextField(
+            key: const ValueKey('relay-join-key'),
             controller: _key,
+            focusNode: _keyFocus,
             obscureText: true,
+            onChanged: (_) {
+              if (_keyMissing) setState(() => _keyMissing = false);
+            },
             decoration: InputDecoration(
-              labelText: 'Join key',
-              helperText: widget.current.joinKeySet
+              labelText: _keyAgain ? 'Join key (required)' : 'Join key',
+              helperText: _keyAgain
+                  ? _why
+                  : widget.current.joinKeySet
                   ? 'Leave empty to keep the saved key'
                   : 'From the relay\'s owner; empty if the relay is open',
+              helperMaxLines: 2,
+              errorText: _keyAgain && _keyMissing ? _why : null,
+              errorMaxLines: 2,
             ),
           ),
           if (_error != null) ...[

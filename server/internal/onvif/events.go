@@ -235,7 +235,7 @@ func (c *Client) Subscribe(ctx context.Context) (*Subscription, error) {
 		return nil, ErrNoEvents
 	}
 	// PullMessages waits on the camera for up to 10 seconds, so allow longer.
-	hc := &http.Client{Timeout: 30 * time.Second, Transport: c.HTTP.Transport}
+	hc := &http.Client{Timeout: 30 * time.Second, Transport: c.HTTP.Transport, CheckRedirect: c.HTTP.CheckRedirect}
 	var resp struct {
 		Body struct {
 			Resp struct {

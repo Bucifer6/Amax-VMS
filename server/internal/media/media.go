@@ -380,6 +380,9 @@ type Manager struct {
 	// files MediaMTX cannot read (see removeUnreadable). Only the guard's
 	// goroutine uses it.
 	unreadableTo time.Time
+	// unchecked are the recordings the storage guard could not read on its
+	// last pass, by path (see removeUnreadable).
+	unchecked map[string]unchecked
 	// diskSpace reads free space; nil uses DiskSpace. Tests replace it.
 	diskSpace func(dir string) (Disk, error)
 }

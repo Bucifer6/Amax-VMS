@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/mail"
+	"strconv"
 	"strings"
 )
 
@@ -53,43 +55,73 @@ func (m *MailSettings) validate() error {
 
 const mailKey = "mail"
 
+// storedMail is the email settings as saved.
+type storedMail struct {
+	MailSettings
+	// PasswordFor is the server the password was typed for (mailServer);
+	// settings saved before v0.19.1 have none, and mean their own.
+	PasswordFor string `json:"password_for,omitempty"`
+}
+
+// mailServer is where, and how, email settings send the password.
+func mailServer(m MailSettings) string {
+	return endpoint(net.JoinHostPort(m.Host, strconv.Itoa(m.Port)), "") + " " + m.Security
+}
+
 // Mail returns the email settings, with the password, for sending.
 func (s *Store) Mail(ctx context.Context) (MailSettings, error) {
+	m, err := s.mail(ctx)
+	return m.MailSettings, err
+}
+
+func (s *Store) mail(ctx context.Context) (storedMail, error) {
 	var v string
 	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, mailKey).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
-		return MailSettings{Port: 587, Security: "starttls"}, nil
+		return storedMail{MailSettings: MailSettings{Port: 587, Security: "starttls"}}, nil
 	}
 	if err != nil {
-		return MailSettings{}, err
+		return storedMail{}, err
 	}
-	var m MailSettings
+	var m storedMail
 	if err := json.Unmarshal([]byte(v), &m); err != nil {
-		return MailSettings{}, err
+		return storedMail{}, err
 	}
 	if m.Password != "" {
 		if m.Password, err = s.decrypt(m.Password); err != nil {
-			return MailSettings{}, err
+			return storedMail{}, err
 		}
 	}
 	m.PasswordSet = m.Password != ""
+	if m.PasswordFor == "" && m.Host != "" {
+		m.PasswordFor = mailServer(m.MailSettings)
+	}
 	return m, nil
 }
 
 // SetMail saves the email settings. An empty password keeps the saved one
-// unless clearPassword is true.
+// unless clearPassword is true, but only for the server it was typed for:
+// another server, port or security needs it again (ErrMailPasswordAgain).
+// Turning email off keeps it for that server.
 func (s *Store) SetMail(ctx context.Context, m MailSettings, clearPassword bool) (MailSettings, error) {
 	if err := m.validate(); err != nil {
 		return MailSettings{}, err
 	}
-	if m.Password == "" && !clearPassword {
-		old, err := s.Mail(ctx)
+	stored := storedMail{MailSettings: m}
+	switch {
+	case m.Password != "":
+		stored.PasswordFor = mailServer(m)
+	case !clearPassword:
+		old, err := s.mail(ctx)
 		if err != nil {
 			return MailSettings{}, err
 		}
-		m.Password = old.Password
+		if old.Password != "" && m.Host != "" && mailServer(m) != old.PasswordFor {
+			return MailSettings{}, ErrMailPasswordAgain
+		}
+		m.Password, stored.PasswordFor = old.Password, old.PasswordFor
 	}
-	stored := m
+	stored.MailSettings = m
 	stored.PasswordSet = false
 	if m.Password != "" {
 		enc, err := s.encrypt(m.Password)

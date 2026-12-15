@@ -98,8 +98,13 @@ class HomeShell extends StatefulWidget {
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
 
-  /// Changes the user's own password: (current, new).
-  final Future<void> Function(String current, String newPassword)?
+  /// Changes the user's own password: (current, new), with the code from
+  /// their authenticator app when they sign in with one.
+  final Future<void> Function(
+    String current,
+    String newPassword, {
+    String code,
+  })?
   onChangePassword;
 
   /// Signs the user out on every other device and returns how many
@@ -1320,18 +1325,23 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _changePassword(BuildContext context) async {
-    final got = await showDialog<(String, String)>(
+    final got = await showDialog<(String, String, String)>(
       context: context,
-      builder: (_) => const ChangePasswordDialog(),
+      builder: (_) => ChangePasswordDialog(twoFactor: _twoFactorOn),
     );
     if (got == null || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await widget.onChangePassword!(got.$1, got.$2);
+      await widget.onChangePassword!(got.$1, got.$2, code: got.$3);
       messenger.showSnackBar(
         const SnackBar(content: Text('Password changed.')),
       );
     } catch (e) {
+      // Two-factor sign-in was turned on elsewhere: ask for the code
+      // next time.
+      if (e is TwoFactorRequired && mounted) {
+        setState(() => _twoFactorOn = true);
+      }
       messenger.showSnackBar(
         SnackBar(
           content: Text(

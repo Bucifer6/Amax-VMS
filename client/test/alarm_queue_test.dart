@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/alarms.dart';
@@ -202,6 +204,76 @@ void main() {
       board.dispose();
     },
   );
+
+  testWidgets('older alarms asked for under another filter are dropped', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1500, 1000));
+    final now = DateTime.now();
+    Alarm handled(int id, int priority) => Alarm(
+      id: id,
+      cameraId: 1,
+      kind: 'tamper',
+      started: now.subtract(Duration(minutes: id)),
+      ended: now,
+      acked: now,
+      priority: priority,
+    );
+    // Pages of two: the board holds alarms 1 and 2; older ones are
+    // critical (4 and 6) and low (3 and 5) in turn.
+    final src = _HeldPages(pageSize: 2)
+      ..alarmList = [
+        handled(1, 4),
+        handled(2, 4),
+        handled(3, 1),
+        handled(4, 4),
+        handled(5, 1),
+        handled(6, 4),
+      ];
+    final board = Board(src);
+    await board.refresh();
+    await tester.pumpWidget(
+      app(board, Views.starter([1]), op, actions: videoActions()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alarms').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Any priority'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Critical only').last);
+    await tester.pumpAndSettle();
+
+    Future<void> older() async {
+      await tester.ensureVisible(find.text('Load older alarms'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Load older alarms'));
+      await tester.pump();
+    }
+
+    // Older critical alarms are asked for, and while the server answers
+    // the filter goes back to every priority.
+    src.hold = Completer<void>();
+    await older();
+    await tester.tap(find.text('Critical only'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Any priority').last);
+    await tester.pumpAndSettle();
+    src.hold!.complete();
+    await tester.pumpAndSettle();
+    // The critical-only page is not shown with every priority: it would
+    // leave out alarms 3 and 5 between them.
+    expect(card('Tampering on Front'), findsNWidgets(2));
+    expect(find.text('Load older alarms'), findsOneWidget);
+    src.hold = null;
+    await older();
+    await tester.pumpAndSettle();
+    expect(src.askedPast.last, AlarmCursor.after(handled(2, 4)));
+    expect(src.priorities.last, 0);
+    expect(card('Tampering on Front'), findsNWidgets(4));
+    board.dispose();
+  });
 
   testWidgets('alarms that start together across a page each show once', (
     tester,
@@ -772,4 +844,43 @@ void main() {
       });
     }
   });
+}
+
+/// Pages of older alarms that can be held back until [hold] completes,
+/// noting the priority each was asked for.
+class _HeldPages extends PagedSource {
+  _HeldPages({super.pageSize});
+
+  Completer<void>? hold;
+  final priorities = <int>[];
+
+  @override
+  Future<List<Alarm>> alarms({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    AlarmCursor? olderThan,
+    bool unacked = false,
+    int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
+  }) async {
+    final page = await super.alarms(
+      cameraId: cameraId,
+      after: after,
+      before: before,
+      olderThan: olderThan,
+      unacked: unacked,
+      limit: limit,
+      byPriority: byPriority,
+      minPriority: minPriority,
+      state: state,
+    );
+    if (olderThan != null) {
+      priorities.add(minPriority);
+      await hold?.future;
+    }
+    return page;
+  }
 }

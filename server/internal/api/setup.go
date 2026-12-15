@@ -91,12 +91,11 @@ func (s *Server) setupInfo(w http.ResponseWriter, r *http.Request) {
 // choose the recordings folder; the server then restarts, where it can, to
 // record there.
 func (s *Server) runSetup(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many wrong setup codes; try again in 15 minutes")
+	check := s.beginCheck(w, r, "", "too many wrong setup codes; try again in 15 minutes")
+	if check == nil {
 		return
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -114,7 +113,7 @@ func (s *Server) runSetup(w http.ResponseWriter, r *http.Request) {
 		code := normalizeCode(req.Code)
 		if s.SetupCode == "" || code == "" || subtle.ConstantTimeCompare([]byte(code), []byte(normalizeCode(s.SetupCode))) != 1 {
 			if code != "" {
-				s.limiter.failed(ip, time.Now())
+				check.failed()
 			}
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "enter the setup code shown on the server computer", "code_needed": true})
 			return

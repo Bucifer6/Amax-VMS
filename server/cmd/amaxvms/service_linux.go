@@ -43,6 +43,11 @@ func stopService() error {
 }
 
 func installService(exe, dataDir, recDir string, args []string) error {
+	for _, d := range []string{dataDir, recDir} {
+		if d != "" && hasControl(d) {
+			return fmt.Errorf("the folder %q has a control character, such as a line break, in its name", d)
+		}
+	}
 	if err := ensureUser(dataDir); err != nil {
 		return err
 	}
@@ -129,13 +134,31 @@ WantedBy=multi-user.target
 `, serviceUser, strings.Join(words, " "), strings.ReplaceAll(dataDir, "%", "%%"), strings.Join(rw, " "))
 }
 
-// systemdQuote quotes a word for a unit file when it needs it.
+// systemdQuote quotes a word for a unit file when it needs it. A control
+// character, such as a line break, is written as a C escape (\x0a), which
+// systemd reads back, so a word never adds a line of its own to the unit.
 func systemdQuote(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t\"'\\$%;") {
+	if s != "" && !strings.ContainsAny(s, " \t\"'\\$%;") && !hasControl(s) {
 		return s
 	}
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `$$`, `%`, `%%`)
-	return `"` + r.Replace(s) + `"`
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, c)
+		case c == '\\' || c == '"':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c == '$' || c == '%':
+			b.WriteByte(c)
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // systemService is the systemd service, for the Admin Tool.
@@ -210,6 +233,10 @@ func systemdSplit(s string) []string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
+		case quoted && c == '\\' && i+3 < len(s) && s[i+1] == 'x' && isHex(s[i+2]) && isHex(s[i+3]):
+			n, _ := strconv.ParseUint(s[i+2:i+4], 16, 8)
+			cur.WriteByte(byte(n))
+			i += 3
 		case quoted && c == '\\' && i+1 < len(s):
 			i++
 			cur.WriteByte(s[i])
@@ -236,4 +263,8 @@ func systemdSplit(s string) []string {
 		words = append(words, cur.String())
 	}
 	return words
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }

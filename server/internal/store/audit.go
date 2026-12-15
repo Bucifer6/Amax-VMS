@@ -184,6 +184,34 @@ func (s *Store) auditPage(ctx context.Context, where string, args []any, before 
 	return page, rows.Err()
 }
 
+// SignIn is an address a user signed in from, and when they last did.
+type SignIn struct {
+	Username string
+	IP       string
+	At       time.Time
+}
+
+// SignIns lists, from the audit log, each address a user signed in from
+// since since, with when they last did.
+func (s *Store) SignIns(ctx context.Context, since time.Time) ([]SignIn, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT actor, ip, MAX(at) FROM audit WHERE at >= ? AND action = 'login' GROUP BY actor, ip`, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ins []SignIn
+	for rows.Next() {
+		var in SignIn
+		var at int64
+		if err := rows.Scan(&in.Username, &in.IP, &at); err != nil {
+			return nil, err
+		}
+		in.At = time.Unix(at, 0).UTC()
+		ins = append(ins, in)
+	}
+	return ins, rows.Err()
+}
+
 // AuditSettings says how long the audit log is kept.
 type AuditSettings struct {
 	// RetentionDays is how many days entries are kept; 0 is forever.

@@ -502,6 +502,10 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 		}
 		return p + " back to normal"
 	case store.RuleLoginFailed:
+		if t := str("token"); t != "" {
+			// Another system sent a wrong token to an intake endpoint.
+			return fmt.Sprintf("Wrong %s token from %s", t, str("ip"))
+		}
 		return fmt.Sprintf("Failed sign-in as %q from %s", str("username"), str("ip"))
 	case store.RuleCameraAdded:
 		return name + " was added"

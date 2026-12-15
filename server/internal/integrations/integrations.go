@@ -27,10 +27,17 @@ type Update struct {
 	// Reset puts every point of the integration back to normal.
 	Reset bool
 	At    time.Time
+	// Again says the source sent it again because an earlier try may not
+	// have been recorded in full (an MQTT message the broker sends again,
+	// unacknowledged). The point's alarms are then brought in line with
+	// its state even if the state is unchanged.
+	Again bool
 }
 
-// Sink records updates: it saves the point, tells clients and raises alarms.
-type Sink func(ctx context.Context, integrationID int64, u Update)
+// Sink records updates: it saves the point, tells clients and raises
+// alarms. It returns an error if the update wasn't recorded in full, so
+// a source that can send it again (MQTT, QoS 1) does.
+type Sink func(ctx context.Context, integrationID int64, u Update) error
 
 // Store is what the manager reads and writes.
 type Store interface {
@@ -51,6 +58,12 @@ type Status struct {
 	// any line from a panel, matched or not, or any MQTT message on its
 	// topics (the broker's own keep-alive answers don't count).
 	LastMessage time.Time `json:"last_message_at,omitzero"`
+	// SaveError is why the server could not save the last point or alarm
+	// change it sent, such as the database refusing it, and
+	// SaveFailingSince when saving began to fail. Both clear when a save
+	// works again.
+	SaveError        string    `json:"save_error,omitempty"`
+	SaveFailingSince time.Time `json:"save_failing_since,omitzero"`
 }
 
 // touchEvery is how often a busy integration's last message time is
@@ -255,6 +268,27 @@ func (m *Manager) heard(ctx context.Context, id int64) {
 	}
 }
 
+// recordSave records whether the sink could save an integration's update, so
+// that its status says when the server can't. An update that could never
+// be saved, such as one whose key is too long for a point, says nothing
+// of whether saving works: it is logged and skipped (an MQTT message is
+// acknowledged), so it neither sets nor clears the save error.
+func (m *Manager) recordSave(id int64, err error) {
+	if errors.Is(err, store.ErrBadIntegration) {
+		return
+	}
+	m.setStatus(id, func(s *Status) {
+		if err == nil {
+			s.SaveError, s.SaveFailingSince = "", time.Time{}
+			return
+		}
+		if s.SaveError == "" {
+			s.SaveFailingSince = time.Now().UTC()
+		}
+		s.SaveError = err.Error()
+	})
+}
+
 func (m *Manager) connected(id int64, err error) {
 	m.setStatus(id, func(s *Status) {
 		if err != nil {
@@ -267,13 +301,18 @@ func (m *Manager) connected(id int64, err error) {
 
 func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg) {
 	log := m.Log.With("integration", in.ID, "name", in.Name)
-	emit := func(u Update) {
+	emit := func(u Update) error {
 		if u.At.IsZero() {
 			u.At = time.Now().UTC()
 		}
-		if m.Sink != nil {
-			m.Sink(ctx, in.ID, u)
+		if m.Sink == nil {
+			return nil
 		}
+		err := m.Sink(ctx, in.ID, u)
+		if ctx.Err() == nil {
+			m.recordSave(in.ID, err)
+		}
+		return err
 	}
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
@@ -281,7 +320,9 @@ func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg
 		var err error
 		switch in.Type {
 		case store.IntegrationSerial:
-			err = runSerial(ctx, in, emit, func(line string) {
+			// A panel can't send a line again; the sink logs what it
+			// couldn't record.
+			err = runSerial(ctx, in, func(u Update) { _ = emit(u) }, func(line string) {
 				m.heard(ctx, in.ID)
 				m.setStatus(in.ID, func(s *Status) {
 					s.Lines = append(s.Lines, line)

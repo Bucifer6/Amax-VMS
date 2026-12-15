@@ -119,6 +119,13 @@ func (s *Server) deleteBookmark(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only an admin can remove someone else's bookmark"})
 		return
 	}
+	// A bookmark keeps the video it marks past the camera's retention.
+	// Someone else's asks for the admin's password again, unless they
+	// signed in moments ago, so a stolen session can't let that video go;
+	// your own doesn't.
+	if p.Name != b.By && !s.confirmIdentity(w, r, "", "", "remove someone else's bookmark") {
+		return
+	}
 	err = s.Store.DeleteBookmark(r.Context(), id)
 	var held store.BookmarkInIncidentError
 	if errors.As(err, &held) {

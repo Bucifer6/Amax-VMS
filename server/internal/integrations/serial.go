@@ -5,11 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -126,8 +126,9 @@ func runSerial(ctx context.Context, in store.Integration, emit func(Update), see
 	if err != nil {
 		return err
 	}
-	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", in.Config.Address)
+	// The converter may be on this computer, but not a cloud metadata
+	// service (see outbound.Dialer).
+	conn, err := outbound.Dialer(10*time.Second).DialContext(ctx, "tcp", in.Config.Address)
 	if err != nil {
 		return err
 	}

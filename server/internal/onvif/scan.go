@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 )
 
 // MaxScan is the most addresses one range scan covers.
@@ -47,7 +49,9 @@ func ExpandRange(s string) ([]string, error) {
 			}
 			return nil, err
 		}
-		if last-first+1 > MaxScan || len(all)+int(last-first+1) > MaxScan {
+		// Count in 64 bits: the whole IPv4 space has 2^32 addresses,
+		// which wraps to 0 in 32 bits.
+		if n := uint64(last) - uint64(first) + 1; n > MaxScan || uint64(len(all))+n > MaxScan {
 			return nil, fmt.Errorf("the range %q has more than %d addresses; scan at most %d (a /22) at a time", in, MaxScan, MaxScan)
 		}
 		for n := first; ; n++ {
@@ -173,7 +177,8 @@ func scan(ctx context.Context, hosts []string, timeout time.Duration, probePort 
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 64)
-	hc := &http.Client{Timeout: timeout}
+	// A device that redirects is followed on itself only, as in Client.
+	hc := &http.Client{Timeout: timeout, CheckRedirect: outbound.SameHost}
 	for _, h := range hosts {
 		if answered[h] {
 			continue

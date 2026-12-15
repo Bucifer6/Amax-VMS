@@ -16,7 +16,9 @@ import (
 // on, so it works whatever the camera sends) and keep only the main
 // stream. Cameras listed by id, or all of them when none are listed.
 // Video already recorded is kept: only what is recorded from now on is
-// kept around events.
+// kept around events. As that keeps less video from cameras that
+// recorded all the time or both streams, it then asks for the admin's
+// password again, unless they signed in moments ago (confirmIdentity).
 func (s *Server) applyRecordingDefaults(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Cameras []int64 `json:"cameras"`
@@ -34,7 +36,12 @@ func (s *Server) applyRecordingDefaults(w http.ResponseWriter, r *http.Request) 
 	}
 	var def store.Camera
 	store.NewCameraDefaults(&def)
-	changed := []int64{}
+	type change struct {
+		id int64
+		up store.CameraUpdate
+	}
+	var todo []change
+	less := false
 	for _, c := range cams {
 		if len(req.Cameras) > 0 && !slices.Contains(req.Cameras, c.ID) {
 			continue
@@ -49,8 +56,17 @@ func (s *Server) applyRecordingDefaults(w http.ResponseWriter, r *http.Request) 
 		if c.RecordMode == store.RecordDetections {
 			mode = c.RecordMode // already on events, and narrower: keep it
 		}
-		up := store.CameraUpdate{RecordMode: &mode, RecordStreams: &streams, SetAnalytics: true, Analytics: a}
-		cam, err := s.Store.UpdateCamera(r.Context(), c.ID, up)
+		after := c
+		after.RecordMode, after.RecordStreams = mode, streams
+		less = less || store.KeepsLessVideo(c, after, s.videoDays())
+		todo = append(todo, change{c.ID, store.CameraUpdate{RecordMode: &mode, RecordStreams: &streams, SetAnalytics: true, Analytics: a}})
+	}
+	if less && !s.confirmIdentity(w, r, "", "", "keep less video") {
+		return
+	}
+	changed := []int64{}
+	for _, t := range todo {
+		cam, err := s.Store.UpdateCamera(r.Context(), t.id, t.up)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}

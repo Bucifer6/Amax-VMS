@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -152,14 +153,16 @@ func readString(b []byte) (string, []byte, error) {
 // ends with the connection. Without a client id, it is a fresh session
 // with a random id.
 func mqttDial(ctx context.Context, cfg store.IntegrationConfig, clientID string, keep bool) (*mqttConn, error) {
-	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	// The broker may be on this computer, but not a cloud metadata
+	// service (see outbound.Dialer).
+	d := outbound.Dialer(10 * time.Second)
 	var (
 		conn net.Conn
 		err  error
 	)
 	if cfg.TLS {
 		host, _, _ := net.SplitHostPort(cfg.Address)
-		td := tls.Dialer{NetDialer: &d, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
+		td := tls.Dialer{NetDialer: d, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
 		conn, err = td.DialContext(ctx, "tcp", cfg.Address)
 	} else {
 		conn, err = d.DialContext(ctx, "tcp", cfg.Address)
@@ -281,6 +284,13 @@ func mqttMatch(filter, topic string) bool {
 	return len(fs) == len(ts)
 }
 
+// lasting reports whether a message that couldn't be recorded would fail
+// the same way however often it came, such as one whose topic is too long
+// to be a point's key, so there is no use in the broker sending it again.
+func lasting(err error) bool {
+	return errors.Is(err, store.ErrBadIntegration) || errors.Is(err, store.ErrNotFound)
+}
+
 // mqttWanted reports whether topic is on one of the filters.
 func mqttWanted(filters []string, topic string) bool {
 	for _, f := range filters {
@@ -317,7 +327,7 @@ func UpdateFromMessage(topic string, payload []byte) Update {
 // runMQTT subscribes to the integration's topics and, with a publish
 // prefix, sends the server's events. heard is called for each message
 // that comes in on the topics.
-func runMQTT(ctx context.Context, in store.Integration, install string, bus *events.Bus, out <-chan outMsg, emit func(Update), heard, up func(), log *slog.Logger) error {
+func runMQTT(ctx context.Context, in store.Integration, install string, bus *events.Bus, out <-chan outMsg, emit func(Update) error, heard, up func(), log *slog.Logger) error {
 	c, err := mqttDial(ctx, in.Config, mqttClientID(in, install), true)
 	if err != nil {
 		return err
@@ -407,21 +417,29 @@ func runMQTT(ctx context.Context, in store.Integration, install string, bus *eve
 			if err != nil {
 				return err
 			}
+			// A QoS 1 message is acknowledged once it is recorded, so the
+			// broker keeps it until then.
+			var id []byte
 			if qos := (flags >> 1) & 3; qos > 0 {
 				if len(rest) < 2 {
 					return errors.New("mqtt: short packet")
 				}
-				id := rest[:2]
-				rest = rest[2:]
-				if err := c.write(mqttPuback, 0, id); err != nil {
-					return err
+				id, rest = rest[:2], rest[2:]
+			}
+			ack := func() error {
+				if id == nil {
+					return nil
 				}
+				return c.write(mqttPuback, 0, id)
 			}
 			// Leave out what this server published itself, and topics
 			// that are no longer the integration's (a broker can still
 			// send them for a while, or on a subscription a client with
 			// the same id made).
 			if prefix != "" && strings.HasPrefix(topic, prefix+"/") || !mqttWanted(in.Config.Topics, topic) {
+				if err := ack(); err != nil {
+					return err
+				}
 				continue
 			}
 			// A retained message the broker hands over on subscribing may
@@ -429,7 +447,20 @@ func runMQTT(ctx context.Context, in store.Integration, install string, bus *eve
 			if flags&1 == 0 {
 				heard()
 			}
-			emit(UpdateFromMessage(topic, rest))
+			u := UpdateFromMessage(topic, rest)
+			u.Again = flags&0x08 != 0 // the broker sends it again
+			if err := emit(u); err != nil && id != nil && !lasting(err) {
+				// Not recorded, perhaps for a moment (a busy or full
+				// disk): leave it unacknowledged and connect again, and
+				// the broker sends it again, with what came after it.
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("mqtt: cannot record the message on %s, so the broker will send it again: %w", topic, err)
+			}
+			if err := ack(); err != nil {
+				return err
+			}
 		case mqttPingresp:
 		}
 	}

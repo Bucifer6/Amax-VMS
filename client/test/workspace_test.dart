@@ -79,6 +79,71 @@ void main() {
     board.dispose();
   });
 
+  group('a fleet server that is not signed in', () {
+    // Head office (slot 0) and Depot (slot 2) signed in; Annex (slot 1)
+    // was in the fleet too, and the views hold one camera of each.
+    final mid = 1 * siteStride + 1, far = 2 * siteStride + 1;
+    const head = ServerEntry(slot: 0, address: '10.0.0.1');
+    const annex = ServerEntry(slot: 1, name: 'Annex', address: '10.0.0.2');
+    const depot = ServerEntry(slot: 2, name: 'Depot', address: '10.0.0.3');
+
+    Future<(Board, Views, FleetSource, List<String>)> open() async {
+      final fleet = FleetSource(
+        fleetSites([
+          (slot: 0, name: 'Head office', source: SiteSource('A')),
+          (slot: 2, name: 'Depot', source: SiteSource('C')),
+        ]),
+      );
+      final board = Board(fleet);
+      addTearDown(board.dispose);
+      await board.start();
+      final saves = <String>[];
+      final views = Views([
+        CameraView(name: 'All sites', columns: 2, cells: [1, mid, far, null]),
+      ], onSave: (v) async => saves.add(v));
+      return (board, views, fleet, saves);
+    }
+
+    test('keeps its cameras in the views while it is in the list', () async {
+      final (board, views, fleet, saves) = await open();
+      // Its sign-in ended, or the user signed out of it: the same views
+      // open with the other two.
+      keepViewsInStep(board, views, fleet: fleet, savedSlots: {0, 1, 2});
+      expect(views.current.cells, [1, mid, far, null]);
+      expect(saves, isEmpty);
+      // And at every later refresh.
+      await board.refresh();
+      expect(views.current.cells, [1, mid, far, null]);
+      expect(saves, isEmpty);
+    });
+
+    test('loses its cameras from the views once removed', () async {
+      final (board, views, fleet, saves) = await open();
+      keepViewsInStep(board, views, fleet: fleet, savedSlots: {0, 2});
+      expect(views.current.cells, [1, null, far, null]);
+      expect(saves, hasLength(1));
+    });
+
+    test('keeps its cameras when the list is not known', () async {
+      // As in an extra monitor window.
+      final (board, views, fleet, saves) = await open();
+      keepViewsInStep(board, views, fleet: fleet);
+      expect(views.current.cells, [1, mid, far, null]);
+      expect(saves, isEmpty);
+    });
+
+    test('names the server on its tiles', () async {
+      final (_, _, fleet, _) = await open();
+      final saved = [head, annex, depot];
+      expect(missingCameraText(mid, fleet, saved), 'Not signed in to Annex');
+      // Cameras of servers signed in, or removed, have no such note.
+      expect(missingCameraText(far + 5, fleet, saved), isNull);
+      expect(missingCameraText(7, fleet, saved), isNull);
+      expect(missingCameraText(mid, fleet, [head, depot]), isNull);
+      expect(missingCameraText(mid, null, saved), isNull);
+    });
+  });
+
   test('nothing is taken out when the camera list did not load', () async {
     final src = FlakySource()..down = true;
     final board = Board(src);

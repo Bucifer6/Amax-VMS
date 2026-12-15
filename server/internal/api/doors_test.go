@@ -55,6 +55,12 @@ func TestDoors(t *testing.T) {
 	if res, _ := send(token, map[string]any{"door": "1", "event": "granted"}); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("admin token at the door endpoint: %d", res.StatusCode)
 	}
+	// Each wrong token is announced like a failed sign-in.
+	for range 2 {
+		if e := nextEvent(t, sub); e.Type != events.LoginFailed || e.Data["token"] != "access system" {
+			t.Errorf("wrong token event: %+v", e)
+		}
+	}
 	if res, body := send(sys.Token, map[string]any{"door": "1", "event": "exploded"}); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("bad kind: %d %s", res.StatusCode, body)
 	}

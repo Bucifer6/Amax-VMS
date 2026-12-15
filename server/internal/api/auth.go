@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,12 +114,14 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 	}
 }
 
-// loginLimiter slows password guessing: after 5 failures from one IP in
-// 15 minutes, further attempts from it are refused until the window
-// passes. An attempt holds its place while its password is checked, so
+// loginLimiter slows password guessing: after 5 failures from one
+// address (or another limit, see max) in 15 minutes, further attempts
+// from it are refused until the window passes. An attempt holds its place while its password is checked, so
 // requests sent together can't all get past the limit: with 5 checks
 // already under way, the next waits for one of them to finish.
 type loginLimiter struct {
+	// max is how many failures block an address; 0 means loginMaxFails.
+	max  int
 	mu   sync.Mutex
 	fail map[string][]time.Time
 	// busy counts each IP's attempts being checked now.
@@ -136,10 +139,18 @@ const (
 // to finish.
 var loginWait = 10 * time.Second
 
+// limit is how many failures block an address.
+func (l *loginLimiter) limit() int {
+	if l.max > 0 {
+		return l.max
+	}
+	return loginMaxFails
+}
+
 func (l *loginLimiter) blocked(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.recent(ip, now)) >= loginMaxFails
+	return len(l.recent(ip, now)) >= l.limit()
 }
 
 // begin reserves an attempt for ip, waiting while the address's attempts
@@ -152,11 +163,11 @@ func (l *loginLimiter) begin(ctx context.Context, ip string) bool {
 	for {
 		l.mu.Lock()
 		fails := len(l.recent(ip, time.Now()))
-		if fails >= loginMaxFails {
+		if fails >= l.limit() {
 			l.mu.Unlock()
 			return false
 		}
-		if fails+l.busy[ip] < loginMaxFails {
+		if fails+l.busy[ip] < l.limit() {
 			if l.busy == nil {
 				l.busy = map[string]int{}
 			}
@@ -208,7 +219,7 @@ func (l *loginLimiter) failed(ip string, now time.Time) bool {
 		}
 	}
 	l.fail[ip] = append(l.recent(ip, now), now)
-	return len(l.fail[ip]) == loginMaxFails
+	return len(l.fail[ip]) == l.limit()
 }
 
 // retryAfter is how long until ip may try again.
@@ -216,10 +227,10 @@ func (l *loginLimiter) retryAfter(ip string, now time.Time) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	recent := l.recent(ip, now)
-	if len(recent) < loginMaxFails {
+	if len(recent) < l.limit() {
 		return time.Second
 	}
-	return recent[len(recent)-loginMaxFails].Add(loginWindow).Sub(now)
+	return recent[len(recent)-l.limit()].Add(loginWindow).Sub(now)
 }
 
 func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
@@ -237,12 +248,42 @@ func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
 	return keep
 }
 
-// tooManyAttempts answers a request from an address with too many
-// failed attempts, saying when to try again.
-func (s *Server) tooManyAttempts(w http.ResponseWriter, ip, msg string) {
-	wait := s.limiter.retryAfter(ip, time.Now())
+// tooMany answers 429, asking the client to wait at least wait.
+func tooMany(w http.ResponseWriter, wait time.Duration, msg string) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": msg})
+}
+
+// intakeMaxFails is how many requests with a missing or unknown token an
+// address may send to the endpoints other systems send to (POST
+// /api/v1/data, /api/v1/points/events and /api/v1/access/events) in
+// loginWindow before the rest are refused.
+const intakeMaxFails = 5
+
+// badIntakeToken answers a request to an intake endpoint whose token is
+// missing or unknown, with msg. Bad tokens are counted per address on a
+// budget of their own (s.intake), apart from sign-ins: a bridge left on
+// an old token can't lock people out of signing in from its address, nor
+// can mistyped passwords there make the server drop a panel's alarms. A
+// request with a valid token is never refused for them. Past the budget
+// the address gets 429 until the window passes. Each one counted is
+// audited and announced like a failed sign-in, so a guessing address is
+// noticed; system says what kind of token it was.
+func (s *Server) badIntakeToken(w http.ResponseWriter, r *http.Request, system, msg string) {
+	ip := clientIP(r)
+	key := addressKey(ip)
+	now := time.Now()
+	if s.intake.blocked(key, now) {
+		tooMany(w, s.intake.retryAfter(key, now), "too many requests with a wrong token; try again later")
+		return
+	}
+	blocks := s.intake.failed(key, now)
+	s.audit(r, system, "intake.failed", r.URL.Path)
+	s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": "", "token": system})
+	if blocks {
+		s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip, "token": system})
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msg})
 }
 
 // serverBusy answers a sign-in the server has no time to check now,
@@ -254,14 +295,11 @@ func serverBusy(w http.ResponseWriter) {
 
 // login checks a username and password, and the authenticator app's code for
 // users with two-factor sign-in, and returns a session token. Failed
-// attempts are counted per address: too many block it for 15 minutes.
+// attempts are counted per address, per IPv6 /64 and per account (see
+// beginCheck): too many block the address for 15 minutes, or slow down
+// guesses at the account.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed logins; try again in 15 minutes")
-		return
-	}
-	defer s.limiter.done(ip)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -272,6 +310,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
+	}
+	check := s.beginCheck(w, r, req.Username, "too many failed logins; try again in 15 minutes")
+	if check == nil {
+		return
+	}
+	defer check.done()
+	// failed records a failed attempt and announces it, and anything it
+	// blocks.
+	failed := func(what string) {
+		blocked, slowed := check.failed()
+		s.audit(r, req.Username, "login.failed", what)
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
+		if blocked != "" {
+			// Sent once, when this failure is the one that blocks the address.
+			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": blocked})
+		} else if slowed {
+			// Sent once, when guesses at the account start to wait.
+			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
+		}
 	}
 	token, u, exp, err := s.Store.Login(r.Context(), req.Username, req.Password, req.Code)
 	if errors.Is(err, store.ErrTwoFactorRequired) {
@@ -284,23 +341,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrBadCode) {
-		blocks := s.limiter.failed(ip, time.Now())
-		s.audit(r, req.Username, "login.failed", "two-factor code")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
-		if blocks {
-			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
-		}
+		failed("two-factor code")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
 		return
 	}
 	if errors.Is(err, store.ErrBadLogin) {
-		blocks := s.limiter.failed(ip, time.Now())
-		s.audit(r, req.Username, "login.failed", "")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
-		if blocks {
-			// Sent once, when this failure is the one that blocks the address.
-			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
-		}
+		failed("")
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong username or password"})
 		return
 	}
@@ -308,6 +354,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "login", err)
 		return
 	}
+	check.succeeded()
 	s.audit(r, u.Username, "login", "")
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
@@ -321,6 +368,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r, "", "logout", "")
+		s.closeRevokedVideoSoon()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -339,6 +387,7 @@ func (s *Server) endMySessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "sessions.end", fmt.Sprintf("%d other sessions", n))
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
 }
 
@@ -353,12 +402,16 @@ func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.userError(w, err) {
 		return
 	}
+	if !s.confirmIdentity(w, r, "", "", "sign a user out everywhere") {
+		return
+	}
 	n, err := s.Store.EndSessions(r.Context(), id, "")
 	if err != nil {
 		s.internalError(w, "end sessions", err)
 		return
 	}
 	s.audit(r, "", "sessions.end", fmt.Sprintf("%s: %d sessions", u.Username, n))
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
 }
 
@@ -367,26 +420,35 @@ func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
 var stepUpWindow = 10 * time.Minute
 
 // confirmIdentity checks a user's password, and code with two-factor
-// sign-in, again before something that hands out every secret, so a
-// stolen session token alone can't do it. A session started within
-// stepUpWindow has just had them checked. It answers the request and
-// returns false when they are needed and missing or wrong.
+// sign-in, again before something that hands out every secret, weakens
+// what is kept, or changes who may do what, so a stolen session token
+// alone can't do it. A session started within stepUpWindow has just had
+// them checked. It answers the request and returns false when they are
+// needed and missing or wrong. password and code are what the request's
+// body gave; without them they are taken from its headers (see
+// confirmHeaders).
 func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, password, code, what string) bool {
 	p := who(r)
 	if p.UserID == 0 || time.Since(p.SignedIn) < stepUpWindow {
 		return true // the bootstrap token, or a sign-in moments ago
+	}
+	hp, hc := confirmHeaders(r)
+	if password == "" {
+		password = hp
+	}
+	if strings.TrimSpace(code) == "" {
+		code = hc
 	}
 	if password == "" || p.TwoFactor && strings.TrimSpace(code) == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "enter your password" + map[bool]string{true: " and the code from your authenticator app", false: ""}[p.TwoFactor] + " to " + what,
 			"password_required": true, "two_factor_required": p.TwoFactor})
 		return false
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return false
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	_, err := s.Store.CheckPassword(r.Context(), p.Name, password)
 	if err == nil && p.TwoFactor {
 		err = s.Store.CheckCode(r.Context(), p.UserID, code)
@@ -397,13 +459,28 @@ func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, passwor
 	case errors.Is(err, store.ErrBusy):
 		serverBusy(w)
 	case errors.Is(err, store.ErrBadLogin), errors.Is(err, store.ErrBadCode):
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		s.audit(r, "", "password.confirm_failed", what)
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "your password or code is wrong", "password_required": true, "two_factor_required": p.TwoFactor})
 	default:
 		s.internalError(w, "confirm identity", err)
 	}
 	return false
+}
+
+// confirmHeaders reads the password and code confirmIdentity asks for
+// from the X-Confirm-Password header (base64url, so any text fits) and
+// X-Confirm-Code. Requests whose body is something else, such as a
+// backup file or a new user's own password, send them there.
+func confirmHeaders(r *http.Request) (password, code string) {
+	if h := strings.TrimSpace(r.Header.Get("X-Confirm-Password")); h != "" {
+		if b, err := base64.URLEncoding.DecodeString(h); err == nil {
+			password = string(b)
+		} else if b, err := base64.RawURLEncoding.DecodeString(h); err == nil {
+			password = string(b)
+		}
+	}
+	return password, strings.TrimSpace(r.Header.Get("X-Confirm-Code"))
 }
 
 // me returns the signed-in user's name and role, and whether they have
@@ -414,23 +491,29 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 }
 
 // changePassword lets any user change their own password. It checks the
-// current one, ends every session the user had (on all devices), and
-// returns a new session token so this device stays signed in.
+// current one, and with two-factor sign-in a code from the app as
+// signing in does, ends every session the user had (on all devices), and
+// returns a new session token so this device stays signed in. That
+// session counts as a fresh sign-in for confirmIdentity, which is why it
+// needs the code: without it a stolen session and the password alone
+// would get past every step-up.
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.Token == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no password to change"})
 		return
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	var req struct {
 		Current string `json:"current"`
 		New     string `json:"new"`
+		// Code is the authenticator app's code, for users with two-factor
+		// sign-in. Without it they get 403 with two_factor_required.
+		Code string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -446,13 +529,16 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrBadLogin) {
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		s.audit(r, "", "password.change_failed", "")
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your current password is wrong"})
 		return
 	}
 	if err != nil {
 		s.internalError(w, "change password", err)
+		return
+	}
+	if u.TwoFactor && !s.checkOwnCode(w, r, check, u.ID, req.Code, "password.change_failed", "enter the code from your authenticator app too") {
 		return
 	}
 	if _, err := s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{Password: &req.New}); !s.userError(w, err) {
@@ -464,6 +550,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "password.change", "")
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
 
@@ -478,7 +565,9 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 // addUser adds a user account with a role and, optionally, the cameras it
-// may see.
+// may see. Unless the admin signed in moments ago, it asks for their
+// password again (confirmIdentity): a new admin signs in afresh, so an
+// old token could otherwise get round every other step-up through one.
 func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string     `json:"username"`
@@ -493,6 +582,17 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	}
 	_, access, err := decodeAccess(req.Access)
 	if !s.userError(w, err) {
+		return
+	}
+	// What would be refused anyway is, before the password is asked for.
+	if !s.userError(w, store.CheckNewUser(req.Username, req.Password)) {
+		return
+	}
+	if !req.Role.Valid() {
+		s.userError(w, store.ErrBadRole)
+		return
+	}
+	if !s.confirmIdentity(w, r, "", "", "add a user") {
 		return
 	}
 	// The access list is saved with the account, so a bad one can't leave
@@ -511,7 +611,10 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 
 // updateUser changes a user's role, password, cameras or whether the account
 // is disabled, or turns off their two-factor sign-in. Fields left out are
-// kept.
+// kept. Unless the admin signed in moments ago, it asks for their password
+// again (confirmIdentity). Admins change their own password and turn off
+// their own two-factor sign-in under /api/v1/me, which ask for the
+// current password or a code, not here.
 func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -539,6 +642,28 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	if !s.userError(w, err) {
 		return
 	}
+	if p := who(r); p.UserID != 0 && p.UserID == id {
+		if req.Password != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "change your own password with POST /api/v1/me/password, which asks for your current one"})
+			return
+		}
+		if req.TwoFactor != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "turn off your own two-factor sign-in with POST /api/v1/me/two-factor/disable, which asks for a code"})
+			return
+		}
+	}
+	// What would be refused anyway is, before the password is asked for.
+	if req.Password != nil && len(*req.Password) < 10 {
+		s.userError(w, store.ErrWeakPassword)
+		return
+	}
+	if req.Role != nil && !req.Role.Valid() {
+		s.userError(w, store.ErrBadRole)
+		return
+	}
+	if !s.confirmIdentity(w, r, "", "", "change this user") {
+		return
+	}
 	u, err := s.Store.UpdateUser(r.Context(), id, store.UserUpdate{Role: req.Role, Password: req.Password, Disabled: req.Disabled,
 		TwoFactorOff: req.TwoFactor != nil, SetAccess: setAccess, Access: access})
 	if !s.userError(w, err) {
@@ -561,6 +686,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		changed = append(changed, "cameras:"+accessNote(u.Access))
 	}
 	s.audit(r, "", "user.update", u.Username+": "+strings.Join(changed, ", "))
+	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, u)
 }
 
@@ -574,10 +700,14 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	if !s.userError(w, err) {
 		return
 	}
+	if !s.confirmIdentity(w, r, "", "", "remove a user") {
+		return
+	}
 	if !s.userError(w, s.Store.DeleteUser(r.Context(), id)) {
 		return
 	}
 	s.audit(r, "", "user.delete", u.Username)
+	s.closeRevokedVideoSoon()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -627,6 +757,9 @@ func (s *Server) MediaAuthHandler() http.Handler {
 			return
 		}
 		var req struct {
+			// ID is MediaMTX's id for the session, to close the stream
+			// if the viewer's access ends.
+			ID       string `json:"id"`
 			IP       string `json:"ip"`
 			User     string `json:"user"`
 			Password string `json:"password"`
@@ -684,10 +817,14 @@ func (s *Server) MediaAuthHandler() http.Handler {
 				}
 				// Who watched what is in the audit log.
 				s.auditVideo(r.Context(), p, req.Action, req.Path, req.Query, req.IP)
+				// MediaMTX closes the stream when the session would end
+				// by itself; the server closes it sooner if the viewer's
+				// access ends (video_revoke.go).
 				var exp *time.Time
 				if p.Token != "" {
-					if _, e, err := s.Store.UserForToken(r.Context(), token); err == nil {
-						exp = &e
+					exp = s.mediaExpiry(r.Context(), p.Token)
+					if req.Action == "read" {
+						s.noteVideo(req.ID, p.Token, req.Path)
 					}
 				}
 				writeJSON(w, http.StatusOK, map[string]any{"expireAt": exp})
@@ -702,34 +839,43 @@ func (s *Server) MediaAuthHandler() http.Handler {
 // setupTwoFactor starts setting up two-factor sign-in for the signed-in
 // user, after checking their password. It returns the secret and the
 // otpauth link for a QR code; sign-in is unchanged until it is confirmed.
+// A user who has it on already needs a code from the app they use now
+// too, as for turning it off, so a stolen session and the password can't
+// swap in another phone.
 func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.UserID == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no account to protect"})
 		return
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	var req struct {
 		Password string `json:"password"`
+		// Code is a code from the authenticator app in use, needed to
+		// replace it.
+		Code string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	if _, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password); errors.Is(err, store.ErrBusy) {
+	u, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password)
+	if errors.Is(err, store.ErrBusy) {
 		serverBusy(w)
 		return
 	} else if errors.Is(err, store.ErrBadLogin) {
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your password is wrong"})
 		return
 	} else if err != nil {
 		s.internalError(w, "two-factor setup", err)
+		return
+	}
+	if u.TwoFactor && !s.checkOwnCode(w, r, check, u.ID, req.Code, "2fa.setup_failed", "enter the code from the authenticator app you use now to replace it") {
 		return
 	}
 	secret, err := s.Store.StartTwoFactor(r.Context(), p.UserID)
@@ -738,6 +884,29 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"secret": secret, "uri": totp.URI("Amax VMS", p.Name, secret)})
+}
+
+// checkOwnCode checks the code from the signed-in user's authenticator
+// app before a change to their own sign-in. Without a code it answers 403
+// with two_factor_required and missing; a wrong one counts as a failed
+// attempt and is audited as action. It returns whether the code was
+// right.
+func (s *Server) checkOwnCode(w http.ResponseWriter, r *http.Request, check *signInCheck, userID int64, code, action, missing string) bool {
+	if strings.TrimSpace(code) == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": missing, "two_factor_required": true})
+		return false
+	}
+	switch err := s.Store.CheckCode(r.Context(), userID, code); {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrBadCode):
+		check.failed()
+		s.audit(r, "", action, "two-factor code")
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "two_factor_required": true})
+	default:
+		s.internalError(w, action, err)
+	}
+	return false
 }
 
 // enableTwoFactor turns on two-factor sign-in once a code shows the app
@@ -754,19 +923,19 @@ func (s *Server) disableTwoFactor(w http.ResponseWriter, r *http.Request) {
 
 // twoFactorCode checks the signed-in user's authenticator code with
 // apply, which turns two-factor sign-in on or off, and audits it as action.
-// Wrong codes count towards the failed attempts from the address.
+// Wrong codes count towards the failed attempts from the address and by
+// the session (see beginCheck).
 func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action string, apply func(context.Context, int64, string) error) {
 	p := who(r)
 	if p.UserID == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no account to protect"})
 		return
 	}
-	ip := clientIP(r)
-	if !s.limiter.begin(r.Context(), ip) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+	check := s.beginCheck(w, r, p.Name, "too many failed attempts; try again in 15 minutes")
+	if check == nil {
 		return
 	}
-	defer s.limiter.done(ip)
+	defer check.done()
 	var req struct {
 		Code string `json:"code"`
 	}
@@ -777,7 +946,7 @@ func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action st
 	switch err := apply(r.Context(), p.UserID, req.Code); {
 	case err == nil:
 	case errors.Is(err, store.ErrBadCode):
-		s.limiter.failed(ip, time.Now())
+		check.failed()
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	case errors.Is(err, store.ErrNoTwoFactorSetup):

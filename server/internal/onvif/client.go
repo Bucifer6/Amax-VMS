@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 )
 
 // ErrUnauthorized means the camera rejected the username or password.
@@ -44,13 +46,22 @@ type Client struct {
 // NewClient returns a client for the device service at deviceURL
 // (for example http://192.168.1.20/onvif/device_service).
 // Over HTTPS it trusts the camera's own certificate: see Pin.
+//
+// It follows redirects on the camera only, and connects to the camera's
+// own address whatever it is, but to no other address the outbound rules
+// refuse (this computer, cloud metadata services): a camera, or whatever
+// answers at its address, can't send the server elsewhere.
 func NewClient(deviceURL, username, password string) *Client {
 	p := &pin{}
+	host := ""
+	if u, err := url.Parse(deviceURL); err == nil {
+		host = u.Hostname()
+	}
 	return &Client{
 		DeviceURL: deviceURL,
 		Username:  username,
 		Password:  password,
-		HTTP:      &http.Client{Timeout: 10 * time.Second, Transport: newTransport(p)},
+		HTTP:      &http.Client{Timeout: 10 * time.Second, Transport: outbound.WrapDevice(newTransport(p), host), CheckRedirect: outbound.SameHost},
 		now:       time.Now,
 		pin:       p,
 	}

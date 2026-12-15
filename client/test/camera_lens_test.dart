@@ -96,7 +96,9 @@ Future<LensSource> open(WidgetTester tester, CameraSettingsTab tab) async {
         board: b,
         cameraId: 1,
         initialTab: tab,
-        actions: VmsActions(editCamera: (c, e) async {}),
+        actions: VmsActions(
+          editCamera: (c, e, {password = '', code = ''}) async {},
+        ),
       ),
     ),
   );
