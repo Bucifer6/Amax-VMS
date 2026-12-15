@@ -24,7 +24,7 @@ import 'training.dart';
 
 /// A tab Server settings can open on, for pages that send admins to fix
 /// something there.
-enum SettingsTab { setup, integrations, backup }
+enum SettingsTab { setup, integrations, backup, audit }
 
 /// Server settings for admins: a Setup page of tiles, then devices,
 /// users, rules, alarm handling, email groups, integrations, webhooks,
@@ -275,6 +275,7 @@ class SettingsPage extends StatelessWidget {
         SettingsTab.setup => 0,
         SettingsTab.integrations => integrations,
         SettingsTab.backup => backup ?? 0,
+        SettingsTab.audit => audit ?? 0,
       },
       child: Scaffold(
         appBar: AppBar(

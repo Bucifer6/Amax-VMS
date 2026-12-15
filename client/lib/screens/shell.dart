@@ -512,6 +512,14 @@ class _HomeShellState extends State<HomeShell> {
           keywords: 'status problems offline storage disk certificate backup',
           run: () => _openHealth(this.context),
         ),
+      if (_canAudit)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open audit log',
+          icon: Icons.receipt_long_outlined,
+          keywords: 'who signed in changed watched exported history security',
+          run: () => _openSettings(this.context, tab: SettingsTab.audit),
+        ),
       if (user.isAdmin && widget.admin != null)
         PaletteCommand(
           group: 'Actions',
@@ -1508,6 +1516,10 @@ class _HomeShellState extends State<HomeShell> {
 
   /// Whether the user may see alarm reports: operators and admins.
   bool get _canReport => widget.user.canAcknowledge && widget.reports != null;
+
+  /// Whether the audit log can be opened: it is in Server settings, for
+  /// admins of a server that keeps one.
+  bool get _canAudit => widget.user.isAdmin && widget.admin is AuditSource;
 
   /// Opens the alarm reports of the home server, over its cameras.
   void _openReports(BuildContext context) {
