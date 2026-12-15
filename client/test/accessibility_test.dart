@@ -1,7 +1,14 @@
+import 'package:amax_vms/api/models.dart' show User;
 import 'package:amax_vms/screens/alarms.dart';
+import 'package:amax_vms/screens/audit_log.dart';
 import 'package:amax_vms/screens/event_dock.dart';
+import 'package:amax_vms/screens/health.dart';
 import 'package:amax_vms/screens/incidents.dart';
 import 'package:amax_vms/screens/live.dart';
+import 'package:amax_vms/screens/reports.dart';
+import 'package:amax_vms/screens/settings.dart';
+import 'package:amax_vms/state/health.dart';
+import 'package:amax_vms/ui/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show SemanticsAction;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
@@ -10,7 +17,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'alarm_lifecycle_test.dart' show waitingAlarm;
+import 'audit_log_test.dart' show AuditAdmin;
+import 'health_test.dart'
+    show
+        FakeHealth,
+        cameraOffline,
+        gateDown,
+        loadedBoard,
+        noBackup,
+        panelSilent;
 import 'incidents_page_test.dart' show openPage, pumpApp;
+import 'reports_test.dart' show FakeReports, cams, now;
+import 'shell_test.dart' show setSize;
 
 /// WCAG 2.2's smallest target for a mouse.
 const pointerTarget = MinimumTapTargetGuideline(
@@ -37,6 +55,56 @@ Future<void> pumpPage(
   );
   addTearDown(board.dispose);
   if (page != 'Live') await openPage(tester, page);
+}
+
+/// Lays out with words at [scale] one of the pages opened from the
+/// account menu: System health, Reports, or the Audit log tab of Server
+/// settings, each with something in it.
+Future<void> pumpMenuPage(
+  WidgetTester tester,
+  String page, {
+  required Size size,
+  double scale = 1,
+}) async {
+  tester.platformDispatcher.textScaleFactorTestValue = scale;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  setSize(tester, size);
+  final board = await loadedBoard();
+  addTearDown(board.dispose);
+  final health = HealthWatch(
+    FakeHealth([noBackup, panelSilent, cameraOffline, gateDown]),
+    board,
+  );
+  addTearDown(health.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildTheme(Brightness.light),
+      home: switch (page) {
+        'System health' => HealthPage(
+          watch: health,
+          openCamera: (_, _) {},
+          openIntegrations: (_) {},
+          openAccessSystems: (_) {},
+          openBackup: (_) {},
+        ),
+        'Reports' => ReportsPage(
+          source: FakeReports(),
+          cameras: cams,
+          board: board,
+          now: () => now,
+          saveCsv: (_) async => null,
+        ),
+        _ => SettingsPage(
+          source: AuditAdmin(),
+          me: const User(id: 1, username: 'ann', role: 'admin'),
+          board: board,
+          initialTab: SettingsTab.audit,
+        ),
+      },
+    ),
+  );
+  await tester.pumpAndSettle();
+  if (page == 'Audit log') expect(find.byType(AuditLogTab), findsOneWidget);
 }
 
 /// Whether the keyboard is somewhere inside [area].
@@ -94,6 +162,15 @@ void main() {
         ) async {
           // An overflow fails the test on its own.
           await pumpPage(tester, page, size: size, scale: 2);
+          await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+          await expectLater(tester, meetsGuideline(pointerTarget));
+        });
+      }
+      for (final page in ['System health', 'Reports', 'Audit log']) {
+        testWidgets('$page fits on a $what, every target labelled', (
+          tester,
+        ) async {
+          await pumpMenuPage(tester, page, size: size, scale: 2);
           await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
           await expectLater(tester, meetsGuideline(pointerTarget));
         });

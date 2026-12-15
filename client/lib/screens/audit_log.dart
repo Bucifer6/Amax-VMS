@@ -448,8 +448,11 @@ class _AuditLogTabState extends State<AuditLogTab> {
           ),
           Padding(
             padding: const EdgeInsets.only(bottom: 20),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+            // Wraps, so large words on a phone put the download under.
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (filtered)
                   TextButton(
@@ -461,7 +464,6 @@ class _AuditLogTabState extends State<AuditLogTab> {
                   onPressed: _reload,
                   icon: const Icon(Icons.refresh),
                 ),
-                const SizedBox(width: 4),
                 FilledButton.tonalIcon(
                   onPressed: _downloading || _older ? null : _download,
                   icon: _downloading
@@ -525,14 +527,26 @@ class _AuditLogTabState extends State<AuditLogTab> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _filters(context),
-        _notes(context),
-        const Divider(height: 1),
-        Expanded(child: _list(context)),
-      ],
+    return LayoutBuilder(
+      builder: (context, box) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // With large words on a small screen the filters can be taller
+          // than the tab: they scroll on their own, so the entries always
+          // keep at least 40% of it.
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: box.maxHeight * 0.6),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [_filters(context), _notes(context)],
+              ),
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(child: _list(context)),
+        ],
+      ),
     );
   }
 

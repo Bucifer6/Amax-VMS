@@ -350,6 +350,16 @@ class _ReportsPageState extends State<ReportsPage> {
   @override
   Widget build(BuildContext context) {
     final report = _report;
+    final download = _downloading || _missing || _query.problem != null
+        ? null
+        : _download;
+    final downloadIcon = _downloading
+        ? const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.download);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Reports'),
@@ -359,22 +369,23 @@ class _ReportsPageState extends State<ReportsPage> {
             onPressed: _loading ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: TextButton.icon(
-              onPressed: _downloading || _missing || _query.problem != null
-                  ? null
-                  : _download,
-              icon: _downloading
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.download),
-              label: Text(_downloading ? 'Downloading…' : 'Download CSV'),
+          // With large words on a phone the label leaves no room for the
+          // title, so the button keeps only its icon and tooltip.
+          if (largeText(context) && MediaQuery.sizeOf(context).width < 600)
+            IconButton(
+              tooltip: _downloading ? 'Downloading…' : 'Download CSV',
+              onPressed: download,
+              icon: downloadIcon,
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: TextButton.icon(
+                onPressed: download,
+                icon: downloadIcon,
+                label: Text(_downloading ? 'Downloading…' : 'Download CSV'),
+              ),
             ),
-          ),
         ],
       ),
       body: Column(
