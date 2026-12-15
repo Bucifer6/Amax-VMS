@@ -69,6 +69,7 @@ class RtspTunnel {
       remote = await SecureSocket.connect(
         _client.base.host,
         _port,
+        context: _client.tlsContext,
         onBadCertificate: _client.trusts,
         timeout: const Duration(seconds: 10),
       );

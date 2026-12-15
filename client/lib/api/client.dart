@@ -878,6 +878,14 @@ abstract interface class AdminSource {
 
 /// Talks to one Amax VMS server over HTTPS, accepting only the certificate
 /// whose fingerprint was pinned.
+///
+/// Before a certificate is pinned, a server is reached as the computer's
+/// own trust allows, and one it doesn't trust throws
+/// [UntrustedCertificate] for the user to check. Once pinned (or through a
+/// relay, whose address names the certificate), no certificate authority
+/// counts: every connection to the server, for the API, live events, clip
+/// exports, playback and live video, must show the pinned certificate,
+/// even one a certificate authority the computer trusts signed for it.
 class ApiClient
     implements
         VmsSource,
@@ -909,11 +917,20 @@ class ApiClient
         CameraNetworkSource,
         EventPrefsSource,
         LiveBoxSource {
-  ApiClient(this.base, {this.pinnedFingerprint, HttpClient? http, this.tunnel})
-    : _http = http ?? HttpClient() {
-    _http.connectionTimeout = const Duration(seconds: 10);
-    _http.badCertificateCallback = (cert, host, port) => trusts(cert);
+  ApiClient(this.base, {this.pinnedFingerprint, this.tunnel})
+    : tlsContext = pinnedFingerprint != null || tunnel != null
+          // No trusted roots: every certificate goes to [trusts].
+          ? SecurityContext(withTrustedRoots: false)
+          : null {
+    _http = HttpClient(context: tlsContext)
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..badCertificateCallback = (cert, host, port) => trusts(cert);
   }
+
+  /// What other TLS connections to the server use with [trusts]: none but
+  /// the pinned certificate counts once there is one; null, the
+  /// computer's own trust, until then.
+  final SecurityContext? tlsContext;
 
   /// Whether [cert] is the server's pinned certificate (or, through a
   /// relay, the one its address names). Other connections to the server,
@@ -933,7 +950,7 @@ class ApiClient
   final RelayTunnel? tunnel;
 
   /// The trusted certificate's fingerprint, or null before the first connection.
-  String? pinnedFingerprint;
+  final String? pinnedFingerprint;
 
   /// The session token, set by [login].
   String? token;
@@ -942,7 +959,7 @@ class ApiClient
   /// with the session token as the password.
   String? username;
 
-  final HttpClient _http;
+  late final HttpClient _http;
   String? _lastRejected;
 
   /// How long a call to the API may take, from sending it to the last
@@ -2767,6 +2784,7 @@ class ApiClient
       return SecureSocket.connect(
         url.host,
         url.port,
+        context: tlsContext,
         onBadCertificate: trusts,
         timeout: timeout,
       );
