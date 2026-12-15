@@ -3,7 +3,8 @@ import 'dart:io';
 
 import '../ui/file_dialogs.dart';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -362,8 +363,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
         '${widget.title.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}_'
         '${l.year}-${two(l.month)}-${two(l.day)}_'
         '${two(l.hour)}-${two(l.minute)}-${two(l.second)}.mp4';
+    // On Android the clip goes into the app's cache first. Once it is all
+    // in and checked, Android's own Save dialog copies it out to where the
+    // person picks, such as Downloads, where it can be opened and shared.
+    final android = defaultTargetPlatform == TargetPlatform.android;
     String? path;
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (android) {
+      path = (await cacheFile(name)).path;
+    } else if (Platform.isIOS) {
       final dir = await getApplicationDocumentsDirectory();
       path = '${dir.path}/$name';
     } else {
@@ -375,8 +382,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
       path = loc?.path;
     }
-    if (path == null || !mounted) return;
+    if (path == null) return;
     final file = File(path);
+    if (!mounted) {
+      if (android) await _deleteQuietly(file);
+      return;
+    }
     final progress = ValueNotifier<ExportProgress>(const (0, Duration.zero));
     final stop = Completer<void>();
     BuildContext? dialog;
@@ -423,18 +434,31 @@ class _PlaybackPageState extends State<PlaybackPage> {
     error ??= await checkSavedClip(file, received);
     if (error != null) {
       // A part of a clip is no evidence; don't leave it looking like one.
-      try {
-        await file.delete();
-      } catch (_) {}
+      await _deleteQuietly(file);
     }
     // The dialog closes even when this page has gone meanwhile.
     final shown = dialog;
     if (shown != null && shown.mounted) Navigator.of(shown).pop();
     progress.dispose();
-    if (!mounted) return;
+    if (!mounted) {
+      if (android) await _deleteQuietly(file);
+      return;
+    }
     if (error is ExportCancelled) {
       _snack('Export cancelled. The part already saved was deleted.');
       return;
+    }
+    if (android && error == null) {
+      try {
+        path = await saveCachedFile(file, name, mimeType: 'video/mp4');
+      } catch (e) {
+        error = e;
+      }
+      if (!mounted) return;
+      if (path == null && error == null) {
+        _snack('The clip was not saved.');
+        return;
+      }
     }
     await showDialog<void>(
       context: context,
@@ -464,6 +488,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ],
       ),
     );
+  }
+
+  static Future<void> _deleteQuietly(File file) async {
+    try {
+      await file.delete();
+    } catch (_) {}
   }
 
   Future<void> _reloadBookmarks() async {

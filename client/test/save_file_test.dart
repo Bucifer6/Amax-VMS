@@ -89,6 +89,112 @@ void main() {
       expect(await saveCsvFile(csv), isNull);
     });
 
+    group('a clip, made in the app\'s cache first', () {
+      late Directory cache;
+      late Directory documents;
+      setUp(() async {
+        cache = await Directory.systemTemp.createTemp('cache');
+        documents = await Directory.systemTemp.createTemp('documents');
+      });
+      tearDown(() async {
+        await cache.delete(recursive: true);
+        await documents.delete(recursive: true);
+      });
+      const name = 'Front-door_2026-12-01_09-30-00.mp4';
+
+      /// A clip streamed into the cache, as the export does.
+      Future<File> made() async {
+        final file = await cacheFile(name, cache: () async => cache);
+        await file.writeAsBytes(List.filled(4096, 7), flush: true);
+        return file;
+      }
+
+      Future<String?> save(File file) => saveCachedFile(
+        file,
+        name,
+        mimeType: 'video/mp4',
+        documents: () async => documents,
+      );
+
+      test('Android copies it from the cache to where the person picks, '
+          'and the cache copy goes', () async {
+        final file = await made();
+        expect(file.path, startsWith(cache.path));
+        var there = false;
+        final calls = answerSaves((call) {
+          there = File((call.arguments as Map)['path'] as String).existsSync();
+          return name;
+        });
+        expect(await save(file), name);
+        final call = calls.single;
+        expect(call.method, 'saveFile');
+        expect(call.arguments, {
+          'path': file.path,
+          'name': name,
+          'mime': 'video/mp4',
+        });
+        expect(there, isTrue, reason: 'Android reads the file while it saves');
+        expect(file.existsSync(), isFalse);
+      });
+
+      test('cancelling the Save dialog keeps nothing', () async {
+        final file = await made();
+        answerSaves((call) => null);
+        expect(await save(file), isNull);
+        expect(file.existsSync(), isFalse);
+        expect(documents.listSync(), isEmpty);
+      });
+
+      test('a clip Android could not write says why, and the cache copy '
+          'goes', () async {
+        final file = await made();
+        answerSaves(
+          (call) => throw PlatformException(
+            code: 'write_failed',
+            message: 'No space left on device',
+          ),
+        );
+        await expectLater(
+          save(file),
+          throwsA(
+            isA<SaveFailed>().having(
+              (e) => '$e',
+              'text',
+              'No space left on device',
+            ),
+          ),
+        );
+        expect(file.existsSync(), isFalse);
+      });
+
+      test(
+        'a runner without the dialog keeps it in the app\'s documents',
+        () async {
+          final file = await made();
+          answerSaves(null);
+          final first = await save(file);
+          expect(first, '${documents.path}/$name');
+          expect(File(first!).lengthSync(), 4096);
+          expect(file.existsSync(), isFalse);
+          final second = await save(await made());
+          expect(
+            second,
+            '${documents.path}/Front-door_2026-12-01_09-30-00 (2).mp4',
+          );
+          expect(cache.listSync(), isEmpty);
+        },
+      );
+
+      test(
+        'two clips of the same name made at once don\'t share a file',
+        () async {
+          final first = await cacheFile(name, cache: () async => cache);
+          final second = await cacheFile(name, cache: () async => cache);
+          expect(first.path, isNot(second.path));
+        },
+      );
+    });
+
     test('a runner without the dialog keeps it in the app, numbered so an '
         'earlier one stays', () async {
       answerSaves(null);

@@ -121,6 +121,59 @@ Future<String?> saveMadeFile(
   return path;
 }
 
+/// A new file in the app's cache for [name], to stream a file too big to
+/// hold in memory into (an exported clip) before [saveCachedFile] offers
+/// it. Its name has a number added when another file has it. [cache]
+/// finds the app's cache.
+Future<File> cacheFile(
+  String name, {
+  Future<Directory> Function() cache = getTemporaryDirectory,
+}) async {
+  final file = File(freePath((await cache()).path, name));
+  await file.create(recursive: true);
+  return file;
+}
+
+/// Offers [file], made in the app's cache with [cacheFile], through
+/// Android's own Save dialog as [name] of type [mimeType]. Android copies
+/// it into the file the person picks a piece at a time, so a long clip
+/// never has to fit in memory. A runner without that dialog keeps it in
+/// the app's documents, as [saveMadeFile] does. The file in the cache is
+/// deleted afterwards, whether it was saved, cancelled or failed.
+///
+/// Returns where it went (on Android, the file's name there), or null
+/// when the person cancelled. Throws [SaveFailed] when Android could not
+/// write it. [documents] finds the app's documents.
+Future<String?> saveCachedFile(
+  File file,
+  String name, {
+  required String mimeType,
+  Future<Directory> Function() documents = getApplicationDocumentsDirectory,
+}) async {
+  try {
+    try {
+      return await _channel.invokeMethod<String>('saveFile', {
+        'path': file.path,
+        'name': name,
+        'mime': mimeType,
+      });
+    } on MissingPluginException {
+      // An older runner: in the app's documents, as before.
+    } on PlatformException catch (e) {
+      throw SaveFailed(e.message ?? 'The file could not be saved.');
+    }
+    final path = freePath((await documents()).path, name);
+    await file.copy(path);
+    return path;
+  } finally {
+    try {
+      await file.delete();
+    } catch (_) {
+      // Already gone.
+    }
+  }
+}
+
 /// Why Android could not save a file, in words to show.
 class SaveFailed implements Exception {
   const SaveFailed(this.message);
