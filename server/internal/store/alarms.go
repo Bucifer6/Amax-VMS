@@ -186,8 +186,31 @@ CREATE INDEX IF NOT EXISTS alarm_notes_alarm ON alarm_notes (alarm_id);
 `
 
 // alarmsQueueIndex suits the open queue: unacknowledged alarms by
-// priority, then time. It is made once the columns exist.
-const alarmsQueueIndex = `CREATE INDEX IF NOT EXISTS alarms_queue ON alarms (acked_at, priority, started_at)`
+// priority, then time. The others suit the lists of one state, which
+// would otherwise walk the many unacknowledged motion alarms, and users
+// limited to a few cameras. They are made once the columns exist.
+const alarmsQueueIndex = `CREATE INDEX IF NOT EXISTS alarms_queue ON alarms (acked_at, priority, started_at);
+CREATE INDEX IF NOT EXISTS alarms_camera_queue ON alarms (camera_id, acked_at, priority, started_at);
+CREATE INDEX IF NOT EXISTS alarms_snoozed ON alarms (snoozed_until) WHERE snoozed_until IS NOT NULL;
+CREATE INDEX IF NOT EXISTS alarms_in_hand ON alarms (priority, started_at) WHERE acked_at IS NULL AND claimed_by != '';
+CREATE INDEX IF NOT EXISTS alarms_acknowledged ON alarms (started_at) WHERE acked_at IS NOT NULL AND resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS alarms_resolved ON alarms (started_at) WHERE resolved_at IS NOT NULL`
+
+// stateIndex is the index that lists the alarms of a state, when one
+// does better than the planner's choice: with no statistics it takes
+// "acked_at IS NULL" to pick few alarms, when most are motion
+// nobody acknowledges.
+var stateIndex = map[string]string{
+	AlarmSnoozed:      "alarms_snoozed",
+	AlarmInHand:       "alarms_in_hand",
+	AlarmAcknowledged: "alarms_acknowledged",
+	AlarmResolved:     "alarms_resolved",
+}
+
+// fewOnCameras is how many alarms a user limited to some cameras may
+// have on them for their list to be read camera by camera and sorted.
+// With more, walking every alarm in order finds theirs soon enough.
+const fewOnCameras = 10_000
 
 // alarmColumns are the columns scanAlarm reads, in order.
 const alarmColumns = `id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by, claimed_at, claimed_by, rule_id,
@@ -530,6 +553,29 @@ var ErrBadAlarmState = errors.New("state must be waiting, in_hand, snoozed, ackn
 
 // Alarms lists the alarms f picks, newest (or most urgent) first.
 func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
+	query, args, now, err := s.alarmsQuery(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Alarm{}
+	for rows.Next() {
+		a, err := scanAlarmAt(rows, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// alarmsQuery is the query Alarms runs for f, its arguments and the time
+// states are judged at.
+func (s *Store) alarmsQuery(ctx context.Context, f AlarmFilter) (string, []any, time.Time, error) {
 	limit := f.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 200
@@ -543,9 +589,33 @@ func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
 	if f.CameraID != 0 {
 		add("camera_id = ?", f.CameraID)
 	}
+	// SQLite has no statistics here, so it takes "acked_at IS NULL" and
+	// a few cameras to pick few alarms, when most alarms are motion that
+	// nobody acknowledges. The index is chosen for it: one for the state;
+	// for someone limited to cameras with few alarms, those cameras'
+	// (else they would walk every alarm there is to find theirs);
+	// otherwise the time or queue order, leaving the others out with a
+	// unary + (as sorting every alarm takes longer than walking to theirs).
+	index := stateIndex[f.State]
+	restricted := f.Only != nil && f.CameraID == 0
+	if index == "" && restricted {
+		var err error
+		if index, err = s.fewAlarmsOn(ctx, f.Only, f.Unacked || f.State == AlarmWaiting); err != nil {
+			return "", nil, time.Time{}, err
+		}
+	}
+	cameraColumn, ackedColumn := "camera_id", "acked_at"
+	if index == "" {
+		if restricted {
+			cameraColumn = "+camera_id"
+		}
+		if !f.ByPriority {
+			ackedColumn = "+acked_at"
+		}
+	}
 	if f.Only != nil {
 		_, only := f.Only.sqlArgs()
-		add("camera_id IN (SELECT value FROM json_each(?))", only)
+		add(cameraColumn+" IN (SELECT value FROM json_each(?))", only)
 	}
 	if !f.Before.IsZero() {
 		add("started_at < ?", f.Before.UTC().UnixMilli())
@@ -554,7 +624,7 @@ func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
 		add("started_at >= ?", f.After.UTC().UnixMilli())
 	}
 	if f.Unacked {
-		add("acked_at IS NULL")
+		add(ackedColumn + " IS NULL")
 	}
 	if f.PriorityMin > PriorityLow {
 		add("priority >= ?", f.PriorityMin)
@@ -571,7 +641,7 @@ func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
 	switch f.State {
 	case "":
 	case AlarmWaiting:
-		add("acked_at IS NULL AND (snoozed_until IS NULL OR snoozed_until <= ?)", ms)
+		add(ackedColumn+" IS NULL AND (snoozed_until IS NULL OR snoozed_until <= ?)", ms)
 	case AlarmInHand:
 		add("acked_at IS NULL AND claimed_by != '' AND (snoozed_until IS NULL OR snoozed_until <= ?)", ms)
 	case AlarmSnoozed:
@@ -581,27 +651,36 @@ func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
 	case AlarmResolved:
 		add("resolved_at IS NOT NULL")
 	default:
-		return nil, ErrBadAlarmState
+		return "", nil, now, ErrBadAlarmState
 	}
 	order := "started_at DESC, id DESC"
 	if f.ByPriority {
 		order = "priority DESC, " + order
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+alarmColumns+` FROM alarms WHERE `+strings.Join(where, " AND ")+
-		` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
-	if err != nil {
-		return nil, err
+	from := "alarms"
+	if index != "" {
+		from += " INDEXED BY " + index
 	}
-	defer rows.Close()
-	out := []Alarm{}
-	for rows.Next() {
-		a, err := scanAlarmAt(rows, now)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
+	return `SELECT ` + alarmColumns + ` FROM ` + from + ` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + order + ` LIMIT ?`,
+		append(args, limit), now, nil
+}
+
+// fewAlarmsOn returns the index to read the alarms on cams by, unacked
+// ones only or all, when there are few enough of them to sort
+// (fewOnCameras), or "" when there are more.
+func (s *Store) fewAlarmsOn(ctx context.Context, cams Restriction, unacked bool) (string, error) {
+	_, only := cams.sqlArgs()
+	index, where := "alarms_camera", ""
+	if unacked {
+		index, where = "alarms_camera_queue", " AND acked_at IS NULL"
 	}
-	return out, rows.Err()
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM alarms INDEXED BY `+index+`
+		WHERE camera_id IN (SELECT value FROM json_each(?))`+where+` LIMIT ?)`, only, fewOnCameras).Scan(&n)
+	if err != nil || n >= fewOnCameras {
+		return "", err
+	}
+	return index, nil
 }
 
 // AckAlarm records that a user acknowledged an alarm. It returns false when
