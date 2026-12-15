@@ -156,8 +156,11 @@ type Server struct {
 	// pointsMu makes each point change, with the alarms it starts and
 	// ends, happen as one: two changes to a point at once could otherwise
 	// leave an alarm open on a point back to normal.
-	pointsMu   sync.Mutex
-	limiter    loginLimiter
+	pointsMu sync.Mutex
+	limiter  loginLimiter
+	// intake counts bad tokens sent to the endpoints other systems send
+	// to, apart from sign-ins (see badIntakeToken).
+	intake     loginLimiter
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
 	// videoAudited is when each user's live and recorded video was last
 	// audited, by camera.

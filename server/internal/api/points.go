@@ -287,23 +287,20 @@ func (s *Server) inboundPoint(w http.ResponseWriter, r *http.Request) {
 
 // integrationFromToken finds the HTTP integration whose token the request
 // carries ("Authorization: Bearer int_..."), or answers the request.
+//
+// The token is checked first: a valid one always gets through, whatever
+// else came from the same address. Bad ones are limited on their own
+// (see badIntakeToken).
 func (s *Server) integrationFromToken(w http.ResponseWriter, r *http.Request, what string) (store.Integration, bool) {
-	ip := clientIP(r)
 	now := time.Now()
-	if s.limiter.blocked(ip, now) {
-		s.tooManyAttempts(w, ip, "too many failed attempts; try again later")
-		return store.Integration{}, false
-	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || !strings.HasPrefix(token, "int_") {
-		s.limiter.failed(ip, now)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "send the integration's token as Authorization: Bearer int_..."})
+		s.badIntakeToken(w, r, "integration", "send the integration's token as Authorization: Bearer int_...")
 		return store.Integration{}, false
 	}
 	in, err := s.Store.IntegrationForToken(r.Context(), token)
 	if errors.Is(err, store.ErrNotFound) {
-		s.limiter.failed(ip, now)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown token"})
+		s.badIntakeToken(w, r, "integration", "unknown token")
 		return store.Integration{}, false
 	}
 	if err != nil {

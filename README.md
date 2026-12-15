@@ -260,7 +260,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `POST /api/v1/access/systems/test` | admin | Connect to a system once, without saving, and show the doors found |
 | `PATCH /api/v1/access/systems/{id}`, `DELETE /api/v1/access/systems/{id}` | admin | Change a system (`name`, `address`, `username`, `password`, `client_id`, `disabled`, `silent_minutes`, `trust_new_certificate`) or remove it |
 | `POST /api/v1/access/systems/{id}/token` | admin | A new token for a system that sends events, replacing the old one (shown once); 409 for a system the server connects to |
-| `POST /api/v1/access/events` | none | An event from an access control system, signed in with `Authorization: Bearer acs_...`: `{"door", "door_name", "event", "person", "credential", "at"}`; `{"heartbeat": true}` says it is there with nothing to report (204) |
+| `POST /api/v1/access/events` | none | An event from an access control system, signed in with `Authorization: Bearer acs_...`: `{"door", "door_name", "event", "person", "credential", "at"}`; `{"heartbeat": true}` says it is there with nothing to report (204). See [Wrong tokens](#wrong-tokens) |
 | `GET /api/v1/doors` | viewer | The doors you can see, each with its last event |
 | `GET /api/v1/doors/events?door=1&kind=forced&person=...&after=...&before=...&limit=100` | viewer | Door events, newest first; `kind` can be given more than once. Each has `door_name`, the door's name when it happened; a deleted door's events stay with `door_id` 0 (shown to users who see every camera) |
 | `PATCH /api/v1/doors/{id}` `{"name", "cameras", "unlock_url"}` | admin | Rename a door, link it to cameras, or set its unlock address (stored encrypted and never shown) |
@@ -274,10 +274,10 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/points` | viewer | The points you can see (those linked to your cameras), with `state`, `kind`, `cameras` and when each changed |
 | `PUT /api/v1/points/{id}` `{"name", "kind", "cameras"}` | admin | Name a point, say what it is and link it to cameras |
 | `DELETE /api/v1/points/{id}` | admin | Remove a point |
-| `POST /api/v1/points/events` | none | A point change from another system, signed in with `Authorization: Bearer int_...`: `{"point", "state", "text", "kind"}`, or `{"reset": true}` |
+| `POST /api/v1/points/events` | none | A point change from another system, signed in with `Authorization: Bearer int_...`: `{"point", "state", "text", "kind"}`, or `{"reset": true}`. See [Wrong tokens](#wrong-tokens) |
 | `GET /api/v1/data?q=...&source=...&camera=...&after=...&before=...&before_id=...&limit=100` | viewer | Search external data, newest first (only records of cameras you can see). See [External data](#external-data) |
 | `GET /api/v1/data/sources` | viewer | The systems that send data (`id`, `name`), for the search filter |
-| `POST /api/v1/data` | none | A record from another system, signed in with its HTTP integration's `Authorization: Bearer int_...`: `{"text", "fields", "camera" or "cameras", "at"}` |
+| `POST /api/v1/data` | none | A record from another system, signed in with its HTTP integration's `Authorization: Bearer int_...`: `{"text", "fields", "camera" or "cameras", "at"}`. See [Wrong tokens](#wrong-tokens) |
 
 Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together. A server that finds `amaxvms.db` with cameras or users in it but no `secret.key` beside it stops with a message, rather than make a new key that can't read the passwords: put the key back (or restore a settings backup), or move `amaxvms.db` away to start afresh. If one camera's password still can't be read, the other cameras carry on and that camera is marked to have its password entered again.
 
@@ -447,8 +447,8 @@ Someone limited to some cameras sees the problems and counts of their cameras, t
 | `incident.created` | Someone opened an incident. `data.incident_id`, `data.title`, `data.status`, `data.priority`, `data.owner`, `data.by` and `data.cameras` (the cameras of what it holds) |
 | `incident.changed` | An incident changed: `data.change` is `edited`, `reopened`, `item_added`, `item_removed` (both with `data.item_id`, `data.item_type` and `data.item_camera_id`, 0 for a note or an alarm with no camera) or `deleted`; `data.previous_owner` when the owner changed. The same fields as `incident.created`. Someone limited to some cameras gets only theirs in `data.cameras`, and an item added to or taken from another camera as `edited`, so they learn nothing of cameras they can't see |
 | `incident.closed` | Someone closed an incident. The same fields as `incident.created` |
-| `security.login_failed` | Someone gave a wrong username or password |
-| `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
+| `security.login_failed` | Someone gave a wrong username or password (`data.username`, `data.ip`), or another system sent a wrong token to `/api/v1/data`, `/api/v1/points/events` or `/api/v1/access/events` (`data.token` is `integration` or `access system`, `data.username` is empty) |
+| `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked; with `data.token`, it sent 5 wrong tokens and its wrong tokens are refused |
 | `media.down` | The media server (MediaMTX) stopped answering 3 checks in a row, so no camera shows live video or records. `data.since` and `data.error`. Every stream is then shown offline and not recording, without a `camera.offline` for each. Operators and admins |
 | `media.up` | The media server answers again: `data.down_since`. Cameras still not back 15 seconds later get their own `camera.offline` or `recording.stopped`. Operators and admins |
 | `health.problem` | A problem on the health page has lasted a minute: `data.key` (stays the same while it lasts, such as `camera.offline:3`), `data.area`, `data.severity` (`critical` or `warning`), `data.title`, `data.detail`, `data.since`, and when they apply `data.integration_id`, `data.access_system_id` and `data.cameras`. The camera is the event's own. Operators and admins; someone limited to some cameras gets those about their cameras and about the whole server. See [System health](#system-health) |
@@ -861,6 +861,21 @@ Authorization: Bearer int_...
 system, camera and time) and play the camera from that moment. Each record is
 a `data.received` event, which rules can act on, and is kept as long as the
 alarm history.
+
+### Wrong tokens
+
+`/api/v1/data`, `/api/v1/points/events` and `/api/v1/access/events` check
+the token first. A request with a valid token is always taken, whatever
+else has come from the same address: someone mistyping their password at a
+workstation that shares an address with a panel (behind NAT, on the server
+computer, or through a proxy) doesn't stop its alarms. Wrong or missing
+tokens are counted per address on their own, apart from sign-ins, so a
+bridge left on an old token doesn't lock people out of signing in either.
+After 5 in 15 minutes, further wrong tokens from that address get 429 with
+`Retry-After` until the 15 minutes pass. Each one counted is recorded in
+the audit log as `intake.failed` and raises `security.login_failed` with
+`data.token`, and the fifth raises `security.login_blocked`, so a rule can
+tell someone that a system is sending a wrong token.
 
 ## Rules: buttons, times and actions
 

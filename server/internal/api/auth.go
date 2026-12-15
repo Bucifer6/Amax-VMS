@@ -119,6 +119,8 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 // requests sent together can't all get past the limit: with 5 checks
 // already under way, the next waits for one of them to finish.
 type loginLimiter struct {
+	// max is how many failures block an address; 0 means loginMaxFails.
+	max  int
 	mu   sync.Mutex
 	fail map[string][]time.Time
 	// busy counts each IP's attempts being checked now.
@@ -136,10 +138,18 @@ const (
 // to finish.
 var loginWait = 10 * time.Second
 
+// limit is how many failures block an address.
+func (l *loginLimiter) limit() int {
+	if l.max > 0 {
+		return l.max
+	}
+	return loginMaxFails
+}
+
 func (l *loginLimiter) blocked(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.recent(ip, now)) >= loginMaxFails
+	return len(l.recent(ip, now)) >= l.limit()
 }
 
 // begin reserves an attempt for ip, waiting while the address's attempts
@@ -152,11 +162,11 @@ func (l *loginLimiter) begin(ctx context.Context, ip string) bool {
 	for {
 		l.mu.Lock()
 		fails := len(l.recent(ip, time.Now()))
-		if fails >= loginMaxFails {
+		if fails >= l.limit() {
 			l.mu.Unlock()
 			return false
 		}
-		if fails+l.busy[ip] < loginMaxFails {
+		if fails+l.busy[ip] < l.limit() {
 			if l.busy == nil {
 				l.busy = map[string]int{}
 			}
@@ -208,7 +218,7 @@ func (l *loginLimiter) failed(ip string, now time.Time) bool {
 		}
 	}
 	l.fail[ip] = append(l.recent(ip, now), now)
-	return len(l.fail[ip]) == loginMaxFails
+	return len(l.fail[ip]) == l.limit()
 }
 
 // retryAfter is how long until ip may try again.
@@ -216,10 +226,10 @@ func (l *loginLimiter) retryAfter(ip string, now time.Time) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	recent := l.recent(ip, now)
-	if len(recent) < loginMaxFails {
+	if len(recent) < l.limit() {
 		return time.Second
 	}
-	return recent[len(recent)-loginMaxFails].Add(loginWindow).Sub(now)
+	return recent[len(recent)-l.limit()].Add(loginWindow).Sub(now)
 }
 
 func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
@@ -240,9 +250,44 @@ func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
 // tooManyAttempts answers a request from an address with too many
 // failed attempts, saying when to try again.
 func (s *Server) tooManyAttempts(w http.ResponseWriter, ip, msg string) {
-	wait := s.limiter.retryAfter(ip, time.Now())
+	tooMany(w, s.limiter.retryAfter(ip, time.Now()), msg)
+}
+
+// tooMany answers 429, asking the client to wait at least wait.
+func tooMany(w http.ResponseWriter, wait time.Duration, msg string) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": msg})
+}
+
+// intakeMaxFails is how many requests with a missing or unknown token an
+// address may send to the endpoints other systems send to (POST
+// /api/v1/data, /api/v1/points/events and /api/v1/access/events) in
+// loginWindow before the rest are refused.
+const intakeMaxFails = 5
+
+// badIntakeToken answers a request to an intake endpoint whose token is
+// missing or unknown, with msg. Bad tokens are counted per address on a
+// budget of their own (s.intake), apart from sign-ins: a bridge left on
+// an old token can't lock people out of signing in from its address, nor
+// can mistyped passwords there make the server drop a panel's alarms. A
+// request with a valid token is never refused for them. Past the budget
+// the address gets 429 until the window passes. Each one counted is
+// audited and announced like a failed sign-in, so a guessing address is
+// noticed; system says what kind of token it was.
+func (s *Server) badIntakeToken(w http.ResponseWriter, r *http.Request, system, msg string) {
+	ip := clientIP(r)
+	now := time.Now()
+	if s.intake.blocked(ip, now) {
+		tooMany(w, s.intake.retryAfter(ip, now), "too many requests with a wrong token; try again later")
+		return
+	}
+	blocks := s.intake.failed(ip, now)
+	s.audit(r, system, "intake.failed", r.URL.Path)
+	s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": "", "token": system})
+	if blocks {
+		s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip, "token": system})
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": msg})
 }
 
 // serverBusy answers a sign-in the server has no time to check now,
