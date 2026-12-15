@@ -1018,7 +1018,7 @@ String _message(Object e) => errorText(e);
 
 /// The line under a system in the list: how it is connected and how it
 /// is doing.
-String _systemLine(BuildContext context, AccessSystem s) {
+String _systemLine(BuildContext context, AccessSystem s, {DateTime? now}) {
   if (!s.connected) {
     return s.lastSeen == null
         ? 'Has not sent anything yet'
@@ -1036,7 +1036,21 @@ String _systemLine(BuildContext context, AccessSystem s) {
   } else {
     state = st.error.isEmpty ? 'Connecting…' : 'Not connected: ${st.error}';
   }
-  return '$kind at ${s.address}\n$state';
+  final last = st?.lastEventAt;
+  final events = last == null
+      ? ''
+      : '. Last door event ${formatAgo(last, now ?? DateTime.now())}';
+  return '$kind at ${s.address}\n$state$events';
+}
+
+/// [address] as the server keeps a system's address, to tell whether it
+/// changed: HTTPS unless another scheme is written, with no trailing
+/// slash.
+String accessAddressKey(String address) {
+  var a = address.trim();
+  final i = a.indexOf('://');
+  a = i < 0 ? 'https://$a' : a.substring(0, i).toLowerCase() + a.substring(i);
+  return a.endsWith('/') ? a.substring(0, a.length - 1) : a;
 }
 
 /// Connects the server to an access control system with an integration
@@ -1079,6 +1093,26 @@ class _ConnectSystemDialogState extends State<ConnectSystemDialog> {
 
   bool get _editing => widget.system != null;
 
+  /// Whether the address of a saved system was changed here: the saved
+  /// password is only sent to the address it was typed for, so a new one
+  /// needs it again.
+  bool get _newAddress {
+    final sys = widget.system;
+    return sys != null &&
+        accessAddressKey(_address.text) != accessAddressKey(sys.address);
+  }
+
+  /// Says so and returns false when a new address has no password.
+  bool _passwordGiven() {
+    if (!_newAddress || _pass.text.isNotEmpty) return true;
+    setState(
+      () => _error =
+          'The address has changed, so enter the integration user’s '
+          'password again.',
+    );
+    return false;
+  }
+
   /// What the installer makes on each kind of system.
   static const _help = {
     '2n':
@@ -1113,20 +1147,28 @@ class _ConnectSystemDialogState extends State<ConnectSystemDialog> {
     }
   }
 
-  Future<void> _doTest() => _run(() async {
-    setState(() => _test = null);
-    final r = await widget.source.testAccessSystem(
-      id: widget.system?.id,
-      kind: _kind,
-      address: _address.text.trim(),
-      username: _user.text.trim(),
-      password: _pass.text,
-      clientId: _clientId.text.trim(),
-    );
-    if (mounted) setState(() => _test = r);
-  });
+  Future<void> _doTest() async {
+    if (!_passwordGiven()) return;
+    await _run(() async {
+      setState(() => _test = null);
+      final r = await widget.source.testAccessSystem(
+        id: widget.system?.id,
+        kind: _kind,
+        address: _address.text.trim(),
+        username: _user.text.trim(),
+        password: _pass.text,
+        clientId: _clientId.text.trim(),
+      );
+      if (mounted) setState(() => _test = r);
+    });
+  }
 
-  Future<void> _save() => _run(() async {
+  Future<void> _save() async {
+    if (!_passwordGiven()) return;
+    await _run(_send);
+  }
+
+  Future<void> _send() async {
     final sys = widget.system;
     if (sys == null) {
       await widget.source.addConnectedSystem(
@@ -1148,7 +1190,7 @@ class _ConnectSystemDialogState extends State<ConnectSystemDialog> {
       );
     }
     if (mounted) Navigator.pop(context, true);
-  });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1202,8 +1244,11 @@ class _ConnectSystemDialogState extends State<ConnectSystemDialog> {
               ),
               const SizedBox(height: 12),
               TextField(
+                key: const ValueKey('system-address'),
                 controller: _address,
                 keyboardType: TextInputType.url,
+                // The password field says when a new address needs it.
+                onChanged: (_) => setState(() {}),
                 decoration: field(
                   'Address',
                   hint: _kind == 'net2' ? '192.168.1.20:8443' : '192.168.1.50',
@@ -1220,12 +1265,15 @@ class _ConnectSystemDialogState extends State<ConnectSystemDialog> {
               ),
               const SizedBox(height: 12),
               TextField(
+                key: const ValueKey('system-password'),
                 controller: _pass,
                 obscureText: true,
                 autocorrect: false,
                 decoration: field(
                   'Password',
-                  helper: _editing && widget.system!.passwordSet
+                  helper: _newAddress
+                      ? 'Needed again for the new address'
+                      : _editing && widget.system!.passwordSet
                       ? 'Leave blank to keep the saved password'
                       : null,
                 ),

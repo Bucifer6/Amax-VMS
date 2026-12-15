@@ -2672,6 +2672,7 @@ class AccessStatus {
     this.since,
     this.error = '',
     this.info = '',
+    this.lastEventAt,
   });
 
   final bool connected;
@@ -2681,11 +2682,17 @@ class AccessStatus {
   /// What the system is, such as its model and firmware.
   final String info;
 
+  /// When it last reported a door event since the server started; null
+  /// before one (and from servers before 0.19).
+  final DateTime? lastEventAt;
+
   factory AccessStatus.fromJson(Map<String, dynamic> j) => AccessStatus(
     connected: j['connected'] as bool? ?? false,
     since: DateTime.tryParse(j['since'] as String? ?? '')?.toLocal(),
     error: j['error'] as String? ?? '',
     info: j['info'] as String? ?? '',
+    lastEventAt: DateTime.tryParse(j['last_event_at'] as String? ?? '')
+        ?.toLocal(),
   );
 }
 

@@ -135,7 +135,12 @@ class FakeDoors implements DoorSource {
     bool? disabled,
     bool trustNewCertificate = false,
   }) async {
-    updates.add({'system': id, 'disabled': disabled, 'password': password});
+    updates.add({
+      'system': id,
+      'disabled': disabled,
+      'password': password,
+      'address': ?address,
+    });
     return systems.firstWhere((s) => s.id == id);
   }
 
@@ -371,6 +376,87 @@ void main() {
       'disabled': true,
       'password': null,
     });
+  });
+
+  testWidgets('a new address needs the password again', (tester) async {
+    final (_, doors) = await pumpDoors(tester);
+    doors.systems.add(
+      AccessSystem(
+        id: 1,
+        name: 'Front gate',
+        kind: '2n',
+        address: 'https://192.168.1.50',
+        username: 'vms',
+        passwordSet: true,
+        status: AccessStatus(
+          connected: true,
+          info: '2N IP Verso',
+          lastEventAt: DateTime.now().subtract(const Duration(minutes: 3)),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Access control systems'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Connected: 2N IP Verso. Last door event 3 min ago'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('System settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change connection'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave blank to keep the saved password'), findsOneWidget);
+
+    // The same address written another way keeps the saved password.
+    await tester.enterText(
+      find.byKey(const ValueKey('system-address')),
+      '192.168.1.50/',
+    );
+    await tester.pump();
+    expect(find.text('Leave blank to keep the saved password'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('system-address')),
+      '192.168.1.60',
+    );
+    await tester.pump();
+    expect(find.text('Needed again for the new address'), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Test'));
+    await tester.pumpAndSettle();
+    const why =
+        'The address has changed, so enter the integration user’s password '
+        'again.';
+    expect(find.text(why), findsOneWidget);
+    expect(doors.tested, isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(doors.updates, isEmpty);
+
+    await tester.enterText(find.byKey(const ValueKey('system-password')), 'pw');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(doors.updates.single['address'], '192.168.1.60');
+    expect(doors.updates.single['password'], 'pw');
+    expect(find.text(why), findsNothing);
+  });
+
+  test('a system\'s status says when its last door event came', () {
+    final st = AccessStatus.fromJson({
+      'connected': true,
+      'since': '2026-12-15T08:00:00Z',
+      'last_event_at': '2026-12-15T09:30:00Z',
+    });
+    expect(st.lastEventAt, DateTime.utc(2026, 12, 15, 9, 30).toLocal());
+    expect(AccessStatus.fromJson({'connected': true}).lastEventAt, isNull);
+  });
+
+  test('addresses compare as the server keeps them', () {
+    expect(accessAddressKey(' 10.0.0.5 '), 'https://10.0.0.5');
+    expect(accessAddressKey('HTTP://10.0.0.5:8080/'), 'http://10.0.0.5:8080');
+    expect(
+      accessAddressKey('https://acm.example:443'),
+      isNot(accessAddressKey('https://acm.example')),
+    );
   });
 
   testWidgets('a door event from the server reloads the page', (tester) async {
