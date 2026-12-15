@@ -886,10 +886,13 @@ class Board extends ChangeNotifier {
     _notify();
     _sub = null;
     if (_disposed) return;
-    _retry = Timer(reconnectDelay(_drops++), () async {
-      // Catch up on anything missed while disconnected.
-      await _missed();
+    _retry = Timer(reconnectDelay(_drops++), () {
+      // Live events first, then catch up on anything missed while
+      // disconnected: events that arrive during the catch-up are applied
+      // again over what it reads, and a catch-up that is slow to answer
+      // doesn't keep them away.
       _listen();
+      _missed();
     });
   }
 

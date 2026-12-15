@@ -219,4 +219,64 @@ void main() {
       expect(shown.take(2), [false, true]);
     });
   });
+
+  group('an answer that stops part way', () {
+    test('fails in time instead of hanging', () async {
+      final s = _Server()..stallAlarms = true;
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't'
+        ..requestTimeout = const Duration(milliseconds: 500);
+      addTearDown(c.close);
+      final clock = Stopwatch()..start();
+      await expectLater(c.alarms(), throwsA(isA<TimeoutException>()));
+      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+      // Other calls go on working.
+      expect(await c.cameras(), hasLength(1));
+    });
+
+    test(
+      'fails in time when it is a picture or a list of recordings',
+      () async {
+        final s = _Server();
+        final base = await s.start();
+        addTearDown(s.stop);
+        final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+          ..token = 't'
+          ..username = 'john'
+          ..requestTimeout = const Duration(milliseconds: 500);
+        addTearDown(c.close);
+        final clock = Stopwatch()..start();
+        await expectLater(c.mapImage(1), throwsA(isA<TimeoutException>()));
+        final day = DateTime.utc(2026, 12, 15);
+        await expectLater(
+          c.recordings(base.port, 'cam1_hi', day, day),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+      },
+    );
+
+    test('does not keep live events from coming back', () async {
+      final s = _Server()..events = 'end';
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't';
+      addTearDown(c.close);
+      final board = Board(
+        c,
+        retryDelay: const Duration(milliseconds: 100),
+        maxRetryDelay: const Duration(milliseconds: 300),
+      );
+      addTearDown(board.dispose);
+      await board.start();
+      // From now on the alarm list stalls once its headers are sent, so
+      // each catch-up after a reconnect waits on it.
+      s.stallAlarms = true;
+      await _until(() => s.eventConnections >= 4);
+      expect(s.eventConnections, greaterThanOrEqualTo(4));
+    });
+  });
 }

@@ -945,6 +945,10 @@ class ApiClient
   final HttpClient _http;
   String? _lastRejected;
 
+  /// How long a call to the API may take, from sending it to the last
+  /// byte of the answer.
+  Duration requestTimeout = const Duration(seconds: 45);
+
   /// How long live events may go without a byte before the connection is
   /// taken as dead.
   Duration eventsIdle = const Duration(seconds: 60);
@@ -971,29 +975,35 @@ class ApiClient
   }
 
   Future<dynamic> _request(String method, String path, {Object? body}) async {
+    HttpClientRequest? sent;
     try {
-      final req = await _http.openUrl(method, base.resolve(path));
-      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      if (token != null) {
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      }
-      if (body != null) {
-        req.headers.contentType = ContentType.json;
-        req.write(jsonEncode(body));
-      }
-      final res = await req.close().timeout(const Duration(seconds: 45));
-      final text = await res.transform(utf8.decoder).join();
+      // The whole exchange has [requestTimeout], the answer's body too: an
+      // answer that stops part way would otherwise never end, and hold up
+      // whatever waits for it.
+      final (status, text) = await () async {
+        final req = sent = await _http.openUrl(method, base.resolve(path));
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        if (token != null) {
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        }
+        if (body != null) {
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(body));
+        }
+        final res = await req.close();
+        return (res.statusCode, await res.transform(utf8.decoder).join());
+      }().timeout(requestTimeout);
       dynamic json;
       try {
         json = text.isEmpty ? null : jsonDecode(text);
       } on FormatException {
         // An error page that isn't JSON, such as an older server's "404
         // page not found", still reads as the status it came with.
-        if (res.statusCode < 400) rethrow;
+        if (status < 400) rethrow;
       }
-      if (res.statusCode >= 400) {
-        final err = apiError(res.statusCode, json);
-        if (res.statusCode == 401 &&
+      if (status >= 400) {
+        final err = apiError(status, json);
+        if (status == 401 &&
             err is! PasswordRequired &&
             err is! TwoFactorRequired) {
           _refused(path);
@@ -1001,6 +1011,10 @@ class ApiClient
         throw err;
       }
       return json;
+    } on TimeoutException {
+      // Close the connection, so a stalled answer doesn't linger.
+      sent?.abort();
+      rethrow;
     } on HandshakeException {
       final fp = _lastRejected;
       if (fp != null && tunnel != null) {
@@ -2197,7 +2211,7 @@ class ApiClient
   @override
   Future<SiteDetector> installSiteDetector(List<int> zipped) async {
     final res = await _raw('PUT', '/api/v1/ai/detector', body: zipped);
-    final text = utf8.decode(await consolidateBytes(res));
+    final text = utf8.decode(await _body(res));
     final j = text.isEmpty ? null : jsonDecode(text);
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(
@@ -2385,7 +2399,7 @@ class ApiClient
   @override
   Future<IncidentReport> incidentReport(int id) async {
     final res = await _raw('GET', '/api/v1/incidents/$id/report');
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       if (res.statusCode == HttpStatus.unauthorized) {
         _refused('/api/v1/incidents');
@@ -2440,7 +2454,7 @@ class ApiClient
   @override
   Future<Uint8List> mapImage(int id) async {
     final res = await _raw('GET', '/api/v1/maps/$id/image');
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(res.statusCode, 'This map has no plan image.');
     }
@@ -2450,7 +2464,7 @@ class ApiClient
   /// Reads a picture, or throws the server's error.
   Future<Uint8List> _bytes(String path) async {
     final res = await _raw('GET', path);
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) _fail(res.statusCode, bytes);
     return bytes;
   }
@@ -2481,7 +2495,7 @@ class ApiClient
       'GET',
       Uri(path: path, queryParameters: query.isEmpty ? null : query).toString(),
     );
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       if (res.statusCode == HttpStatus.unauthorized) _refused(path);
       _fail(res.statusCode, bytes);
@@ -2500,7 +2514,7 @@ class ApiClient
   @override
   Future<SiteMap> uploadMapImage(int id, List<int> image) async {
     final res = await _raw('PUT', '/api/v1/maps/$id/image', body: image);
-    final text = utf8.decode(await consolidateBytes(res));
+    final text = utf8.decode(await _body(res));
     final j = text.isEmpty ? null : jsonDecode(text);
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(
@@ -2528,13 +2542,24 @@ class ApiClient
     return req.close().timeout(const Duration(seconds: 60));
   }
 
-  static Future<Uint8List> consolidateBytes(Stream<List<int>> s) async {
+  /// Reads a whole body. With [idle], fails with a [TimeoutException]
+  /// (which closes the connection) once nothing has come for that long, so
+  /// an answer that stops part way doesn't hang its caller; a long one
+  /// still arrives while it keeps coming.
+  static Future<Uint8List> consolidateBytes(
+    Stream<List<int>> s, {
+    Duration? idle,
+  }) async {
     final b = BytesBuilder(copy: false);
-    await for (final c in s) {
+    await for (final c in idle == null ? s : s.timeout(idle)) {
       b.add(c);
     }
     return b.takeBytes();
   }
+
+  /// Reads a whole answer from the server, giving up when it stalls.
+  Future<Uint8List> _body(Stream<List<int>> s) =>
+      consolidateBytes(s, idle: requestTimeout);
 
   /// Downloads a recorded clip of [cameraId] from [start] to [end] into
   /// [out] (operators and admins). Calls [onBytes] as data arrives, and
@@ -2966,7 +2991,7 @@ class ApiClient
       }),
     );
     final res = await req.close().timeout(const Duration(seconds: 120));
-    final bytes = await consolidateBytes(res);
+    final bytes = await _body(res);
     if (res.statusCode != HttpStatus.ok) {
       Object? j;
       try {
@@ -2998,7 +3023,7 @@ class ApiClient
     req.contentLength = file.length;
     req.add(file);
     final res = await req.close().timeout(const Duration(seconds: 120));
-    final text = utf8.decode(await consolidateBytes(res));
+    final text = utf8.decode(await _body(res));
     final j = text.isEmpty ? null : jsonDecode(text);
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(
@@ -3255,7 +3280,7 @@ class ApiClient
       req.headers.contentType = ContentType('application', 'sdp');
       req.write(offerSdp);
       final res = await req.close().timeout(const Duration(seconds: 15));
-      final text = await res.transform(utf8.decoder).join();
+      final text = utf8.decode(await _body(res));
       if (res.statusCode != HttpStatus.created) {
         throw ApiException(res.statusCode, switch (res.statusCode) {
           // The media server turns a stream down the same way when the
@@ -3296,7 +3321,7 @@ class ApiClient
       },
     );
     final res = await openPlayback(url);
-    final text = await res.transform(utf8.decoder).join();
+    final text = utf8.decode(await _body(res));
     if (res.statusCode == HttpStatus.notFound) {
       return const []; // nothing recorded
     }
