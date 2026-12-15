@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -275,6 +276,86 @@ func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
 	}
 	if h.GaveUp != 1 || h.Pending != 0 || h.LastError != "receiver answered HTTP 503" {
 		t.Errorf("after giving up: %+v", h)
+	}
+}
+
+// A receiver that refuses one event for good (HTTP 400) gets it once, and
+// the events after it still arrive, in order; one that is busy (429) gets
+// it again (review R2).
+func TestDispatcherSkipsRefusedDeliveries(t *testing.T) {
+	db := openStore(t)
+	var mu sync.Mutex
+	var got []string
+	tries := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		typ := r.Header.Get("X-AmaxVMS-Event")
+		tries[typ]++
+		switch {
+		case typ == CameraOffline:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		case typ == RecordingStart && tries[typ] == 1:
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		got = append(got, typ)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hook, err := db.AddWebhook(ctx, srv.URL, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retries wait long enough that a refused event retried would show.
+	d := &Dispatcher{Source: db, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Backoff: []time.Duration{20 * time.Millisecond}}
+	var bus Bus
+	go d.Run(ctx, &bus)
+	time.Sleep(20 * time.Millisecond)
+	for _, typ := range []string{CameraOffline, RecordingStart, CameraOnline} {
+		bus.Publish(New(typ, 1, nil))
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n == 2 {
+			break
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, []string{RecordingStart, CameraOnline}) || tries[CameraOffline] != 1 || tries[RecordingStart] != 2 {
+		t.Fatalf("delivered %v, tries %v", got, tries)
+	}
+	if h, _ := db.Webhook(ctx, hook.ID, false); h.GaveUp != 1 || h.Pending != 0 || h.LastError != "receiver answered HTTP 429" {
+		t.Errorf("webhook: %+v", h)
+	}
+}
+
+func TestFinalDeliveryErrors(t *testing.T) {
+	for err, want := range map[error]bool{
+		statusError{code: 400}:                        true,
+		statusError{code: 404}:                        true,
+		statusError{code: 422}:                        true,
+		statusError{code: 301, location: "https://x"}: true,
+		statusError{code: 408}:                        false,
+		statusError{code: 425}:                        false,
+		statusError{code: 429}:                        false,
+		statusError{code: 500}:                        false,
+		statusError{code: 503}:                        false,
+		fmt.Errorf("dial: %w", outbound.ErrRefused):   true,
+		errors.New("connection refused"):              false,
+	} {
+		if final(err) != want {
+			t.Errorf("%v: final %v", err, !want)
+		}
+	}
+	if got := (statusError{code: 301, location: "https://hooks.example/x"}).Error(); got != "receiver answered HTTP 301, sending it to https://hooks.example/x; set the webhook to that address" {
+		t.Errorf("redirect: %s", got)
 	}
 }
 

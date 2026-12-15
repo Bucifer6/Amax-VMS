@@ -231,7 +231,13 @@ func (d *Dispatcher) work(ctx context.Context, id int64, wake chan struct{}) {
 			continue
 		}
 		giveUp := now.Sub(del.Created) >= d.maxAge()
-		if giveUp {
+		switch {
+		case final(err):
+			// Sending it again would fail the same way, and hold up every
+			// later event for the webhook meanwhile.
+			giveUp = true
+			d.Log.Warn("webhooks: the receiver refused a delivery, so it is not sent again", "webhook", id, "event", del.EventType, "err", err)
+		case giveUp:
 			d.Log.Warn("webhooks: gave up a delivery after retrying", "webhook", id, "event", del.EventType, "err", err)
 		}
 		if err := d.Source.WebhookDeliveryFailed(ctx, del, err.Error(), now, now.Add(d.backoff(del.Attempts)), giveUp); err != nil {
@@ -241,6 +247,36 @@ func (d *Dispatcher) work(ctx context.Context, id int64, wake chan struct{}) {
 			}
 		}
 	}
+}
+
+// statusError is a receiver's answer other than success.
+type statusError struct {
+	code     int
+	location string // where a redirect points
+}
+
+func (e statusError) Error() string {
+	if e.code >= 300 && e.code < 400 && e.location != "" {
+		return fmt.Sprintf("receiver answered HTTP %d, sending it to %s; set the webhook to that address", e.code, e.location)
+	}
+	return fmt.Sprintf("receiver answered HTTP %d", e.code)
+}
+
+// final reports whether a failed delivery would fail again however often
+// it was sent: the receiver refused it (HTTP 4xx, other than 408 Request
+// Timeout, 425 Too Early and 429 Too Many Requests), pointed it elsewhere
+// (3xx: redirects are not followed, as one would drop the event), or the
+// server does not call its address.
+func final(err error) bool {
+	var s statusError
+	if errors.As(err, &s) {
+		switch s.code {
+		case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+			return false
+		}
+		return s.code >= 300 && s.code < 500
+	}
+	return errors.Is(err, outbound.ErrRefused)
 }
 
 func (d *Dispatcher) backoff(attempts int) time.Duration {
@@ -312,7 +348,7 @@ func (d *Dispatcher) post(ctx context.Context, h store.Webhook, eventType, event
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 	res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return fmt.Errorf("receiver answered HTTP %d", res.StatusCode)
+		return statusError{code: res.StatusCode, location: res.Header.Get("Location")}
 	}
 	return nil
 }
