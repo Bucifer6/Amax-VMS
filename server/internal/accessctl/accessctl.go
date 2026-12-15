@@ -59,9 +59,11 @@ const MaxCatchUp = time.Hour
 
 // catchUpFrom returns when a connector should report missed events from,
 // given the last event the server recorded, and whether there is anything
-// to catch up on.
+// to catch up on. A last event after now, recorded while the system's
+// clock was ahead, says nothing of what was missed: catching up from it
+// would drop every event until real time passed it, so there is none.
 func catchUpFrom(since, now time.Time) (time.Time, bool) {
-	if since.IsZero() {
+	if since.IsZero() || since.After(now) {
 		return time.Time{}, false
 	}
 	if oldest := now.Add(-MaxCatchUp); since.Before(oldest) {

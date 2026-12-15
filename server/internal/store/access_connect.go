@@ -206,10 +206,12 @@ func (s *Store) SetAccessFingerprint(ctx context.Context, id int64, fingerprint 
 }
 
 // SetAccessEventCursor notes when the newest event recorded from a system
-// happened. It never moves back.
+// happened. It never moves back, unless it is ahead of now: then the
+// system's clock was ahead when it was saved, and has been put right.
 func (s *Store) SetAccessEventCursor(ctx context.Context, id int64, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE access_systems SET event_cursor = MAX(COALESCE(event_cursor, 0), ?) WHERE id = ?`,
-		at.UTC().UnixMilli(), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE access_systems SET event_cursor = CASE
+		WHEN COALESCE(event_cursor, 0) > ?2 THEN ?1 ELSE MAX(COALESCE(event_cursor, 0), ?1) END WHERE id = ?3`,
+		at.UTC().UnixMilli(), time.Now().UTC().UnixMilli(), id)
 	return err
 }
 

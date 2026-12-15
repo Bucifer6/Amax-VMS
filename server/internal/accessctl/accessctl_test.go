@@ -325,6 +325,81 @@ func TestTwoNCatchUp(t *testing.T) {
 	}
 }
 
+// A last event recorded while the device's clock was a day ahead, before
+// it was put right, must not hold back the events that happen now.
+func TestTwoNCursorAhead(t *testing.T) {
+	now := time.Now().Unix()
+	f := &fake2N{events: [][]map[string]any{{
+		{"id": 1, "utcTime": now, "event": "UserRejected", "params": map[string]any{"name": "Live"}},
+	}}}
+	srv := httptest.NewTLSServer(f.handler(t))
+	defer srv.Close()
+	c, _, err := New(store.AccessSystem{Kind: store.Access2N, Name: "Gate", Address: srv.URL, Username: "api", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var got []Event
+	c.Events(ctx, time.Unix(now+86400, 0), func(e Event) {
+		got = append(got, e)
+		cancel()
+	})
+	if len(got) != 1 || got[0].Person != "Live" {
+		t.Errorf("events %+v, want the live one", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.include != "" {
+		t.Errorf("include %q, want no catch-up from a time ahead", f.include)
+	}
+}
+
+// Past events the log hands over are left out up to the last one the
+// server has; the live ones after are all reported, even when the
+// device's clock is behind the time the catch-up started from.
+func TestTwoNCatchUpEnds(t *testing.T) {
+	now := time.Now().Unix()
+	f := &fake2N{events: [][]map[string]any{
+		{{"id": 1, "utcTime": now - 10, "event": "UserRejected", "params": map[string]any{"name": "Recorded"}}},
+		{},
+		{{"id": 2, "utcTime": now - 30, "event": "UserRejected", "params": map[string]any{"name": "Live"}}},
+	}}
+	srv := httptest.NewTLSServer(f.handler(t))
+	defer srv.Close()
+	c, _, err := New(store.AccessSystem{Kind: store.Access2N, Name: "Gate", Address: srv.URL, Username: "api", Password: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var got []Event
+	c.Events(ctx, time.Unix(now-10, 0), func(e Event) {
+		got = append(got, e)
+		cancel()
+	})
+	if len(got) != 1 || got[0].Person != "Live" {
+		t.Errorf("events %+v, want the live one", got)
+	}
+}
+
+func TestCatchUpFrom(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		since, want time.Time
+		catchUp     bool
+	}{
+		{time.Time{}, time.Time{}, false},
+		{now.Add(-time.Minute), now.Add(-time.Minute), true},
+		{now.Add(-3 * time.Hour), now.Add(-MaxCatchUp), true},
+		{now.Add(24 * time.Hour), time.Time{}, false},
+	} {
+		if from, ok := catchUpFrom(c.since, now); !from.Equal(c.want) || ok != c.catchUp {
+			t.Errorf("catchUpFrom(%v) = %v, %v; want %v, %v", c.since, from, ok, c.want, c.catchUp)
+		}
+	}
+}
+
 // fakeNet2 is a Net2 Local API that lists its events as Net2 does: those
 // between startDate and endDate, oldest first, at most pageSize of them.
 type fakeNet2 struct {

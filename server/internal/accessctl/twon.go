@@ -195,7 +195,7 @@ func (t *twoN) Events(ctx context.Context, since time.Time, emit func(Event)) er
 	// server was not connected.
 	from, catchUp := catchUpFrom(since, time.Now())
 	if catchUp {
-		q.Set("include", "-"+strconv.Itoa(int(time.Since(from).Seconds())+1))
+		q.Set("include", "-"+strconv.Itoa(max(1, int(time.Since(from).Seconds())+1)))
 	}
 	if err := t.call(ctx, "/api/log/subscribe", q, &sub); err != nil {
 		return err
@@ -211,6 +211,10 @@ func (t *twoN) Events(ctx context.Context, since time.Time, emit func(Event)) er
 		door = switchID(sw[0])
 	}
 	m := &twoNMapper{door: door, sessions: map[string]string{}}
+	// backlog is while the pulls hand over the log's past events: until
+	// one newer than from, or a pull with none. Live events come after
+	// and are all reported, whatever time the device's clock gives them.
+	backlog := catchUp
 	for ctx.Err() == nil {
 		var res struct {
 			Events []twoNEvent `json:"events"`
@@ -223,11 +227,20 @@ func (t *twoN) Events(ctx context.Context, since time.Time, emit func(Event)) er
 			return err
 		}
 		for _, e := range res.Events {
+			ev, ok := m.event(e)
+			if !ok {
+				continue
+			}
 			// The catch-up starts a second early, as the log counts whole
 			// seconds; what the server already has is not reported again.
-			if ev, ok := m.event(e); ok && (!catchUp || ev.At.After(from)) {
-				emit(ev)
+			if backlog && !ev.At.After(from) {
+				continue
 			}
+			backlog = false
+			emit(ev)
+		}
+		if len(res.Events) == 0 {
+			backlog = false
 		}
 		// Some firmware answers at once rather than waiting; don't spin.
 		if len(res.Events) == 0 && time.Since(start) < time.Second && !sleep(ctx, time.Second) {

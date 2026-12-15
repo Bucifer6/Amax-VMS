@@ -8,7 +8,8 @@ import (
 )
 
 // TestAccessEventCursor checks that the point a connected system's events
-// got to only moves forward, and that a new address starts afresh.
+// got to only moves forward, unless it is in the future, and that a new
+// address starts afresh.
 func TestAccessEventCursor(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
@@ -48,5 +49,18 @@ func TestAccessEventCursor(t *testing.T) {
 	}
 	if list, _ := s.ConnectedAccessSystems(ctx); len(list) != 1 || list[0].Password != pw {
 		t.Errorf("password not kept: %+v", list)
+	}
+	// A cursor ahead of now was saved while the system's clock was
+	// ahead; once the clock is right, the next event moves it back.
+	ahead := time.Now().Add(24 * time.Hour).Truncate(time.Millisecond)
+	s.SetAccessEventCursor(ctx, sys.ID, ahead)
+	right := time.Now().Truncate(time.Millisecond)
+	s.SetAccessEventCursor(ctx, sys.ID, right)
+	if got, _ := s.AccessSystem(ctx, sys.ID); !got.EventCursor.Equal(right) {
+		t.Errorf("cursor %v, want it back at %v", got.EventCursor, right)
+	}
+	s.SetAccessEventCursor(ctx, sys.ID, right.Add(-time.Minute))
+	if got, _ := s.AccessSystem(ctx, sys.ID); !got.EventCursor.Equal(right) {
+		t.Errorf("cursor %v moved back from %v", got.EventCursor, right)
 	}
 }

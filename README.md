@@ -720,7 +720,9 @@ doors, follows the events as they happen, reconnects by itself, and
 operators get **Unlock** on doors the system lets it open. After a lost
 connection or a restart it catches up on the events of up to the last hour
 that it missed, from the last event it recorded, and does not report any
-event twice. The password is stored encrypted and is only ever sent to the
+event twice. If that last event is ahead of the server's clock (the
+system's clock was ahead when it happened), it doesn't catch up that time,
+and reports what happens from then on. The password is stored encrypted and is only ever sent to the
 address it was entered for: changing the address, or testing a saved
 system at another address, needs the password typed again. The system's
 HTTPS certificate is trusted the first time and pinned (**Trust new
