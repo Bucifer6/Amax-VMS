@@ -88,6 +88,9 @@ type HealthProblem struct {
 	// for a stopped media server when it stopped answering, otherwise
 	// when the monitor first saw it.
 	Since *time.Time `json:"since,omitempty"`
+	// Actions are what the signed-in user can do about it from System
+	// health (ActionAcceptClock); left out when nothing.
+	Actions []string `json:"actions,omitempty"`
 
 	// began is when the check knows the problem began; zero when only the
 	// monitor can tell.
@@ -100,6 +103,10 @@ type HealthProblem struct {
 	// problem when one of them is theirs.
 	cameras []int64
 }
+
+// ActionAcceptClock is the action on the storage.clock problem: an admin
+// says the server's new time is right (POST /api/v1/system/clock/accept).
+const ActionAcceptClock = "accept_clock"
 
 // HealthCameras counts cameras by state.
 type HealthCameras struct {
@@ -294,6 +301,12 @@ func (s *Server) healthOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	if visible != nil {
 		ov.scope(visible)
+	}
+	if !who(r).Role.AtLeast(store.RoleAdmin) {
+		// Each action so far is an admin's.
+		for i := range ov.Problems {
+			ov.Problems[i].Actions = nil
+		}
 	}
 	ov.Status = healthStatus(ov.Problems)
 	writeJSON(w, http.StatusOK, ov)
@@ -701,9 +714,10 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 	if jump := s.Media.RetentionPaused(); jump.Paused {
 		st.DeletingPausedSince = timePtr(jump.Since)
 		add(HealthProblem{Key: "storage.clock", Severity: SeverityCritical, Area: store.HealthStorage, began: jump.Since,
-			Title: "The server's clock jumped ahead",
+			Title: "The server's clock jumped ahead", Actions: []string{ActionAcceptClock},
 			Detail: fmt.Sprintf("It moved %s further than the time that passed, so recordings would look older than they are. "+
-				"Old recordings are not deleted for now. Set the clock right; if the new time is right, restart the server.", plainDuration(jump.By))})
+				"Old recordings are not deleted for now. Set the clock right. If the new time is right, "+
+				`an admin can choose "The new time is right" in System health, or restart the server.`, plainDuration(jump.By))})
 	}
 	dir := s.Media.RecordingsDir()
 	d, err := media.DiskSpace(dir)

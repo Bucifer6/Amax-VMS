@@ -298,6 +298,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
 	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))
 	mux.Handle("GET /api/v1/system/log", s.require(admin, s.serverLog))
+	mux.Handle("POST /api/v1/system/clock/accept", s.require(admin, s.acceptClock))
 	mux.Handle("GET /api/v1/rules", s.require(admin, s.listRules))
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))

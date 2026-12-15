@@ -214,6 +214,13 @@ func (m *Manager) RunRetention(ctx context.Context, interval time.Duration, poli
 	}
 }
 
+// SweepForTests applies retention once, as RunRetention does, at wall
+// clock time now and mono after sweeping began, for other packages'
+// tests.
+func (m *Manager) SweepForTests(ctx context.Context, policy func(context.Context) (Retention, error), now time.Time, mono time.Duration) {
+	m.sweep(ctx, policy, now, mono)
+}
+
 // sinceStart returns a function that tells the time since it was made,
 // on a clock that never jumps and, where the system has one, goes on
 // while the computer sleeps, as the wall clock does: so waking from sleep
@@ -286,7 +293,8 @@ const clockGrace = 15 * time.Minute
 // delete it all in one sweep. The wall clock's moves are compared with
 // a clock that never jumps; while it is more than ClockJumpLimit ahead
 // of where it should be, deleting is paused. It resumes when the clock
-// is set back, or at a restart (how an admin confirms the new time).
+// is set back, when an admin says the new time is right (AcceptClock),
+// or at a restart.
 // Jumps in the first minutes after starting (clockGrace) are the clock
 // being set, and not counted.
 type clockWatch struct {
@@ -329,6 +337,17 @@ func (c *clockWatch) paused() (bool, time.Duration) {
 	return c.shift > ClockJumpLimit, c.shift
 }
 
+// accept takes the wall clock as last read to be right: the jumps so far
+// are forgotten. It reports whether deleting was paused, and by how far
+// the clock had jumped.
+func (c *clockWatch) accept() (bool, time.Duration) {
+	p, by := c.paused()
+	if p {
+		c.shift, c.since = 0, time.Time{}
+	}
+	return p, by
+}
+
 // ClockJump says whether deleting old recordings is paused because the
 // wall clock jumped forward: how far, and when it was noticed.
 type ClockJump struct {
@@ -347,4 +366,21 @@ func (m *Manager) RetentionPaused() ClockJump {
 		return ClockJump{}
 	}
 	return ClockJump{Paused: true, By: by, Since: m.clock.since}
+}
+
+// AcceptClock is an admin saying the server's clock is right after it
+// jumped forward, as when it had been wrong for a long time and was set
+// right while the server ran. The jump is forgotten and the next sweep
+// deletes old recordings past their retention at the new time. It
+// returns how far the clock had jumped, and false when deleting was not
+// paused (nothing is changed then). It is safe while retention runs.
+func (m *Manager) AcceptClock() (time.Duration, bool) {
+	m.mu.Lock()
+	paused, by := m.clock.accept()
+	m.mu.Unlock()
+	if !paused {
+		return 0, false
+	}
+	m.log.Warn("the new time is taken as right; deleting old recordings again", "jumped", by)
+	return by, true
 }

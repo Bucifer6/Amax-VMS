@@ -195,6 +195,88 @@ func TestRetentionPausesWhenTheClockJumps(t *testing.T) {
 	}
 }
 
+// An admin who knows the new time is right says so: the jump is
+// forgotten and the next sweep deletes old recordings again, without a
+// restart. With nothing paused there is nothing to accept.
+func TestAcceptClockResumesDeleting(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, RecordingsMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(Settings{DataDir: t.TempDir(), RecordingsDir: dir}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if by, ok := m.AcceptClock(); ok || by != 0 {
+		t.Fatalf("accepted %v with nothing paused", by)
+	}
+	now := time.Now().Round(0)
+	// Five days old now, a year and five days old at the new time.
+	start := now.Add(-5 * 24 * time.Hour)
+	p := filepath.Join(dir, "cam1_hi", start.Format("2006-01-02_15-04-05")+"-000000.mp4")
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	os.WriteFile(p, []byte("x"), 0o600)
+	os.Chtimes(p, start.Add(time.Minute), start.Add(time.Minute))
+	policy := func(context.Context) (Retention, error) { return Retention{DefaultDays: 30}, nil }
+	kept := func() bool { _, err := os.Stat(p); return err == nil }
+
+	up := clockGrace
+	m.sweep(context.Background(), policy, now, up)
+	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0), up+5*time.Minute)
+	if !kept() || !m.RetentionPaused().Paused {
+		t.Fatal("not paused after the clock jumped a year")
+	}
+	by, ok := m.AcceptClock()
+	if !ok || by < 360*24*time.Hour {
+		t.Fatalf("accept: %v %v", by, ok)
+	}
+	if j := m.RetentionPaused(); j.Paused || !j.Since.IsZero() {
+		t.Fatalf("still paused after accepting: %+v", j)
+	}
+	if _, ok := m.AcceptClock(); ok {
+		t.Error("accepted twice")
+	}
+	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0).Add(5*time.Minute), up+10*time.Minute)
+	if kept() {
+		t.Error("the recording past its retention at the new time was kept")
+	}
+	if m.RetentionPaused().Paused {
+		t.Error("paused again by the jump already accepted")
+	}
+	// Another jump later on pauses deleting again.
+	m.sweep(context.Background(), policy, now.AddDate(2, 0, 0), up+15*time.Minute)
+	if !m.RetentionPaused().Paused {
+		t.Error("a new jump after accepting didn't pause deleting")
+	}
+}
+
+// The retention goroutine and the API read and change the clock watch at
+// the same time; run with -race.
+func TestAcceptClockWhileSweeping(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, RecordingsMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(Settings{DataDir: t.TempDir(), RecordingsDir: dir}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := func(context.Context) (Retention, error) { return Retention{DefaultDays: 30}, nil }
+	now := time.Now().Round(0)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 200 {
+			m.sweep(context.Background(), policy, now.AddDate(i%2, 0, 0), clockGrace+time.Duration(i)*time.Minute)
+		}
+	}()
+	for range 200 {
+		m.AcceptClock()
+	}
+	<-done
+	m.RetentionPaused()
+}
+
 // A computer without a clock battery starts at the time it was shut
 // down, and a time server sets it right once the network is up, often
 // after the server has started. That is not a jump that pauses deleting
