@@ -234,7 +234,12 @@ func installService(exe, dataDir, recDir string, args []string) error {
 			return err
 		}
 		cur.DisplayName, cur.Description, cur.StartType, cur.DelayedAutoStart = cfg.DisplayName, cfg.Description, cfg.StartType, cfg.DelayedAutoStart
-		cur.ServiceStartName, cur.SidType = cfg.ServiceStartName, cfg.SidType
+		// A service an administrator moved to an account of their
+		// choosing, such as one with rights to a NAS share for the
+		// recordings, keeps it; only LocalSystem gives way.
+		if isLocalSystem(cur.ServiceStartName) {
+			cur.ServiceStartName, cur.SidType = cfg.ServiceStartName, cfg.SidType
+		}
 		cur.BinaryPathName = commandLine(exe, args)
 		if err := s.UpdateConfig(cur); err != nil {
 			return err
@@ -268,14 +273,16 @@ func leaveLocalSystem(s *mgr.Service) error {
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(cur.ServiceStartName, "LocalSystem") {
+	if !isLocalSystem(cur.ServiceStartName) {
 		return nil
 	}
 	words, err := windows.DecomposeCommandLine(cur.BinaryPathName)
 	if err != nil || len(words) == 0 {
 		return fmt.Errorf("can't read the service's command line: %v", err)
 	}
-	c := parseServiceArgs(words[0], words[1:])
+	// With the recordings folder picked at first-run setup, as the
+	// service's command line doesn't name it.
+	c := serviceSettings(words[0], words[1:])
 	if err := giveFolders(c.DataDir, c.RecordingsDir); err != nil {
 		return err
 	}

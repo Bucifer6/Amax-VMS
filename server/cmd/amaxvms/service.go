@@ -183,6 +183,17 @@ func installFlags() (fs *flag.FlagSet, data, listen *string, retention *int, min
 	return
 }
 
+// isLocalSystem reports whether a Windows service account is LocalSystem,
+// which services installed by earlier releases ran as (no account named
+// is LocalSystem too). Other accounts are an administrator's choice.
+func isLocalSystem(account string) bool {
+	switch strings.ToLower(account) {
+	case "", "localsystem", `.\localsystem`, `nt authority\system`:
+		return true
+	}
+	return false
+}
+
 // given reports whether flag name was on the command line.
 func given(fs *flag.FlagSet, name string) bool {
 	found := false

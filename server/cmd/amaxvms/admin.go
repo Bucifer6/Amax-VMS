@@ -379,13 +379,19 @@ func (t *adminTool) config() (serviceConfig, error) {
 	if err != nil {
 		return serviceConfig{}, err
 	}
+	return serviceSettings(exe, args), nil
+}
+
+// serviceSettings reads the service's settings from its arguments, as
+// parseServiceArgs does, with the recordings folder picked at first-run
+// setup when the service wasn't given one: the service needs rights to
+// it too.
+func serviceSettings(exe string, args []string) serviceConfig {
 	c := parseServiceArgs(exe, args)
 	if c.RecordingsDir == "" {
-		// The folder picked at first-run setup, when the service wasn't
-		// given one.
 		c.RecordingsDir = media.ChosenRecordingsDir(c.DataDir)
 	}
-	return c, nil
+	return c
 }
 
 type diskInfo struct {

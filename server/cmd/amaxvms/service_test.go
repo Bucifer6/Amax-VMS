@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
 
 func TestServiceArgs(t *testing.T) {
@@ -54,6 +56,36 @@ func TestReinstallKeepsTheServiceSettings(t *testing.T) {
 	}
 	if c := parseServiceArgs("", reinstallArgs(fs, prev, "/srv/vms", "")); c.RetentionDays != 365 || c.RecordingsDir != "/mnt/video" || c.MinFreeGB != 20 {
 		t.Errorf("settings after reinstalling %+v", c)
+	}
+}
+
+// Only a service still on LocalSystem moves to its own account: one an
+// administrator moved to an account of their choosing keeps it.
+func TestIsLocalSystem(t *testing.T) {
+	for account, want := range map[string]bool{
+		"": true, "LocalSystem": true, `.\LocalSystem`: true, `NT AUTHORITY\SYSTEM`: true,
+		`NT SERVICE\amaxvms`: false, `CORP\svc-vms`: false, `.\vmsuser`: false, `NT AUTHORITY\NetworkService`: false,
+	} {
+		if got := isLocalSystem(account); got != want {
+			t.Errorf("isLocalSystem(%q) = %v", account, got)
+		}
+	}
+}
+
+// The service is given rights to the recordings folder picked at
+// first-run setup, which its command line doesn't name, when it moves
+// off LocalSystem.
+func TestServiceSettingsHaveTheChosenRecordingsFolder(t *testing.T) {
+	data := t.TempDir()
+	rec := filepath.Join(t.TempDir(), "video")
+	if err := media.ChooseRecordingsDir(data, rec); err != nil {
+		t.Fatal(err)
+	}
+	if c := serviceSettings("amaxvms", []string{"serve", "-data", data}); c.RecordingsDir != rec {
+		t.Errorf("recordings folder %q, want %q", c.RecordingsDir, rec)
+	}
+	if c := serviceSettings("amaxvms", []string{"serve", "-data", data, "-recordings", "/mnt/video"}); c.RecordingsDir != "/mnt/video" {
+		t.Errorf("recordings folder %q, want the service's own", c.RecordingsDir)
 	}
 }
 
