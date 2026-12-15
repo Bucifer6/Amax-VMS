@@ -1879,23 +1879,52 @@ class ApiClient
   /// The most alarms the server acknowledges in one request.
   static const ackBatch = 200;
 
+  /// Set once the server turns out to be older than 0.19, which has no
+  /// bulk acknowledgement: alarms are then acknowledged one at a time.
+  bool _ackOneByOne = false;
+
   @override
   Future<AckResult> acknowledgeAlarms(List<int> ids, {String note = ''}) async {
     final acknowledged = <int>[], skipped = <int>[];
     final unique = ids.toSet().toList();
-    for (var i = 0; i < unique.length; i += ackBatch) {
-      final r = AckResult.fromJson(
-        await _request(
+    final text = note.trim();
+    var i = 0;
+    for (; i < unique.length && !_ackOneByOne; i += ackBatch) {
+      final Object? j;
+      try {
+        j = await _request(
           'POST',
           '/api/v1/alarms/ack',
           body: {
             'ids': unique.sublist(i, min(i + ackBatch, unique.length)),
-            if (note.trim().isNotEmpty) 'note': note.trim(),
+            if (text.isNotEmpty) 'note': text,
           },
-        ) as Map<String, dynamic>,
-      );
+        );
+      } catch (e) {
+        if (i > 0 || !olderServer(e)) rethrow;
+        _ackOneByOne = true;
+        break;
+      }
+      final r = AckResult.fromJson(j as Map<String, dynamic>);
       acknowledged.addAll(r.acknowledged);
       skipped.addAll(r.skipped);
+    }
+    for (final id in unique.skip(i)) {
+      try {
+        if (text.isEmpty) {
+          await acknowledge(id);
+        } else {
+          await acknowledgeWithNote(id, text);
+        }
+        acknowledged.add(id);
+      } on ApiException catch (e) {
+        // Already acknowledged, gone, or not this user's to see.
+        if (const {403, 404, 409}.contains(e.statusCode)) {
+          skipped.add(id);
+        } else {
+          rethrow;
+        }
+      }
     }
     return AckResult(acknowledged: acknowledged, skipped: skipped);
   }

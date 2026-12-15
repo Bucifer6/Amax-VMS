@@ -250,6 +250,56 @@ Future<(HttpServer, List<String>)> lifecycleServer() async {
   return (server, seen);
 }
 
+/// A 0.18 server: no bulk acknowledgement (Go's router answers 405 in
+/// plain text, as the path matches GET /api/v1/alarms/{id}), but each
+/// alarm acknowledges on its own. Alarm 3 is already acknowledged.
+Future<(HttpServer, List<String>)> olderAckServer() async {
+  final ctx = SecurityContext()
+    ..useCertificateChain('test/fixtures/test.crt')
+    ..usePrivateKey('test/fixtures/test.key');
+  final server = await HttpServer.bindSecure(
+    InternetAddress.loopbackIPv4,
+    0,
+    ctx,
+  );
+  final seen = <String>[];
+  server.listen((req) async {
+    final body = await utf8.decodeStream(req);
+    seen.add('${req.method} ${req.uri.path}${body.isEmpty ? '' : ' $body'}');
+    final res = req.response;
+    final ack = RegExp(r'^/api/v1/alarms/(\d+)/ack$').firstMatch(req.uri.path);
+    if (req.uri.path == '/api/v1/alarms/ack') {
+      res.statusCode = 405;
+      res.write('Method Not Allowed\n');
+    } else if (req.method == 'POST' && ack != null) {
+      final id = int.parse(ack[1]!);
+      res.headers.contentType = ContentType.json;
+      if (id == 3) {
+        res.statusCode = 409;
+        res.write(
+          jsonEncode({'error': 'no such alarm, or it is already acknowledged'}),
+        );
+      } else {
+        res.write(
+          jsonEncode({
+            'id': id,
+            'camera_id': 1,
+            'kind': 'tamper',
+            'started_at': '2026-12-13T10:00:00Z',
+            'acked_at': '2026-12-13T10:05:00Z',
+            'acked_by': 'op',
+          }),
+        );
+      }
+    } else {
+      res.statusCode = 404;
+      res.write('404 page not found\n');
+    }
+    await res.close();
+  });
+  return (server, seen);
+}
+
 Alarm waitingAlarm(
   int id, {
   String kind = 'tamper',
@@ -545,6 +595,48 @@ void main() {
         [200, 200, 50],
       );
       expect(seen.first, contains('"note":"Storm"'));
+    });
+  });
+
+  group('a server before 0.19', () {
+    late HttpServer server;
+    late List<String> seen;
+    late ApiClient c;
+    setUp(() async {
+      (server, seen) = await olderAckServer();
+      c = ApiClient(
+        Uri.parse('https://127.0.0.1:${server.port}'),
+        pinnedFingerprint: testFingerprint,
+      )..token = 't0k';
+    });
+    tearDown(() async {
+      c.close();
+      await server.close(force: true);
+    });
+
+    test('acknowledges ticked alarms one at a time', () async {
+      final r = await c.acknowledgeAlarms([1, 3, 2, 1], note: ' Storm ');
+      expect(r.acknowledged, [1, 2]);
+      expect(r.skipped, [3], reason: 'already acknowledged');
+      expect(seen, [
+        'POST /api/v1/alarms/ack {"ids":[1,3,2],"note":"Storm"}',
+        'POST /api/v1/alarms/1/ack {"note":"Storm"}',
+        'POST /api/v1/alarms/3/ack {"note":"Storm"}',
+        'POST /api/v1/alarms/2/ack {"note":"Storm"}',
+      ]);
+
+      // Once it knows, it doesn't ask for the bulk call again.
+      seen.clear();
+      final again = await c.acknowledgeAlarms([4]);
+      expect(again.acknowledged, [4]);
+      expect(seen, ['POST /api/v1/alarms/4/ack']);
+    });
+
+    test('on the board, ticked alarms leave the queue', () async {
+      final board = Board(c);
+      addTearDown(board.dispose);
+      final r = await board.acknowledgeAll([1, 2]);
+      expect(r.acknowledged, [1, 2]);
     });
   });
 
