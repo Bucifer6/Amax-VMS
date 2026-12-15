@@ -86,8 +86,17 @@ class FakeSource implements VmsSource {
     ],
   );
 
+  /// How many times live events were opened.
+  int eventOpens = 0;
+
+  /// Live events. As a real server does, it answers at once and is open
+  /// before any event comes.
   @override
-  Stream<VmsEvent> events() => feed.stream;
+  Stream<VmsEvent> events({void Function()? onOpen}) {
+    eventOpens++;
+    if (onOpen != null) scheduleMicrotask(onOpen);
+    return feed.stream;
+  }
 
   List<Alarm> alarmList = [];
   final acked = <int>[];
@@ -202,7 +211,58 @@ VmsEvent ev(String type, int cam, [String role = 'hi']) => VmsEvent(
   data: {'role': role},
 );
 
+/// A server whose live events open, then fail before any event comes, as
+/// one behind a proxy that keeps cutting them off.
+class _OpensThenFails extends FakeSource {
+  @override
+  Stream<VmsEvent> events({void Function()? onOpen}) {
+    eventOpens++;
+    if (onOpen != null) scheduleMicrotask(onOpen);
+    return Stream.fromFuture(
+      Future<VmsEvent>.delayed(
+        Duration.zero,
+        () => throw const ApiException(0, 'The connection was cut off.'),
+      ),
+    );
+  }
+}
+
 void main() {
+  group('live events', () {
+    test('are live once the stream opens, before any event', () async {
+      // A quiet server sends no event for a long time; the stream is open
+      // all the same, so the top bar says Live, not Reconnecting.
+      final src = FakeSource();
+      final board = Board(src);
+      addTearDown(board.dispose);
+      await board.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(board.live, isTrue);
+      expect(board.recent, isEmpty);
+    });
+
+    test(
+      'a stream that opens and fails at once waits longer each time',
+      () async {
+        // Being open is not enough to start the waits again from the
+        // shortest: an event must come through.
+        final src = _OpensThenFails();
+        final board = Board(
+          src,
+          retryDelay: const Duration(milliseconds: 20),
+          maxRetryDelay: const Duration(seconds: 2),
+          jitter: () => 0.5,
+        );
+        addTearDown(board.dispose);
+        await board.start();
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        // After 20, 40, 80, 160 and 320 ms: about 5 more tries, not one
+        // every 20 ms.
+        expect(src.eventOpens, inInclusiveRange(4, 8));
+      },
+    );
+  });
+
   group('where the history runs unbroken from', () {
     final now = DateTime.now();
     Alarm handled(int minutesAgo) => Alarm(

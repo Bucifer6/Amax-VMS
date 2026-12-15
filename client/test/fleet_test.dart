@@ -199,9 +199,9 @@ class _Unreachable extends SiteSource {
   _Unreachable(super.prefix);
 
   @override
-  Stream<VmsEvent> events() => down
+  Stream<VmsEvent> events({void Function()? onOpen}) => down
       ? Stream.error(const ApiException(0, 'Cannot reach the server.'))
-      : super.events();
+      : super.events(onOpen: onOpen);
 }
 
 SeenObject seenAt(int id, int camera, int minute, {double match = 0}) =>
@@ -656,6 +656,24 @@ void main() {
       expect(board.alarm(3 * siteStride + 9), isNotNull);
     },
   );
+
+  test('a fleet is live once a server answers, before any event', () async {
+    final depot = _Unreachable('B')..down = true;
+    final fleet = FleetSource(
+      fleetSites([
+        (slot: 0, name: 'Head office', source: a),
+        (slot: 3, name: 'Depot', source: depot),
+      ]),
+    );
+    final board = Board(fleet);
+    addTearDown(board.dispose);
+    await board.start();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // Head office answers; the depot being down doesn't make the whole
+    // fleet say Reconnecting.
+    expect(board.live, isTrue);
+    expect(board.recent, isEmpty);
+  });
 
   test('live events end at once when no server answers them', () async {
     final head = _Unreachable('A')..down = true;

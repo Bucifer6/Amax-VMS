@@ -196,7 +196,7 @@ class _Source
   );
 
   @override
-  Stream<VmsEvent> events() => const Stream.empty();
+  Stream<VmsEvent> events({void Function()? onOpen}) => const Stream.empty();
 
   final alarmList = [
     Alarm(

@@ -190,7 +190,12 @@ abstract interface class VmsSource {
   Future<List<Camera>> cameras();
   Future<ServerStatus> status();
   Future<MediaInfo> mediaInfo();
-  Stream<VmsEvent> events();
+
+  /// Live events until the stream ends or fails; the caller reconnects.
+  /// [onOpen] runs once, when the server has answered and the stream is
+  /// open, before any event: a quiet server may send none for a long
+  /// time, but signs of life every 25 seconds.
+  Stream<VmsEvent> events({void Function()? onOpen});
 
   /// Alarms that started between [after] and [before], newest first, or
   /// with [byPriority] the most urgent first. [minPriority] (1 to 4) and
@@ -1932,8 +1937,11 @@ class ApiClient
   ///
   /// When the reader stops, the connection closes, also while it is still
   /// being made, and whatever happens to it afterwards is nobody's error.
+  ///
+  /// [onOpen] runs once the server has answered with the stream, unless
+  /// the reader stopped first.
   @override
-  Stream<VmsEvent> events() {
+  Stream<VmsEvent> events({void Function()? onOpen}) {
     // Not a generator: one that stops while it waits for the answer never
     // reads it, so the connection would stay open with nobody reading it,
     // and a failure after that would be reported as nobody's.
@@ -1995,6 +2003,7 @@ class ApiClient
             },
             onDone: out.close,
           );
+      onOpen?.call();
     }
 
     out = StreamController<VmsEvent>(

@@ -334,11 +334,13 @@ class FleetSource
   /// back: the board opens live events before it catches up, so it can't
   /// wait for that to tell. While such a server doesn't answer it is left
   /// out, and the stream ends after [retryAfter], so the board tries it
-  /// again and catches up.
+  /// again and catches up. [onOpen] runs when the first server's stream
+  /// opens.
   @override
-  Stream<VmsEvent> events() {
+  Stream<VmsEvent> events({void Function()? onOpen}) {
     final subs = <StreamSubscription<VmsEvent>>[];
     Timer? retry;
+    var opened = false;
     late final StreamController<VmsEvent> out;
     void stop() {
       retry?.cancel();
@@ -367,15 +369,23 @@ class FleetSource
             if (subs.isEmpty) end();
           }
 
-          sub = s.source.events().listen(
-            (e) {
-              final mapped = event(s, e);
-              if (mapped != null) out.add(mapped);
-            },
-            onError: (Object e) => away ? leave() : end(e),
-            onDone: away ? leave : end,
-            cancelOnError: true,
-          );
+          sub = s.source
+              .events(
+                onOpen: () {
+                  if (opened || out.isClosed) return;
+                  opened = true;
+                  onOpen?.call();
+                },
+              )
+              .listen(
+                (e) {
+                  final mapped = event(s, e);
+                  if (mapped != null) out.add(mapped);
+                },
+                onError: (Object e) => away ? leave() : end(e),
+                onDone: away ? leave : end,
+                cancelOnError: true,
+              );
           subs.add(sub);
         }
       },

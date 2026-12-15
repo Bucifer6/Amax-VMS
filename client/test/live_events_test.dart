@@ -31,7 +31,8 @@ class _Server {
   /// nothing more, 'ping' sends a comment every [pingEvery] for
   /// [pingFor], then ends; 'end' ends at once; 'no-headers' never sends
   /// its headers at all; 'late' sends its headers after 300 ms, then
-  /// does as 'silent'.
+  /// does as 'silent'; 'quiet' sends no event at all, only the comment
+  /// that it is connected and then pings, as a quiet server does.
   String events = 'silent';
   Duration pingEvery = const Duration(milliseconds: 200);
   Duration pingFor = const Duration(seconds: 2);
@@ -65,7 +66,7 @@ class _Server {
           res.bufferOutput = false;
           res.headers.contentType = ContentType('text', 'event-stream');
           res.write(': connected\n\n');
-          res.write(_event);
+          if (events != 'quiet') res.write(_event);
           await res.flush();
           switch (events) {
             case 'silent' || 'late':
@@ -83,7 +84,7 @@ class _Server {
                 hungUp++;
               }
               return;
-            case 'ping':
+            case 'ping' || 'quiet':
               final end = DateTime.now().add(pingFor);
               while (DateTime.now().isBefore(end)) {
                 await Future<void>.delayed(pingEvery);
@@ -235,6 +236,54 @@ void main() {
       // Reconnecting once the stream went quiet, then live again on the
       // new stream.
       expect(shown.take(2), [false, true]);
+    });
+  });
+
+  group('a quiet server', () {
+    test('is live as soon as its stream opens, with no event yet', () async {
+      final s = _Server()..events = 'quiet';
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't';
+      addTearDown(c.close);
+      final board = Board(c);
+      addTearDown(board.dispose);
+      await board.start();
+      await _until(() => board.live);
+      expect(board.live, isTrue);
+      expect(board.recent, isEmpty);
+      expect(s.eventConnections, 1);
+    });
+
+    test('says when its stream opened, and only once', () async {
+      final s = _Server()..events = 'quiet';
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't';
+      addTearDown(c.close);
+      var opened = 0;
+      final sub = c.events(onOpen: () => opened++).listen((_) {});
+      addTearDown(sub.cancel);
+      await _until(() => opened > 0);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(opened, 1);
+    });
+
+    test('a stream given up before it opens says nothing', () async {
+      final s = _Server()..events = 'late';
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't';
+      addTearDown(c.close);
+      var opened = 0;
+      final sub = c.events(onOpen: () => opened++).listen((_) {});
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      unawaited(sub.cancel());
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(opened, 0);
     });
   });
 

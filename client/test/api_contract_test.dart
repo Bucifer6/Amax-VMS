@@ -870,9 +870,9 @@ class _EventsOnly implements VmsSource {
       const MediaInfo(available: false, streams: []);
 
   @override
-  Stream<VmsEvent> events() async* {
+  Stream<VmsEvent> events({void Function()? onOpen}) async* {
     try {
-      yield* client.events();
+      yield* client.events(onOpen: onOpen);
     } finally {
       if (!done.isCompleted) done.complete();
     }

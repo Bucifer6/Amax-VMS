@@ -905,20 +905,40 @@ class Board extends ChangeNotifier {
 
   void _listen() {
     if (_disposed) return;
-    _sub = source.events().listen(
-      (e) {
-        if (!live) {
-          live = true;
-          _drops = 0;
-          _notify();
-        }
-        apply(e);
-      },
-      onError: (_) => _reconnect(),
-      onDone: _reconnect,
-      cancelOnError: true,
-    );
+    final stream = ++_streams;
+    var heard = false;
+    // Live once the stream is open: a quiet server may send no event for
+    // a long time, but the watchdog in [VmsSource.events] notices when
+    // even its signs of life stop.
+    void opened() {
+      if (stream != _streams || _disposed || live) return;
+      live = true;
+      _notify();
+    }
+
+    _sub = source
+        .events(onOpen: opened)
+        .listen(
+          (e) {
+            opened();
+            // The waits start again from the shortest only once an event
+            // came through: a stream that opens and fails at once still
+            // waits longer each time.
+            if (!heard) {
+              heard = true;
+              _drops = 0;
+            }
+            apply(e);
+          },
+          onError: (_) => _reconnect(),
+          onDone: _reconnect,
+          cancelOnError: true,
+        );
   }
+
+  /// Counts the live event streams opened, so a late word that an older
+  /// one opened is ignored.
+  int _streams = 0;
 
   /// Times in a row live events failed without an event coming through.
   int _drops = 0;
@@ -935,6 +955,8 @@ class Board extends ChangeNotifier {
 
   void _reconnect() {
     live = false;
+    // A late word that the stream that ended had opened changes nothing.
+    _streams++;
     _notify();
     _sub = null;
     if (_disposed) return;
