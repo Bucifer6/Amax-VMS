@@ -68,7 +68,8 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 // settings when the server restarts. With ?restart=1 the server then
 // restarts by itself, if it can. It replaces every user and setting, so
 // unless the admin signed in moments ago it asks for their password again,
-// in the X-Confirm-Password and X-Confirm-Code headers.
+// in the X-Confirm-Password and X-Confirm-Code headers. The server's
+// history stays, and every session ends (see store.ApplyRestore).
 func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	if s.DataDir == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "restoring is not available on this server"})

@@ -145,10 +145,10 @@ func serve(ctx context.Context, args []string) error {
 	recent := logbuf.New(3000)
 	log := slog.New(slog.NewTextHandler(io.MultiWriter(out, recent), nil))
 
-	// A settings backup restored from the app replaces the database, key
-	// and certificate before anything opens them.
-	if ok, err := store.ApplyRestore(cfg.DataDir); errors.Is(err, store.ErrAuditNotKept) {
-		log.Warn("restored a settings backup", "err", err)
+	// A settings backup restored from the app replaces the settings, key
+	// and certificate before anything opens them, and keeps the history.
+	if ok, err := store.ApplyRestore(cfg.DataDir); errors.Is(err, store.ErrRestoreNotApplied) {
+		log.Error("did not restore the settings backup; its files are in a restore-failed folder in the data directory", "err", err)
 	} else if err != nil {
 		return fmt.Errorf("restore settings backup: %w", err)
 	} else if ok {
