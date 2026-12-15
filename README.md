@@ -847,7 +847,13 @@ these alarms like any other. Points appear as `point.changed` events.
   `<prefix>/<event type>` as JSON. The server keeps one session on the
   broker for each integration (client id `amaxvms-<id>-...`, clean session
   off), so messages sent with QoS 1 while it was disconnected or restarting
-  are handed over when it is back. The client id changes with the topics,
+  are handed over when it is back. A QoS 1 message is acknowledged only
+  once the server has recorded it. If it can't (the database is busy or
+  the disk is full), the server connects again and the broker sends the
+  message again; that brings the point's alarms in line even if its state
+  was saved the first time. A message that can never be recorded, such as
+  one whose topic is too long for a point, is acknowledged and skipped.
+  The client id changes with the topics,
   and differs on a server restored from a backup onto another computer.
   Changing the topics or the broker, turning the integration off or
   deleting it drops the old session on the broker, and a message on a

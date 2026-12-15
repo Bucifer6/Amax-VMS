@@ -337,10 +337,12 @@ func (s *Server) SetVirtualPoint(ctx context.Context, pointID int64, state strin
 }
 
 // PointSink is the integrations manager's sink.
-func (s *Server) PointSink(ctx context.Context, integrationID int64, u integrations.Update) {
-	if err := s.applyPoint(ctx, integrationID, u); err != nil && ctx.Err() == nil {
+func (s *Server) PointSink(ctx context.Context, integrationID int64, u integrations.Update) error {
+	err := s.applyPoint(ctx, integrationID, u)
+	if err != nil && ctx.Err() == nil {
 		s.Log.Warn("integrations: cannot record point", "integration", integrationID, "point", u.Key, "err", err)
 	}
+	return err
 }
 
 // applyPoint saves a change, tells clients, and raises or ends the point's
@@ -362,6 +364,10 @@ func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrat
 		}
 		if ok {
 			changed = []store.Point{p}
+		} else if u.Again {
+			// Sent again because it may not have been recorded in full:
+			// the state was, so its alarms may not have been.
+			return s.pointAlarms(ctx, p)
 		}
 	}
 	for _, p := range changed {
@@ -375,11 +381,20 @@ func (s *Server) applyPoint(ctx context.Context, integrationID int64, u integrat
 			data[rules.RuleHops] = hops
 		}
 		s.publishAt(PointChanged, 0, p.Changed, data)
-		for _, cam := range pointCameras(p) {
-			for kind, on := range pointAlarmKinds(p) {
-				if err := s.pointAlarm(ctx, cam, kind, p, on); err != nil {
-					return err
-				}
+		if err := s.pointAlarms(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pointAlarms raises or ends a point's alarms, on its cameras, as its
+// state says. An alarm already open isn't raised again.
+func (s *Server) pointAlarms(ctx context.Context, p store.Point) error {
+	for _, cam := range pointCameras(p) {
+		for kind, on := range pointAlarmKinds(p) {
+			if err := s.pointAlarm(ctx, cam, kind, p, on); err != nil {
+				return err
 			}
 		}
 	}

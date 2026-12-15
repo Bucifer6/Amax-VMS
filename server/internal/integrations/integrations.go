@@ -27,10 +27,17 @@ type Update struct {
 	// Reset puts every point of the integration back to normal.
 	Reset bool
 	At    time.Time
+	// Again says the source sent it again because an earlier try may not
+	// have been recorded in full (an MQTT message the broker sends again,
+	// unacknowledged). The point's alarms are then brought in line with
+	// its state even if the state is unchanged.
+	Again bool
 }
 
-// Sink records updates: it saves the point, tells clients and raises alarms.
-type Sink func(ctx context.Context, integrationID int64, u Update)
+// Sink records updates: it saves the point, tells clients and raises
+// alarms. It returns an error if the update wasn't recorded in full, so
+// a source that can send it again (MQTT, QoS 1) does.
+type Sink func(ctx context.Context, integrationID int64, u Update) error
 
 // Store is what the manager reads and writes.
 type Store interface {
@@ -267,13 +274,14 @@ func (m *Manager) connected(id int64, err error) {
 
 func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg) {
 	log := m.Log.With("integration", in.ID, "name", in.Name)
-	emit := func(u Update) {
+	emit := func(u Update) error {
 		if u.At.IsZero() {
 			u.At = time.Now().UTC()
 		}
 		if m.Sink != nil {
-			m.Sink(ctx, in.ID, u)
+			return m.Sink(ctx, in.ID, u)
 		}
+		return nil
 	}
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
@@ -281,7 +289,9 @@ func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg
 		var err error
 		switch in.Type {
 		case store.IntegrationSerial:
-			err = runSerial(ctx, in, emit, func(line string) {
+			// A panel can't send a line again; the sink logs what it
+			// couldn't record.
+			err = runSerial(ctx, in, func(u Update) { _ = emit(u) }, func(line string) {
 				m.heard(ctx, in.ID)
 				m.setStatus(in.ID, func(s *Status) {
 					s.Lines = append(s.Lines, line)
