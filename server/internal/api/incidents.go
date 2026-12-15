@@ -625,6 +625,14 @@ func (s *Server) deleteIncidentItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
 		return
 	}
+	// An alarm or clip keeps its video for the incident. An admin taking
+	// out one someone else added is asked for their password again, unless
+	// they signed in moments ago, so a stolen session can't let that video
+	// go.
+	if it.BookmarkID != 0 && v.Status != store.IncidentClosed && !strings.EqualFold(it.AddedBy, p.Name) &&
+		!s.confirmIdentity(w, r, "", "", "remove video someone else added to an incident") {
+		return
+	}
 	camsBefore, err := s.Store.IncidentCameras(ctx, v.ID)
 	if err != nil {
 		s.internalError(w, "remove from incident", err)
@@ -655,6 +663,13 @@ func (s *Server) deleteIncidentItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteIncident(w http.ResponseWriter, r *http.Request) {
 	v, _, ok := s.incidentFor(w, r)
 	if !ok {
+		return
+	}
+	// The alarms and clips in it keep their video for it. Deleting one
+	// that does asks for the admin's password again, unless they signed
+	// in moments ago, so a stolen session can't let that video go.
+	if slices.ContainsFunc(v.Items, func(it store.IncidentItem) bool { return it.BookmarkID != 0 }) &&
+		!s.confirmIdentity(w, r, "", "", "delete an incident that keeps video") {
 		return
 	}
 	ctx := r.Context()

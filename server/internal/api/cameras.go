@@ -98,16 +98,29 @@ func viewOf(c store.Camera) cameraView {
 }
 
 // deleteCamera removes a camera, and the media server stops its streams.
+// Its recordings stay, for the server's retention. As that stops it
+// recording, it asks for the admin's password again, unless they signed
+// in moments ago (confirmIdentity), when the camera was recording or
+// kept its video longer than the server does.
 func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
-	name := ""
-	if cam, err := s.Store.Camera(r.Context(), id); err == nil {
-		name = cam.Name
+	cam, err := s.Store.Camera(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+		return
 	}
-	err := s.Store.DeleteCamera(r.Context(), id)
+	if err != nil {
+		s.internalError(w, "read camera", err)
+		return
+	}
+	name := cam.Name
+	if store.KeepsLessVideo(cam, cam.Removed(), s.videoDays()) && !s.confirmIdentity(w, r, "", "", "remove a camera") {
+		return
+	}
+	err = s.Store.DeleteCamera(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
 		return
@@ -123,7 +136,35 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// updateCamera renames a camera or moves it to another group.
+// videoDays is how long the server keeps recordings, as cameras without
+// a retention of their own and removed cameras do.
+func (s *Server) videoDays() int {
+	if s.Media != nil {
+		return s.Media.Settings().RetentionDays
+	}
+	return 30
+}
+
+// cameraUpdateError answers for an error from changing a camera and
+// reports whether there was none.
+func (s *Server) cameraUpdateError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadLocation), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadRecordStreams), errors.Is(err, store.ErrBadRecordMode), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics), errors.Is(err, store.ErrBadTemplate):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	default:
+		s.internalError(w, "update camera", err)
+	}
+	return false
+}
+
+// updateCamera renames a camera or moves it to another group, or changes
+// how it records. A change that keeps less of its video (see
+// store.KeepsLessVideo) asks for the admin's password again, unless they
+// signed in moments ago (confirmIdentity).
 func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -185,16 +226,16 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// What would be refused anyway is, before the password is asked for.
+	after, err := s.Store.CameraAfterUpdate(r.Context(), before, up)
+	if !s.cameraUpdateError(w, err) {
+		return
+	}
+	if store.KeepsLessVideo(before, after, s.videoDays()) && !s.confirmIdentity(w, r, "", "", "keep less video") {
+		return
+	}
 	cam, err := s.Store.UpdateCamera(r.Context(), id, up)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
-		return
-	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadLocation), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadRecordStreams), errors.Is(err, store.ErrBadRecordMode), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics), errors.Is(err, store.ErrBadTemplate):
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	case err != nil:
-		s.internalError(w, "update camera", err)
+	if !s.cameraUpdateError(w, err) {
 		return
 	}
 	if cam.RecordingOff != before.RecordingOff || cam.RecordStreams != before.RecordStreams || up.SetSchedule || cam.RecordTemplate != before.RecordTemplate || cam.RecordMode != before.RecordMode {

@@ -141,18 +141,48 @@ func readTemplates(ctx context.Context, q queryRower) ([]RecordingTemplate, erro
 // that cameras use without saying where they go fails with
 // ErrTemplateInUse. It returns the templates and the cameras it moved.
 func (s *Store) SetRecordingTemplates(ctx context.Context, ts []RecordingTemplate, reassign map[string]string) ([]RecordingTemplate, []TemplateMove, error) {
-	ts, err := CleanRecordingTemplates(ts)
-	if err != nil {
-		return nil, nil, err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback()
-	old, err := readTemplates(ctx, tx)
+	ts, _, moves, err := planTemplates(ctx, tx, ts, reassign)
 	if err != nil {
 		return nil, nil, err
+	}
+	b, err := json.Marshal(ts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, templatesKey, string(b)); err != nil {
+		return nil, nil, err
+	}
+	for _, m := range moves {
+		if _, err := tx.ExecContext(ctx, `UPDATE cameras SET record_template = ? WHERE id = ?`, m.To, m.CameraID); err != nil {
+			return nil, nil, err
+		}
+	}
+	return ts, moves, tx.Commit()
+}
+
+// querier reads from the database or a transaction.
+type querier interface {
+	queryRower
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// planTemplates works out what SetRecordingTemplates does, without
+// changing anything: the templates as they will be saved, the ones saved
+// now, and the cameras that move. It fails as SetRecordingTemplates
+// does.
+func planTemplates(ctx context.Context, q querier, ts []RecordingTemplate, reassign map[string]string) (_, old []RecordingTemplate, moves []TemplateMove, err error) {
+	ts, err = CleanRecordingTemplates(ts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	old, err = readTemplates(ctx, q)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	// Match each template to the one it was: by id, then by name.
 	was := make([]int, len(ts))
@@ -173,7 +203,7 @@ func (s *Store) SetRecordingTemplates(ctx context.Context, ts []RecordingTemplat
 		}
 		b := make([]byte, 6)
 		if _, err := rand.Read(b); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		ts[i].ID = "sch_" + hex.EncodeToString(b)
 	}
@@ -202,23 +232,22 @@ func (s *Store) SetRecordingTemplates(ctx context.Context, ts []RecordingTemplat
 		if to != "" {
 			k := findTemplate(ts, to)
 			if k < 0 {
-				return nil, nil, fmt.Errorf("%w: cameras on %q cannot move to %q: there is no schedule called that", ErrBadTemplate, old[j].Name, to)
+				return nil, nil, nil, fmt.Errorf("%w: cameras on %q cannot move to %q: there is no schedule called that", ErrBadTemplate, old[j].Name, to)
 			}
 			to = ts[k].Name
 		}
 		dest[j] = to
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, name, record_template FROM cameras WHERE record_template != '' ORDER BY name, id`)
+	rows, err := q.QueryContext(ctx, `SELECT id, name, record_template FROM cameras WHERE record_template != '' ORDER BY name, id`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	var moves []TemplateMove
 	inUse := map[int][]string{}
 	for rows.Next() {
 		var m TemplateMove
 		if err := rows.Scan(&m.CameraID, &m.Camera, &m.From); err != nil {
 			rows.Close()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		switch j := findTemplate(old, m.From); {
 		case j >= 0 && gone[j]:
@@ -234,29 +263,17 @@ func (s *Store) SetRecordingTemplates(ctx context.Context, ts []RecordingTemplat
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for j := range old {
 		if names := inUse[j]; len(names) > 0 {
 			if len(names) > 5 {
 				names = append(names[:5:5], fmt.Sprintf("%d more", len(names)-5))
 			}
-			return nil, nil, fmt.Errorf("%w: %q is used by %s; move them to another schedule first", ErrTemplateInUse, old[j].Name, strings.Join(names, ", "))
+			return nil, nil, nil, fmt.Errorf("%w: %q is used by %s; move them to another schedule first", ErrTemplateInUse, old[j].Name, strings.Join(names, ", "))
 		}
 	}
-	b, err := json.Marshal(ts)
-	if err != nil {
-		return nil, nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, templatesKey, string(b)); err != nil {
-		return nil, nil, err
-	}
-	for _, m := range moves {
-		if _, err := tx.ExecContext(ctx, `UPDATE cameras SET record_template = ? WHERE id = ?`, m.To, m.CameraID); err != nil {
-			return nil, nil, err
-		}
-	}
-	return ts, moves, tx.Commit()
+	return ts, old, moves, nil
 }
 
 func findTemplate(ts []RecordingTemplate, name string) int {
