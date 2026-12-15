@@ -781,9 +781,10 @@ Finder modeSwitch(String label) => find.descendant(
   matching: find.text(label),
 );
 
+/// Picks a layout by its name ("2×2", "6 tiles") from the layout button.
 Future<void> pickLayout(WidgetTester tester, String name) async {
   await tester.tap(find.byTooltip('Layout'));
   await tester.pumpAndSettle();
-  await tester.tap(find.textContaining('$name  ·').last);
+  await tester.tap(find.text(name).last);
   await tester.pumpAndSettle();
 }

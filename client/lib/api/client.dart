@@ -430,6 +430,14 @@ abstract interface class CameraLensSource {
   Future<void> setCameraIrLamp(int cameraId, String state);
 }
 
+/// How far the apps turn a camera's picture, for a camera that can't turn
+/// it itself (admins). Recording and streams carry on untouched.
+abstract interface class CameraTurnSource {
+  /// Turns the picture [turn] degrees clockwise (0, 90, 180 or 270)
+  /// wherever the apps show it. Answers with the camera as it is now.
+  Future<Camera> setCameraTurn(int cameraId, int turn);
+}
+
 /// A camera's own IP settings (admins).
 abstract interface class CameraNetworkSource {
   Future<CameraNetworkReply> cameraNetwork(int cameraId);
@@ -971,6 +979,7 @@ class ApiClient
         AlarmLifecycleSource,
         CameraDeviceSource,
         CameraLensSource,
+        CameraTurnSource,
         SetupSource,
         ActionSource,
         TileActionSource,
@@ -3485,6 +3494,15 @@ class ApiClient
     'PUT',
     '/api/v1/cameras/$cameraId/settings/ir-lamp',
     body: {'state': state},
+  );
+
+  @override
+  Future<Camera> setCameraTurn(int cameraId, int turn) async => Camera.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/cameras/$cameraId/turn',
+      body: {'turn': turn},
+    ) as Map<String, dynamic>,
   );
 
   @override

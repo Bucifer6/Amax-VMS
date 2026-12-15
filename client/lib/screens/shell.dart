@@ -382,6 +382,14 @@ class _HomeShellState extends State<HomeShell> {
     _go(_Page.incidents);
   }
 
+  /// Opens Edit layouts over the view grid, from any page.
+  void _openLayouts() {
+    _toGrid();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _live.editLayouts();
+    });
+  }
+
   /// Back to the live view grid, for a command that changes it.
   void _toGrid() {
     if (_review != null) setState(() => _review = null);
@@ -588,6 +596,15 @@ class _HomeShellState extends State<HomeShell> {
               _toGrid();
             },
           ),
+      if (grid)
+        PaletteCommand(
+          group: 'Views',
+          label: 'Edit layouts',
+          detail: 'The layouts the layout button offers',
+          icon: Icons.dashboard_customize_outlined,
+          keywords: 'layout grid tiles join split merge columns rows',
+          run: _openLayouts,
+        ),
       for (final t in board.tiles) ...[
         PaletteCommand(
           group: 'Cameras',

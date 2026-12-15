@@ -305,7 +305,7 @@ class CameraPage extends StatelessWidget {
                     if (board.source is CameraDeviceSource)
                       const PopupMenuItem(
                         value: 'device',
-                        child: Text('Image and streams'),
+                        child: Text('Image, rotation and streams'),
                       ),
                     const PopupMenuItem(
                       value: 'remove',

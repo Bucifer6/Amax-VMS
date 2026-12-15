@@ -186,6 +186,8 @@ class FleetSource
         EventPrefsSource,
         PtzSource,
         CameraDeviceSource,
+        CameraLensSource,
+        CameraTurnSource,
         CameraNetworkSource,
         SetupSource,
         BookmarkSource,
@@ -997,6 +999,36 @@ class FleetSource
       gop: gop,
       quality: quality,
     );
+  }
+
+  // ---- CameraLensSource ----
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) {
+    final (l, id) = _cam<CameraLensSource>(cameraId);
+    return l.cameraFocus(id, action);
+  }
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree) {
+    final (l, id) = _cam<CameraLensSource>(cameraId);
+    return l.setCameraRotation(id, rotate, degree);
+  }
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) {
+    final (l, id) = _cam<CameraLensSource>(cameraId);
+    return l.setCameraIrLamp(id, state);
+  }
+
+  // ---- CameraTurnSource ----
+
+  @override
+  Future<Camera> setCameraTurn(int cameraId, int turn) async {
+    final site = siteOf(cameraId);
+    final c = await _as<CameraTurnSource>(site)
+        .setCameraTurn(site.local(cameraId), turn);
+    return site.camera(c);
   }
 
   // ---- CameraNetworkSource ----

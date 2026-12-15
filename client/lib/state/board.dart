@@ -605,6 +605,10 @@ class Board extends ChangeNotifier {
     return _tileById[cameraId];
   }
 
+  /// How far the apps turn a camera's picture, clockwise: 0, 90, 180 or
+  /// 270 (see [Camera.turn]).
+  int turnOf(int cameraId) => tile(cameraId)?.camera.turn ?? 0;
+
   List<CameraTile> _tiles() {
     final now = DateTime.now();
     final until = _tilesUntil;

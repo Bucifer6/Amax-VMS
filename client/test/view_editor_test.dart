@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/view_editor.dart';
 import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/views.dart';
+import 'package:amax_vms/ui/layout_canvas.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/tile_actions.dart';
 import 'package:amax_vms/ui/widgets.dart';
@@ -167,11 +170,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('9 tiles  ·  1 cameras'), findsOneWidget);
 
-    // Tap tile 1 then tile 5: the four top-left squares are picked.
-    await tester.tap(find.text('1'));
-    await tester.tap(find.text('5'));
+    // Drag from tile 1 to tile 5: the four top-left squares are picked.
+    final area = tester.getRect(find.byKey(LayoutCanvas.drawingKey));
+    final square = Size(area.width / 3, area.height / 3);
+    await tester.dragFrom(
+      area.topLeft + Offset(square.width / 2, square.height / 4),
+      Offset(square.width, square.height),
+    );
     await tester.pump();
-    await tester.tap(find.text('Merge'));
+    expect(find.text('4 tiles picked.'), findsOneWidget);
+    await tester.tap(find.text('Join tiles'));
     await tester.pumpAndSettle();
     expect(find.text('6 tiles  ·  1 cameras'), findsOneWidget);
 
@@ -191,6 +199,70 @@ void main() {
     expect(view.layout, TileLayout.grid(3), reason: 'the original is kept');
   });
 
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    for (final size in const [Size(960, 600), Size(1024, 600)]) {
+      final where = '${size.width.round()}×${size.height.round()}';
+      testWidgets('the view editor scrolls at 200% text in a short $where '
+          'window on ${platform.name}', (tester) async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        setSize(tester, size);
+        final view = CameraView(name: 'Yard', columns: 3, cells: [1]);
+        ViewEdit? got;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.dark),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async => got = await editView(
+                  context,
+                  view: view,
+                  cameras: const [],
+                  layouts: LayoutList.defaults,
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        // Nothing overflowed (the test fails if it did), the drawing keeps
+        // a usable height, and the buttons stay in view below it.
+        final drawing = find.byKey(LayoutCanvas.drawingKey);
+        expect(
+          tester.getSize(drawing).height,
+          greaterThanOrEqualTo(LayoutCanvas.minDrawingHeight),
+        );
+        expect(
+          tester.getRect(find.text('Save view')).bottom,
+          lessThan(size.height),
+        );
+        // The drawing scrolls into view, and a drag on it picks tiles
+        // rather than scrolling the dialog.
+        await tester.ensureVisible(drawing);
+        await tester.pumpAndSettle();
+        final area = tester.getRect(drawing);
+        final square = Size(area.width / 3, area.height / 3);
+        await tester.dragFrom(
+          area.topLeft + Offset(square.width / 2, square.height / 2),
+          Offset(square.width, square.height),
+        );
+        await tester.pump();
+        expect(find.text('4 tiles picked.'), findsOneWidget);
+        await tester.ensureVisible(find.text('Join tiles'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Join tiles'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save view'));
+        await tester.pumpAndSettle();
+        expect(got!.view.layout.presetName, '1 + 5');
+      });
+    }
+  }
+
   testWidgets('live page: layout picker, editor and tile quick actions', (
     tester,
   ) async {
@@ -209,7 +281,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await pickLayout(tester, '1 + 5');
+    await pickLayout(tester, '6 tiles');
     expect(views.current.layout.tiles, hasLength(6));
     expect(views.current.cells.first, 1);
 

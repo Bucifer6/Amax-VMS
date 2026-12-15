@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -191,12 +192,16 @@ func (s *Server) getCameraSettings(w http.ResponseWriter, r *http.Request) {
 		out["streams"] = list
 	}
 	if l, ok := s.Settings.(CameraLens); ok {
-		if lens, err := l.Lens(ctx, cam); err == nil {
-			if err := lens.RotateError(); err != nil {
-				s.Log.Info("cannot read rotation", "camera", id, "err", err)
-			}
-			out["lens"] = lens
+		// A lens that can't be read at all still says why its rotation
+		// can't be, rather than looking like a camera without rotation.
+		lens, err := l.Lens(ctx, cam)
+		if err != nil {
+			lens = onvif.LensUnreadable(err)
 		}
+		if err := lens.RotateError(); err != nil {
+			s.Log.Info("cannot read rotation", "camera", id, "err", err)
+		}
+		out["lens"] = lens
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -269,7 +274,8 @@ func (s *Server) cameraFocus(w http.ResponseWriter, r *http.Request) {
 // or far, before the server stops it.
 var FocusMoveTimeout = 5 * time.Second
 
-// focusStops holds each camera's pending focus stop.
+// focusStops holds one pending call per camera, such as a focus stop: a
+// new one replaces the one waiting.
 type focusStops struct {
 	mu     sync.Mutex
 	timers map[int64]*time.Timer
@@ -353,7 +359,115 @@ func (s *Server) setCameraOrientation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "camera.rotation", fmt.Sprintf("camera %d %s %d", cam.ID, body.Mode, body.Degree))
+	// A quarter turn swaps the picture's width and height, and the apps
+	// place privacy covers, detection boxes and click to centre by the
+	// stream sizes kept here. Read them again: now, or once a camera that
+	// restarts to turn is back.
+	if mayReshape(turnedBy(lens.Rotate, lens.Degree), turnedBy(body.Mode, body.Degree)) {
+		if lens.RotateReboot {
+			s.rereadAfterTurn(cam.ID, TurnRereadWaits)
+		} else {
+			rctx, rcancel := context.WithTimeout(r.Context(), 20*time.Second)
+			if _, err := s.rereadStreamSizes(rctx, cam.ID); err != nil {
+				s.Log.Info("cannot read stream sizes after turning the picture", "camera", cam.ID, "err", err)
+				s.rereadAfterTurn(cam.ID, TurnRereadWaits)
+			}
+			rcancel()
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// turnedBy is how far a camera's rotation turns its picture, in degrees:
+// 0 for OFF, the angle for ON (180 without one, as ONVIF has it), and -1
+// for AUTO, where the camera chooses.
+func turnedBy(mode string, degree int) int {
+	switch strings.ToUpper(strings.TrimSpace(mode)) {
+	case "ON":
+		if degree <= 0 || degree >= 360 {
+			return 180
+		}
+		return degree
+	case "AUTO":
+		return -1
+	}
+	return 0
+}
+
+// mayReshape reports whether turning a picture from one angle to another
+// (as turnedBy gives them) can swap its width and height: by a quarter
+// turn, by an angle that is not a whole quarter, or as the camera chooses.
+func mayReshape(from, to int) bool {
+	if from < 0 || to < 0 || from%90 != 0 || to%90 != 0 {
+		return true
+	}
+	return (from/90)%2 != (to/90)%2
+}
+
+// TurnRereadWaits are how long the server waits, one after another, to
+// read a camera's stream sizes again after it turned its picture and has
+// to restart, or did not answer at once: until the sizes change, or the
+// waits run out.
+var TurnRereadWaits = []time.Duration{45 * time.Second, 30 * time.Second, 45 * time.Second, time.Minute, 2 * time.Minute}
+
+// rereadAfterTurn reads a camera's stream sizes again after each of
+// waits in turn, until they change. A later turn of the same camera
+// replaces the reads still to come.
+func (s *Server) rereadAfterTurn(id int64, waits []time.Duration) {
+	if len(waits) == 0 {
+		return
+	}
+	s.turnReads.arm(id, waits[0], func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		changed, err := s.rereadStreamSizes(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return
+		}
+		if err != nil {
+			s.Log.Info("cannot read stream sizes after turning the picture", "camera", id, "err", err)
+		}
+		if !changed {
+			s.rereadAfterTurn(id, waits[1:])
+		}
+	})
+}
+
+// rereadStreamSizes reads the sizes of a camera's streams from the camera
+// and saves those that changed, as after its picture turned a quarter.
+// When any did, the media server is told and open apps hear of it as a
+// camera.changed with what "rotation", so they place what they draw on
+// the picture by the new shape. It reports whether any changed.
+func (s *Server) rereadStreamSizes(ctx context.Context, id int64) (bool, error) {
+	cam, err := s.Store.Camera(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	list, err := s.Settings.Encoders(ctx, cam)
+	if err != nil {
+		return false, err
+	}
+	var changed []string
+	var saveErr error
+	for _, e := range list {
+		for _, st := range cam.Streams {
+			if st.ProfileToken != e.Profile || e.Width <= 0 || e.Height <= 0 || st.Width == e.Width && st.Height == e.Height {
+				continue
+			}
+			if err := s.Store.SetStreamFormat(ctx, id, st.ProfileToken, e.Width, e.Height, 0, 0); err != nil {
+				saveErr = err
+				continue
+			}
+			changed = append(changed, fmt.Sprintf("%s %dx%d to %dx%d", st.ProfileToken, st.Width, st.Height, e.Width, e.Height))
+		}
+	}
+	if len(changed) == 0 {
+		return false, saveErr
+	}
+	s.Log.Info("stream sizes changed with the picture's rotation", "camera", id, "streams", strings.Join(changed, ", "))
+	s.syncMedia(ctx)
+	s.publish(events.CameraChanged, id, map[string]any{"name": cam.Name, "what": "rotation"})
+	return true, saveErr
 }
 
 // setCameraIRLamp switches a camera's IR lamp On, Off or Auto.

@@ -151,6 +151,9 @@ type Server struct {
 	play playbackClient
 	// focus stops focus moves the app didn't stop.
 	focus focusStops
+	// turnReads read a camera's stream sizes again once it is back from
+	// restarting to turn its picture (see rereadAfterTurn).
+	turnReads focusStops
 
 	setupMu sync.Mutex
 	// pointsMu makes each point change, with the alarms it starts and

@@ -1321,7 +1321,11 @@ class _OneSite extends _Source {
 
 /// A server whose cameras' network, image and stream settings can be read.
 class _SettingsSource extends _Source
-    implements CameraNetworkSource, CameraDeviceSource, CameraLensSource {
+    implements
+        CameraNetworkSource,
+        CameraDeviceSource,
+        CameraLensSource,
+        CameraTurnSource {
   final _device = FakeDevice(quality: 6);
 
   @override
@@ -1422,6 +1426,10 @@ class _SettingsSource extends _Source
 
   @override
   Future<void> setCameraIrLamp(int cameraId, String state) async {}
+
+  @override
+  Future<Camera> setCameraTurn(int cameraId, int turn) async =>
+      (await cameras()).firstWhere((c) => c.id == cameraId);
 
   @override
   Future<void> setPicture(int cameraId, PictureSettings change) async {}

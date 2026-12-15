@@ -98,11 +98,28 @@ class Camera {
     this.videoEncryption = '',
     this.plainVideo = false,
     this.site = '',
+    this.turn = 0,
+    this.serverTurns = true,
   });
 
   /// The server the camera is on, by the name the user gave it, when the
   /// app is signed in to several; empty with one server.
   final String site;
+
+  /// How far the apps turn the camera's picture, clockwise: 0, 90, 180 or
+  /// 270, for a camera that can't turn it itself. Recordings and exported
+  /// clips stay as the camera sends them.
+  final int turn;
+
+  /// False when the camera's server can't turn pictures in the apps: one
+  /// from 0.19.1 or before, which sends no `turn` with its cameras.
+  final bool serverTurns;
+
+  /// [j] as a turn the apps can show: 0, 90, 180 or 270, else 0.
+  static int turnOf(Object? j) {
+    final t = j is num && j == j.roundToDouble() ? j.toInt() : 0;
+    return const {0, 90, 180, 270}.contains(t) ? t : 0;
+  }
 
   /// The same camera under another [id] and [site], as the app shows
   /// cameras from several servers side by side.
@@ -130,6 +147,8 @@ class Camera {
     controlEncryption: controlEncryption,
     videoEncryption: videoEncryption,
     plainVideo: plainVideo,
+    turn: turn,
+    serverTurns: serverTurns,
   );
 
   /// How the server controls the camera: "https", "http", or "" when the
@@ -214,6 +233,8 @@ class Camera {
     controlEncryption: (j['encryption'] as Map?)?['control'] as String? ?? '',
     videoEncryption: (j['encryption'] as Map?)?['video'] as String? ?? '',
     plainVideo: j['plain_video'] as bool? ?? false,
+    turn: turnOf(j['turn']),
+    serverTurns: j.containsKey('turn'),
     privacy: j['privacy'] is Map
         ? Privacy.fromJson((j['privacy'] as Map).cast<String, dynamic>())
         : null,
@@ -3690,6 +3711,8 @@ class CameraLens {
     this.degree = 0,
     this.rotateModes = const [],
     this.degrees = const [],
+    this.rotateReboot = false,
+    this.rotateProblem = '',
     this.irLamp = const [],
   });
 
@@ -3706,26 +3729,77 @@ class CameraLens {
   final List<String> rotateModes;
   final List<int> degrees;
 
+  /// True when the camera restarts to turn its picture.
+  final bool rotateReboot;
+
+  /// Why the camera's own rotation is not offered, in a sentence; empty
+  /// when it is.
+  final String rotateProblem;
+
+  /// [rotateProblem] for a camera whose settings could not be read.
+  static const unreadable = 'Could not read the camera\'s rotation.';
+
   /// IR lamp states it can be set to: On, Off, Auto.
   final List<String> irLamp;
 
   bool get canFocus => focusMove.isNotEmpty || focusAuto;
-  bool get canRotate => rotateModes.contains('ON') && degrees.isNotEmpty;
 
-  /// How far the picture is turned now, 0 when not.
-  int get turned => rotate == 'ON' ? degree : 0;
+  /// True when the camera can turn its own picture.
+  bool get canRotate => rotateModes.contains('ON');
+
+  /// True when the camera can choose how to turn its picture itself.
+  bool get canRotateAuto => rotateModes.contains('AUTO');
+
+  /// True when the camera offers any rotation of its own: turned by an
+  /// angle, or as it chooses.
+  bool get offersRotation => canRotate || canRotateAuto;
+
+  /// The angles the camera turns its picture by, from 1 to 359. ONVIF
+  /// says ON without a list of angles means half way round, so that is
+  /// 180 (the server says so too; this is in case one doesn't).
+  List<int> get rotateDegrees {
+    final list = {
+      for (final d in degrees)
+        if (d > 0 && d < 360) d,
+    }.toList()..sort();
+    return list.isEmpty && canRotate ? const [180] : list;
+  }
+
+  /// How far the picture is turned now, 0 when not. ON without an angle
+  /// is 180, as ONVIF has it.
+  int get turned => rotate != 'ON'
+      ? 0
+      : degree > 0 && degree < 360
+      ? degree
+      : 180;
+
+  /// The same, turned [rotate] (OFF, ON or AUTO) by [degree].
+  CameraLens rotated(String rotate, int degree) => CameraLens(
+    focusMove: focusMove,
+    focusAuto: focusAuto,
+    rotate: rotate,
+    degree: degree,
+    rotateModes: rotateModes,
+    degrees: degrees,
+    rotateReboot: rotateReboot,
+    rotateProblem: rotateProblem,
+    irLamp: irLamp,
+  );
 
   factory CameraLens.fromJson(Map<String, dynamic> j) => CameraLens(
     focusMove: j['focus_move'] as String? ?? '',
     focusAuto: j['focus_auto'] as bool? ?? false,
-    rotate: j['rotate'] as String? ?? '',
+    rotate: (j['rotate'] as String? ?? '').toUpperCase(),
     degree: (j['degree'] as num?)?.toInt() ?? 0,
     rotateModes: [
-      for (final s in (j['rotate_modes'] as List? ?? const [])) s as String,
+      for (final s in (j['rotate_modes'] as List? ?? const []))
+        (s as String).toUpperCase(),
     ],
     degrees: [
       for (final d in (j['degrees'] as List? ?? const [])) (d as num).toInt(),
     ],
+    rotateReboot: j['rotate_reboot'] as bool? ?? false,
+    rotateProblem: j['rotate_problem'] as String? ?? '',
     irLamp: [for (final s in (j['ir_lamp'] as List? ?? const [])) s as String],
   );
 }
@@ -3811,6 +3885,17 @@ class CameraDeviceSettings {
   final List<StreamSettings> streams;
   final String streamsError;
 
+  /// The same settings with [lens] in place of the camera's.
+  CameraDeviceSettings withLens(CameraLens lens) => CameraDeviceSettings(
+    webPage: webPage,
+    picture: picture,
+    pictureOptions: pictureOptions,
+    pictureError: pictureError,
+    streams: streams,
+    streamsError: streamsError,
+    lens: lens,
+  );
+
   factory CameraDeviceSettings.fromJson(Map<String, dynamic> j) =>
       CameraDeviceSettings(
         webPage: j['web_page'] as String? ?? '',
@@ -3830,9 +3915,11 @@ class CameraDeviceSettings {
             StreamSettings.fromJson((s as Map).cast<String, dynamic>()),
         ],
         streamsError: j['streams_error'] as String? ?? '',
+        // The server leaves the lens out when it could not read it at
+        // all, such as when the camera can't be reached.
         lens: j['lens'] is Map
             ? CameraLens.fromJson((j['lens'] as Map).cast<String, dynamic>())
-            : const CameraLens(),
+            : const CameraLens(rotateProblem: CameraLens.unreadable),
       );
 }
 

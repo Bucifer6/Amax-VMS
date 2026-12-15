@@ -1,6 +1,51 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
+import 'turned_picture.dart';
+
+/// A camera's video as the app shows it: [video] turned clockwise by
+/// [turn] (see [Camera.turn]), with the privacy [zones] the app covers
+/// drawn on the camera's own picture inside the turn, so they turn with
+/// it. The video is [width] by [height] as the camera sends it; [cover]
+/// is true when [video] fills its space rather than fitting inside it.
+/// Live video and playback both show a camera through it.
+class TurnedVideo extends StatelessWidget {
+  const TurnedVideo({
+    super.key,
+    required this.turn,
+    required this.width,
+    required this.height,
+    required this.video,
+    this.zones = const [],
+    this.cover = false,
+  });
+
+  final int turn;
+  final int width, height;
+  final Widget video;
+  final List<Zone> zones;
+  final bool cover;
+
+  @override
+  Widget build(BuildContext context) => TurnedPicture(
+    turn: turn,
+    aspect: width > 0 && height > 0 ? width / height : 0,
+    child: zones.isEmpty
+        ? video
+        : Stack(
+            fit: StackFit.expand,
+            children: [
+              video,
+              PrivacyOverlay(
+                zones: zones,
+                videoWidth: width,
+                videoHeight: height,
+                cover: cover,
+              ),
+            ],
+          ),
+  );
+}
 
 /// Covers a camera's privacy zones on its video, for cameras that can't
 /// hide them themselves. The video is [videoWidth] by [videoHeight],

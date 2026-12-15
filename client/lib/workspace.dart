@@ -12,6 +12,7 @@ import 'state/servers.dart';
 import 'state/sessions.dart';
 import 'state/views.dart';
 import 'ui/privacy.dart';
+import 'ui/turned_picture.dart';
 import 'ui/widgets.dart';
 import 'video/live_video.dart';
 import 'web/web_page.dart';
@@ -72,6 +73,8 @@ class Workspace {
     final views =
         (saved == null ? null : Views.decode(saved, onSave: save)) ??
         Views.starter([for (final c in board.cameras) c.id], onSave: save);
+    // The layout button's layouts are this device's, whatever the server.
+    views.layouts = await const LayoutStore().open(readOnly: readOnlyViews);
     keepViewsInStep(
       board,
       views,
@@ -219,6 +222,7 @@ VmsActions workspaceActions(Workspace ws) {
       media: r.media,
       stream: ws.localStream(stream),
       privacy: appPrivacyZones(camera),
+      turn: camera.turn,
       title: camera.name.isEmpty ? 'Camera ${r.id}' : camera.name,
       startAt: at,
       canExport: r.user.canAcknowledge,
@@ -361,37 +365,53 @@ VmsActions workspaceActions(Workspace ws) {
       final smallPath = small == null || small.path == stream.path
           ? null
           : small.path;
-      final view = ValueListenableBuilder(
-        valueListenable: dataSaver,
-        builder: (context, saving, _) {
-          final path = saving && smallPath != null ? smallPath : stream.path;
-          return LiveVideo(
-            key: ValueKey('${r.client.base}$path'),
-            client: r.client,
-            webrtcPort: r.media.webrtcPort,
-            rtspsPort: r.media.rtspsPort,
-            iceServers: r.media.iceServers,
-            path: path,
-            cameraId: stream.cameraId,
-            fallbackPath: path == smallPath ? null : smallPath,
-            contain: full,
-          );
-        },
-      );
-      final hide = appPrivacyZones(board.tile(stream.cameraId)?.camera);
-      if (hide.isEmpty) return view;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          view,
-          PrivacyOverlay(
-            zones: hide,
-            videoWidth: stream.width,
-            videoHeight: stream.height,
-            cover: !full,
-          ),
-        ],
+      return turnedLiveVideo(
+        board,
+        stream,
+        full,
+        (contain) => ValueListenableBuilder(
+          valueListenable: dataSaver,
+          builder: (context, saving, _) {
+            final path = saving && smallPath != null ? smallPath : stream.path;
+            return LiveVideo(
+              key: ValueKey('${r.client.base}$path'),
+              client: r.client,
+              webrtcPort: r.media.webrtcPort,
+              rtspsPort: r.media.rtspsPort,
+              iceServers: r.media.iceServers,
+              path: path,
+              cameraId: stream.cameraId,
+              fallbackPath: path == smallPath ? null : smallPath,
+              contain: contain,
+            );
+          },
+        ),
       );
     },
+  );
+}
+
+/// Live video of a camera on [board] as the app shows it everywhere:
+/// turned as an admin set it for a camera that can't turn its own
+/// picture (see [Camera.turn]), with the privacy zones the app covers.
+/// [play] plays [stream], filling its space unless told to contain the
+/// whole picture: in a [full] view, and always when the picture is on its
+/// side, which fits inside whatever the tile.
+Widget turnedLiveVideo(
+  Board board,
+  StreamPath stream,
+  bool full,
+  Widget Function(bool contain) play,
+) {
+  final camera = board.tile(stream.cameraId)?.camera;
+  final turn = camera?.turn ?? 0;
+  final whole = full || TurnedPicture.sideways(turn);
+  return TurnedVideo(
+    turn: turn,
+    width: stream.width,
+    height: stream.height,
+    zones: appPrivacyZones(camera),
+    cover: !whole,
+    video: play(whole),
   );
 }

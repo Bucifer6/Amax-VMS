@@ -11,6 +11,7 @@ import '../state/groups.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
+import '../ui/turned_picture.dart';
 import '../ui/widgets.dart';
 import 'camera_clocks.dart' show driftText;
 import 'camera_device.dart';
@@ -22,7 +23,7 @@ import 'setup.dart' show CameraPasswordDialog, ReplaceCameraDialog;
 enum CameraSettingsTab {
   general('General', Icons.info_outline),
   network('Network', Icons.lan_outlined),
-  image('Image', Icons.tune),
+  image('Image and rotation', Icons.tune),
   streams('Streams', Icons.stream),
   recording('Recording', Icons.fiber_manual_record_outlined),
   analytics('Motion and AI', Icons.directions_run),
@@ -104,6 +105,24 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
     super.initState();
     final c = _camera;
     if (c != null) _draft = _makeDraft(c);
+    board.addListener(_followTurn);
+  }
+
+  /// Keeps the draft's turn as the camera's, once Turn in the app changes
+  /// it on the Image and rotation tab: the zone, line and privacy editors
+  /// then say the picture they show is not turned.
+  void _followTurn() {
+    final c = _camera, d = _draft;
+    if (c != null && d != null) d.turn = c.turn;
+  }
+
+  @override
+  void didUpdateWidget(CameraSettingsPage old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board) {
+      old.board.removeListener(_followTurn);
+      widget.board.addListener(_followTurn);
+    }
   }
 
   CameraDraft _makeDraft(Camera c) => CameraDraft.of(
@@ -123,6 +142,7 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
 
   @override
   void dispose() {
+    board.removeListener(_followTurn);
     _draft?.dispose();
     super.dispose();
   }
@@ -233,6 +253,14 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
           camera: cam,
           setup: src is SetupSource ? src as SetupSource : null,
         ),
+        // Rotation lives with the picture; this says where.
+        if (_tabs.contains(CameraSettingsTab.image)) ...[
+          const SizedBox(height: 8),
+          _RotationLink(
+            camera: cam,
+            onOpen: () => setState(() => _tab = CameraSettingsTab.image),
+          ),
+        ],
         const SizedBox(height: 24),
         if (widget.actions.editCamera != null)
           CameraGeneralFields(draft: draft),
@@ -258,6 +286,7 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
         live: board.media.fullStream(cam.id),
         video: widget.actions.video,
         ptz: widget.actions.ptz,
+        refresh: board.refresh,
       ),
       CameraSettingsTab.recording => form([
         CameraRecordingFields(draft: draft),
@@ -290,7 +319,7 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
         CameraPrivacyFields(draft: draft),
       ]),
       CameraSettingsTab.ptz => form([
-        _PtzTab(source: widget.actions.ptz!, cameraId: cam.id),
+        _PtzTab(source: widget.actions.ptz!, cameraId: cam.id, turn: cam.turn),
       ]),
       CameraSettingsTab.clock => form([
         _ClockTab(source: src as ClockSource, cameraId: cam.id),
@@ -572,6 +601,33 @@ class _DeviceSummaryState extends State<_DeviceSummary> {
       ),
     );
   }
+}
+
+/// Where to turn the picture of a camera mounted on its side or upside
+/// down, and how far the app turns it now.
+class _RotationLink extends StatelessWidget {
+  const _RotationLink({required this.camera, required this.onOpen});
+  final Camera camera;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin: EdgeInsets.zero,
+    child: ListTile(
+      key: const ValueKey('rotation-link'),
+      leading: const Icon(Icons.screen_rotation_alt),
+      title: const Text('Rotation'),
+      subtitle: Text(
+        camera.turn == 0
+            ? 'Turn the picture of a camera on its side or upside down, '
+                  'under Image and rotation.'
+            : 'The app turns the picture ${camera.turn}°. Change it under '
+                  'Image and rotation.',
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: onOpen,
+    ),
+  );
 }
 
 /// Restart, password and replace: looking after the camera itself.
@@ -1114,10 +1170,14 @@ class _DeviceTab extends StatefulWidget {
     this.live,
     this.video,
     this.ptz,
+    this.refresh,
   });
   final CameraDeviceSource source;
   final Camera camera;
   final bool streams;
+
+  /// Reads the cameras again, once the app turns this one's picture.
+  final Future<void> Function()? refresh;
 
   /// Other cameras the recorded stream's settings can be copied to.
   final List<Camera> others;
@@ -1141,9 +1201,25 @@ class _DeviceTabState extends State<_DeviceTab> {
   Future<Uint8List>? _still;
   bool _zoom = false;
 
+  /// The turn just set in the app, until the camera list says so too.
+  int? _turn;
+
   CameraLensSource? get _lens => widget.source is CameraLensSource
       ? widget.source as CameraLensSource
       : null;
+
+  CameraTurnSource? get _turnSource => widget.source is CameraTurnSource
+      ? widget.source as CameraTurnSource
+      : null;
+
+  /// How far the app turns the picture now.
+  int get _appTurn => _turn ?? widget.camera.turn;
+
+  @override
+  void didUpdateWidget(_DeviceTab old) {
+    super.didUpdateWidget(old);
+    if (old.camera.turn != widget.camera.turn) _turn = null;
+  }
 
   @override
   void initState() {
@@ -1235,6 +1311,7 @@ class _DeviceTabState extends State<_DeviceTab> {
     Future<void> Function() call,
     String done, {
     bool reload = false,
+    String Function(Object e) failed = errorText,
   }) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -1242,7 +1319,7 @@ class _DeviceTabState extends State<_DeviceTab> {
       messenger.showSnackBar(SnackBar(content: Text(done)));
       if (reload) await _load();
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(errorText(e))));
+      messenger.showSnackBar(SnackBar(content: Text(failed(e))));
     }
   }
 
@@ -1250,15 +1327,23 @@ class _DeviceTabState extends State<_DeviceTab> {
   /// with a button for a new one; zoom and focus buttons sit on it.
   Widget _picture(CameraLens lens) {
     final live = widget.live, video = widget.video;
-    final aspect = live != null && live.width > 0 && live.height > 0
-        ? live.width / live.height
-        : 16 / 9;
+    // Shown as the app shows the camera: turned when an admin set that.
+    final turn = _appTurn;
+    final aspect = TurnedPicture.shownAspect(
+      live != null && live.width > 0 && live.height > 0
+          ? live.width / live.height
+          : 16 / 9,
+      turn,
+    );
     final Widget view = live != null && video != null
         ? video(context, live, true)
         : FutureBuilder<Uint8List>(
             future: _still,
             builder: (context, snap) => snap.hasData
-                ? Image.memory(snap.data!, fit: BoxFit.contain)
+                ? TurnedPicture(
+                    turn: turn,
+                    child: Image.memory(snap.data!, fit: BoxFit.contain),
+                  )
                 : Center(
                     child: snap.hasError || widget.snapshot == null
                         ? const Text(
@@ -1323,7 +1408,232 @@ class _DeviceTabState extends State<_DeviceTab> {
     );
   }
 
-  /// Rotation, image rate and IR lamp, above the picture settings.
+  /// The rotation choice that lets the camera turn its picture as it
+  /// needs (ONVIF's AUTO).
+  static const _auto = -1;
+
+  /// Turns the picture on the camera: [v] degrees, 0 for not at all, or
+  /// [_auto]. A camera that restarts to do it asks first.
+  Future<void> _rotate(CameraLens lens, int v) async {
+    final source = _lens;
+    if (source == null) return;
+    final reboot = lens.rotateReboot;
+    if (reboot) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Restart the camera?'),
+          content: const Text(_rebootText),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const ValueKey('rotation-restart'),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Restart and turn'),
+            ),
+          ],
+        ),
+      );
+      if (go != true || !mounted) return;
+    }
+    final mode = switch (v) {
+      _auto => 'AUTO',
+      0 => 'OFF',
+      _ => 'ON',
+    };
+    final degree = v == _auto ? 0 : v;
+    final done = switch (v) {
+      _auto => 'The camera now turns the picture by itself.',
+      0 => 'The picture is no longer turned.',
+      _ => 'The picture is turned $v°.',
+    };
+    await _change(
+      () async {
+        await source.setCameraRotation(widget.camera.id, mode, degree);
+        // A restarting camera can't be read again yet: show what was set.
+        final s = _settings;
+        if (reboot && s != null && mounted) {
+          setState(() => _settings = s.withLens(s.lens.rotated(mode, degree)));
+        }
+      },
+      [
+        done,
+        if (reboot) 'The camera is restarting.',
+        if (_zoned) 'Check its zones and lines.',
+      ].join(' '),
+      reload: !reboot,
+    );
+  }
+
+  /// True when the camera has privacy zones, or motion and AI zones or
+  /// rules, drawn on its picture: they don't turn when the camera turns
+  /// its picture, so they need checking after.
+  bool get _zoned {
+    final c = widget.camera;
+    final a = c.analytics;
+    return (c.privacy?.zones.isNotEmpty ?? false) ||
+        (a != null && (a.zones.isNotEmpty || a.rules.isNotEmpty));
+  }
+
+  static const _zonesText =
+      'Zones and lines don\'t turn with the picture. After turning it, check '
+      'the privacy zones and the motion and AI zones.';
+
+  static const _olderText =
+      'This server is 0.19.1 or older and can\'t turn pictures in the app.';
+
+  /// Turns the picture in the app, for a camera that can't turn it, or
+  /// not by that angle.
+  Future<void> _turnInApp(int v) async {
+    final source = _turnSource;
+    if (source == null) return;
+    await _change(
+      () async {
+        await source.setCameraTurn(widget.camera.id, v);
+        if (mounted) setState(() => _turn = v);
+        await widget.refresh?.call();
+      },
+      v == 0
+          ? 'The app shows the picture as the camera sends it.'
+          : 'The app turns the picture $v°.',
+      failed: (e) => olderServer(e) ? _olderText : errorText(e),
+    );
+  }
+
+  static const _rebootText =
+      'The camera restarts to turn its picture. Video stops for about a '
+      'minute.';
+
+  /// A choice of angles, scrolling sideways when the words are large.
+  Widget _angles({
+    required Key key,
+    required List<int> angles,
+    required int selected,
+    required ValueChanged<int> onChanged,
+    bool auto = false,
+  }) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: SegmentedButton<int>(
+      key: key,
+      showSelectedIcon: false,
+      style: ButtonStyle(visualDensity: compactDensity(context)),
+      segments: [
+        for (final d in angles)
+          ButtonSegment(
+            value: d,
+            label: Text('$d°'),
+            tooltip: d == 0 ? 'Not turned' : 'Turned $d° clockwise',
+          ),
+        if (auto)
+          const ButtonSegment(
+            value: _auto,
+            label: Text('Auto'),
+            tooltip: 'The camera turns the picture by itself',
+          ),
+      ],
+      selected: {selected},
+      onSelectionChanged: (v) {
+        if (v.first != selected) onChanged(v.first);
+      },
+    ),
+  );
+
+  /// Rotation, first on the tab so it is easy to find: the camera's own
+  /// when it offers it, and turning the picture in the app for a camera
+  /// that can't turn it, or can't turn it on its side. [lens] is null
+  /// when the camera's settings could not be read.
+  List<Widget> _rotation(CameraLens? lens) {
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodySmall;
+    final lensSource = _lens;
+    final turnSource = _turnSource;
+    // The camera's own rotation, when it offers it and the app can set it.
+    final cam = lensSource != null && lens != null && lens.offersRotation
+        ? lens
+        : null;
+    final turn = _appTurn;
+    // Turning in the app is for the angles the camera can't give, such
+    // as on its side for one that only turns upside down; offered too
+    // while it is turned, so it can be put back to 0°.
+    final onSide =
+        cam != null &&
+        cam.rotateDegrees.contains(90) &&
+        cam.rotateDegrees.contains(270);
+    final appTurn = turnSource != null && (!onSide || turn != 0);
+    final other = cam != null && !onSide
+        ? ' Use it for an angle the camera doesn\'t offer.'
+        : '';
+    Widget note(String text, {IconData? icon}) => Padding(
+      padding: const EdgeInsets.only(top: Space.xs, bottom: Space.md),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(width: Space.iconGap),
+          ],
+          Expanded(child: Text(text, style: small)),
+        ],
+      ),
+    );
+    final String problem;
+    if (lens == null) {
+      problem = CameraLens.unreadable;
+    } else if (lens.rotateProblem.isNotEmpty) {
+      problem = lens.rotateProblem;
+    } else if (lensSource == null) {
+      problem = 'This server can\'t change the camera\'s own rotation.';
+    } else {
+      problem = 'The camera does not offer rotation over ONVIF.';
+    }
+    return [
+      Row(
+        children: [
+          Icon(Icons.screen_rotation_alt, color: theme.colorScheme.primary),
+          const SizedBox(width: Space.sm),
+          Expanded(child: Text('Rotation', style: theme.textTheme.titleSmall)),
+        ],
+      ),
+      const SizedBox(height: Space.sm),
+      if (cam != null) ...[
+        _angles(
+          key: const ValueKey('rotation'),
+          angles: {0, ...cam.rotateDegrees, cam.turned}.toList()..sort(),
+          auto: cam.canRotateAuto,
+          selected: cam.rotate == 'AUTO' ? _auto : cam.turned,
+          onChanged: (v) => _rotate(cam, v),
+        ),
+        note(
+          'The camera turns the picture, so recordings and exported clips '
+          'are turned too.${cam.rotateReboot ? ' $_rebootText' : ''}',
+        ),
+        if (_zoned) note(_zonesText, icon: Icons.warning_amber_outlined),
+      ] else
+        note(problem, icon: Icons.info_outline),
+      if (appTurn && !widget.camera.serverTurns)
+        note(_olderText, icon: Icons.info_outline)
+      else if (appTurn) ...[
+        Text('Turn in the app', style: theme.textTheme.labelLarge),
+        const SizedBox(height: Space.xs),
+        _angles(
+          key: const ValueKey('app-turn'),
+          angles: const [0, 90, 180, 270],
+          selected: turn,
+          onChanged: _turnInApp,
+        ),
+        note(
+          'The app turns the picture when it shows it. Recordings and '
+          'exported clips stay as the camera sends them.$other',
+        ),
+      ],
+      const Divider(height: Space.lg),
+    ];
+  }
+
+  /// Image rate and IR lamp, above the picture settings, after rotation.
   List<Widget> _imageExtras(CameraDeviceSettings s) {
     final lens = s.lens;
     final lensSource = _lens;
@@ -1340,33 +1650,7 @@ class _DeviceTabState extends State<_DeviceTab> {
       ),
     );
     return [
-      if (lensSource != null && lens.canRotate)
-        row(
-          'Rotation',
-          SegmentedButton<int>(
-            key: const ValueKey('rotation'),
-            showSelectedIcon: false,
-            style: ButtonStyle(visualDensity: compactDensity(context)),
-            segments: [
-              const ButtonSegment(value: 0, label: Text('0°')),
-              for (final d in lens.degrees)
-                if (d > 0 && d < 360)
-                  ButtonSegment(value: d, label: Text('$d°')),
-            ],
-            selected: {lens.turned},
-            onSelectionChanged: (v) => _change(
-              () => lensSource.setCameraRotation(
-                widget.camera.id,
-                v.first == 0 ? 'OFF' : 'ON',
-                v.first,
-              ),
-              v.first == 0
-                  ? 'The picture is no longer turned.'
-                  : 'The picture is turned ${v.first}°.',
-              reload: true,
-            ),
-          ),
-        ),
+      ..._rotation(lens),
       if (rec != null && rec.frameRates != null && rec.frameRate > 0)
         _ImageRateRow(
           key: ValueKey('image-rate-${rec.token}-${rec.frameRate}'),
@@ -1475,9 +1759,26 @@ class _DeviceTabState extends State<_DeviceTab> {
   @override
   Widget build(BuildContext context) {
     if (_error != null) {
-      return CameraMessage(
+      final message = CameraMessage(
         text: 'Could not read the camera: $_error',
         onRetry: _load,
+      );
+      // Turning the picture in the app doesn't need the camera.
+      if (widget.streams || _turnSource == null) return message;
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+        children: [
+          message,
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _rotation(null),
+              ),
+            ),
+          ),
+        ],
       );
     }
     final s = _settings;
@@ -1748,9 +2049,12 @@ class _ImageRateRowState extends State<_ImageRateRow> {
 
 /// Pan, tilt, zoom and presets, for cameras that can move.
 class _PtzTab extends StatefulWidget {
-  const _PtzTab({required this.source, required this.cameraId});
+  const _PtzTab({required this.source, required this.cameraId, this.turn = 0});
   final PtzSource source;
   final int cameraId;
+
+  /// How far the app turns the picture: the arrows move it as it shows.
+  final int turn;
 
   @override
   State<_PtzTab> createState() => _PtzTabState();
@@ -1790,7 +2094,11 @@ class _PtzTabState extends State<_PtzTab> {
           'alarm.',
         ),
         const SizedBox(height: 16),
-        PtzPanel(source: widget.source, cameraId: widget.cameraId),
+        PtzPanel(
+          source: widget.source,
+          cameraId: widget.cameraId,
+          turn: widget.turn,
+        ),
       ],
     ),
   };

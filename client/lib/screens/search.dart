@@ -8,6 +8,7 @@ import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/incident_dialogs.dart';
 import '../ui/theme.dart';
+import '../ui/turned_picture.dart';
 import '../ui/widgets.dart';
 
 /// One thing found: a bookmark or an alarm, with where to play from.
@@ -633,11 +634,16 @@ class _SearchPageState extends State<SearchPage> {
                                 child: FutureBuilder<Uint8List>(
                                   future: _picture(o.id),
                                   builder: (context, snap) => snap.hasData
-                                      ? Image.memory(
-                                          snap.data!,
-                                          fit: BoxFit.contain,
-                                          gaplessPlayback: true,
-                                          semanticLabel: o.description,
+                                      // Turned as the app shows the
+                                      // camera's video.
+                                      ? TurnedPicture(
+                                          turn: widget.board.turnOf(o.cameraId),
+                                          child: Image.memory(
+                                            snap.data!,
+                                            fit: BoxFit.contain,
+                                            gaplessPlayback: true,
+                                            semanticLabel: o.description,
+                                          ),
                                         )
                                       : Icon(
                                           o.kind == 'vehicle'

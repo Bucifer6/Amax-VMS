@@ -7,6 +7,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import 'camera_caps.dart';
 import 'theme.dart';
+import 'turned_picture.dart';
 
 /// Pan, tilt and zoom controls for one camera. Shows nothing for a camera
 /// that can't move. Hold a button to keep moving; a tap, Enter or Space
@@ -17,6 +18,7 @@ class PtzPanel extends StatefulWidget {
     required this.source,
     required this.cameraId,
     this.compact = false,
+    this.turn = 0,
   });
 
   final PtzSource source;
@@ -24,6 +26,11 @@ class PtzPanel extends StatefulWidget {
 
   /// A small see-through pad laid over live video, for a tile.
   final bool compact;
+
+  /// How far the app turns the camera's picture, clockwise (see
+  /// TurnedPicture): the arrows move the picture the way they point as it
+  /// is shown.
+  final int turn;
 
   /// How often a held button repeats its move. The server tells the camera
   /// to stop a second after the last one.
@@ -80,11 +87,12 @@ class _PtzPanelState extends State<PtzPanel> {
   }
 
   void _send(double pan, double tilt, double zoom) {
+    final (p, t) = TurnedPicture.panTilt(widget.turn, pan, tilt);
     widget.source
         .ptzMove(
           widget.cameraId,
-          pan: pan * _speed,
-          tilt: tilt * _speed,
+          pan: p * _speed,
+          tilt: t * _speed,
           zoom: zoom * _speed,
         )
         .then((_) {

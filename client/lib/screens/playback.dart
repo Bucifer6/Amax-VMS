@@ -40,6 +40,7 @@ class PlaybackPage extends StatefulWidget {
     this.userName = '',
     this.isAdmin = false,
     this.privacy = const [],
+    this.turn = 0,
     this.incidents,
   });
 
@@ -50,6 +51,10 @@ class PlaybackPage extends StatefulWidget {
 
   /// Areas to cover, for cameras that can't hide them themselves.
   final List<Zone> privacy;
+
+  /// How far the app turns the picture, clockwise (see [Camera.turn]).
+  /// Exported clips stay as the camera recorded them.
+  final int turn;
 
   /// Bookmarks on this camera's recordings; null hides them. Operators
   /// (who can export) can add them, and remove their own; admins any.
@@ -649,22 +654,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
               fit: StackFit.expand,
               children: [
                 ZoomableVideo(
-                  child: widget.privacy.isEmpty
-                      ? Video(controller: _video, controls: NoVideoControls)
-                      : Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Video(
-                              controller: _video,
-                              controls: NoVideoControls,
-                            ),
-                            PrivacyOverlay(
-                              zones: widget.privacy,
-                              videoWidth: widget.stream.width,
-                              videoHeight: widget.stream.height,
-                            ),
-                          ],
-                        ),
+                  child: TurnedVideo(
+                    turn: widget.turn,
+                    width: widget.stream.width,
+                    height: widget.stream.height,
+                    zones: widget.privacy,
+                    video: Video(controller: _video, controls: NoVideoControls),
+                  ),
                 ),
                 if (_loading)
                   const Center(child: CircularProgressIndicator())

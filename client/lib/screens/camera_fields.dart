@@ -36,6 +36,7 @@ class CameraDraft extends ChangeNotifier {
     this.templates = const [],
     String recordTemplate = '',
     this.privacyBefore,
+    this.turn = 0,
   }) : initialGroup = group,
        _group = group,
        recording = !recordingOff,
@@ -94,6 +95,7 @@ class CameraDraft extends ChangeNotifier {
     templates: templates,
     recordTemplate: c.recordTemplate,
     privacyBefore: c.privacy,
+    turn: c.turn,
   );
 
   final name = TextEditingController();
@@ -109,6 +111,12 @@ class CameraDraft extends ChangeNotifier {
 
   /// Loads a still picture, for drawing zones.
   final Future<Uint8List> Function()? picture;
+
+  /// How far the app turns the camera's picture. Zones and lines are
+  /// drawn on the picture as the camera sends it, which says so when this
+  /// is not 0. The settings page keeps it in step with the camera, as
+  /// the picture can be turned while the page is open.
+  int turn;
 
   /// Offers looking for people and vehicles, when the server can.
   final bool objectDetection;
@@ -569,8 +577,11 @@ class CameraAnalyticsFields extends StatelessWidget {
   Future<void> _drawZones(BuildContext context) async {
     final got = await showDialog<List<Zone>>(
       context: context,
-      builder: (_) =>
-          ZoneEditorDialog(zones: draft.zones, picture: draft.picture),
+      builder: (_) => ZoneEditorDialog(
+        zones: draft.zones,
+        picture: draft.picture,
+        turned: draft.turn != 0,
+      ),
     );
     if (got != null) draft.update(() => draft.zones = got);
   }
@@ -661,6 +672,7 @@ class CameraAnalyticsFields extends StatelessWidget {
             rules: d.rules,
             cameraTargets: d.targets,
             picture: d.picture,
+            turned: d.turn != 0,
             onChanged: (r) => d.update(() => d.rules = r),
           ),
         ],
@@ -681,6 +693,7 @@ class CameraPrivacyFields extends StatelessWidget {
       builder: (_) => ZoneEditorDialog(
         zones: draft.privacy,
         picture: draft.picture,
+        turned: draft.turn != 0,
         title: 'Privacy zones',
         explain: 'The areas inside the zones are hidden.',
         empty: 'No zones: nothing is hidden.',

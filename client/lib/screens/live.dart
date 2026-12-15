@@ -17,6 +17,7 @@ import '../ui/theme.dart';
 import '../ui/action_buttons.dart';
 import '../ui/alarm_tile.dart';
 import '../ui/keyboard.dart';
+import '../ui/layout_canvas.dart';
 import '../ui/panel_tile.dart';
 import '../ui/tile_items.dart';
 import '../ui/live_controls.dart';
@@ -25,6 +26,7 @@ import '../ui/widgets.dart';
 import 'camera_settings.dart';
 import 'cameras.dart';
 import 'event_dock.dart';
+import 'layout_editor.dart';
 import 'recording_strip.dart';
 import 'view_editor.dart';
 
@@ -85,6 +87,10 @@ class LiveCommands {
   /// Puts the keyboard in the camera search (/), showing the camera list
   /// first if it is hidden.
   bool findCamera() => _page?._keyFindCamera() ?? false;
+
+  /// Opens Edit layouts for the open view; only with the view grid, not
+  /// while reviewing recordings.
+  bool editLayouts() => _page?._keyEditLayouts() ?? false;
 }
 
 class _LivePageState extends State<LivePage> {
@@ -125,6 +131,12 @@ class _LivePageState extends State<LivePage> {
   bool _keyFullScreen() {
     if (!widget.wide || widget.review != null) return false;
     _fullScreen(context);
+    return true;
+  }
+
+  bool _keyEditLayouts() {
+    if (!widget.wide || widget.review != null) return false;
+    openLayoutEditor(context, widget.views);
     return true;
   }
 
@@ -946,7 +958,12 @@ class _ViewBar extends StatelessWidget {
     // An alarm may open another view while the editor is open: the edit
     // goes to the view it started from.
     final editing = views.current;
-    final got = await editView(context, view: editing, cameras: cameras);
+    final got = await editView(
+      context,
+      view: editing,
+      cameras: cameras,
+      layouts: views.layouts.layouts,
+    );
     if (got == null) return;
     if (got.asNew) {
       views.addView(got.view);
@@ -1097,63 +1114,102 @@ class _ViewBar extends StatelessWidget {
   }
 }
 
-/// Picks a ready-made layout for the open view.
+/// Picks one of the layouts kept for the layout button (see [LayoutList])
+/// for the open view; the last item opens Edit layouts.
 class _LayoutPicker extends StatelessWidget {
   const _LayoutPicker({required this.views});
 
   final Views views;
 
+  /// The menu item that opens Edit layouts.
+  static const _edit = -1;
+
   @override
-  Widget build(BuildContext context) {
-    final layout = views.current.layout;
-    final name = layout.presetName ?? 'Custom';
-    return PopupMenuButton<TileLayout>(
-      tooltip: 'Layout',
-      onSelected: views.setLayout,
-      itemBuilder: (_) => [
-        for (final (n, l) in TileLayout.presets)
-          PopupMenuItem(
-            value: l,
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: views.layouts,
+    builder: (context, _) {
+      final theme = Theme.of(context);
+      final layout = views.current.layout;
+      final list = views.layouts.layouts;
+      final ticked = list.indexOf(layout);
+      return PopupMenuButton<int>(
+        tooltip: 'Layout',
+        onSelected: (i) {
+          final now = views.layouts.layouts;
+          if (i == _edit) {
+            openLayoutEditor(context, views);
+          } else if (i >= 0 && i < now.length) {
+            views.setLayout(now[i]);
+          }
+        },
+        itemBuilder: (_) => [
+          for (final (i, l) in list.indexed)
+            PopupMenuItem(
+              value: i,
+              child: Row(
+                children: [
+                  SizedBox(width: 30, child: LayoutIcon(layout: l)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(l.name, overflow: TextOverflow.ellipsis),
+                        Text(
+                          l.gridText,
+                          // Where the bigger tiles are, for screen readers.
+                          semanticsLabel: l.gridSpoken,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (i == ticked)
+                    Icon(
+                      Icons.check,
+                      size: 18,
+                      color: theme.colorScheme.primary,
+                    ),
+                ],
+              ),
+            ),
+          const PopupMenuDivider(),
+          const PopupMenuItem(
+            value: _edit,
             child: Row(
               children: [
-                SizedBox(width: 30, child: LayoutIcon(layout: l)),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    '$n  ·  ${l.tiles.length}',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (l == layout)
-                  Icon(
-                    Icons.check,
-                    size: 18,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
+                Icon(Icons.dashboard_customize_outlined, size: 20),
+                SizedBox(width: 12),
+                Expanded(child: Text('Edit layouts…')),
               ],
             ),
           ),
-      ],
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: Theme.of(context).colorScheme.outlineVariant,
+        ],
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(6),
           ),
-          borderRadius: BorderRadius.circular(6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(width: 28, child: LayoutIcon(layout: layout)),
+              // With large text the bar has no room for the name; the
+              // menu shows it.
+              if (!largeText(context)) ...[
+                const SizedBox(width: 8),
+                Text(layout.name),
+              ],
+              const Icon(Icons.arrow_drop_down, size: 18),
+            ],
+          ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(width: 28, child: LayoutIcon(layout: layout)),
-            const SizedBox(width: 8),
-            Text(name),
-            const Icon(Icons.arrow_drop_down, size: 18),
-          ],
-        ),
-      ),
-    );
-  }
+      );
+    },
+  );
 }
 
 /// The open view's tiles.
@@ -1975,7 +2031,10 @@ class _EmptyCell extends StatelessWidget {
       child: Stack(
         children: [
           Center(
-            child: Padding(
+            // A small tile of a layout with many tiles may not hold all
+            // the words at large text sizes: they are cut off at its edge.
+            child: SingleChildScrollView(
+              physics: const NeverScrollableScrollPhysics(),
               padding: const EdgeInsets.all(8),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2238,7 +2297,12 @@ class _AdaptiveVideo extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
-      final px = box.maxWidth * MediaQuery.devicePixelRatioOf(context);
+      // A picture the app turns sideways shows the stream's width down
+      // the tile.
+      final across = board.turnOf(cameraId) % 180 == 90
+          ? box.maxHeight
+          : box.maxWidth;
+      final px = across * MediaQuery.devicePixelRatioOf(context);
       final anyCodec = LiveEngineChoice.instance.startWithPlayer(
         board.media.rtspsPort,
       );

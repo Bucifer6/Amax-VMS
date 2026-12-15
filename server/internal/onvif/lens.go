@@ -107,6 +107,14 @@ func (c *Client) Lens(ctx context.Context, source string) Lens {
 // camera's own words, for the server's log; nil when it was read.
 func (l Lens) RotateError() error { return l.rotateErr }
 
+// LensUnreadable is the lens of a camera that could not be read at all,
+// such as one that can't be reached: nothing is offered, and
+// RotateProblem says why in a sentence, as it does when only the
+// rotation can't be read.
+func LensUnreadable(err error) Lens {
+	return Lens{RotateProblem: RotationUnreadable + shortReason(err) + ".", rotateErr: err}
+}
+
 // FocusMove moves the focus nearer (dir < 0) or further (dir > 0) until
 // FocusStop, or by one step on cameras that only move in steps. Auto
 // focus is turned off first, as cameras ignore hand moves while it is on.
