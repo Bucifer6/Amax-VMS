@@ -99,6 +99,10 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 				// What users do is in the audit log; apps don't need it live.
 				continue
 			}
+			if e.Type == events.MediaDown && !p.Role.AtLeast(store.RoleOperator) {
+				// Viewers learn that the cameras stopped, not why.
+				e.Data = keepKeys(e.Data, "since")
+			}
 			if allowed != nil {
 				// A camera leaving the user's list is told as removed.
 				was := slices.Contains(allowed, e.CameraID)
@@ -156,10 +160,25 @@ func forViewers(typ string) bool {
 		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
 		AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged,
 		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass,
-		IncidentCreated, IncidentChanged, IncidentClosed, events.Resync:
+		IncidentCreated, IncidentChanged, IncidentClosed, events.Resync,
+		// Every camera stops with the media server, without an event of
+		// its own, so viewers' tiles need these too.
+		events.MediaDown, events.MediaUp:
 		return true
 	}
 	return false
+}
+
+// keepKeys returns a copy of data with only the given keys, for an event
+// whose data is shared by every stream.
+func keepKeys(data map[string]any, keys ...string) map[string]any {
+	out := map[string]any{}
+	for _, k := range keys {
+		if v, ok := data[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // streamError is a camera the media server leaves out because it can't

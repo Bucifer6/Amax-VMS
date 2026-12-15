@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -1162,10 +1161,11 @@ func plainBytes(n uint64) string {
 }
 
 // forOperators reports whether operators (and admins) get an event that
-// viewers don't: the system's health.
+// viewers don't: the system's health. Viewers get media.down and media.up
+// (forViewers), as their tiles change with them.
 func forOperators(typ string) bool {
 	switch typ {
-	case HealthProblemRaised, HealthProblemResolved, events.MediaDown, events.MediaUp:
+	case HealthProblemRaised, HealthProblemResolved:
 		return true
 	}
 	return false

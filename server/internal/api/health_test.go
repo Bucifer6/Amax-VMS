@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -674,7 +675,8 @@ func TestHealthMonitorRemembersRaisedProblemsAcrossARestart(t *testing.T) {
 
 // Health events go to operators and admins, not viewers; a user limited
 // to some cameras gets those of their cameras, of integrations and
-// access systems linked to them, and of the server as a whole.
+// access systems linked to them, and of the server as a whole. Everyone
+// gets media.down.
 func TestHealthEventsInTheStream(t *testing.T) {
 	ht := newHealthTest(t)
 	op, limited, guard := openStream(t, ht.ts, ht.op), openStream(t, ht.ts, ht.limited), openStream(t, ht.ts, ht.guard)
@@ -692,8 +694,99 @@ func TestHealthEventsInTheStream(t *testing.T) {
 	if got := strings.Join(readEvents(t, limited, 3), ","); got != "media.down,health.resolved,camera.added" {
 		t.Errorf("limited: %s", got)
 	}
-	if got := strings.Join(readEvents(t, guard, 1), ","); got != "camera.added" {
+	// Viewers get media.down, as their tiles change with it (APP-5).
+	if got := strings.Join(readEvents(t, guard, 2), ","); got != "media.down,camera.added" {
 		t.Errorf("viewer: %s", got)
+	}
+}
+
+// streamEvent is one event read off an SSE stream.
+type streamEvent struct {
+	Type string
+	Data map[string]any
+}
+
+// readStreamEvents returns the events on an SSE stream, with their data,
+// until n are read or the stream times out.
+func readStreamEvents(t *testing.T, res *http.Response, n int) []streamEvent {
+	t.Helper()
+	got := make(chan streamEvent)
+	go func() {
+		defer close(got)
+		sc := bufio.NewScanner(res.Body)
+		var e streamEvent
+		for sc.Scan() {
+			if typ, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
+				e.Type = typ
+			} else if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
+				var full struct {
+					Data map[string]any `json:"data"`
+				}
+				if err := json.Unmarshal([]byte(data), &full); err != nil {
+					t.Errorf("event %s: %v", e.Type, err)
+				}
+				e.Data = full.Data
+				got <- e
+				e = streamEvent{}
+			}
+		}
+	}()
+	var out []streamEvent
+	timeout := time.After(5 * time.Second)
+	for len(out) < n {
+		select {
+		case e, ok := <-got:
+			if !ok {
+				return out
+			}
+			out = append(out, e)
+		case <-timeout:
+			return out
+		}
+	}
+	return out
+}
+
+// Viewers are told when the media server stops and starts again, as
+// every camera is then offline and not recording without an event of its
+// own (APP-5). They aren't told the error, which only helps someone
+// putting it right and says where the media server listens.
+func TestViewersAreToldTheMediaServerStopped(t *testing.T) {
+	ht := newHealthTest(t)
+	ht.api.Monitor.Bus = ht.api.Bus
+	op, guard := openStream(t, ht.ts, ht.op), openStream(t, ht.ts, ht.guard)
+	ht.down.Store(true)
+	for range media.DownAfter {
+		ht.poll(t)
+	}
+	ht.down.Store(false)
+	ht.poll(t)
+	ht.api.Bus.Publish(events.New(events.CameraAdded, 0, nil)) // ends each read
+
+	types := func(es []streamEvent) string {
+		var out []string
+		for _, e := range es {
+			out = append(out, e.Type)
+		}
+		return strings.Join(out, ",")
+	}
+	const want = "media.down,media.up,camera.added"
+	ops := readStreamEvents(t, op, 3)
+	if got := types(ops); got != want {
+		t.Fatalf("operator: %s, want %s", got, want)
+	}
+	if ops[0].Data["since"] == nil || ops[0].Data["error"] == nil {
+		t.Errorf("operator's media.down: %v", ops[0].Data)
+	}
+	guards := readStreamEvents(t, guard, 3)
+	if got := types(guards); got != want {
+		t.Fatalf("viewer: %s, want %s", got, want)
+	}
+	if guards[0].Data["since"] != ops[0].Data["since"] || guards[0].Data["error"] != nil {
+		t.Errorf("viewer's media.down: %v", guards[0].Data)
+	}
+	if guards[1].Data["down_since"] == nil || guards[1].Data["down_since"] != ops[1].Data["down_since"] {
+		t.Errorf("viewer's media.up: %v", guards[1].Data)
 	}
 }
 
