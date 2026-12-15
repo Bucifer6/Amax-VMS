@@ -587,6 +587,51 @@ void main() {
     );
   });
 
+  testWidgets('a rule starts when a system health problem clears, with the '
+      'areas it had', (tester) async {
+    final f = await pump(tester);
+    await tester.tap(find.text('Add rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'All clear');
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Something stops working (system health)').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'Storage'));
+    await tester.pumpAndSettle();
+    // The all-clear sits next to the problem and keeps the areas picked.
+    await tester.tap(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Event'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Something works again (system health)').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Only problems with:'), findsOne);
+    await tester.tap(find.widgetWithText(FilterChip, 'Integrations'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add an action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Raise an alarm'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final j = f.saved.last;
+    expect(j['when']['event'], 'health.resolved');
+    expect(j['when']['kinds'], ['integrations', 'storage']);
+    expect(
+      find.textContaining(
+        'Something works again (system health): Integrations, Storage',
+      ),
+      findsOne,
+    );
+    expect(ruleEventGroups['Server']!.take(2), [
+      'health.problem',
+      'health.resolved',
+    ]);
+  });
+
   testWidgets('a rule raises a critical alarm when an alarm escalates', (
     tester,
   ) async {

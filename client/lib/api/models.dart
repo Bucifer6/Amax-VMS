@@ -2055,6 +2055,7 @@ const ruleEvents = {
   'server.stopping': 'The server shuts down',
   'mail.failed': 'An email from a rule can\'t be sent',
   'health.problem': 'Something stops working (system health)',
+  'health.resolved': 'Something works again (system health)',
   'user.action': 'A user does something (sign-in, settings, export...)',
   'button.pressed': 'An operator presses its button',
   'time.of_day': 'At set times of day',
@@ -2086,6 +2087,7 @@ const ruleEventGroups = {
   ],
   'Server': [
     'health.problem',
+    'health.resolved',
     'server.started',
     'server.stopping',
     'storage.pruned',
@@ -2095,8 +2097,8 @@ const ruleEventGroups = {
   'Buttons, times and data': ['button.pressed', 'time.of_day', 'data.received'],
 };
 
-/// The areas of system health problems that 'health.problem' rules can
-/// pick, as the rule editor names them.
+/// The areas of system health problems that 'health.problem' and
+/// 'health.resolved' rules can pick, as the rule editor names them.
 const healthRuleAreas = {
   'cameras': 'Cameras offline',
   'recording': 'Recording stopped',
@@ -2243,8 +2245,9 @@ class Rule {
   /// Something a user did; [kinds] are [userActionKinds]' keys.
   bool get isUserAction => event == 'user.action';
 
-  /// A system health problem; [kinds] are [healthRuleAreas]' keys.
-  bool get isHealth => event == 'health.problem';
+  /// A system health problem starting or clearing; [kinds] are
+  /// [healthRuleAreas]' keys.
+  bool get isHealth => event == 'health.problem' || event == 'health.resolved';
 
   /// An action button in live view; its cameras are where it shows.
   bool get isButton => event == 'button.pressed';

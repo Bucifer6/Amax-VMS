@@ -964,7 +964,8 @@ class _RuleDialogState extends State<RuleDialog> {
                           : probe.isTaught
                           ? 'Anything taught. Pick some to narrow it.'
                           : probe.isHealth
-                          ? 'Any problem. Pick areas to narrow it. Problems '
+                          ? '${_event == 'health.resolved' ? 'Any problem that clears' : 'Any problem'}. '
+                                'Pick areas to narrow it. Problems '
                                 'with no camera, such as storage, start only '
                                 'rules for every camera.'
                           : 'Any kind. Pick kinds to narrow it.')
