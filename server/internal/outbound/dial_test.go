@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -18,7 +19,15 @@ func TestDialerRefusesMetadataOnly(t *testing.T) {
 	AllowLoopback = false
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	for _, addr := range []string{"169.254.169.254:25", "100.100.100.200:1883", "[::ffff:169.254.169.254]:587", "0.0.0.0:25"} {
+	refuse := []string{"169.254.169.254:25", "100.100.100.200:1883", "[::ffff:169.254.169.254]:587"}
+	switch runtime.GOOS {
+	case "aix", "windows", "openbsd":
+		// Go dials 0.0.0.0 as 127.0.0.1 there before the check sees it,
+		// and this computer is allowed.
+	default:
+		refuse = append(refuse, "0.0.0.0:25")
+	}
+	for _, addr := range refuse {
 		if _, err := Dialer(time.Second).DialContext(ctx, "tcp", addr); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: %v", addr, err)
 		}
