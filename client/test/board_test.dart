@@ -307,6 +307,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(board.tiles.map((t) => t.online), [false, false]);
     expect(board.tiles.map((t) => t.recording), [false, false]);
+    expect(board.tiles.map((t) => t.mediaStopped), [true, true]);
     expect(board.healthVersion, greaterThan(health));
     // Back: the cameras that reconnected are read from the status, as the
     // server announces only those still off.
@@ -334,11 +335,57 @@ void main() {
     );
     await Future<void>.delayed(Duration.zero);
     expect(board.tiles.map((t) => t.online), [false, false]);
+    expect(board.tiles.map((t) => t.mediaStopped), [false, false]);
     await Future<void>.delayed(const Duration(milliseconds: 60));
     expect(board.tiles.map((t) => t.online), [true, true]);
     expect(board.tiles.map((t) => t.recording), [true, false]);
     board.dispose();
   });
+
+  test(
+    'a media server the status says has stopped is read until it runs',
+    () async {
+      Board.mediaRecheck = const Duration(milliseconds: 20);
+      addTearDown(() => Board.mediaRecheck = const Duration(seconds: 10));
+      // A server that has only just started: its media server hasn't
+      // answered yet, and it sends no event when it does.
+      final src = FakeSource()
+        ..st = const ServerStatus(
+          available: true,
+          stopped: {0},
+          streams: [
+            StreamStatus(
+              cameraId: 1,
+              role: 'hi',
+              online: true,
+              recording: false,
+              viewers: 0,
+            ),
+          ],
+        );
+      final board = Board(src);
+      await board.start();
+      expect(board.tiles.map((t) => t.mediaStopped), [true, true]);
+      expect(board.tiles.map((t) => t.online), [false, false]);
+      expect(board.mediaStopped(1), isTrue);
+      src.st = const ServerStatus(
+        available: true,
+        streams: [
+          StreamStatus(
+            cameraId: 1,
+            role: 'hi',
+            online: true,
+            recording: true,
+            viewers: 0,
+          ),
+        ],
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(board.tiles.map((t) => t.mediaStopped), [false, false]);
+      expect(board.tiles.map((t) => t.online), [true, false]);
+      board.dispose();
+    },
+  );
 
   test('state is unknown without a media server', () async {
     final src = FakeSource()

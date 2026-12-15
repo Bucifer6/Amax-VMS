@@ -264,6 +264,12 @@ class FleetSource
     final all = await _all((s) => s.source.status());
     return ServerStatus(
       available: all.any((r) => r.$2.available),
+      // Each server's own says 0 for itself.
+      stopped: {
+        for (final (s, st) in all)
+          if (!st.running) s.offset,
+      },
+      checkedAt: all.where((r) => r.$1 == home).firstOrNull?.$2.checkedAt,
       streams: [
         for (final (s, st) in all)
           for (final x in st.streams)

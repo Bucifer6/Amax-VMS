@@ -525,29 +525,40 @@ void main() {
 
       // The depot's media server stops; as its server does, the depot then
       // reports every stream off.
-      b.st = ServerStatus(available: true, streams: [stream(1, false)]);
+      b.st = ServerStatus(
+        available: true,
+        streams: [stream(1, false)],
+        stopped: const {0},
+      );
       b.feed.add(media('media.down'));
       await Future<void>.delayed(Duration.zero);
       expect(board.tile(depot + 1)!.online, isFalse);
       expect(board.tile(depot + 1)!.recording, isFalse);
+      expect(board.tile(depot + 1)!.mediaStopped, isTrue);
       expect(
         board.tile(1)!.online,
         isTrue,
         reason: 'head office still streams',
       );
       expect(board.tile(1)!.recording, isTrue);
+      expect(board.tile(1)!.mediaStopped, isFalse);
 
       // Head office's own stops and comes back; the depot stopping again
       // while head office's cameras reconnect doesn't lose their re-read.
       a.feed.add(media('media.down'));
       await Future<void>.delayed(Duration.zero);
       expect(board.tile(1)!.online, isFalse);
+      expect(board.tile(1)!.mediaStopped, isTrue);
       a.feed.add(media('media.up'));
       await Future<void>.delayed(Duration.zero);
+      expect(board.tile(1)!.mediaStopped, isFalse);
       b.feed.add(media('media.down'));
       await Future<void>.delayed(const Duration(milliseconds: 80));
       expect(board.tile(1)!.online, isTrue);
       expect(board.tile(depot + 1)!.online, isFalse);
+      // The status says which server's media server is still stopped.
+      expect(board.tile(depot + 1)!.mediaStopped, isTrue);
+      expect(board.tile(1)!.mediaStopped, isFalse);
       board.dispose();
     },
   );

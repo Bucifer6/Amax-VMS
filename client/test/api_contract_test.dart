@@ -638,6 +638,22 @@ void main() {
       final st = await c.status();
       expect(st.available, isFalse);
       expect(st.streams, isEmpty);
+      // No media server at all: none has stopped.
+      expect(st.stopped, isEmpty);
+      expect(st.checkedAt, isNull);
+
+      // One that stopped answering, and one an older server describes.
+      final down = ServerStatus.fromJson({
+        'available': true,
+        'running': false,
+        'checked_at': '2026-12-14T00:19:58.973Z',
+        'streams': [],
+      });
+      expect(down.running, isFalse);
+      expect(down.stopped, {0});
+      expect(down.checkedAt, _at('2026-12-14T00:19:58.973Z'));
+      final old = ServerStatus.fromJson({'available': true, 'streams': []});
+      expect(old.running, isTrue);
 
       final cams = await c.cameras();
       expect(cams.map((x) => x.name), ['Front gate', 'Loading bay']);

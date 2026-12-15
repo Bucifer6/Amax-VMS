@@ -377,7 +377,9 @@ class _VideoTileState extends State<VideoTile> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (tile.online != false && video != null)
+              if (tile.mediaStopped)
+                const MediaStoppedNote()
+              else if (tile.online != false && video != null)
                 video
               else
                 Center(
@@ -425,6 +427,62 @@ class _VideoTileState extends State<VideoTile> {
                   ),
                 ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What a camera's tile shows while the media server that carries its
+/// video has stopped, in place of a black picture.
+class MediaStoppedNote extends StatelessWidget {
+  const MediaStoppedNote({super.key, this.detail = false});
+
+  /// Also say what happens next, where there is room.
+  final bool detail;
+
+  static const text = 'The video server has stopped';
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme;
+    // Words wrap to the tile's width; a tile too low for them shrinks
+    // them to fit rather than cut them off.
+    return LayoutBuilder(
+      builder: (context, box) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 28),
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: SizedBox(
+              width: (box.maxWidth - 24).clamp(120, 480).toDouble(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.videocam_off,
+                    color: Colors.white54,
+                    size: 32,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    text,
+                    textAlign: TextAlign.center,
+                    style: (detail ? style.titleMedium : style.labelLarge)
+                        ?.copyWith(color: Colors.white),
+                  ),
+                  if (detail) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Live video and recording come back when it starts again.',
+                      textAlign: TextAlign.center,
+                      style: style.bodyMedium?.copyWith(color: Colors.white70),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),

@@ -20,9 +20,14 @@ class CameraTile {
     this.motion = false,
     this.alarms = 0,
     this.recordingUntil,
+    this.mediaStopped = false,
   });
 
   final Camera camera;
+
+  /// True while the media server that carries this camera has stopped,
+  /// so it shows no live video and doesn't record; [online] is false.
+  final bool mediaStopped;
 
   /// When recording started from a tile (or by a rule) stops; null when
   /// the camera is not recording on demand.
@@ -249,6 +254,14 @@ class Board extends ChangeNotifier {
   int camerasVersion = 0;
   final Map<String, StreamStatus> _status = {};
   bool _mediaAvailable = false;
+
+  /// The servers whose media server has stopped, by their cameras' id
+  /// offset (0 for a server on its own); see [ServerStatus.stopped].
+  final Set<int> _mediaStopped = {};
+
+  /// Whether the media server carrying [cameraId] has stopped.
+  bool mediaStopped(int cameraId) =>
+      _mediaStopped.any((site) => onSiteOf(cameraId, site));
 
   /// Where to watch each camera; empty until loaded.
   MediaInfo media = const MediaInfo(available: false);
@@ -525,22 +538,50 @@ class Board extends ChangeNotifier {
   void _statusAfterMedia() {
     _mediaBack?.cancel();
     if (_disposed) return;
-    _mediaBack = Timer(mediaSettle, () async {
-      try {
-        final st = await source.status();
-        if (_disposed) return;
-        _mediaAvailable = st.available;
-        _status
-          ..clear()
-          ..addEntries(
-            st.streams.map((s) => MapEntry('${s.cameraId}:${s.role}', s)),
-          );
-        _tilesChanged();
-        _notify();
-      } catch (_) {
-        // The next event or refresh puts it right.
-      }
-    });
+    _mediaBack = Timer(mediaSettle, _readStatus);
+  }
+
+  /// Reads every stream's state, and which media servers run, again.
+  Future<void> _readStatus() async {
+    try {
+      final st = await source.status();
+      if (_disposed) return;
+      _takeStatus(st);
+      _notify();
+    } catch (_) {
+      // The next event or refresh puts it right.
+    }
+  }
+
+  void _takeStatus(ServerStatus st) {
+    _mediaAvailable = st.available;
+    _status
+      ..clear()
+      ..addEntries(
+        st.streams.map((s) => MapEntry('${s.cameraId}:${s.role}', s)),
+      );
+    _mediaStopped
+      ..clear()
+      ..addAll(st.stopped);
+    _watchMedia();
+    _tilesChanged();
+  }
+
+  /// While a media server is stopped, how often the status is read again.
+  /// A server that has only just started says its media server isn't
+  /// running until it first answers, and sends no event when it does.
+  static Duration mediaRecheck = const Duration(seconds: 10);
+  Timer? _mediaWatch;
+
+  /// Reads the status every [mediaRecheck] while a media server is
+  /// stopped, and stops when none is.
+  void _watchMedia() {
+    if (_mediaStopped.isEmpty || _disposed) {
+      _mediaWatch?.cancel();
+      _mediaWatch = null;
+      return;
+    }
+    _mediaWatch ??= Timer.periodic(mediaRecheck, (_) => _readStatus());
   }
 
   // Every camera's tile, worked out once after each change rather than on
@@ -587,10 +628,12 @@ class Board extends ChangeNotifier {
       if (manual != null && (next == null || manual.isBefore(next))) {
         next = manual;
       }
+      final stopped = _mediaStopped.isNotEmpty && mediaStopped(c.id);
       list.add(
         CameraTile(
           c,
-          online: _mediaAvailable ? online.contains(c.id) : null,
+          online: _mediaAvailable ? online.contains(c.id) && !stopped : null,
+          mediaStopped: _mediaAvailable && stopped,
           recording: recording.contains(c.id),
           motion: motion.contains(c.id),
           alarms: waiting[c.id] ?? 0,
@@ -697,12 +740,7 @@ class Board extends ChangeNotifier {
         ..addEntries(_cameras.map((c) => MapEntry(c.id, c)));
       final st = results[1] as ServerStatus;
       media = results[2] as MediaInfo;
-      _mediaAvailable = st.available;
-      _status
-        ..clear()
-        ..addEntries(
-          st.streams.map((s) => MapEntry('${s.cameraId}:${s.role}', s)),
-        );
+      _takeStatus(st);
       error = null;
       _catchUp();
     } catch (e) {
@@ -960,9 +998,14 @@ class Board extends ChangeNotifier {
         // A read due after another server came back reads every server,
         // so it still has work to do.
         if (site is! num) _mediaBack?.cancel();
+        _mediaStopped.add(site is num ? site.toInt() : 0);
+        _watchMedia();
         if (!quiet) healthVersion++;
       case 'media.up':
         // Nor does it send camera.online for those that come back with it.
+        final site = e.data[mediaSiteKey];
+        _mediaStopped.remove(site is num ? site.toInt() : 0);
+        _watchMedia();
         _statusAfterMedia();
         if (!quiet) healthVersion++;
       case _ when quiet:
@@ -1292,6 +1335,7 @@ class Board extends ChangeNotifier {
     _wake?.cancel();
     _retry?.cancel();
     _mediaBack?.cancel();
+    _mediaWatch?.cancel();
     _sub?.cancel();
     super.dispose();
   }

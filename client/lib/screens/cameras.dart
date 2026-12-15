@@ -326,7 +326,9 @@ class CameraPage extends StatelessWidget {
                               ),
                       ),
                     Expanded(
-                      child: live == null || actions.video == null
+                      child: tile.mediaStopped
+                          ? const MediaStoppedNote(detail: true)
+                          : live == null || actions.video == null
                           ? const _Dark(
                               'Video is not available: the server has no '
                               'media service running, or this camera has no '

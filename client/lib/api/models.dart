@@ -577,18 +577,44 @@ class StreamStatus {
 
 /// The server's stream status, or [available] false when it has no media server.
 class ServerStatus {
-  const ServerStatus({required this.available, required this.streams});
+  const ServerStatus({
+    required this.available,
+    required this.streams,
+    this.stopped = const {},
+    this.checkedAt,
+  });
 
+  /// Whether the server has a media server at all.
   final bool available;
   final List<StreamStatus> streams;
 
-  factory ServerStatus.fromJson(Map<String, dynamic> j) => ServerStatus(
-    available: j['available'] as bool? ?? false,
-    streams: [
-      for (final s in (j['streams'] as List? ?? const []))
-        StreamStatus.fromJson(s as Map<String, dynamic>),
-    ],
-  );
+  /// The servers whose media server has stopped answering, by the id
+  /// offset of their cameras (0 for a server on its own, and for the home
+  /// server of a fleet): their cameras show no live video and don't
+  /// record. Empty while every media server runs, and for servers before
+  /// 0.19, which don't say.
+  final Set<int> stopped;
+
+  /// When the media server last answered; null if it never has since the
+  /// server started, and for servers before 0.19.
+  final DateTime? checkedAt;
+
+  /// Whether every media server answers.
+  bool get running => stopped.isEmpty;
+
+  factory ServerStatus.fromJson(Map<String, dynamic> j) {
+    final available = j['available'] as bool? ?? false;
+    return ServerStatus(
+      available: available,
+      streams: [
+        for (final s in (j['streams'] as List? ?? const []))
+          StreamStatus.fromJson(s as Map<String, dynamic>),
+      ],
+      // From 0.19; older servers don't say, so it is taken as running.
+      stopped: available && j['running'] == false ? const {0} : const {},
+      checkedAt: DateTime.tryParse(j['checked_at'] as String? ?? '')?.toLocal(),
+    );
+  }
 }
 
 /// Something that happened on the server, such as a camera going offline.
