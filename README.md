@@ -442,7 +442,7 @@ Someone limited to some cameras sees the problems and counts of their cameras, t
 | `map.changed` | An admin created, changed or deleted a site map. `data.map_id` names it |
 | `bookmark.added` / `bookmark.removed` | Someone bookmarked a recording, or removed a bookmark. `data.id` names it |
 | `incident.created` | Someone opened an incident. `data.incident_id`, `data.title`, `data.status`, `data.priority`, `data.owner`, `data.by` and `data.cameras` (the cameras of what it holds) |
-| `incident.changed` | An incident changed: `data.change` is `edited`, `reopened`, `item_added`, `item_removed` (both with `data.item_id` and `data.item_type`) or `deleted`; `data.previous_owner` when the owner changed. The same fields as `incident.created` |
+| `incident.changed` | An incident changed: `data.change` is `edited`, `reopened`, `item_added`, `item_removed` (both with `data.item_id`, `data.item_type` and `data.item_camera_id`, 0 for a note or an alarm with no camera) or `deleted`; `data.previous_owner` when the owner changed. The same fields as `incident.created`. Someone limited to some cameras gets only theirs in `data.cameras`, and an item added to or taken from another camera as `edited`, so they learn nothing of cameras they can't see |
 | `incident.closed` | Someone closed an incident. The same fields as `incident.created` |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |

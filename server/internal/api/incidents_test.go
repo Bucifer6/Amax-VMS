@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -188,6 +189,84 @@ func TestIncidentEventsFollowCameras(t *testing.T) {
 	if got := readEvents(t, guard, 10); !slices.Equal(got, []string{BookmarkAdded, IncidentCreated, IncidentCreated, BookmarkAdded, IncidentCreated,
 		BookmarkAdded, IncidentChanged, IncidentChanged, BookmarkAdded, IncidentChanged}) {
 		t.Errorf("guard: %v", got)
+	}
+}
+
+// readIncidentEvents returns the next n incident events on an SSE
+// stream, as sent.
+func readIncidentEvents(t *testing.T, res *http.Response, n int) []map[string]any {
+	t.Helper()
+	got := make(chan map[string]any)
+	go func() {
+		sc := bufio.NewScanner(res.Body)
+		for sc.Scan() {
+			if b, ok := strings.CutPrefix(sc.Text(), "data: "); ok && strings.Contains(b, `"type":"incident.`) {
+				var e map[string]any
+				json.Unmarshal([]byte(b), &e)
+				got <- e
+			}
+		}
+		close(got)
+	}()
+	var out []map[string]any
+	timeout := time.After(2 * time.Second)
+	for len(out) < n {
+		select {
+		case e, ok := <-got:
+			if !ok {
+				return out
+			}
+			out = append(out, e)
+		case <-timeout:
+			return out
+		}
+	}
+	return out
+}
+
+// Someone limited to some cameras hears of the incidents they can see,
+// but nothing of the cameras they can't (review F7).
+func TestIncidentEventsHideOtherCameras(t *testing.T) {
+	at := newAlarmTest(t)
+	kim := openStream(t, at.ts, at.limited)
+	fire := at.incident(t, at.op, map[string]any{"title": "Fire", "alarm_ids": []int64{at.start(t, "Gate", at.camB, "fire")}})
+	from := time.Now().Add(-time.Hour)
+	for _, cam := range []int64{at.camA, at.camB} {
+		body := map[string]any{"type": "clip", "camera_id": cam, "at": from, "end_at": from.Add(time.Minute)}
+		if res, b := doAs(t, at.ts, at.op, "POST", fmt.Sprintf("/api/v1/incidents/%d/items", fire.ID), body); res.StatusCode != http.StatusCreated {
+			t.Fatalf("add: %d %s", res.StatusCode, b)
+		}
+	}
+	// An incident about an alarm with no camera is for her too.
+	panic := at.incident(t, at.op, map[string]any{"title": "Panic", "alarm_ids": []int64{at.start(t, "Panel", 0, "panic")}})
+	got := readIncidentEvents(t, kim, 4)
+	if len(got) != 4 {
+		t.Fatalf("events: %v", got)
+	}
+	data := func(i int) map[string]any { d, _ := got[i]["data"].(map[string]any); return d }
+	cams := func(i int) string { return fmt.Sprint(data(i)["cameras"]) }
+	camB := fmt.Sprintf("[%d]", at.camB)
+	if got[0]["type"] != IncidentCreated || cams(0) != camB {
+		t.Errorf("created: %v", got[0])
+	}
+	// The clip on camera A is only a change to the incident.
+	if d := data(1); got[1]["type"] != IncidentChanged || d["change"] != changeEdited || d["item_id"] != nil || d["item_type"] != nil || d["item_camera_id"] != nil || cams(1) != camB {
+		t.Errorf("clip on camera A: %v", got[1])
+	}
+	if d := data(2); d["change"] != changeItemAdded || d["item_type"] != "clip" || d["item_camera_id"] != float64(at.camB) || cams(2) != camB {
+		t.Errorf("clip on camera B: %v", got[2])
+	}
+	if d := data(3); got[3]["type"] != IncidentCreated || d["incident_id"] != float64(panic.ID) || cams(3) != "[0]" {
+		t.Errorf("incident about an alarm with no camera: %v", got[3])
+	}
+	// Someone who sees every camera gets them all.
+	v := at.incident(t, at.op, map[string]any{"title": "Both", "alarm_ids": []int64{at.start(t, "Fence", at.camA, "intruder"), at.start(t, "Yard", at.camB, "intruder")}})
+	e := at.event(t, IncidentCreated)
+	for e.Data["incident_id"] != v.ID {
+		e = at.event(t, IncidentCreated)
+	}
+	if fmt.Sprint(e.Data["cameras"]) != fmt.Sprintf("[%d %d]", at.camA, at.camB) {
+		t.Errorf("unlimited: %v", e.Data)
 	}
 }
 

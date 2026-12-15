@@ -576,7 +576,7 @@ func (s *Server) addIncidentItem(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "add to incident", err)
 		return
 	}
-	s.publishIncidentChange(ctx, in, p.Name, camsBefore, map[string]any{"change": changeItemAdded, "item_id": saved.ID, "item_type": saved.Type})
+	s.publishIncidentChange(ctx, in, p.Name, camsBefore, map[string]any{"change": changeItemAdded, "item_id": saved.ID, "item_type": saved.Type, "item_camera_id": saved.CameraID})
 	for _, x := range items {
 		if x.ID == saved.ID {
 			saved = x
@@ -634,7 +634,7 @@ func (s *Server) deleteIncidentItem(w http.ResponseWriter, r *http.Request) {
 	for _, b := range removed {
 		s.publish(BookmarkRemoved, b.CameraID, map[string]any{"id": b.ID})
 	}
-	s.publishIncidentChange(ctx, v.Incident, p.Name, camsBefore, map[string]any{"change": changeItemRemoved, "item_id": it.ID, "item_type": it.Type})
+	s.publishIncidentChange(ctx, v.Incident, p.Name, camsBefore, map[string]any{"change": changeItemRemoved, "item_id": it.ID, "item_type": it.Type, "item_camera_id": it.CameraID})
 	w.WriteHeader(http.StatusNoContent)
 }
 

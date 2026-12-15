@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -117,8 +118,11 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 				if (e.Type == DoorEventType || e.Type == PointChanged || e.Type == DataReceived) && !anyAllowed(allowed, e.Data["cameras"]) {
 					continue
 				}
-				if (e.Type == IncidentCreated || e.Type == IncidentChanged || e.Type == IncidentClosed) && !incidentAllowed(allowed, e.Data["cameras"]) {
-					continue
+				if e.Type == IncidentCreated || e.Type == IncidentChanged || e.Type == IncidentClosed {
+					if !incidentAllowed(allowed, e.Data["cameras"]) {
+						continue
+					}
+					e = incidentEventFor(allowed, e)
 				}
 				// An integration's or access system's health goes to users
 				// who see one of the cameras linked to it.
@@ -439,6 +443,25 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 
 // AlarmAcked is the event sent when someone acknowledges an alarm.
 const AlarmAcked = "alarm.acknowledged"
+
+// incidentEventFor is an incident event as a user limited to allowed
+// cameras, who may hear of the incident, gets it: data.cameras lists
+// only theirs (and 0, for alarms with no camera), and an item added or
+// removed on another camera is told only as a change to the incident, so
+// they learn nothing of cameras they can't see.
+func incidentEventFor(allowed []int64, e events.Event) events.Event {
+	data := maps.Clone(e.Data)
+	cams, _ := data["cameras"].([]int64)
+	data["cameras"] = slices.DeleteFunc(slices.Clone(cams), func(c int64) bool { return c != 0 && !slices.Contains(allowed, c) })
+	if cam, _ := data["item_camera_id"].(int64); cam != 0 && !slices.Contains(allowed, cam) {
+		data["change"] = changeEdited
+		delete(data, "item_id")
+		delete(data, "item_type")
+		delete(data, "item_camera_id")
+	}
+	e.Data = data
+	return e
+}
 
 // anyAllowed reports whether any of a door event's cameras is allowed.
 func anyAllowed(allowed []int64, cams any) bool {
