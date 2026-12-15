@@ -2161,13 +2161,15 @@ class _MailDialogState extends State<MailDialog> {
   /// Whether the saved password would go to another server, port or
   /// security than it was typed for: servers after 0.19.0 refuse that
   /// unless it is typed again. With email off the app can't tell which
-  /// server it was typed for, so the server says.
+  /// server it was typed for, so the server says. With no user name there
+  /// is no sign-in, and the saved password is dropped, not sent.
   bool get _passwordAgain {
     final was = _saved ?? widget.mail;
     final now = _typed;
     return was.passwordSet &&
         was.host.isNotEmpty &&
         now.host.isNotEmpty &&
+        now.username.isNotEmpty &&
         now.serverKey != was.serverKey;
   }
 
@@ -2308,6 +2310,8 @@ class _MailDialogState extends State<MailDialog> {
             const SizedBox(height: 8),
             TextField(
               controller: _user,
+              // The password says whether another server needs it.
+              onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
                 labelText: 'User name (optional)',
               ),

@@ -22,7 +22,12 @@ class StrictAdmin extends FakeAdmin {
   @override
   Future<MailSettings> setMail(MailSettings m, {String password = ''}) async {
     sent.add('mail ${m.host}:${m.port} ${m.security} ${password.or}');
+    // No user name means no sign-in: ApiClient.setMail sends
+    // clear_password then, and the server drops the saved password
+    // without checking where it would go.
+    final clear = m.username.isEmpty;
     if (password.isEmpty &&
+        !clear &&
         mailFor != null &&
         m.host.isNotEmpty &&
         m.serverKey != mailFor) {
@@ -31,7 +36,11 @@ class StrictAdmin extends FakeAdmin {
         'the email server has changed, so enter its password again',
       );
     }
-    if (password.isNotEmpty) mailFor = m.serverKey;
+    if (password.isNotEmpty) {
+      mailFor = m.serverKey;
+    } else if (clear) {
+      mailFor = null;
+    }
     return MailSettings(
       host: m.host,
       port: m.port,
@@ -282,13 +291,46 @@ void main() {
       expect(find.byType(MailDialog), findsNothing);
     });
 
+    testWidgets('another server with no user name needs no password', (
+      tester,
+    ) async {
+      // A relay on the site's network that takes mail without signing in:
+      // with no user name the saved password is dropped, not sent.
+      final a = admin();
+      await openDialog(tester, MailDialog(source: a, mail: saved));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Server'),
+        'relay.corp.example',
+      );
+      await tester.pump();
+      expect(
+        decoration(tester, 'mail-password').labelText,
+        'Password (required)',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'User name (optional)'),
+        '',
+      );
+      await tester.pump();
+      expect(decoration(tester, 'mail-password').labelText, 'Password');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+      expect(a.sent, ['mail relay.corp.example:587 starttls -']);
+      expect(find.byType(MailDialog), findsNothing);
+    });
+
     testWidgets('the server\'s refusal still shows', (tester) async {
       // Email was turned off: the app can't tell which server the saved
       // password was typed for, but the server can.
+      // A user name, or the app clears the password and the server has
+      // nothing to refuse.
       final a = admin();
       await openDialog(
         tester,
-        MailDialog(source: a, mail: const MailSettings(passwordSet: true)),
+        MailDialog(
+          source: a,
+          mail: const MailSettings(username: 'vms', passwordSet: true),
+        ),
       );
       await tester.enterText(
         find.widgetWithText(TextField, 'Server'),
