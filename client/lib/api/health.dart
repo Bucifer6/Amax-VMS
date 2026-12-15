@@ -68,6 +68,7 @@ class HealthProblem {
     this.integrationId = 0,
     this.accessSystemId = 0,
     this.since,
+    this.actions = const [],
   });
 
   /// Stable while the problem lasts, such as `camera.offline:3`. Titles
@@ -88,6 +89,11 @@ class HealthProblem {
   /// When it began; null when not known.
   final DateTime? since;
 
+  /// What this user can do about it from System health, such as
+  /// [acceptClockAction]; empty for nothing, and from servers without
+  /// actions.
+  final List<String> actions;
+
   /// Anything but `critical` counts as a warning, so a new severity from
   /// a newer server still shows.
   bool get critical => severity == 'critical';
@@ -105,8 +111,18 @@ class HealthProblem {
     integrationId: _int(j['integration_id']),
     accessSystemId: _int(j['access_system_id']),
     since: _time(j['since']),
+    actions: [
+      if (j['actions'] case final List list)
+        for (final a in list)
+          if (a is String) a,
+    ],
   );
 }
+
+/// The action on the problem of the server's clock jumping ahead: an
+/// admin says the new time is right, so deleting old recordings starts
+/// again (see [HealthSource.acceptClock]).
+const acceptClockAction = 'accept_clock';
 
 /// Orders problems as people should read them: critical first, then by
 /// area (the server's own problems first, as they stop everything else),

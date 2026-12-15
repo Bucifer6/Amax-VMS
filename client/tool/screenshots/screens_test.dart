@@ -1167,6 +1167,9 @@ class _Reports implements ReportSource {
 /// old backup, with the media server running.
 class _Health implements HealthSource {
   @override
+  Future<void> acceptClock({String password = '', String code = ''}) async {}
+
+  @override
   Future<HealthOverview> healthOverview() async => HealthOverview.fromJson({
     'status': 'critical',
     'checked_at': _ago(Duration.zero),

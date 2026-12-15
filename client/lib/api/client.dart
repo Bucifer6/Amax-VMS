@@ -502,6 +502,13 @@ abstract interface class ReportSource {
 /// none (see [olderServer]).
 abstract interface class HealthSource {
   Future<HealthOverview> healthOverview();
+
+  /// Tells the server its clock is right after it jumped ahead, so it
+  /// deletes old recordings again (admins, on problems with
+  /// [acceptClockAction]). It can need the user's [password], and [code]
+  /// with two-factor sign-in: [PasswordRequired] says so. A 409 says
+  /// deleting is not paused for the clock.
+  Future<void> acceptClock({String password = '', String code = ''});
 }
 
 /// The audit log, searched and paged, for admins. Servers before 0.19
@@ -1702,6 +1709,17 @@ class ApiClient
   @override
   Future<CsvFile> alarmReportCsv(ReportQuery query) =>
       _csv('/api/v1/reports/alarms.csv', query.toQuery(), 'alarms.csv');
+
+  @override
+  Future<void> acceptClock({String password = '', String code = ''}) =>
+      _request(
+        'POST',
+        '/api/v1/system/clock/accept',
+        body: {
+          if (password.isNotEmpty) 'password': password,
+          if (code.trim().isNotEmpty) 'code': code.replaceAll(' ', ''),
+        },
+      );
 
   @override
   Future<HealthOverview> healthOverview() async {

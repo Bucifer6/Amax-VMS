@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart' show errorText;
 import '../api/health.dart';
 import '../state/health.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'integrations.dart' show integrationTypes;
@@ -169,6 +171,9 @@ class HealthPage extends StatefulWidget {
 class _HealthPageState extends State<HealthPage> {
   Timer? _timer;
 
+  /// True while "The new time is right" is being sent.
+  bool _accepting = false;
+
   @override
   void initState() {
     super.initState();
@@ -292,14 +297,71 @@ class _HealthPageState extends State<HealthPage> {
     );
   }
 
+  /// An admin says the server's clock is right after it jumped ahead:
+  /// asked first, as recordings past their retention by the new time are
+  /// deleted, then with their password if the server wants it. Sent to
+  /// the server this health is from, which is then checked again.
+  Future<void> _acceptClock(BuildContext context) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Is the server\'s new time right?'),
+        content: const Text(
+          'Deleting old recordings starts again. Recordings older than '
+          'their retention period by the new time will be deleted. If the '
+          'clock is wrong, set it right instead.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('The new time is right'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !context.mounted) return;
+    setState(() => _accepting = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final done = await withIdentity(context, (password, code) async {
+        await widget.watch.source.acceptClock(password: password, code: code);
+        return true;
+      }, action: 'The new time is right');
+      if (done == true) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Deleting old recordings starts again.'),
+          ),
+        );
+      }
+    } catch (e) {
+      // Such as deleting no longer being paused: the server says why.
+      messenger.showSnackBar(SnackBar(content: Text(sentence(errorText(e)))));
+    }
+    if (mounted) setState(() => _accepting = false);
+    await widget.watch.refresh();
+  }
+
   /// The ways to a problem's fix: its camera, integration settings,
-  /// access systems or backup settings, where this user may go.
+  /// access systems or backup settings, where this user may go, and what
+  /// the server lets this user do about it, such as saying the server's
+  /// new time is right.
   List<Widget> _actions(BuildContext context, HealthProblem p) {
     final camera = widget.openCamera;
     final integrations = widget.openIntegrations;
     final access = widget.openAccessSystems;
     final backup = widget.openBackup;
     return [
+      if (p.actions.contains(acceptClockAction))
+        OutlinedButton.icon(
+          onPressed: _accepting ? null : () => _acceptClock(context),
+          icon: const Icon(Icons.schedule, size: 18),
+          label: const Text('The new time is right'),
+        ),
       if (p.cameraId != 0 &&
           camera != null &&
           widget.watch.board.tile(p.cameraId) != null)

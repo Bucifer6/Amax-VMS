@@ -80,6 +80,24 @@ final acsSilent = problem(
   access: 2,
   since: const Duration(hours: 1),
 );
+
+/// The server's clock jumped ahead: an admin can say the new time is
+/// right (with [actions]).
+Map<String, dynamic> clockJumped({List<String> actions = const []}) => {
+  ...problem(
+    'storage.clock',
+    'critical',
+    'storage',
+    'The server\'s clock jumped ahead',
+    detail:
+        'It moved 2 days further than the time that passed, so recordings '
+        'would look older than they are. Old recordings are not deleted for '
+        'now.',
+    since: const Duration(minutes: 20),
+  ),
+  'actions': ?(actions.isEmpty ? null : actions),
+};
+
 final noBackup = problem(
   'backup.none',
   'warning',
@@ -174,6 +192,31 @@ class FakeHealth implements HealthSource {
   Map<String, dynamic> answer;
   Object? failWith;
   int loads = 0;
+
+  /// Each "the new time is right" sent, as "password/code".
+  final accepted = <String>[];
+
+  /// What it answers to one: null to take it (asking for the password
+  /// first, as the server does), or an error to throw.
+  Object? acceptFails;
+
+  /// The overview after the new time is taken.
+  Map<String, dynamic>? afterAccept;
+
+  @override
+  Future<void> acceptClock({String password = '', String code = ''}) async {
+    accepted.add('$password/$code');
+    if (acceptFails case final e?) throw e;
+    if (password != 'right') {
+      throw PasswordRequired(
+        403,
+        password.isEmpty
+            ? 'enter your password to say the new time is right'
+            : 'wrong password',
+      );
+    }
+    if (afterAccept case final a?) answer = a;
+  }
 
   /// Holds each check until completed, when set.
   Completer<void>? gate;
@@ -722,6 +765,137 @@ void main() {
         ),
       );
       expect(opened, ['integrations', 'access', 'backup', 'integrations']);
+      watch.dispose();
+      board.dispose();
+    });
+
+    testWidgets('only a problem with the action offers "The new time is '
+        'right"', (tester) async {
+      final board = await loadedBoard();
+      final watch = HealthWatch(
+        FakeHealth([
+          clockJumped(actions: ['accept_clock']),
+          cameraOffline,
+        ]),
+        board,
+      );
+      await pumpPage(tester, watch, admin: true);
+      List<String> actionsOf(String key) =>
+          watch.overview!.problems.singleWhere((p) => p.key == key).actions;
+      expect(actionsOf('storage.clock'), ['accept_clock']);
+      expect(actionsOf('camera.offline:1'), isEmpty);
+      final button = find.widgetWithText(
+        OutlinedButton,
+        'The new time is right',
+      );
+      expect(button, findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('problem storage.clock')),
+          matching: button,
+        ),
+        findsOneWidget,
+      );
+      watch.dispose();
+
+      // An operator's overview, or an older server's, has no actions.
+      final plain = HealthWatch(FakeHealth([clockJumped()]), board);
+      await pumpPage(tester, plain);
+      expect(find.text('The server\'s clock jumped ahead'), findsOneWidget);
+      expect(find.text('The new time is right'), findsNothing);
+      plain.dispose();
+      board.dispose();
+    });
+
+    testWidgets('the new time is right: asks, confirms it\'s you, says so '
+        'and checks again', (tester) async {
+      final board = await loadedBoard();
+      final src = FakeHealth([
+        clockJumped(actions: ['accept_clock']),
+      ])..afterAccept = overviewJson();
+      final watch = HealthWatch(src, board);
+      await pumpPage(tester, watch, admin: true);
+      await tester.tap(find.text('The new time is right'));
+      await tester.pumpAndSettle();
+      // It asks first, in plain words.
+      expect(find.text('Is the server\'s new time right?'), findsOneWidget);
+      expect(
+        find.textContaining('Deleting old recordings starts again.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Recordings older than their retention period by the new time '
+          'will be deleted.',
+        ),
+        findsOneWidget,
+      );
+      // Cancel sends nothing.
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(src.accepted, isEmpty);
+
+      await tester.tap(find.text('The new time is right'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, 'The new time is right'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // The server wants the password again.
+      expect(find.text('Confirm it’s you'), findsOneWidget);
+      expect(
+        find.text('Enter your password to say the new time is right.'),
+        findsOneWidget,
+      );
+      final loads = src.loads;
+      await tester.enterText(
+        find.byKey(const ValueKey('identity-password')),
+        'right',
+      );
+      await tester.tap(find.byKey(const ValueKey('identity-confirm')));
+      await tester.pumpAndSettle();
+      expect(src.accepted, ['/', 'right/']);
+      expect(src.loads, greaterThan(loads), reason: 'it checks again');
+      expect(find.text('The server\'s clock jumped ahead'), findsNothing);
+      expect(
+        find.text('Deleting old recordings starts again.'),
+        findsOneWidget,
+      );
+      watch.dispose();
+      board.dispose();
+    });
+
+    testWidgets('the new time is right shows why the server says no', (
+      tester,
+    ) async {
+      final board = await loadedBoard();
+      final src =
+          FakeHealth([
+              clockJumped(actions: ['accept_clock']),
+            ])
+            ..acceptFails = const ApiException(
+              409,
+              'Deleting is not paused for the clock.',
+            );
+      final watch = HealthWatch(src, board);
+      await pumpPage(tester, watch, admin: true);
+      await tester.tap(find.text('The new time is right'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, 'The new time is right'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(src.accepted, ['/']);
+      expect(
+        find.text('Deleting is not paused for the clock.'),
+        findsOneWidget,
+      );
       watch.dispose();
       board.dispose();
     });
