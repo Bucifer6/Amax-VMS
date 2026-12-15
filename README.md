@@ -37,9 +37,9 @@ Each release has one installer per computer, which asks which parts to install:
 
 | | File | Parts |
 |---|---|---|
-| Windows | `amaxvms-…-windows-x64-setup.exe` | Server and app, app only, server only, or choose. The server goes in Program Files\Amax VMS as the `amaxvms` service, with the firewall opened; the app in Program Files\Amax VMS\App. Uninstall from Settings, Apps |
-| macOS | `amaxvms-…-macos.pkg` (Intel and Apple silicon) | Server and app; **Customize** picks one. The server goes in /usr/local/amaxvms (remove with `sudo /usr/local/amaxvms/amaxvms uninstall`), the app in Applications |
-| Linux | `amaxvms-…-linux-amd64-installer.run`, `…-linux-arm64-installer.run` | `sudo sh amaxvms-…-installer.run` asks for the server, the app (x64) and the relay, and installs them with apt, dnf or zypper. `--components server,client --yes` installs without asking. The `.deb` and `.rpm` packages are also downloads of their own |
+| Windows | `amaxvms-…-windows-x64-setup.exe` | Server and app, app only, server only, or choose. The server goes in Program Files\Amax VMS as the `amaxvms` service, running as its own account `NT SERVICE\amaxvms`, with the firewall opened; the app in Program Files\Amax VMS\App. Uninstall from Settings, Apps |
+| macOS | `amaxvms-…-macos.pkg` (Intel and Apple silicon) | Server and app; **Customize** picks one. The server goes in /usr/local/amaxvms and runs as the hidden `_amaxvms` user (remove the server with `sudo /usr/local/amaxvms/amaxvms uninstall`), the app in Applications |
+| Linux | `amaxvms-…-linux-amd64-installer.run`, `…-linux-arm64-installer.run` | `sudo sh amaxvms-…-installer.run` asks for the server, the app (x64) and the relay, and installs them with apt, dnf or zypper; the server runs as the `amaxvms` user. `--components server,client --yes` installs without asking. The `.deb` and `.rpm` packages are also downloads of their own |
 
 Then the app opens on that computer, finds the server and sets it up (see [First-run setup](#first-run-setup)). Upgrading is installing the new version over the old one: the installer runs [`install`](#install-as-a-service) again, which keeps the service's settings (data and recordings folders, address, retention) and brings the service up to date, and the parts installed before are offered again. A server from a release before v0.19.0 moves on the upgrade to the account of its own the service now runs as (see below): its folders are given to that account first, which on a large recordings disk can take a few minutes. Should the update fail, the service is started again as it was. Removing the server keeps its data (database, certificate and recordings).
 
@@ -123,9 +123,9 @@ Login returns a session `token` to send as `Authorization: Bearer <token>`. A se
 
 | Role | Can |
 | --- | --- |
-| `viewer` | Watch live video and recordings, list cameras, see site maps |
-| `operator` | Everything a viewer can, plus handling alarms (acknowledging, resolving, snoozing and forwarding them), working on incidents, seeing reports, exporting clips and moving PTZ cameras |
-| `admin` | Everything: cameras, users, site maps, audit log |
+| `viewer` | Watch live video and recordings, list cameras, see site maps, and look through alarms, incidents, bookmarks, doors, points, external data and footage searches |
+| `operator` | Everything a viewer can, plus handling alarms (claiming, acknowledging, resolving, snoozing and forwarding them) and raising them by hand, working on incidents, seeing reports and [system health](#system-health), bookmarking, exporting and checking clips, recording on demand, moving PTZ cameras, switching camera outputs, pressing rule buttons and unlocking doors |
+| `admin` | Everything: cameras, users, site maps, rules, alarm settings, integrations, access control, backups, server settings and the audit log |
 
 Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes (429, with a `Retry-After` header saying when to try again). The limit holds for guesses sent all at once too: an attempt counts while its password is checked, so with 5 under way from an address the next waits for them. The server checks at most half as many passwords at a time as it has processor cores, so a flood of sign-ins can't take the cores that record; a sign-in that can't be checked within 5 seconds gets 503 and `Retry-After`. Every login, failed login and change is written to the audit log, even when the app goes away before the answer (an export stopped half-way is recorded as `export.incomplete`).
 
@@ -243,7 +243,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
 | `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. A drawing that would take too long to draw, such as blocks inserted inside each other millions of times over, gets 400 "the drawing is too complex"; past 50,000 labels the rest are left out. The app draws PDF plans itself and sends the first page as a PNG |
-| `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; operators also get health and media server events; admins also get security events |
+| `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera, recording, alarm, incident, bookmark, map, door, point and taught class events, and rules' popups, sounds and views; operators also get health and media server events; admins also get the rest, such as security, storage, rule and settings events (see [Events and webhooks](#events-and-webhooks)) |
 | `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only. Each has `last_success_at`, `last_failure_at`, `last_error`, `pending` and `failed` |
 | `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook and drops the events waiting for it |
 | `DELETE /api/v1/webhooks/{id}` | admin | Remove a webhook |
@@ -308,7 +308,7 @@ The server keeps every camera's clock on its own, so recordings, events and the 
 
 ### Settings backups
 
-A settings backup holds the cameras, users, rules, site maps, doors, integrations and every other setting, the key that encrypts the camera passwords, and the server's TLS certificate, so apps keep trusting a replacement server. Recordings and detection history are not in it. It is encrypted with a passphrase you choose (AES-256-GCM, with the key made from the passphrase by PBKDF2-SHA256). Make one in the app (**Server settings › Backup**) or the Admin Tool.
+A settings backup holds the cameras, users, rules, site maps, doors, integrations and every other setting, the key that encrypts the camera passwords, and the server's TLS certificate, so apps keep trusting a replacement server. It carries the alarm, door and external data history, the incidents and the audit log too. Recordings, the people and vehicles saved for the footage search, and the health problems raised now are not in it. It is encrypted with a passphrase you choose (AES-256-GCM, with the key made from the passphrase by PBKDF2-SHA256). Make one in the app (**Server settings › Backup**) or the Admin Tool.
 
 The file holds every camera password, so the server needs your password again (and your authenticator code, with two-factor sign-in) unless you signed in within the last 10 minutes: a stolen session token alone can't take a backup. If it says it needs your password, sign out and in again. A backup that would be bigger than the 256 MB a restore takes (many training pictures or large site map plans) is refused when you make it, with its size, rather than fail when it is needed.
 
@@ -353,7 +353,7 @@ The server also keeps free space on the recordings disk. Each minute it checks, 
 
 If the disk does fill up, recording stops with nowhere to write, and the files the media server was starting are left empty or cut off. One such file makes the media server refuse to list any of that day's recordings for the camera. So each minute the server also deletes the recording files the media server cannot read, once they have gone two minutes without a change. These files hold no video. It logs how many it deleted. The first check after the server starts looks at every recording.
 
-A recordings folder on a disk of its own (one chosen in the app or with `-recordings-dir`) is marked. If that disk drops out (a USB, iSCSI or network disk that unmounts), every camera stops recording until it is back, so the system disk doesn't fill and no video is hidden under the disk once it returns.
+A recordings folder on a disk of its own (one chosen in the app or with `-recordings`) is marked. If that disk drops out (a USB, iSCSI or network disk that unmounts), every camera stops recording until it is back, so the system disk doesn't fill and no video is hidden under the disk once it returns.
 
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
 
@@ -453,6 +453,16 @@ Someone limited to some cameras sees the problems and counts of their cameras, t
 | `audit_settings.changed` | An admin changed how long the audit log is kept: `data.retention_days` (0 keeps it forever). Admins only |
 | `history_settings.changed` | An admin changed how long event history is kept: `data.retention_days`. Admins only |
 | `storage.pruned` | The recordings disk was nearly full, so the oldest recordings were deleted early. `data.files`, `data.bytes`, `data.free`. Admins only |
+| `door.event` | An access control system reported a door event: `data.event_id`, `data.door_id`, `data.door`, `data.kind` (`granted`, `forced`, ...), `data.person` when known, and `data.cameras`. Someone limited to some cameras gets those of doors linked to one of theirs. See [Access control](#access-control) |
+| `point.changed` | A point from an integration changed: `data.point_id`, `data.integration_id`, `data.key`, `data.name`, `data.kind`, `data.state`, `data.text` and `data.cameras`, filtered like door events. See [Integrations](#integrations) |
+| `data.received` | Another system sent a record of external data: `data.record_id`, `data.source_id`, `data.source`, `data.text`, `data.fields` and `data.cameras`. Admins only. See [External data](#external-data) |
+| `object.class` | A person or vehicle matching a class taught to the footage search was seen: `data.kind` (the class's name), `data.class_id`, `data.object_id`, `data.object_kind`, `data.started_at` and `data.ended_at` |
+| `camera.clock_set` | The server corrected a camera's clock: `data.name`, `data.was_ms`, `data.now_ms` and `data.method`. Admins only. See [Camera clocks](#camera-clocks) |
+| `rule.fired` | A rule ran: `data.rule_id`, `data.name`, `data.event` (what started it) and `data.results` (how each action went). Admins only |
+| `rule.popup`, `rule.sound`, `rule.view` | A rule asks open apps to show a camera full size, play an alert sound, or open the saved view named `data.view`: `data.rule_id`, `data.name` and `data.note` |
+| `mail.failed` | An email a rule sent could not be delivered: `data.rule` and `data.error`. Admins only |
+| `server.started`, `server.stopping` | The server started (`data.version`) or is stopping. Admins only |
+| `user.action` | Someone did something the audit log records: `data.kind` (such as `login`, `settings` or `door`), `data.action`, `data.actor`, `data.target` and `data.ip`. For rules and webhooks only; apps read the audit log instead |
 | `webhook.test` | The test button was pressed |
 | `events.resync` | Sent only to live clients (the app, and MQTT publishing), never to webhooks or rules: this client fell behind and missed `data.missed` events, so it should read alarms and other state again. Everyone gets it |
 
@@ -860,13 +870,23 @@ Besides camera, door, point and system events, a rule can start:
 - **At set times of day** (`time.of_day`), on chosen days.
 - **When another system sends data** (`data.received`), from chosen systems
   and containing some text.
+- **When a camera is added, removed or changed, or its recording starts or
+  stops; when the server starts or is stopping; or when an email a rule
+  sent could not be delivered** (`mail.failed`; an email from such a rule
+  that fails starts no more).
+- **When someone does something the audit log records** (`user.action`),
+  by kind: `login`, `logout`, `password`, `settings`, `camera`,
+  `bookmark`, `export`, `ptz`, `output`, `door` or `alarm`.
 
 Actions include **Call a URL** with GET, POST, PUT or DELETE, a body and
 headers; **Publish an MQTT message** on one of the MQTT integrations;
 **Record a camera** for 10 seconds to an hour even when its schedule says
-not to (no pre-event recording); and **Set a virtual input**, a point of an
-HTTP integration other rules can use as a condition. URLs, bodies, topics
-and messages can hold `{rule}`, `{event}`, `{text}`, `{camera}`,
+not to (no pre-event recording); **Set a virtual input**, a point of an
+HTTP integration other rules can use as a condition; **Play an alert
+sound** in every open app, showing the rule's note; **Open a saved view**,
+by its name, in every open app that has one; **Restart a camera**; and
+**Turn a PTZ camera to its home position**. URLs, bodies, topics and
+messages can hold `{rule}`, `{event}`, `{text}`, `{camera}`,
 `{camera_id}`, `{kind}`, `{time}` and `{server}`; in a JSON body they are
 escaped to fit inside quotes.
 
