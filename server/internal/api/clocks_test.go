@@ -33,8 +33,10 @@ func (f *fakeClocks) SyncCamera(ctx context.Context, cam store.Camera) store.Cam
 func (f *fakeClocks) NTPStatus(context.Context) timesync.NTPStatus {
 	return timesync.NTPStatus{Serving: true, By: "amaxvms", Port: 123}
 }
-func (f *fakeClocks) ServerZone() (string, string) { return "Europe/London", "GMT0BST,M3.5.0/1,M10.5.0" }
-func (f *fakeClocks) Kick()                        { f.kicked++ }
+func (f *fakeClocks) ServerZone() (string, string) {
+	return "Europe/London", "GMT0BST,M3.5.0/1,M10.5.0"
+}
+func (f *fakeClocks) Kick() { f.kicked++ }
 
 func TestClocks(t *testing.T) {
 	s := newCameraAPI(t)

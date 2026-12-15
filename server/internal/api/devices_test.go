@@ -40,7 +40,7 @@ func (f *fakeDevices) Reboot(context.Context, store.Camera) error {
 
 func (f *fakeDevices) SetPrivacyMasks(_ context.Context, _ store.Camera, old []string, zones []store.Zone) ([]string, error) {
 	if f.noMasks {
-		return nil, onvif.ErrNoMasks
+		return old, onvif.ErrNoMasks
 	}
 	f.oldMasks = old
 	out := make([]string, len(zones))
@@ -106,6 +106,17 @@ func TestDevices(t *testing.T) {
 	do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.7", "username": "admin", "password": "right"})
 	if res, _ = do(t, ts, "POST", id+"/replace", map[string]string{"address": "10.0.0.7", "username": "admin", "password": "right"}); res.StatusCode != http.StatusConflict {
 		t.Fatalf("replace onto a used device: %d", res.StatusCode)
+	}
+	// Nor one stored on the other scheme: a camera that moved to HTTPS
+	// is the same device as its plain address.
+	secure := store.Camera{Name: "Secure", DeviceURL: "https://10.0.0.8/onvif/device_service"}
+	s.Store.AddCamera(context.Background(), &secure)
+	if res, _ = do(t, ts, "POST", id+"/replace", map[string]string{"address": "10.0.0.8", "username": "admin", "password": "right"}); res.StatusCode != http.StatusConflict {
+		t.Fatalf("replace onto a device stored as HTTPS: %d", res.StatusCode)
+	}
+	// Replacing a camera with its own device is fine.
+	if res, body = do(t, ts, "POST", id+"/replace", map[string]string{"address": "10.0.0.6", "username": "admin", "password": "right"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("replace with the same device: %d %s", res.StatusCode, body)
 	}
 }
 
@@ -204,5 +215,39 @@ func TestBackupRestore(t *testing.T) {
 	}
 	if olds, _ := filepath.Glob(filepath.Join(dir, "before-restore-*", "amaxvms.db")); len(olds) != 1 {
 		t.Fatalf("the old database was not kept: %v", olds)
+	}
+}
+
+// A camera whose encoder answered with an http:// stream address was
+// saved as it was, and from then on the media server's configuration
+// could not be written for any camera. Now such addresses are left out,
+// and a camera with no usable stream is refused.
+func TestCamerasNeedARecordableStream(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Probe = func(_ context.Context, deviceURL, _, _ string) (onvif.DeviceInfo, []onvif.Profile, error) {
+		profiles := []onvif.Profile{{Token: "p1", Name: "Main", StreamURI: "http://10.0.0.9/mjpeg"}}
+		if !strings.Contains(deviceURL, "10.0.0.9") {
+			profiles = append(profiles, onvif.Profile{Token: "p2", Name: "Sub", StreamURI: "rtsp://10.0.0.8/sub"})
+		}
+		return onvif.DeviceInfo{Manufacturer: "Acme", Model: "X"}, profiles, nil
+	}
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	res, body := do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.9", "username": "admin", "password": "pw"})
+	if res.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "no video stream the server can record") {
+		t.Fatalf("add with no usable stream: %d %s", res.StatusCode, body)
+	}
+	res, body = do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.8", "username": "admin", "password": "pw"})
+	var cam store.Camera
+	json.Unmarshal(body, &cam)
+	if res.StatusCode != http.StatusCreated || len(cam.Streams) != 1 || cam.Streams[0].RTSPURL != "rtsp://10.0.0.8/sub" {
+		t.Fatalf("add with one usable stream: %d %s", res.StatusCode, body)
+	}
+	res, body = do(t, ts, "POST", "/api/v1/cameras/"+itoa(cam.ID)+"/replace", map[string]string{"address": "10.0.0.9", "username": "admin", "password": "pw"})
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("replace with no usable stream: %d %s", res.StatusCode, body)
+	}
+	if saved, _ := s.Store.Camera(context.Background(), cam.ID); !strings.Contains(saved.DeviceURL, "10.0.0.8") {
+		t.Errorf("the camera changed anyway: %+v", saved)
 	}
 }

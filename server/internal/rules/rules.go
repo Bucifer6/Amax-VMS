@@ -9,16 +9,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -33,7 +36,7 @@ type Store interface {
 	AddBookmark(ctx context.Context, b *store.Bookmark) error
 	Mail(ctx context.Context) (store.MailSettings, error)
 	Point(ctx context.Context, id int64) (store.Point, error)
-	StartAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
+	StartAlarmPriority(ctx context.Context, cameraID int64, kind, source string, at time.Time, priority int) (store.Alarm, bool, error)
 	EndAlarm(ctx context.Context, cameraID int64, kind, source string, at time.Time) (store.Alarm, bool, error)
 	SetAlarmRule(ctx context.Context, id, ruleID int64) error
 	Alarms(ctx context.Context, f store.AlarmFilter) ([]store.Alarm, error)
@@ -64,7 +67,7 @@ type Homer interface {
 const Popup = "rule.popup"
 
 // AlarmKind is the kind of alarm a rule raises.
-const AlarmKind = "rule"
+const AlarmKind = store.RuleAlarmKind
 
 // PTZ turns a camera to a preset.
 type PTZ interface {
@@ -137,7 +140,10 @@ const OnlyRule = "only_rule"
 
 // Run handles events, and starts timed rules, until ctx ends.
 func (e *Engine) Run(ctx context.Context) {
-	ch, stop := e.Bus.Subscribe(256)
+	// Every event must reach the rules, however many come at once (a
+	// switch restarting takes many cameras offline together), so they
+	// wait in a queue rather than being missed.
+	ch, stop := e.Bus.SubscribeQueue("rules", 10000)
 	defer stop()
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
@@ -182,7 +188,7 @@ func (e *Engine) Tick(ctx context.Context, t time.Time) {
 		return
 	}
 	for _, r := range list {
-		if !r.Enabled || !r.AtTime(t) {
+		if !r.Enabled || r.Broken != "" || !r.AtTime(t) {
 			continue
 		}
 		var cam int64
@@ -199,6 +205,25 @@ func (e *Engine) Tick(ctx context.Context, t time.Time) {
 // point.active, point.fault or point.normal.
 const pointChanged = "point.changed"
 
+// RuleHops, in an event's data, counts the rules that led to it through
+// points they set: a point a rule sets may start other rules, which may
+// set points in turn, but only MaxRuleHops deep.
+const RuleHops = "rule_hops"
+
+// MaxRuleHops is how many rules in a row may set points that start the
+// next one. It stops rules such as "X active: set X normal" and "X
+// normal: set X active" flipping a point for ever.
+const MaxRuleHops = 3
+
+type hopsKey struct{}
+
+// Hops returns how many rules led to an action, from its context, for
+// the events the action causes.
+func Hops(ctx context.Context) int {
+	n, _ := ctx.Value(hopsKey{}).(int)
+	return n
+}
+
 // Handle runs the rules that ev starts. Actions run in the background.
 func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	// Events a rule made, such as its own alarm, never start rules, so
@@ -206,15 +231,30 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	if _, own := ev.Data["rule_id"]; own {
 		return
 	}
+	switch ev.Type {
+	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleAlarmEscalated:
+		// Nor does anything about an alarm a rule raised, such as it
+		// waiting too long: a rule raising an alarm when alarms escalate
+		// would otherwise raise one more each time its own escalate.
+		if kind, _ := ev.Data["kind"].(string); kind == AlarmKind {
+			return
+		}
+	}
+	if hops := toInt(ev.Data[RuleHops]); hops >= MaxRuleHops {
+		e.Log.Warn("rules: rules setting points started each other too many times in a row; stopped so they cannot loop",
+			"event", ev.Type, "hops", hops)
+		return
+	}
 	typ := ev.Type
 	var cams []int64
 	if ev.CameraID != 0 {
 		cams = []int64{ev.CameraID}
 	}
-	var door, point int64
+	var door, point, subject int64
 	var removed store.Camera
+	kind, _ := ev.Data["kind"].(string)
 	switch ev.Type {
-	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleCameraAdded, store.RuleCameraChanged:
+	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleAlarmEscalated, store.RuleCameraAdded, store.RuleCameraChanged:
 	case store.RuleCameraOffline, store.RuleCameraOnline, store.RuleRecordingStarted, store.RuleRecordingStopped:
 		// Each camera has a main and a second stream; rules follow the main one.
 		if role, _ := ev.Data["role"].(string); role != "" && role != "hi" {
@@ -243,6 +283,18 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	case store.RuleLoginFailed, store.RuleDiskFull, store.RuleObjectClass, store.RuleButton, store.RuleTime:
 	case store.RuleData:
 		cams = toInts(ev.Data["cameras"])
+	case store.RuleHealthProblem, store.RuleHealthResolved:
+		// Kinds pick the area; each problem has its own cooldown.
+		kind, _ = ev.Data["area"].(string)
+		key, _ := ev.Data["key"].(string)
+		h := fnv.New64a()
+		h.Write([]byte(key))
+		subject = int64(h.Sum64() >> 1)
+		if len(cams) == 0 {
+			// An integration's or access system's problem is about the
+			// cameras linked to it.
+			cams = toInts(ev.Data["cameras"])
+		}
 	default:
 		return
 	}
@@ -254,10 +306,9 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	}
 	var loaded []store.Camera
 	loadedOK := false
-	kind, _ := ev.Data["kind"].(string)
 	now := e.now()
 	for _, r := range list {
-		if !r.Enabled || r.When.Event != typ || (only != 0 && r.ID != only) {
+		if !r.Enabled || r.Broken != "" || r.When.Event != typ || (only != 0 && r.ID != only) {
 			continue
 		}
 		if typ == store.RuleData {
@@ -273,7 +324,7 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 				}
 			}
 			loadedOK = true
-			if len(cams) > 0 && len(loaded) == 0 && door == 0 && point == 0 {
+			if len(cams) > 0 && len(loaded) == 0 && door == 0 && point == 0 && subject == 0 {
 				return // camera removed meanwhile
 			}
 		}
@@ -295,14 +346,20 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 				cam = loaded[0]
 			}
 		}
-		if !ok || !e.holds(ctx, r) || !e.due(r, cam.ID, door+point, now) {
+		if !ok || !e.holds(ctx, r) {
 			continue
 		}
-		// The rule's response plan goes with the alarm that started it.
+		// The rule's response plan goes with every alarm that matches it,
+		// even within the cooldown: that only holds back the actions.
 		if id := toInt(ev.Data["alarm_id"]); id != 0 && len(r.Plan) > 0 && typ == store.RuleAlarmStarts {
 			if err := e.Store.SetAlarmRule(ctx, id, r.ID); err != nil {
 				e.Log.Warn("rules: cannot link the alarm to the rule's plan", "rule", r.ID, "err", err)
 			}
+		}
+		// A button press is someone asking for the actions now, so the
+		// cooldown, meant for floods of events, does not hold it back.
+		if typ != store.RuleButton && !e.due(r, cam.ID, door+point+subject, now) {
+			continue
 		}
 		e.wg.Add(1)
 		go func() {
@@ -375,6 +432,8 @@ type Result struct {
 }
 
 func (e *Engine) run(ctx context.Context, r store.Rule, cam store.Camera, ev events.Event, kind string) {
+	// What the actions cause is one more rule down the chain.
+	ctx = context.WithValue(ctx, hopsKey{}, int(toInt(ev.Data[RuleHops]))+1)
 	results := make([]Result, len(r.Actions))
 	var wg sync.WaitGroup
 	for i, a := range r.Actions {
@@ -411,7 +470,7 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 	}
 	str := func(k string) string { v, _ := ev.Data[k].(string); return v }
 	switch ev.Type {
-	case store.RuleAlarmStarts, store.RuleAlarmEnds:
+	case store.RuleAlarmStarts, store.RuleAlarmEnds, store.RuleAlarmEscalated:
 		// Alarms from points and doors with no camera say where instead.
 		where, sep := name, "on"
 		if cam.ID == 0 {
@@ -420,8 +479,11 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 				where = "the site"
 			}
 		}
-		if ev.Type == store.RuleAlarmEnds {
+		switch ev.Type {
+		case store.RuleAlarmEnds:
 			return fmt.Sprintf("%s ended %s %s", label(kind), sep, where)
+		case store.RuleAlarmEscalated:
+			return fmt.Sprintf("%s %s %s not acknowledged after %s", label(kind), sep, where, waited(toInt(ev.Data["waiting_seconds"])))
 		}
 		return fmt.Sprintf("%s %s %s", label(kind), sep, where)
 	case store.RuleCameraOffline:
@@ -477,6 +539,10 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 			return src + ": " + str("text")
 		}
 		return str("text")
+	case store.RuleHealthProblem:
+		return str("title")
+	case store.RuleHealthResolved:
+		return "Resolved: " + str("title")
 	case store.RuleObjectClass:
 		what := kind
 		if what != "" {
@@ -488,6 +554,14 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 		return ev.Type
 	}
 	return ev.Type + " on " + name
+}
+
+// waited says how long an alarm has waited, in whole minutes.
+func waited(seconds int64) string {
+	if m := seconds / 60; m != 1 {
+		return fmt.Sprintf("%d min", m)
+	}
+	return "1 min"
 }
 
 func doorLabel(kind string) string {
@@ -611,7 +685,7 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 	case store.ActionHTTP:
 		client := e.HTTP
 		if client == nil {
-			client = &http.Client{Timeout: 10 * time.Second}
+			client = outbound.DeviceClient(10 * time.Second)
 		}
 		vals := e.values(r, cam, ev, kind, what)
 		var body io.Reader
@@ -636,7 +710,7 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		defer res.Body.Close()
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 		if res.StatusCode >= 300 {
-			return fmt.Errorf("the URL answered %s", res.Status)
+			return fmt.Errorf("the URL answered %s", outbound.Status(res))
 		}
 		return nil
 	case store.ActionAlarm:
@@ -700,14 +774,24 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		if err != nil {
 			return err
 		}
+		// Only the kinds asked for, or the kind of the alarm that started
+		// the rule, so "motion ended: acknowledge" leaves a fire alarm on
+		// the same camera alone.
+		kinds := a.Kinds
+		if len(kinds) == 0 && kind != "" && strings.HasPrefix(ev.Type, "alarm.") {
+			kinds = []string{kind}
+		}
 		by := "rule: " + r.Name
 		for _, al := range open {
+			if (len(kinds) > 0 && !slices.Contains(kinds, al.Kind)) || al.Priority >= store.PriorityCritical {
+				continue
+			}
 			acked, ok, err := e.Store.AckAlarm(ctx, al.ID, by, time.Now())
 			if err != nil {
 				return err
 			}
 			if ok && e.Bus != nil {
-				e.Bus.Publish(events.New("alarm.acknowledged", acked.CameraID, map[string]any{"alarm_id": acked.ID, "kind": acked.Kind, "by": by, "rule_id": r.ID}))
+				e.Bus.Publish(events.New("alarm.acknowledged", acked.CameraID, map[string]any{"alarm_id": acked.ID, "kind": acked.Kind, "priority": acked.Priority, "by": by, "rule_id": r.ID}))
 			}
 		}
 		return nil
@@ -743,9 +827,12 @@ func (e *Engine) do(ctx context.Context, a store.RuleAction, r store.Rule, cam s
 		}
 		return e.SetPoint(ctx, a.PointID, a.State)
 	case store.ActionChat:
-		text := what
+		// What happened can hold text from outside, such as a username
+		// typed at the sign-in page, so it must not mention everyone or
+		// show a link under other words. The admin's note is sent as is.
+		text := chatSafe(a.Chat, what)
 		if a.Note != "" {
-			text = a.Note + ": " + what
+			text = a.Note + ": " + text
 		}
 		return e.chat(ctx, a, "[Amax VMS] "+text)
 	}
@@ -788,7 +875,7 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 	if at.IsZero() {
 		at = time.Now()
 	}
-	al, isNew, err := e.Store.StartAlarm(ctx, camID, AlarmKind, source, at)
+	al, isNew, err := e.Store.StartAlarmPriority(ctx, camID, AlarmKind, source, at, a.Priority)
 	if err != nil {
 		return err
 	}
@@ -798,7 +885,7 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 		}
 	}
 	if isNew && e.Bus != nil {
-		data := map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID}
+		data := map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "priority": al.Priority, "source": source, "rule_id": r.ID}
 		if a.Popup {
 			// Open apps bring up a window with this message.
 			msg := a.Message
@@ -818,7 +905,7 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 		return err
 	}
 	if ended && e.Bus != nil {
-		end := events.New("alarm.ended", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "source": source, "rule_id": r.ID, "started_at": al.Started})
+		end := events.New("alarm.ended", camID, map[string]any{"alarm_id": al.ID, "kind": AlarmKind, "priority": al.Priority, "source": source, "rule_id": r.ID, "started_at": al.Started})
 		end.At = at
 		e.Bus.Publish(end)
 	}
@@ -850,7 +937,7 @@ func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) erro
 	}
 	client := e.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = outbound.DeviceClient(10 * time.Second)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.URL, bytes.NewReader(body))
 	if err != nil {
@@ -865,9 +952,30 @@ func (e *Engine) chat(ctx context.Context, a store.RuleAction, text string) erro
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 	if res.StatusCode >= 300 {
-		return fmt.Errorf("the chat answered %s", res.Status)
+		return fmt.Errorf("the chat answered %s", outbound.Status(res))
 	}
 	return nil
+}
+
+// chatSafe makes text from outside plain text in a chat service's
+// message: Slack and Google Chat read <...> as mentions (<!channel>,
+// <users/all>) and links (<https://...|words>), Discord reads @everyone
+// and <@id> as mentions, and Discord and Teams read [words](url) as links.
+// A zero-width space breaks each of those up without changing how the
+// text looks.
+func chatSafe(service, s string) string {
+	const zw = "\u200b"
+	switch service {
+	case "slack":
+		// Slack's own escapes, which it shows as the characters.
+		return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+	case "google_chat":
+		return strings.NewReplacer("<", "<"+zw).Replace(s)
+	case "discord":
+		return strings.NewReplacer("@", "@"+zw, "<", "<"+zw, "](", "]"+zw+"(").Replace(s)
+	default: // teams
+		return strings.NewReplacer("](", "]"+zw+"(").Replace(s)
+	}
 }
 
 // values are what placeholders stand for, for one run of a rule.

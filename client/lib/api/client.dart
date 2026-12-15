@@ -1,13 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'audit.dart';
 import 'clocks.dart';
 import 'event_prefs.dart';
+import 'health.dart';
+import 'http_reader.dart';
 import 'models.dart';
+import 'mp4_clock.dart';
+import 'reports.dart';
 import 'relay.dart';
 
 export 'relay.dart' show RelayAddress, RelayTunnel;
@@ -23,6 +29,31 @@ class ApiException implements Exception {
   @override
   String toString() => message;
 }
+
+/// An export stopped because the user cancelled it.
+class ExportCancelled implements Exception {
+  const ExportCancelled();
+
+  @override
+  String toString() => 'The export was cancelled.';
+}
+
+/// An exported clip did not arrive whole: the connection broke part way,
+/// or what arrived does not match the SHA-256 and length the server sent
+/// after it.
+class ExportIncomplete implements Exception {
+  const ExportIncomplete(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// The trailers that follow an exported clip from server 0.19: its SHA-256
+/// in hex, and its length in bytes.
+const exportSha256Trailer = 'Amax-Sha256';
+const exportBytesTrailer = 'Amax-Bytes';
 
 /// Words for an error, for people: the server's own message, or a plain
 /// explanation of a network failure instead of Dart's exception text.
@@ -49,6 +80,51 @@ String errorText(Object e) {
 class TwoFactorRequired extends ApiException {
   const TwoFactorRequired(super.statusCode, super.message);
 }
+
+/// The server wants the user's password again (and, with [twoFactor],
+/// the code from their authenticator app) before a change that weakens
+/// what it keeps. Also thrown when they were wrong.
+class PasswordRequired extends ApiException {
+  const PasswordRequired(
+    super.statusCode,
+    super.message, {
+    this.twoFactor = false,
+  });
+
+  final bool twoFactor;
+}
+
+/// The server has no such endpoint: it is older than this app.
+class NotOnServer extends ApiException {
+  const NotOnServer(super.statusCode, super.message);
+}
+
+/// The error for a failed answer with [status] and decoded body [json]:
+/// the server's own message, and what it asks for when that is the
+/// user's password or code.
+ApiException apiError(int status, Object? json) {
+  final msg = json is Map && json['error'] is String
+      ? json['error'] as String
+      : 'The server answered $status.';
+  if (json is Map && json['password_required'] == true) {
+    return PasswordRequired(
+      status,
+      msg,
+      twoFactor: json['two_factor_required'] == true,
+    );
+  }
+  if (json is Map && json['two_factor_required'] == true) {
+    return TwoFactorRequired(status, msg);
+  }
+  // An older server's "404 page not found" isn't JSON.
+  if (status == 404 && json is! Map) return NotOnServer(status, msg);
+  return ApiException(status, msg);
+}
+
+/// Whether [e] says the server is too old for what was asked: it has no
+/// such endpoint, or none for that method.
+bool olderServer(Object e) =>
+    e is NotOnServer || (e is ApiException && e.statusCode == 405);
 
 /// A new authenticator secret, from [TwoFactorSource.setupTwoFactor].
 typedef TwoFactorSetup = ({String secret, String uri});
@@ -116,13 +192,23 @@ abstract interface class VmsSource {
   Future<MediaInfo> mediaInfo();
   Stream<VmsEvent> events();
 
-  /// Alarms that started between [after] and [before], newest first.
+  /// Alarms that started between [after] and [before], newest first, or
+  /// with [byPriority] the most urgent first. [minPriority] (1 to 4) and
+  /// [state] (an [AlarmState]'s wire name) narrow them down on servers
+  /// from 0.19; older servers ignore them. [olderThan], in place of
+  /// [before], asks for the page after an alarm already listed: servers
+  /// with before_id also list the alarms that started at the same moment
+  /// with a lower id, older ones only those that started earlier.
   Future<List<Alarm>> alarms({
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   });
 
   /// Records that the user has seen an alarm (operators and admins).
@@ -165,6 +251,40 @@ abstract interface class AlarmResponseSource {
 
   /// Acknowledges the alarm, keeping [note] with it when not empty.
   Future<Alarm> acknowledgeWithNote(int id, String note);
+}
+
+/// Handling alarms through to the end: resolving them with an outcome,
+/// snoozing them, forwarding them to someone else and acknowledging many
+/// at once, by the server's alarm settings. Servers before 0.19 have none
+/// of it.
+abstract interface class AlarmLifecycleSource {
+  /// Closes the alarm with an outcome code from the alarm settings (empty
+  /// for none) and a note, acknowledging it first if nobody has.
+  Future<Alarm> resolveAlarm(
+    int id, {
+    String disposition = '',
+    String note = '',
+  });
+
+  /// Sets the alarm aside for 1 to 480 minutes; 0 brings it back now.
+  Future<Alarm> snoozeAlarm(int id, int minutes, {String note = ''});
+
+  /// Hands the alarm to another operator or admin, who then has it.
+  Future<Alarm> forwardAlarm(int id, String to, {String note = ''});
+
+  /// Who the alarm can be forwarded to: enabled operators and admins,
+  /// other than the user, who can see its camera.
+  Future<List<ForwardTarget>> forwardTargets(int id);
+
+  /// Acknowledges many alarms at once, keeping [note] with each.
+  Future<AckResult> acknowledgeAlarms(List<int> ids, {String note = ''});
+
+  /// The alarm settings of the server that [alarmId] is on, or of the
+  /// home server for 0.
+  Future<AlarmSettings> alarmSettings({int alarmId = 0});
+
+  /// Saves the alarm settings (admins); returns them as saved.
+  Future<AlarmSettings> saveAlarmSettings(AlarmSettings settings);
 }
 
 /// The footage search over people and vehicles the server has seen.
@@ -359,6 +479,153 @@ abstract interface class ExportSource {
   Future<List<ExportRecord>> verifyExport(String sha256);
 }
 
+/// An incident's printable report: the file name the server gave it and
+/// the HTML page.
+typedef IncidentReport = ({String fileName, Uint8List html});
+
+/// A CSV file from the server: the name it gave it, what it holds, and
+/// whether it was cut short because too much matched.
+typedef CsvFile = ({String fileName, Uint8List bytes, bool truncated});
+
+/// Alarm reports for supervisors: operators and admins, over the cameras
+/// they see. Servers before 0.19 have none (see [olderServer]).
+abstract interface class ReportSource {
+  Future<AlarmReport> alarmReport(ReportQuery query);
+
+  /// Every alarm of the report, one row each, newest first. The server
+  /// writes each download to its audit log.
+  Future<CsvFile> alarmReportCsv(ReportQuery query);
+}
+
+/// A server's health overview, for operators and admins: its problems
+/// and parts, over the cameras the user sees. Servers before 0.19 have
+/// none (see [olderServer]).
+abstract interface class HealthSource {
+  Future<HealthOverview> healthOverview();
+
+  /// Tells the server its clock is right after it jumped ahead, so it
+  /// deletes old recordings again (admins, on problems with
+  /// [acceptClockAction]). It can need the user's [password], and [code]
+  /// with two-factor sign-in: [PasswordRequired] says so. A 409 says
+  /// deleting is not paused for the clock.
+  Future<void> acceptClock({String password = '', String code = ''});
+}
+
+/// The audit log, searched and paged, for admins. Servers before 0.19
+/// send only their newest entries and ignore the filters; they have no
+/// audit settings (see [olderServer]).
+abstract interface class AuditSource {
+  /// Entries matching [query], newest first: [limit] of them (1 to 1000),
+  /// older than [beforeId] when given.
+  Future<AuditPage> auditPage(AuditQuery query, {int? beforeId, int limit});
+
+  /// Every entry matching [query] (up to 100,000), newest first. The
+  /// server writes each download to the audit log too.
+  Future<CsvFile> auditCsv(AuditQuery query);
+
+  Future<AuditSettings> auditSettings();
+
+  /// Keeps entries [retentionDays] days (0: forever). Keeping them for
+  /// less time can need the user's [password], and [code] with two-factor
+  /// sign-in: [PasswordRequired] says so.
+  Future<AuditSettings> setAuditSettings(
+    int retentionDays, {
+    String password,
+    String code,
+  });
+
+  /// Everyone who can sign in, to pick whose actions to see.
+  Future<List<UserAccount>> users();
+}
+
+/// How long event history is kept (admins). Servers before 0.19 have no
+/// such setting (see [olderServer]).
+abstract interface class HistorySource {
+  Future<HistorySettings> historySettings();
+
+  /// Keeps history [retentionDays] days (0: as long as the video).
+  /// Keeping it for less time can need the user's [password], and [code]
+  /// with two-factor sign-in: [PasswordRequired] says so.
+  Future<HistorySettings> setHistorySettings(
+    int retentionDays, {
+    String password,
+    String code,
+  });
+}
+
+/// Incidents: investigations that gather alarms, clips, bookmarks, exports
+/// and notes under one title. Everyone can read those about their cameras;
+/// operators open, change and close them; admins delete them. Servers
+/// before 0.19 have none: their list answers 404 (see
+/// [incidentsMissing]).
+abstract interface class IncidentSource {
+  /// The most recently changed first. [status] is "open" or "closed"
+  /// (empty for both); [query] looks in titles, summaries and outcomes,
+  /// and "12" or "#12" finds incident 12.
+  Future<List<Incident>> incidents({
+    String status = '',
+    String query = '',
+    int limit = 200,
+  });
+
+  /// One incident with what it holds.
+  Future<Incident> incident(int id);
+
+  /// Opens an incident owned by the user. [priority] 0 takes the highest
+  /// of [alarmIds], or normal; each alarm becomes an item.
+  Future<Incident> createIncident({
+    required String title,
+    int priority = 0,
+    String summary = '',
+    List<int> alarmIds = const [],
+  });
+
+  /// Changes the fields given. [status] "closed" closes it, which needs an
+  /// [outcome] (now or from before); "open" opens it again. A closed
+  /// incident only changes when opened again.
+  Future<Incident> updateIncident(
+    int id, {
+    String? title,
+    int? priority,
+    String? summary,
+    String? owner,
+    String? status,
+    String? outcome,
+  });
+
+  Future<IncidentItem> addIncidentItem(int id, NewIncidentItem item);
+
+  /// Removes an item; notes only by their writer or an admin.
+  Future<void> removeIncidentItem(int id, int itemId);
+
+  /// Deletes an incident with its items (admins).
+  Future<void> deleteIncident(int id);
+
+  /// The printable HTML report (operators and admins).
+  Future<IncidentReport> incidentReport(int id);
+}
+
+/// Whether [e] says the server keeps no incidents, being older than 0.19.
+bool incidentsMissing(Object e) =>
+    e is ApiException && (e.statusCode == 404 || e.statusCode == 405);
+
+/// A safe file name from a Content-Disposition header's filename, or
+/// [fallback]: letters, digits, dots, dashes and underscores only, so it
+/// can't point into another folder.
+String attachmentName(String? header, String fallback) {
+  final m = RegExp(
+    r'filename="?([^";]+)"?',
+    caseSensitive: false,
+  ).firstMatch(header ?? '');
+  final name = (m?.group(1) ?? '').trim();
+  if (name.isEmpty ||
+      name.startsWith('.') ||
+      !RegExp(r'^[A-Za-z0-9._-]{1,100}$').hasMatch(name)) {
+    return fallback;
+  }
+  return name;
+}
+
 /// Doors of access control systems: everyone sees the doors of their
 /// cameras, operators unlock them, admins set them up.
 abstract interface class DoorSource {
@@ -376,8 +643,10 @@ abstract interface class DoorSource {
 
   Future<List<AccessSystem>> accessSystems();
 
-  /// Adds a system; the result carries its token, shown once.
-  Future<AccessSystem> addAccessSystem(String name);
+  /// Adds a system that sends its events; the result carries its token,
+  /// shown once. [silentMinutes] is how often it must send something;
+  /// 0 for no check (servers before the check ignore it).
+  Future<AccessSystem> addAccessSystem(String name, {int silentMinutes = 0});
   Future<AccessSystem> newAccessToken(int id);
   Future<void> deleteAccessSystem(int id);
 
@@ -392,6 +661,7 @@ abstract interface class DoorSource {
   });
 
   /// Changes a system; a blank [password] keeps the saved one.
+  /// [silentMinutes] is only for systems that send their events.
   Future<AccessSystem> updateAccessSystem(
     int id, {
     String? name,
@@ -400,6 +670,7 @@ abstract interface class DoorSource {
     String? password,
     String? clientId,
     bool? disabled,
+    int? silentMinutes,
     bool trustNewCertificate = false,
   });
 
@@ -451,17 +722,29 @@ abstract interface class SetupSource {
 
   /// Named weekly recording plans cameras pick.
   Future<List<RecordingTemplate>> recordingTemplates();
-  Future<List<RecordingTemplate>> setRecordingTemplates(
-    List<RecordingTemplate> templates,
-  );
+
+  /// Replaces them all. A schedule keeps its cameras when renamed, by its
+  /// id. Removing one that cameras use is refused (409, naming them)
+  /// unless [reassign] says where they go, by the removed schedule's
+  /// name: to another schedule, or "" for each camera's own.
+  Future<SavedTemplates> setRecordingTemplates(
+    List<RecordingTemplate> templates, {
+    Map<String, String> reassign = const {},
+  });
 
   /// Puts cameras (all when [cameras] is empty) on the recording
   /// defaults: record on motion, main stream only, the server's motion
   /// detection on. Returns the cameras changed.
   Future<List<int>> applyRecordingDefaults([List<int> cameras = const []]);
 
-  /// An encrypted settings backup file.
-  Future<Uint8List> backup(String passphrase);
+  /// An encrypted settings backup file. Unless the user signed in
+  /// moments ago, it needs their [password], and [code] with two-factor
+  /// sign-in: [PasswordRequired] says so.
+  Future<Uint8List> backup(
+    String passphrase, {
+    String password = '',
+    String code = '',
+  });
 
   /// Checks a backup and has the server use it from its next start;
   /// [restart] restarts the server at once.
@@ -493,7 +776,6 @@ abstract interface class ActionSource {
   Future<List<DataSource>> dataSources();
 }
 
-/// Server settings for admins: users, webhooks and the audit log.
 /// The server's recent log, for administrators.
 abstract interface class ServerLogSource {
   /// Up to [lines] of the newest log lines, oldest first, keeping only
@@ -501,6 +783,7 @@ abstract interface class ServerLogSource {
   Future<List<String>> serverLog({int lines = 500, String filter = ''});
 }
 
+/// Server settings for admins: users, rules, integrations and webhooks.
 abstract interface class AdminSource {
   /// Whether free-text footage search is ready.
   Future<SearchModelStatus> searchModel();
@@ -524,6 +807,11 @@ abstract interface class AdminSource {
     CameraAccess? access,
   });
   Future<void> deleteUser(int id);
+
+  /// Signs a user out on every device, without changing their account;
+  /// returns how many sessions ended. Servers before 0.19 can't (see
+  /// [olderServer]).
+  Future<int> endUserSessions(int id);
   Future<List<Rule>> rules();
 
   /// Adds the rule when its id is 0, or replaces it.
@@ -583,7 +871,6 @@ abstract interface class AdminSource {
 
   /// Sends a test event now; returns null if it was delivered, else why not.
   Future<String?> testWebhook(int id);
-  Future<List<AuditEntry>> auditLog({int limit = 200});
 
   /// Version, disk space and what each camera's recordings take up.
   Future<SystemInfo> systemInfo();
@@ -601,9 +888,15 @@ class ApiClient
         TrainingSource,
         DoorSource,
         ExportSource,
+        IncidentSource,
+        ReportSource,
+        HealthSource,
+        AuditSource,
+        HistorySource,
         AdminSource,
         TwoFactorSource,
         AlarmResponseSource,
+        AlarmLifecycleSource,
         CameraDeviceSource,
         CameraLensSource,
         SetupSource,
@@ -652,6 +945,27 @@ class ApiClient
   final HttpClient _http;
   String? _lastRejected;
 
+  /// True once the server turned the session token down: it expired, or
+  /// the user was signed out elsewhere. [onSessionEnded] says so once, so
+  /// the app can ask the user to sign in again.
+  bool sessionEnded = false;
+  final _ended = StreamController<void>.broadcast();
+  Stream<void> get onSessionEnded => _ended.stream;
+
+  /// Notes a 401 from the API. Signing in and out answer 401 for other
+  /// reasons, and without a token there is no session to end.
+  void _refused(String path) {
+    if (token == null || path.startsWith('/api/v1/auth/')) return;
+    markSessionEnded();
+  }
+
+  /// Notes that the server turned the session down; says so once.
+  void markSessionEnded() {
+    if (sessionEnded) return;
+    sessionEnded = true;
+    if (!_ended.isClosed) _ended.add(null);
+  }
+
   Future<dynamic> _request(String method, String path, {Object? body}) async {
     try {
       final req = await _http.openUrl(method, base.resolve(path));
@@ -665,15 +979,22 @@ class ApiClient
       }
       final res = await req.close().timeout(const Duration(seconds: 45));
       final text = await res.transform(utf8.decoder).join();
-      final json = text.isEmpty ? null : jsonDecode(text);
+      dynamic json;
+      try {
+        json = text.isEmpty ? null : jsonDecode(text);
+      } on FormatException {
+        // An error page that isn't JSON, such as an older server's "404
+        // page not found", still reads as the status it came with.
+        if (res.statusCode < 400) rethrow;
+      }
       if (res.statusCode >= 400) {
-        final msg = json is Map && json['error'] is String
-            ? json['error'] as String
-            : 'The server answered ${res.statusCode}.';
-        if (json is Map && json['two_factor_required'] == true) {
-          throw TwoFactorRequired(res.statusCode, msg);
+        final err = apiError(res.statusCode, json);
+        if (res.statusCode == 401 &&
+            err is! PasswordRequired &&
+            err is! TwoFactorRequired) {
+          _refused(path);
         }
-        throw ApiException(res.statusCode, msg);
+        throw err;
       }
       return json;
     } on HandshakeException {
@@ -931,11 +1252,16 @@ class ApiClient
   }
 
   @override
-  Future<AccessSystem> addAccessSystem(String name) async =>
-      AccessSystem.fromJson(
-        await _request('POST', '/api/v1/access/systems', body: {'name': name})
-            as Map<String, dynamic>,
-      );
+  Future<AccessSystem> addAccessSystem(
+    String name, {
+    int silentMinutes = 0,
+  }) async => AccessSystem.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/access/systems',
+      body: {'name': name, 'silent_minutes': silentMinutes},
+    ) as Map<String, dynamic>,
+  );
 
   @override
   Future<AccessSystem> newAccessToken(int id) async => AccessSystem.fromJson(
@@ -979,6 +1305,7 @@ class ApiClient
     String? password,
     String? clientId,
     bool? disabled,
+    int? silentMinutes,
     bool trustNewCertificate = false,
   }) async => AccessSystem.fromJson(
     await _request(
@@ -991,6 +1318,7 @@ class ApiClient
         if (password != null && password.isNotEmpty) 'password': password,
         'client_id': ?clientId,
         'disabled': ?disabled,
+        'silent_minutes': ?silentMinutes,
         if (trustNewCertificate) 'trust_new_certificate': true,
       },
     ) as Map<String, dynamic>,
@@ -1219,6 +1547,19 @@ class ApiClient
   Future<void> deleteUser(int id) => _request('DELETE', '/api/v1/users/$id');
 
   @override
+  Future<int> endUserSessions(int id) async =>
+      _sessionCount(await _request('DELETE', '/api/v1/users/$id/sessions'));
+
+  /// Signs the user out on every other device; this one stays signed in.
+  /// Returns how many sessions ended. Servers before 0.19 can't (see
+  /// [olderServer]).
+  Future<int> endOtherSessions() async =>
+      _sessionCount(await _request('DELETE', '/api/v1/me/sessions'));
+
+  static int _sessionCount(Object? j) =>
+      j is Map && j['ended'] is num ? (j['ended'] as num).toInt() : 0;
+
+  @override
   Future<List<Webhook>> webhooks() async {
     final j = await _request('GET', '/api/v1/webhooks');
     return [
@@ -1274,12 +1615,119 @@ class ApiClient
   }
 
   @override
-  Future<List<AuditEntry>> auditLog({int limit = 200}) async {
-    final j = await _request('GET', '/api/v1/audit?limit=$limit');
-    return [
-      for (final e in (j['entries'] as List? ?? const []))
-        AuditEntry.fromJson(e as Map<String, dynamic>),
-    ];
+  Future<AuditPage> auditPage(
+    AuditQuery query, {
+    int? beforeId,
+    int limit = 200,
+  }) async {
+    final j = await _request(
+      'GET',
+      Uri(
+        path: '/api/v1/audit',
+        queryParameters: query.toQuery(beforeId: beforeId, limit: limit),
+      ).toString(),
+    );
+    return AuditPage.fromJson(j is Map ? j.cast<String, dynamic>() : const {});
+  }
+
+  @override
+  Future<CsvFile> auditCsv(AuditQuery query) =>
+      _csv('/api/v1/audit.csv', query.toQuery(), 'audit.csv');
+
+  @override
+  Future<AuditSettings> auditSettings() async {
+    final j = await _request('GET', '/api/v1/audit/settings');
+    return AuditSettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
+  }
+
+  @override
+  Future<AuditSettings> setAuditSettings(
+    int retentionDays, {
+    String password = '',
+    String code = '',
+  }) async {
+    final j = await _request(
+      'PUT',
+      '/api/v1/audit/settings',
+      body: {
+        'retention_days': retentionDays,
+        if (password.isNotEmpty) 'password': password,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      },
+    );
+    return AuditSettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
+  }
+
+  @override
+  Future<HistorySettings> historySettings() async {
+    final j = await _request('GET', '/api/v1/history/settings');
+    return HistorySettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
+  }
+
+  @override
+  Future<HistorySettings> setHistorySettings(
+    int retentionDays, {
+    String password = '',
+    String code = '',
+  }) async {
+    final j = await _request(
+      'PUT',
+      '/api/v1/history/settings',
+      body: {
+        'retention_days': retentionDays,
+        if (password.isNotEmpty) 'password': password,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      },
+    );
+    return HistorySettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
+  }
+
+  @override
+  Future<AlarmReport> alarmReport(ReportQuery query) async {
+    final q = query.toQuery();
+    final j = await _request(
+      'GET',
+      Uri(
+        path: '/api/v1/reports/alarms',
+        queryParameters: q.isEmpty ? null : q,
+      ).toString(),
+    );
+    if (j is! Map) {
+      throw const FormatException('The alarm report is not a JSON object.');
+    }
+    return AlarmReport.fromJson(j.cast<String, dynamic>());
+  }
+
+  @override
+  Future<CsvFile> alarmReportCsv(ReportQuery query) =>
+      _csv('/api/v1/reports/alarms.csv', query.toQuery(), 'alarms.csv');
+
+  @override
+  Future<void> acceptClock({String password = '', String code = ''}) =>
+      _request(
+        'POST',
+        '/api/v1/system/clock/accept',
+        body: {
+          if (password.isNotEmpty) 'password': password,
+          if (code.trim().isNotEmpty) 'code': code.replaceAll(' ', ''),
+        },
+      );
+
+  @override
+  Future<HealthOverview> healthOverview() async {
+    final j = await _request('GET', '/api/v1/health/overview');
+    if (j is! Map) {
+      throw const FormatException('The health overview is not a JSON object.');
+    }
+    return HealthOverview.fromJson(j.cast<String, dynamic>());
   }
 
   @override
@@ -1357,6 +1805,7 @@ class ApiClient
     final res = await req.close();
     if (res.statusCode != 200) {
       await res.drain<void>();
+      if (res.statusCode == 401) _refused('/api/v1/events');
       throw ApiException(res.statusCode, 'Live events are not available.');
     }
     await for (final m in parseSse(res)) {
@@ -1373,14 +1822,25 @@ class ApiClient
     int? cameraId,
     DateTime? after,
     DateTime? before,
+    AlarmCursor? olderThan,
     bool unacked = false,
     int limit = 200,
+    bool byPriority = false,
+    int minPriority = 0,
+    String state = '',
   }) async {
     final q = {
       if (cameraId != null) 'camera': '$cameraId',
       if (after != null) 'after': after.toUtc().toIso8601String(),
-      if (before != null) 'before': before.toUtc().toIso8601String(),
+      if (olderThan != null) ...{
+        'before': olderThan.wire,
+        if (olderThan.id > 0) 'before_id': '${olderThan.id}',
+      } else if (before != null)
+        'before': before.toUtc().toIso8601String(),
       if (unacked) 'unacked': 'true',
+      if (byPriority) 'sort': 'priority',
+      if (minPriority > 1) 'priority_min': '${min(minPriority, 4)}',
+      if (state.isNotEmpty) 'state': state,
       'limit': '$limit',
     };
     final j = await _request(
@@ -1504,6 +1964,121 @@ class ApiClient
   Future<Alarm> acknowledgeWithNote(int id, String note) async =>
       Alarm.fromJson(
         await _request('POST', '/api/v1/alarms/$id/ack', body: {'note': note})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Alarm> resolveAlarm(
+    int id, {
+    String disposition = '',
+    String note = '',
+  }) async => Alarm.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/alarms/$id/resolve',
+      body: {
+        if (disposition.isNotEmpty) 'disposition': disposition,
+        if (note.trim().isNotEmpty) 'note': note.trim(),
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Alarm> snoozeAlarm(int id, int minutes, {String note = ''}) async =>
+      Alarm.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/alarms/$id/snooze',
+          body: {
+            'minutes': minutes,
+            if (note.trim().isNotEmpty) 'note': note.trim(),
+          },
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<Alarm> forwardAlarm(int id, String to, {String note = ''}) async =>
+      Alarm.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/alarms/$id/forward',
+          body: {'to': to, if (note.trim().isNotEmpty) 'note': note.trim()},
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<List<ForwardTarget>> forwardTargets(int id) async {
+    final j = await _request('GET', '/api/v1/alarms/$id/forward');
+    return [
+      if (j is Map && j['users'] is List)
+        for (final u in j['users'] as List)
+          if (u is Map) ForwardTarget.fromJson(u.cast<String, dynamic>()),
+    ].where((t) => t.username.isNotEmpty).toList();
+  }
+
+  /// The most alarms the server acknowledges in one request.
+  static const ackBatch = 200;
+
+  /// Set once the server turns out to be older than 0.19, which has no
+  /// bulk acknowledgement: alarms are then acknowledged one at a time.
+  bool _ackOneByOne = false;
+
+  @override
+  Future<AckResult> acknowledgeAlarms(List<int> ids, {String note = ''}) async {
+    final acknowledged = <int>[], skipped = <int>[];
+    final unique = ids.toSet().toList();
+    final text = note.trim();
+    var i = 0;
+    for (; i < unique.length && !_ackOneByOne; i += ackBatch) {
+      final Object? j;
+      try {
+        j = await _request(
+          'POST',
+          '/api/v1/alarms/ack',
+          body: {
+            'ids': unique.sublist(i, min(i + ackBatch, unique.length)),
+            if (text.isNotEmpty) 'note': text,
+          },
+        );
+      } catch (e) {
+        if (i > 0 || !olderServer(e)) rethrow;
+        _ackOneByOne = true;
+        break;
+      }
+      final r = AckResult.fromJson(j as Map<String, dynamic>);
+      acknowledged.addAll(r.acknowledged);
+      skipped.addAll(r.skipped);
+    }
+    for (final id in unique.skip(i)) {
+      try {
+        if (text.isEmpty) {
+          await acknowledge(id);
+        } else {
+          await acknowledgeWithNote(id, text);
+        }
+        acknowledged.add(id);
+      } on ApiException catch (e) {
+        // Already acknowledged, gone, or not this user's to see.
+        if (const {403, 404, 409}.contains(e.statusCode)) {
+          skipped.add(id);
+        } else {
+          rethrow;
+        }
+      }
+    }
+    return AckResult(acknowledged: acknowledged, skipped: skipped);
+  }
+
+  @override
+  Future<AlarmSettings> alarmSettings({int alarmId = 0}) async =>
+      AlarmSettings.fromJson(
+        await _request('GET', '/api/v1/alarm-settings') as Map<String, dynamic>,
+      );
+
+  @override
+  Future<AlarmSettings> saveAlarmSettings(AlarmSettings settings) async =>
+      AlarmSettings.fromJson(
+        await _request('PUT', '/api/v1/alarm-settings', body: settings.toJson())
             as Map<String, dynamic>,
       );
 
@@ -1699,6 +2274,112 @@ class ApiClient
   Future<void> deleteBookmark(int id) =>
       _request('DELETE', '/api/v1/bookmarks/$id');
 
+  @override
+  Future<List<Incident>> incidents({
+    String status = '',
+    String query = '',
+    int limit = 200,
+  }) async {
+    final q = {
+      if (status.isNotEmpty) 'status': status,
+      if (query.trim().isNotEmpty) 'q': query.trim(),
+      'limit': '$limit',
+    };
+    final j = await _request(
+      'GET',
+      Uri(path: '/api/v1/incidents', queryParameters: q).toString(),
+    );
+    return [
+      for (final i in (j is Map ? j['incidents'] : null) as List? ?? const [])
+        if (i is Map) Incident.fromJson(i.cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<Incident> incident(int id) async => Incident.fromJson(
+    await _request('GET', '/api/v1/incidents/$id') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Incident> createIncident({
+    required String title,
+    int priority = 0,
+    String summary = '',
+    List<int> alarmIds = const [],
+  }) async => Incident.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/incidents',
+      body: {
+        'title': title.trim(),
+        if (priority > 0) 'priority': priority,
+        if (summary.trim().isNotEmpty) 'summary': summary.trim(),
+        if (alarmIds.isNotEmpty) 'alarm_ids': alarmIds,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<Incident> updateIncident(
+    int id, {
+    String? title,
+    int? priority,
+    String? summary,
+    String? owner,
+    String? status,
+    String? outcome,
+  }) async => Incident.fromJson(
+    await _request(
+      'PATCH',
+      '/api/v1/incidents/$id',
+      body: {
+        'title': ?title?.trim(),
+        'priority': ?priority,
+        'summary': ?summary?.trim(),
+        'owner': ?owner?.trim(),
+        'status': ?status,
+        'outcome': ?outcome?.trim(),
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<IncidentItem> addIncidentItem(int id, NewIncidentItem item) async =>
+      IncidentItem.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/incidents/$id/items',
+          body: item.toJson(),
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<void> removeIncidentItem(int id, int itemId) =>
+      _request('DELETE', '/api/v1/incidents/$id/items/$itemId');
+
+  @override
+  Future<void> deleteIncident(int id) =>
+      _request('DELETE', '/api/v1/incidents/$id');
+
+  @override
+  Future<IncidentReport> incidentReport(int id) async {
+    final res = await _raw('GET', '/api/v1/incidents/$id/report');
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      if (res.statusCode == HttpStatus.unauthorized) {
+        _refused('/api/v1/incidents');
+      }
+      _fail(res.statusCode, bytes);
+    }
+    return (
+      fileName: attachmentName(
+        res.headers.value('content-disposition'),
+        'incident-$id.html',
+      ),
+      html: bytes,
+    );
+  }
+
   /// Every site map, without layouts.
   @override
   Future<List<SiteMap>> maps() async {
@@ -1749,15 +2430,49 @@ class ApiClient
   Future<Uint8List> _bytes(String path) async {
     final res = await _raw('GET', path);
     final bytes = await consolidateBytes(res);
-    if (res.statusCode != HttpStatus.ok) {
-      String msg = 'The server answered ${res.statusCode}.';
-      try {
-        final j = jsonDecode(utf8.decode(bytes));
-        if (j is Map && j['error'] is String) msg = j['error'] as String;
-      } catch (_) {}
-      throw ApiException(res.statusCode, msg);
-    }
+    if (res.statusCode != HttpStatus.ok) _fail(res.statusCode, bytes);
     return bytes;
+  }
+
+  /// Throws the server's error from an answer read as bytes.
+  Never _fail(int status, Uint8List body) {
+    String msg = 'The server answered $status.';
+    var json = false;
+    try {
+      final j = jsonDecode(utf8.decode(body));
+      if (j is Map && j['error'] is String) {
+        msg = j['error'] as String;
+        json = true;
+      }
+    } catch (_) {}
+    if (status == 404 && !json) throw NotOnServer(status, msg);
+    throw ApiException(status, msg);
+  }
+
+  /// Downloads a CSV file, keeping the name the server gave it, or
+  /// [fallback].
+  Future<CsvFile> _csv(
+    String path,
+    Map<String, String> query,
+    String fallback,
+  ) async {
+    final res = await _raw(
+      'GET',
+      Uri(path: path, queryParameters: query.isEmpty ? null : query).toString(),
+    );
+    final bytes = await consolidateBytes(res);
+    if (res.statusCode != HttpStatus.ok) {
+      if (res.statusCode == HttpStatus.unauthorized) _refused(path);
+      _fail(res.statusCode, bytes);
+    }
+    return (
+      fileName: attachmentName(
+        res.headers.value('content-disposition'),
+        fallback,
+      ),
+      bytes: bytes,
+      truncated: res.headers.value('x-truncated') == 'true',
+    );
   }
 
   /// Uploads a new plan image (admins only); returns the updated map.
@@ -1801,15 +2516,27 @@ class ApiClient
   }
 
   /// Downloads a recorded clip of [cameraId] from [start] to [end] into
-  /// [out] (operators and admins). Calls [onBytes] as data arrives and
-  /// returns the file's SHA-256, which the server also writes to its audit
-  /// log.
+  /// [out] (operators and admins). Calls [onBytes] as data arrives, and
+  /// [onTime] with how far into the clip the video has come, and returns
+  /// the file's SHA-256, which the server also writes to its audit log.
+  ///
+  /// From 0.19 the server sends the clip's SHA-256 and length after it, as
+  /// the trailers [exportSha256Trailer] and [exportBytesTrailer]. What
+  /// arrived must match both, and a clip whose connection broke before
+  /// them (the server breaks it when the recording can't be read to the
+  /// end) throws [ExportIncomplete]. Older servers send neither.
+  ///
+  /// When [cancel] completes, the transfer stops, the connection closes
+  /// (so the server stops reading the recording) and [ExportCancelled] is
+  /// thrown.
   Future<String> exportClip(
     int cameraId,
     DateTime start,
     DateTime end,
     IOSink out, {
     void Function(int bytes)? onBytes,
+    void Function(Duration received)? onTime,
+    Future<void>? cancel,
   }) async {
     final url = base.replace(
       path: '/api/v1/cameras/$cameraId/export',
@@ -1818,31 +2545,187 @@ class ApiClient
         'end': end.toUtc().toIso8601String(),
       },
     );
-    final req = await _http.getUrl(url);
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    final res = await req.close();
-    if (res.statusCode != HttpStatus.ok) {
-      final text = await res.transform(utf8.decoder).join();
-      String msg;
-      try {
-        msg = (jsonDecode(text) as Map)['error'] as String;
-      } catch (_) {
-        msg = 'The server answered ${res.statusCode}.';
-      }
-      throw ApiException(res.statusCode, msg);
+    // Read straight off the connection: Dart's HttpClient can't read
+    // trailers, and fails on an answer that has them.
+    final finished = Completer<bool>();
+    // A cancel can come before anything waits for the answer.
+    unawaited(finished.future.then((_) {}, onError: (Object _) {}));
+    Socket? socket;
+    var cancelled = false;
+    unawaited(
+      cancel?.then((_) {
+        cancelled = true;
+        if (!finished.isCompleted) {
+          finished.completeError(const ExportCancelled());
+        }
+        socket?.destroy();
+      }),
+    );
+    final Socket s;
+    try {
+      s = socket = await _connect(url);
+    } on HandshakeException {
+      final fp = _lastRejected;
+      if (fp == null) rethrow;
+      throw UntrustedCertificate(fp, changed: pinnedFingerprint != null);
+    }
+    if (cancelled) {
+      s.destroy();
+      throw const ExportCancelled();
     }
     final digest = _DigestSink();
     final hash = sha256.startChunkedConversion(digest);
+    final clock = onTime == null ? null : Mp4Clock();
+    final refusal = BytesBuilder(copy: false);
+    var ok = false;
     var n = 0;
-    await for (final chunk in res) {
-      out.add(chunk);
-      hash.add(chunk);
-      n += chunk.length;
-      onBytes?.call(n);
+    final reader = HttpResponseReader(
+      onHead: (status, _) => ok = status == HttpStatus.ok,
+      onBody: (chunk) {
+        if (!ok) {
+          // The error a refused export comes with; never a whole clip.
+          if (refusal.length < 64 * 1024) refusal.add(chunk);
+          return;
+        }
+        out.add(chunk);
+        hash.add(chunk);
+        n += chunk.length;
+        onBytes?.call(n);
+        if (clock != null) {
+          final before = clock.received;
+          clock.add(chunk);
+          if (clock.received != before) onTime!(clock.received);
+        }
+      },
+    );
+    s.listen(
+      (data) {
+        if (finished.isCompleted) return;
+        try {
+          reader.add(data);
+        } catch (e, st) {
+          finished.completeError(e, st);
+          s.destroy();
+          return;
+        }
+        if (reader.done) {
+          finished.complete(true);
+          s.destroy();
+        }
+      },
+      onError: (Object e, StackTrace st) {
+        if (finished.isCompleted) return;
+        // A connection that breaks once the clip has started is a clip
+        // that did not arrive whole, whatever the network said about it.
+        if (reader.headed && ok) {
+          finished.complete(false);
+        } else {
+          finished.completeError(e, st);
+        }
+      },
+      onDone: () {
+        if (!finished.isCompleted) finished.complete(reader.close());
+      },
+      cancelOnError: true,
+    );
+    // A failed write breaks the connection, which the reading above sees.
+    unawaited(s.done.then((_) {}, onError: (Object _) {}));
+    final host = url.host.contains(':') ? '[${url.host}]' : url.host;
+    s.add(
+      latin1.encode(
+        'GET ${url.path}?${url.query} HTTP/1.1\r\n'
+        'Host: $host:${url.port}\r\n'
+        'Authorization: Bearer $token\r\n'
+        'Accept-Encoding: identity\r\n'
+        'TE: trailers\r\n'
+        'Connection: close\r\n'
+        '\r\n',
+      ),
+    );
+    final bool whole;
+    try {
+      whole = await finished.future;
+    } finally {
+      s.destroy();
+    }
+    final status = reader.status;
+    if (status == null || !reader.headed) {
+      throw const ExportIncomplete(
+        'The connection to the server closed before it answered.',
+      );
+    }
+    if (!ok) {
+      Object? json;
+      try {
+        json = jsonDecode(utf8.decode(refusal.takeBytes()));
+      } catch (_) {}
+      final err = apiError(status, json);
+      if (status == HttpStatus.unauthorized) _refused(url.path);
+      throw err;
     }
     hash.close();
     await out.flush();
-    return digest.value.toString();
+    final sum = digest.value.toString();
+    _checkClip(reader, whole: whole, sha256: sum, bytes: n);
+    return sum;
+  }
+
+  /// Checks a clip that arrived ([whole] when its answer came to its end)
+  /// against the SHA-256 and length the server sent after it.
+  static void _checkClip(
+    HttpResponseReader r, {
+    required bool whole,
+    required String sha256,
+    required int bytes,
+  }) {
+    if (!whole) {
+      throw const ExportIncomplete(
+        'The connection broke before the whole clip arrived.',
+      );
+    }
+    final promised = {
+      for (final t in (r.headers['trailer'] ?? '').split(','))
+        t.trim().toLowerCase(),
+    };
+    if (!promised.contains(exportSha256Trailer.toLowerCase()) &&
+        !promised.contains(exportBytesTrailer.toLowerCase())) {
+      // A server before 0.19 sends neither.
+      return;
+    }
+    final wantSum = r.trailers[exportSha256Trailer.toLowerCase()];
+    final wantBytes = int.tryParse(
+      r.trailers[exportBytesTrailer.toLowerCase()] ?? '',
+    );
+    if (wantSum == null || wantBytes == null) {
+      throw const ExportIncomplete(
+        'The server did not send the clip’s SHA-256 and length after it, '
+        'so the clip can’t be checked.',
+      );
+    }
+    if (wantBytes != bytes) {
+      throw ExportIncomplete(
+        '$bytes bytes of the clip arrived, but the server sent $wantBytes.',
+      );
+    }
+    if (wantSum.trim().toLowerCase() != sha256) {
+      throw const ExportIncomplete(
+        'The clip that arrived does not match the SHA-256 the server sent '
+        'with it.',
+      );
+    }
+  }
+
+  Future<Socket> _connect(Uri url) {
+    const timeout = Duration(seconds: 10);
+    if (url.scheme == 'https') {
+      return SecureSocket.connect(
+        url.host,
+        url.port,
+        onBadCertificate: trusts,
+        timeout: timeout,
+      );
+    }
+    return Socket.connect(url.host, url.port, timeout: timeout);
   }
 
   /// Asks the server to scan its network for ONVIF cameras (admins only).
@@ -1963,20 +2846,28 @@ class ApiClient
   }
 
   @override
-  Future<List<RecordingTemplate>> setRecordingTemplates(
-    List<RecordingTemplate> templates,
-  ) async {
+  Future<SavedTemplates> setRecordingTemplates(
+    List<RecordingTemplate> templates, {
+    Map<String, String> reassign = const {},
+  }) async {
     final j = await _request(
       'PUT',
       '/api/v1/recording-templates',
       body: {
         'templates': [for (final t in templates) t.toJson()],
+        if (reassign.isNotEmpty) 'reassign': reassign,
       },
     );
-    return [
-      for (final t in (j['templates'] as List? ?? const []))
-        RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
-    ];
+    return (
+      templates: [
+        for (final t in (j['templates'] as List? ?? const []))
+          RecordingTemplate.fromJson((t as Map).cast<String, dynamic>()),
+      ],
+      moved: [
+        for (final m in (j['moved'] as List? ?? const []))
+          if (m is Map) TemplateMove.fromJson(m.cast<String, dynamic>()),
+      ],
+    );
   }
 
   @override
@@ -2038,20 +2929,30 @@ class ApiClient
   }
 
   @override
-  Future<Uint8List> backup(String passphrase) async {
+  Future<Uint8List> backup(
+    String passphrase, {
+    String password = '',
+    String code = '',
+  }) async {
     final req = await _http.openUrl('POST', base.resolve('/api/v1/backup'));
     req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     req.headers.contentType = ContentType.json;
-    req.write(jsonEncode({'passphrase': passphrase}));
+    req.write(
+      jsonEncode({
+        'passphrase': passphrase,
+        if (password.isNotEmpty) 'password': password,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      }),
+    );
     final res = await req.close().timeout(const Duration(seconds: 120));
     final bytes = await consolidateBytes(res);
     if (res.statusCode != HttpStatus.ok) {
-      String msg = 'The server answered ${res.statusCode}.';
+      Object? j;
       try {
-        final j = jsonDecode(utf8.decode(bytes));
-        if (j is Map && j['error'] is String) msg = j['error'] as String;
+        j = jsonDecode(utf8.decode(bytes));
       } catch (_) {}
-      throw ApiException(res.statusCode, msg);
+      if (res.statusCode == 401) _refused('/api/v1/backup');
+      throw apiError(res.statusCode, j);
     }
     return bytes;
   }
@@ -2336,7 +3237,12 @@ class ApiClient
       final text = await res.transform(utf8.decoder).join();
       if (res.statusCode != HttpStatus.created) {
         throw ApiException(res.statusCode, switch (res.statusCode) {
-          401 || 403 => 'Not allowed to watch this camera.',
+          // The media server turns a stream down the same way when the
+          // server is too busy and when the sign-in has ended.
+          401 =>
+            'The server turned this stream down. It may be busy, or your '
+                'sign-in may have ended.',
+          403 => 'Not allowed to watch this camera.',
           404 => 'The camera stream is not available yet.',
           _ => 'The media server answered ${res.statusCode}.',
         });
@@ -2374,12 +3280,16 @@ class ApiClient
       return const []; // nothing recorded
     }
     if (res.statusCode != HttpStatus.ok) {
-      throw ApiException(
-        res.statusCode,
-        res.statusCode == 401 || res.statusCode == 403
-            ? 'Not allowed to watch recordings of this camera.'
-            : 'The recording server answered ${res.statusCode}.',
-      );
+      throw ApiException(res.statusCode, switch (res.statusCode) {
+        401 || 403 => 'Not allowed to watch recordings of this camera.',
+        // The media server lists none of a day's recordings when it
+        // cannot read one of them, such as one a full disk left empty.
+        500 =>
+          'The server could not read one of the recording files for this '
+              'time, so it could not list any. It removes unreadable files '
+              'within a few minutes: try again shortly.',
+        _ => 'The recording server answered ${res.statusCode}.',
+      });
     }
     return [
       for (final e in jsonDecode(text) as List)
@@ -2434,6 +3344,7 @@ class ApiClient
   void close() {
     _http.close(force: true);
     tunnel?.close();
+    _ended.close();
   }
 }
 

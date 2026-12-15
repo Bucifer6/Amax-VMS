@@ -100,11 +100,17 @@ func run() error {
 	}
 
 	rel := &relay.Relay{JoinKey: key, Log: log}
+	// The relay's requests have no body and are taken over (or answered)
+	// within seconds, so a request may take 30 seconds in all; taken-over
+	// connections clear the deadline. Idle connections close after 2
+	// minutes.
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           rel.Handler(),
 		TLSConfig:         cfg,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

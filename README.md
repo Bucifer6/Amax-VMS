@@ -37,11 +37,11 @@ Each release has one installer per computer, which asks which parts to install:
 
 | | File | Parts |
 |---|---|---|
-| Windows | `amaxvms-…-windows-x64-setup.exe` | Server and app, app only, server only, or choose. The server goes in Program Files\Amax VMS as the `amaxvms` service, with the firewall opened; the app in Program Files\Amax VMS\App. Uninstall from Settings, Apps |
-| macOS | `amaxvms-…-macos.pkg` (Intel and Apple silicon) | Server and app; **Customize** picks one. The server goes in /usr/local/amaxvms (remove with `sudo /usr/local/amaxvms/amaxvms uninstall`), the app in Applications |
-| Linux | `amaxvms-…-linux-amd64-installer.run`, `…-linux-arm64-installer.run` | `sudo sh amaxvms-…-installer.run` asks for the server, the app (x64) and the relay, and installs them with apt, dnf or zypper. `--components server,client --yes` installs without asking. The `.deb` and `.rpm` packages are also downloads of their own |
+| Windows | `amaxvms-…-windows-x64-setup.exe` | Server and app, app only, server only, or choose. The server goes in Program Files\Amax VMS as the `amaxvms` service, running as its own account `NT SERVICE\amaxvms`, with the firewall opened; the app in Program Files\Amax VMS\App. Uninstall from Settings, Apps |
+| macOS | `amaxvms-…-macos.pkg` (Intel and Apple silicon) | Server and app; **Customize** picks one. The server goes in /usr/local/amaxvms and runs as the hidden `_amaxvms` user (remove the server with `sudo /usr/local/amaxvms/amaxvms uninstall`), the app in Applications |
+| Linux | `amaxvms-…-linux-amd64-installer.run`, `…-linux-arm64-installer.run` | `sudo sh amaxvms-…-installer.run` asks for the server, the app (x64) and the relay, and installs them with apt, dnf or zypper; the server runs as the `amaxvms` user. `--components server,client --yes` installs without asking. The `.deb` and `.rpm` packages are also downloads of their own |
 
-Then the app opens on that computer, finds the server and sets it up (see [First-run setup](#first-run-setup)). Upgrading is installing the new version over the old one: the service restarts with the settings it had, and the parts installed before are offered again. Removing the server keeps its data (database, certificate and recordings).
+Then the app opens on that computer, finds the server and sets it up (see [First-run setup](#first-run-setup)). Upgrading is installing the new version over the old one: the installer runs [`install`](#install-as-a-service) again, which keeps the service's settings (data and recordings folders, address, retention) and brings the service up to date, and the parts installed before are offered again. A server from a release before v0.19.0 moves on the upgrade to the account of its own the service now runs as (see below): its folders are given to that account first, which on a large recordings disk can take a few minutes. Should the update fail, the service is started again as it was. Removing the server keeps its data (database, certificate and recordings).
 
 The installers are not yet code-signed, so Windows SmartScreen says "Windows protected your PC" (choose **More info**, **Run anyway**) and macOS says the developer can't be verified (right-click the file, **Open**). Signing needs a code-signing certificate and an Apple Developer ID.
 
@@ -49,7 +49,7 @@ The installers are not yet code-signed, so Windows SmartScreen says "Windows pro
 
 A new server has no accounts. When the app starts it looks for servers on its own computer and, by a UDP broadcast on port 7443, on the local network, and lists them under the Server box. A new server opens the setup, in three steps:
 
-1. **Administrator account**: the first admin's username and password. From another computer the app also asks for the server's **setup code**, which only the server computer shows: at the end of the install, in the Admin Tool, or by `sudo amaxvms setup-code`. So nobody else on the network can claim a new server.
+1. **Administrator account**: the first admin's username and password. From another computer the app also asks for the server's **setup code**, which only the server computer shows: at the end of the install, in the Admin Tool, or by `sudo amaxvms setup-code`. So nobody else on the network can claim a new server. A reverse proxy on the server computer (nginx, Caddy) makes every request look local, so a request that carries a forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `Via`) needs the code too. A proxy that adds none of them (nginx adds no `X-Forwarded-For` unless told to, and a TCP pass-through adds nothing) should be turned on only after setup. Setup checks the username and password before it saves anything, so a refused setup leaves the recordings folder as it was.
 2. **Where to keep video**: the server's disks, with their free space; a disk of its own is picked when there is a big one. The server marks the folder and restarts to record there.
 3. **Cameras**: the cameras that answered the network-wide ONVIF search, ticked; The search goes out of every network card the server has, so a camera network on a second card (or beside a VPN) is reached. **Scan an address range** (`192.168.1.0/24`, `192.168.1.10-60`, `192.168.1.10 - 192.168.1.60`, `192.168.1.*`, or several separated by commas) finds cameras on another subnet or with discovery off; a camera can be added by its address. One camera login adds every camera ticked; ones that refuse it stay ticked to try again.
 
@@ -87,7 +87,7 @@ To start the server with the computer and restart it if it stops, unpack the rel
 | macOS | `sudo ./amaxvms install` | `/usr/local/amaxvms` | `/Library/Application Support/Amax VMS` | `amaxvms.log` in the data folder |
 | Windows | `amaxvms.exe install` in a command prompt opened with Run as administrator | `C:\Program Files\Amax VMS` | `C:\ProgramData\Amax VMS` | `amaxvms.log` in the data folder |
 
-`install` takes `-data`, `-recordings`, `-listen`, `-retention-days` and `-min-free-gb`, the same as `serve`. `-recordings` puts video on a disk of its own (for example `-recordings D:\AmaxRecordings` or `-recordings /mnt/video/amaxvms`) while settings, the database and keys stay in `-data` on the system disk. Install marks that folder with a `.amaxvms-recordings` file; the server only records into a folder that has it, so a disk that is not connected stops recording with a clear error instead of filling the system disk. On Linux the service runs as its own `amaxvms` account; on Windows the data folder is limited to the system and administrators. `install` prints the setup code of a new server; `amaxvms setup-code` shows it later. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
+`install` takes `-data`, `-recordings`, `-listen`, `-retention-days`, `-min-free-gb` and `-allow-local-calls` (see [Events and webhooks](#events-and-webhooks)), the same as `serve`. Run again on a computer where the service is installed, it keeps the service's settings and changes only the flags given, so `install -allow-local-calls` leaves the retention and recordings folder as they were (`-allow-local-calls=false` turns it off again). `-recordings` puts video on a disk of its own (for example `-recordings D:\AmaxRecordings` or `-recordings /mnt/video/amaxvms`) while settings, the database and keys stay in `-data` on the system disk. Install marks that folder with a `.amaxvms-recordings` file; the server only records into a folder that has it, so a disk that is not connected stops recording with a clear error instead of filling the system disk. The service runs as an account of its own, with no rights beyond its folders, so a flaw in the server can't take over the computer: `amaxvms` on Linux, the hidden `_amaxvms` on macOS and the virtual account `NT SERVICE\amaxvms` on Windows. The data and recordings folders belong to that account (on Windows they are limited to it, the system and administrators). A service installed by an earlier release, which ran as LocalSystem on Windows or as root on macOS, moves to its account when `install` is run again, as the installers do on an upgrade, or **Save and restart** is pressed in the Admin Tool (on Windows also when it is started from the server icon, the Admin Tool or `amaxvms service start`); its data and recordings folders, including one picked at first-run setup, are given to that account first. If they can't be given on Windows, the service stays on LocalSystem for now, says why, and tries again the next time, so an upgrade still starts the server. A folder that is the account's already isn't gone through again, so upgrading a server with a large recordings disk is quick. A Windows service an administrator moved to another account, such as one with rights to a NAS share, keeps it and its folders' rights, also when settings are saved in the Admin Tool. A new data or recordings folder it is given there or with `install` is limited like the others, and that account gets full control of it as well as `NT SERVICE\amaxvms`; if the folder takes no Windows permissions (some NAS shares), `install` says so and how to give it with `icacls`, and carries on. If first-run setup can't make the recordings folder you chose, it says how to make it and give it to that account. `install` prints the setup code of a new server; `amaxvms setup-code` shows it later. `amaxvms uninstall` stops and removes the service and keeps the data and recordings.
 
 ### Amax Server Admin Tool
 
@@ -105,7 +105,7 @@ The Admin Tool looks after the service on the server computer itself, and works 
 
 **Forgotten password.** An administrator of the server computer can give any account a new password: in the Admin Tool (**Reset a password**), or from a command prompt opened with **Run as administrator** with `"C:\Program Files\Amax VMS\amaxvms.exe" reset-password` (`sudo /opt/amaxvms/amaxvms reset-password` on Linux, `sudo /usr/local/amaxvms/amaxvms reset-password` on macOS). With no username it resets the only admin account, or lists the accounts to choose from. It prints a new random password, signs the account out everywhere, turns the account back on and turns off its two-factor sign-in (`-keep-2fa` keeps it). The audit log records it. Nobody on the network can do this; only someone who can already open the server's data folder.
 
-Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in a window of its own (Edge or Chrome in app mode, without tabs or an address bar; the default browser when neither is installed), and quits when that window closes. The link it prints holds a one-time key, so other users and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
+Open it from the Start menu (**Amax VMS, Amax Server Admin Tool**; Windows asks to run it as an administrator), or run `sudo /opt/amaxvms/amaxvms admin` on Linux or `sudo /usr/local/amaxvms/amaxvms admin` on macOS. It serves a page on 127.0.0.1 only and opens it in a window of its own (Edge or Chrome in app mode, without tabs or an address bar; the default browser when neither is installed or the window fails to open), and quits when that window closes. Under `sudo` on Linux the window runs as you, not as root, as Chrome and Edge won't run as root; if no window appears, copy the printed address into a browser on that computer. The link it prints holds a one-time key: it works once, and the page then keeps a key of its own in a cookie, so other users who read the link (from the browser's command line, say) and web pages can't use it. On a server without a screen, run it with `-no-browser -port 7444` and reach it over SSH (`ssh -L 7444:127.0.0.1:7444 server`).
 
 On Windows the server also has an icon by the clock (**Amax VMS server icon**, started at sign-in for every user): its dot is green when the server runs, amber while it starts or stops and red when it is stopped, and its menu opens the app and the Admin Tool and starts, stops or restarts the server (Windows asks for an administrator). `amaxvms service start|stop|restart` does the same from an administrator's command prompt.
 
@@ -119,28 +119,40 @@ curl -k -X POST -H "Authorization: Bearer $TOKEN" https://localhost:7443/api/v1/
 curl -k https://localhost:7443/api/v1/auth/login -d '{"username":"amy","password":"at least 10 characters"}'
 ```
 
-Login returns a session `token` (valid 30 days) to send as `Authorization: Bearer <token>`.
+Login returns a session `token` to send as `Authorization: Bearer <token>`. A session lasts at most 30 days, and ends sooner when nothing has used it for 12 hours (a lost laptop, or a token copied from a log). An open app uses its session every few seconds, so it stays signed in. Upgrading from v0.18.4 or before signs nobody out: those sessions count their 12 hours from the upgrade. Ended sessions are deleted every hour. **Sign out everywhere else** (`DELETE /api/v1/me/sessions`) ends a user's sessions on other devices; an admin can sign a user out everywhere (`DELETE /api/v1/users/{id}/sessions`) without changing their password.
 
 | Role | Can |
 | --- | --- |
-| `viewer` | Watch live video and recordings, list cameras, see site maps |
-| `operator` | Everything a viewer can, plus acknowledging alarms, exporting clips and moving PTZ cameras |
-| `admin` | Everything: cameras, users, site maps, audit log |
+| `viewer` | Watch live video and recordings, list cameras, see site maps, and look through alarms, incidents, bookmarks, doors, points, external data and footage searches |
+| `operator` | Everything a viewer can, plus handling alarms (claiming, acknowledging, resolving, snoozing and forwarding them) and raising them by hand, working on incidents, seeing reports and [system health](#system-health), bookmarking, exporting and checking clips, recording on demand, moving PTZ cameras, switching camera outputs, pressing rule buttons and unlocking doors |
+| `admin` | Everything: cameras, users, site maps, rules, alarm settings, integrations, access control, backups, server settings and the audit log |
 
-Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes. Every login, failed login and change is written to the audit log.
+Passwords are hashed with bcrypt. Changing a password or disabling a user ends their sessions. The last enabled admin can't be removed, disabled or demoted. After 5 failed logins from one address, logins from it are refused for 15 minutes (429, with a `Retry-After` header saying when to try again). The limit holds for guesses sent all at once too: an attempt counts while its password is checked, so with 5 under way from an address the next waits for them. The server checks at most half as many passwords at a time as it has processor cores, so a flood of sign-ins can't take the cores that record; a sign-in that can't be checked within 5 seconds gets 503 and `Retry-After`. Every login, failed login and change is written to the audit log, even when the app goes away before the answer (an export stopped half-way is recorded as `export.incomplete`).
 
-**Cameras a user sees.** Viewers and operators see every camera unless an admin limits them (Settings, Users, then Choose cameras): pick groups (a group includes its subgroups and cameras added to it later) and single cameras. A limited user's camera list, live and recorded video, alarms, bookmarks, exports, PTZ, site maps and live events only cover their cameras; to them, other cameras don't exist. Admins always see everything. In the API this is `camera_access` on a user: `null` for all cameras, or `{"cameras":[1,2],"groups":["Head office"]}`.
+**Cameras a user sees.** Viewers and operators see every camera unless an admin limits them (Settings, Users, then Choose cameras): pick groups (a group includes its subgroups and cameras added to it later) and single cameras. A limited user's camera list, live and recorded video, alarms, bookmarks, exports, incidents, PTZ, site maps and live events only cover their cameras; to them, other cameras don't exist. Alarms with no camera (a point or door linked to none, a rule's own alarm) are for everyone: a limited user gets them live, finds them in the alarm history and report, can open, claim, acknowledge and forward them, can be forwarded them, and can put them in incidents. Admins always see everything. In the API this is `camera_access` on a user: `null` for all cameras, or `{"cameras":[1,2],"groups":["Head office"]}`. A new user is saved together with their list, so a list that is refused (400) creates no account.
 
 **Two-factor sign-in.** Each user can turn it on in the app (the account menu, then Two-factor sign-in) with any authenticator app, such as Google Authenticator, Microsoft Authenticator, 1Password or Authy. After that, signing in needs the password and the 6-digit code from the app. A code works once. Wrong codes count towards the 5 failed logins. If someone loses their phone, an admin turns it off for them in Settings, Users. The secret is stored encrypted, like camera passwords.
 
+### Audit log
+
+The audit log records who did what, from where and when: every sign-in and failed sign-in, every change to cameras, users, rules and settings, every alarm handled, every incident change, export and report download, and who watched which camera. Admins search it in Settings, Audit log, or with the API: by who, by kind of action (such as `user.` for user changes, `alarm.` for alarm handling or `video.` for watching), by text in what was done, and by date range. It pages back as far as entries are kept, and **Download CSV** saves up to 100,000 entries that match; each download is itself recorded as `audit.export`.
+
+**Who watched what.** Opening a camera's live video is recorded as `video.live`, and its recordings (listing or playing them) as `video.playback`, with the camera, the stream and, for recordings, the time asked for. A player asks again every few seconds, so each is recorded at most once every 10 minutes for each user and camera. Video refused to someone isn't recorded as watched. Exports are recorded as `export`, with the file's SHA-256.
+
+**How long it is kept.** Entries are kept for 365 days by default; an admin can choose 30 to 3660 days, or keep them forever. A server upgraded from v0.18.4 or before, which kept every entry, goes on keeping them forever until an admin chooses a time. Older entries are deleted once a day, and the deletion is itself recorded as `audit.prune`, with how many went. Keeping the log for less time asks for the admin's password again, unless they signed in moments ago, and is recorded as `settings.audit`. Open admin apps hear of the change from the `audit_settings.changed` event.
+
 ## API
 
-All endpoints except health and login need `Authorization: Bearer <token>`. The role needed is shown for each.
+All endpoints except health, setup, login and the ones other systems send to with a token of their own need `Authorization: Bearer <token>`. The role needed is shown for each. Every route the server answers is in these tables (and in the sections they link to); a test fails when one is missing or its role differs.
+
+A request's headers must arrive within 10 seconds, and its body must keep coming: it has a minute to start and must then average at least 4 KB a second, so a large upload on a slow link has the time it needs. A client that sends more slowly is cut off, and a connection left idle between requests is closed after 2 minutes, so slow or silent clients can't hold connections open until the server runs out. Event streams and exports are not limited, as they send for as long as they last.
 
 | Method and path | Role | What it does |
 | --- | --- | --- |
 | `GET /api/v1/health` | none | Server status and version |
-| `POST /api/v1/auth/login` | none | Log in: `{"username", "password"}`, plus `"code"` from the authenticator app for users with two-factor sign-in (without it the answer is 401 with `"two_factor_required": true`) |
+| `GET /api/v1/setup` | none | Whether the server still needs first-run setup: `{"needed", "this_computer"}`, and while it does, `host`, `version`, the recordings folder (`recordings`, `recordings_fixed`) and the computer's disks (`volumes`). See [First-run setup](#first-run-setup) |
+| `POST /api/v1/setup` `{"username", "password", "recordings", "code"}` | none | Makes the first admin and signs in: answers 201 with `token`, `expires_at`, `user` and `restarting` (true when a new recordings folder needs a restart). From another computer, or through a proxy, `code` is the setup code (403 with `"code_needed": true` without it); 409 once the server is set up |
+| `POST /api/v1/auth/login` | none | Log in: `{"username", "password"}`, plus `"code"` from the authenticator app for users with two-factor sign-in (without it the answer is 401 with `"two_factor_required": true`). 429 with `Retry-After` after 5 failures from an address in 15 minutes; 503 with `Retry-After` when the server is too busy checking other sign-ins |
 | `POST /api/v1/auth/logout` | viewer | End this session |
 | `GET /api/v1/me` | viewer | Who am I |
 | `POST /api/v1/me/password` `{"current", "new"}` | viewer | Change your own password. Ends your other sessions and returns a new `token` |
@@ -148,27 +160,81 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `POST /api/v1/me/two-factor/enable` `{"code"}` | viewer | Turn two-factor sign-in on with a code from the app |
 | `POST /api/v1/me/two-factor/disable` `{"code"}` | viewer | Turn it off with a current code |
 | `GET /api/v1/me/event-prefs` | viewer | Which events this user sees: `prefs` (`kinds` map of kind to `log`/`show`/`sound`/`popup`, `other`, `cameras`, `groups`, `min_priority` 0-4), `source` (`mine`, `role` or `built-in`) and `role_default` |
-| `PUT /api/v1/me/event-prefs` | viewer | Save this user's own choices; `DELETE` goes back to the role default |
+| `PUT /api/v1/me/event-prefs`, `DELETE /api/v1/me/event-prefs` | viewer | Save this user's own choices; `DELETE` forgets them and goes back to the role default |
 | `GET/PUT /api/v1/event-prefs/defaults` `{"roles":{"operator":{...}},"reset_users":false}` | admin | Defaults per role; `reset_users` also clears the choices users of those roles made |
-| `GET /api/v1/cameras` | viewer | Lists cameras and their streams |
-| `GET /api/v1/cameras/{id}` | viewer | One camera |
+| `GET /api/v1/cameras` | viewer | Lists cameras and their streams. Below admin, each camera leaves out what would let someone reach it around the server: `username`, `device_url`, `tls_fingerprint`, `firmware`, `serial`, and each stream's `rtsp_url` and `tls_fingerprint`. Viewers and operators watch through the server's own streams. A camera whose stored password can't be read has `"password_unreadable": true` (enter its password again) |
+| `GET /api/v1/cameras/{id}` | viewer | One camera, with the same fields as in the list |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
+| `POST /api/v1/cameras/scan` `{"range": "192.168.1.0/24"}` | admin | Looks for ONVIF cameras in an address range (the forms first-run setup takes), for cameras the network-wide search doesn't reach |
+| `POST /api/v1/cameras/recording-defaults` `{"cameras": [1, 2]}` | admin | Puts cameras (all of them when none are listed) on the defaults new cameras get: record on motion, with the server's own motion detection on, and keep only the main stream. Video already recorded is kept |
 | `POST /api/v1/cameras` | admin | Adds a camera: `{"address": "192.168.1.20", "username": "admin", "password": "...", "name": "Front door", "group": "Head office/Car park"}` (name and group optional). The server reads its model and streams over ONVIF |
 | `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}`, `{"retention_days": 7}` `{"keep_all_days": 2}` (keep all video 2 days, then only the minutes around alarms, motion, detections and bookmarks) and `{"record_schedule": {"days": [1,2,3,4,5], "from": "18:00", "to": "07:00"}}` (record only then; `null` for always) |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera |
-| `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}` |
+| `GET /api/v1/cameras/{id}/snapshot` | viewer | A still picture from the camera (JPEG), for drawing zones or saving a picture; 502 when the camera can't give one |
+| `GET /api/v1/cameras/{id}/settings` | admin | The camera's own settings, read over ONVIF: `picture` and `picture_options`, `streams` (each encoder with its options), `lens` for a motorised lens, and its `web_page`. A part the camera can't give has `picture_error` or `streams_error` instead |
+| `PUT /api/v1/cameras/{id}/settings/picture` | admin | Change picture settings (`brightness`, `contrast`, `saturation`, `sharpness`, `ir_cut`, `wdr`, `wdr_level`, `backlight`, `exposure`, `focus`, `white_balance`, `stabilization`, `defog`, `tone`, `noise_reduction`) within the options the camera gives; 400 for a value outside them |
+| `PUT /api/v1/cameras/{id}/settings/streams/{token}` `{"width", "height", "frame_rate", "bitrate_kbps", "gop", "quality"}` | admin | Change one of the camera's encoders within its options; 404 for a stream the camera doesn't have |
+| `POST /api/v1/cameras/{id}/settings/focus` `{"action": "near"}` | admin | Move a motorised lens' focus: `near` or `far` until `stop`, or `auto` to focus once. A move stops by itself after 5 seconds, so a lost `stop` can't leave the lens at its end; send `near` or `far` again to keep going |
+| `PUT /api/v1/cameras/{id}/settings/orientation` `{"rotate": "ON", "degree": 180}` | admin | Turn the camera's picture, with a mode and angle from the lens' `rotate_modes` and `degrees` |
+| `PUT /api/v1/cameras/{id}/settings/ir-lamp` `{"state": "Auto"}` | admin | Switch the IR lamp `On`, `Off` or `Auto` |
+| `GET /api/v1/cameras/{id}/device` | admin | The device's `address`, whether the server reaches it over HTTPS (`secure`), and its network cards (`network`); `error` when it can't be asked |
+| `POST /api/v1/cameras/{id}/reboot` | admin | Restarts the camera: `{"status": "restarting"}` |
+| `GET /api/v1/cameras/{id}/network` | admin | The camera's network settings (`settings`: `dhcp`, `address`, `prefix`, `gateway`, `dns_from_dhcp`, `dns`, `http_port`, `https_port`, `rtsp_port`), and `move` while the server looks for it after a change |
+| `PUT /api/v1/cameras/{id}/network` | admin | Change them, with the same fields. The server follows the camera to its new address; 409 while it is still looking after the last change, 400 for an address another camera has |
+| `PUT /api/v1/cameras/{id}/privacy` `{"zones": [{"name", "points"}]}` | admin | Set privacy zones. The camera is asked to hide them itself; when it can't, they are saved anyway, the app covers them, and the answer says why. Either way the server covers them in black in every still it takes (`/snapshot`, training pictures) and in the pictures its own analytics look at, so nothing in them raises motion or detections or ends up in object pictures and look-alike searches. Object pictures kept before the zones were drawn are not changed. The camera's old masks stay until the new ones are in place, or are put back when they can't be |
+| `POST /api/v1/cameras/{id}/password` `{"password"}` | admin | Change the password on the camera itself (8 to 64 characters) and the one the server keeps |
+| `POST /api/v1/cameras/{id}/replace` `{"address", "username", "password"}` | admin | Move the camera onto another device, such as a new camera fitted in place of a broken one, keeping its name, settings and recordings; also how a changed address or password is entered. 409 when another camera uses that device (at its HTTP or its HTTPS address), 422 when it refuses the login |
+| `POST /api/v1/cameras/{id}/encryption` `{"video": true}` | admin | Check the camera again and use HTTPS and RTSPS where it can; `false` moves its video back to plain RTSP. See [Encryption on every link](#encryption-on-every-link) |
+| `GET /api/v1/cameras/{id}/relays`, `POST /api/v1/cameras/{id}/relays/{token}` `{"active": true, "seconds": 5}` | operator | List the camera's outputs, or switch one on, off, or on for 1 to 600 seconds (see **Camera outputs** under [Rules](#rules)) |
+| `POST /api/v1/cameras/{id}/record` `{"minutes": 30}` | operator | Record a camera now, for 1 to 480 minutes (asking again lengthens it), or stop with `{"stop": true}`; answers `{"until"}` |
+| `POST /api/v1/cameras/{id}/alarm` `{"note"}` | operator | Raise an alarm on the camera by hand, with an optional note; it waits in Alarms to be acknowledged |
+| `GET /api/v1/recording/manual` | viewer | The cameras you can see that are recording on demand (by an operator or a rule), with when each stops: `{"cameras": {"3": "2026-12-11T10:00:00Z"}}` |
+| `GET /api/v1/analytics/live` | viewer | What the server's analytics outlined on each camera's latest picture in the last few seconds (people, vehicles and what moved), for drawing over live video: `{"cameras": {...}}` |
+| `GET /api/v1/users`, `POST /api/v1/users` | admin | List or add users: `{"username", "password", "role"}`, and optionally `"camera_access"` (saved with the account; a bad list gets 400 and adds no one) |
 | `PATCH /api/v1/users/{id}` | admin | Change `role`, `password` or `disabled`; `{"two_factor": false}` turns off a user's two-factor sign-in (for a lost phone) |
 | `DELETE /api/v1/users/{id}` | admin | Remove a user |
-| `GET /api/v1/audit?limit=200` | admin | Newest audit entries first |
+| `DELETE /api/v1/users/{id}/sessions` | admin | Sign a user out everywhere: `{"ended": 2}` |
+| `DELETE /api/v1/me/sessions` | viewer | Sign out on every other device; this one stays signed in: `{"ended": 1}` |
+| `POST /api/v1/backup` | admin | An encrypted settings backup file: `{"passphrase"}` (at least 8 characters). Unless you signed in within the last 10 minutes, also `"password"` (and `"code"`, with two-factor sign-in); without them the answer is 403 with `"password_required": true`. 409 when the settings are too big for a backup that could be restored. See [Settings backups](#settings-backups) |
+| `POST /api/v1/restore?restart=1` | admin | Checks an uploaded backup (the body, at most 256 MB) with the passphrase in the `X-Backup-Passphrase` header (base64url) and uses it from the server's next start; `restart=1` restarts the server now. Answers `{"manifest", "restarting"}`; 422 for a wrong passphrase or a file that isn't a backup |
+| `GET /api/v1/audit?actor=sam&action=user.&q=gate&after=...&before=...&before_id=900&limit=200` | admin | Audit entries, newest first: `entries` (each `id`, `at`, `actor`, `action`, `target`, `ip`) and, when there are older ones, `next_before_id` to send as `before_id` for the next page. `actor` is a whole name in any case, `action` the start of an action (`user.`, `alarm.`, `video.`), `q` text in the action, target or address, `after` and `before` RFC 3339 times, `limit` 1 to 1000 (default 200; more is taken as 1000). See [Audit log](#audit-log) |
+| `GET /api/v1/audit.csv?actor=...&action=...&q=...&after=...&before=...` | admin | The entries the same filters pick as CSV, newest first, at most 100,000 (`X-Truncated: true` when there were more). Audited as `audit.export` |
+| `GET/PUT /api/v1/audit/settings` `{"retention_days": 365}` | admin | How long the audit log is kept: 30 to 3660 days, or 0 to keep it forever (default 365). `GET` also gives `default_retention_days`, `min_retention_days` and `max_retention_days`. Keeping it for less time needs `"password"` (and `"code"`, with two-factor sign-in) unless you signed in within the last 10 minutes; without them the answer is 403 with `"password_required": true` |
+| `GET/PUT /api/v1/history/settings` `{"retention_days": 0}` | admin | How long event history is kept (see [Live view and recording](#live-view-and-recording)): 0 follows the video (default), or 7 to 3660 days. `GET` also gives `kept_days` (what applies now), `default_retention_days`, `min_retention_days` and `max_retention_days`. A set time where it followed the video, or a shorter one, needs `"password"` (and `"code"`) unless you signed in within the last 10 minutes, like the audit log's; recorded as `settings.history`, and open admin apps get `history_settings.changed` |
 | `GET /api/v1/system` | admin | Version, disk size and free space, the free space kept (`min_free`), and recordings by camera: bytes, oldest kept, and an estimate per day |
-| `GET /api/v1/status` | viewer | Each stream's state: online, recording, viewers |
-| `GET /api/v1/alarms?camera=1&after=...&before=...&unacked=true&limit=200` | viewer | Alarm history (detections, motion, tamper, inputs), newest first |
-| `POST /api/v1/alarms/{id}/ack` | operator | Acknowledge an alarm |
+| `GET /api/v1/status` | viewer | Each stream's state (online, recording, viewers) under `streams`, whether the media server is `available` (installed) and `running` (answering), `checked_at`, when it last answered, and `stream_errors`: cameras the server can't record, because they give no usable RTSP stream (`camera_id`, `error`) |
+| `GET /api/v1/health/overview` | operator | Everything wrong with the system in one answer: `status` (`ok`, `warning` or `critical`), `checked_at`, `problems`, and the state of the `cameras`, `storage`, `integrations`, `access_systems`, `media_server`, `certificate`, `last_backup_at`, `ai` and `server`. For admins, a problem they can deal with from System health lists what they can do in `actions`, such as `accept_clock`. See [System health](#system-health) |
+| `GET /api/v1/streaming`, `PUT /api/v1/streaming` `{"max_outbound_mbps", "max_streams_per_user", "max_viewers_per_stream"}` | admin | Live video limits; `GET` also shows the live load and how cameras are reached. See [Many viewers at once](#many-viewers-at-once) |
+| `POST /api/v1/system/clock/accept` `{"password": "...", "code": "123456"}` | admin | The server's clock jumped ahead and the new time is right: deleting old recordings, paused since the jump, starts again at the next sweep (every 5 minutes), and deleting old event history and audit entries within the hour. Needs the admin's password again, and the code with two-factor sign-in, unless they signed in within the last 10 minutes: without them the answer is `403` with `password_required` and `two_factor_required`. `204` when done; `409` when deleting is not paused for the clock. Audited as `settings.clock_accept` |
+| `GET /api/v1/system/log?lines=500&filter=onvif` | admin | The newest lines of the server's log, with the media server's: `lines` (default 500, at most 3000), and `filter` keeps lines containing that text, case ignored |
+| `GET /api/v1/remote`, `PUT /api/v1/remote` `{"address", "join_key", "clear_join_key"}` | admin | Remote access: the relay `address`, `join_key_set`, `site_id`, `status` and any `error`. An empty `join_key` keeps the saved one. See [Remote access](#remote-access) |
+| `GET /api/v1/alarms?camera=1&after=...&before=...&before_id=812&unacked=true&priority_min=3&state=waiting&kind=fire,smoke&sort=priority&limit=200` | viewer | Alarm history (detections, motion, tamper, inputs), newest first (by start, then by id). To page back, send `before` as the oldest alarm's `started_at`, exactly as the server sent it, and `before_id` as its id: the next page starts with the alarms that started in that same millisecond with a lower id, so none is lost or repeated. `before` alone leaves that millisecond out, as older servers, which ignore `before_id`, always do. `priority_min` (1 to 4) keeps that priority and above. `state` is `waiting` (everything not acknowledged that isn't snoozed, in hand or not; motion and detections, which need no acknowledgement, are listed too, so pick kinds with `kind` for a queue), `in_hand`, `snoozed`, `acknowledged` or `resolved`. `kind` is a list separated by commas. `sort=priority` puts the most urgent first, then the newest. Each alarm has its `priority` (1 low to 4 critical) and `state`, and, when they apply, `claimed_by`, `forwarded_to`, `acked_at`, `acked_by`, `resolved_at`, `resolved_by`, `disposition`, `snoozed_until`, `snoozed_by`, `escalated_at` and `escalations`. See [Alarm handling](#alarm-handling) |
+| `GET /api/v1/alarms/{id}` | viewer | One alarm with its `history` (every entry: `at`, `by`, `action`, `text` and `detail`), its `notes` (the entries with text) and the response `plan` of the rule that raised it |
+| `POST /api/v1/alarms/{id}/ack` `{"note"}` | operator | Acknowledge an alarm, with an optional note |
+| `POST /api/v1/alarms/ack` `{"ids": [1, 2, 3], "note"}` | operator | Acknowledge up to 200 alarms at once, with one optional note. Answers `{"acknowledged": [1, 3], "skipped": [2]}`: alarms you can't see, missing ones and ones already acknowledged are skipped |
+| `POST /api/v1/alarms/{id}/claim` `{"release": false}` | operator | Say you are dealing with an alarm, or with `{"release": true}` let it go |
+| `POST /api/v1/alarms/{id}/notes` `{"text"}` | operator | Add a note, up to 2000 characters |
+| `POST /api/v1/alarms/{id}/resolve` `{"disposition": "false_environment", "note": "Fox on the fence"}` | operator | Close the handling of an alarm with an outcome from the alarm settings and an optional note. It acknowledges the alarm too if nobody had |
+| `POST /api/v1/alarms/{id}/snooze` `{"minutes": 15, "note"}` | operator | Hide an unacknowledged alarm from the waiting queue for 1 to 480 minutes; it comes back by itself. `{"minutes": 0}` brings it back now |
+| `GET /api/v1/alarms/{id}/forward` | operator | Who the alarm can be forwarded to: `{"users": [{"username", "role"}]}`, the enabled operators and admins, other than you, who can see its camera |
+| `POST /api/v1/alarms/{id}/forward` `{"to": "alex", "note"}` | operator | Pass an unacknowledged alarm to another operator or admin who can see its camera. It is claimed for them |
+| `GET /api/v1/alarm-settings` | viewer | How alarms are handled: `priorities` (an admin's priority for a kind, 1 to 4), `dispositions` (the outcomes: `code` and `label`), `require_disposition`, and `escalation` (minutes by priority `"1"` to `"4"`, 0 for never), with the built-in `default_priorities` and `fallback_priority` |
+| `PUT /api/v1/alarm-settings` | admin | Change the alarm settings. Fields left out keep their defaults |
 | `GET /api/v1/bookmarks?camera=1&after=...&before=...&q=van&limit=200` | viewer | Bookmarks on recordings, newest first; `q` searches the notes |
 | `POST /api/v1/bookmarks` | operator | Bookmark a moment or a stretch: `{"camera_id":1,"start":"...","end":"...","note":"Van at the gate"}` (`end` optional, note up to 500 characters) |
-| `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any |
-| `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log |
+| `DELETE /api/v1/bookmarks/{id}` | operator | Remove a bookmark; operators only their own, admins any. 409 while an incident holds it |
+| `GET /api/v1/incidents?status=open&q=fence&limit=200` | viewer | Incidents, the most recently changed first: `id`, `title`, `status` (`open` or `closed`), `priority` (1 to 4), `owner`, `created_by`, `created_at`, `updated_at`, `closed_at`, `closed_by`, `summary`, `outcome` and `item_count`. `q` searches the title, summary and outcome (`12` or `#12` also finds incident 12). See [Incidents](#incidents) |
+| `POST /api/v1/incidents` `{"title", "priority", "summary", "alarm_ids": [12, 13]}` | operator | Open an incident, with you as its owner and up to 200 alarms in it. Left out, the priority is the most urgent alarm's (normal with none). Answers 201 with the incident and its `items` |
+| `GET /api/v1/incidents/{id}` | viewer | One incident with its `items`, oldest first: each has `type` (`alarm`, `bookmark`, `export`, `clip` or `note`), `camera_id`, `camera_name`, `at`, `end_at`, `text`, `added_by`, `added_at`, `bookmark_id`, and the `alarm` (with its notes and outcome), `bookmark` or `export` (with its `sha256`) it refers to |
+| `PATCH /api/v1/incidents/{id}` `{"title", "priority", "summary", "owner", "status", "outcome"}` | operator | Change an incident. The owner must be an enabled operator or admin who can see it. `{"status": "closed", "outcome": "..."}` closes it (an outcome of 1 to 2000 characters is needed); a closed incident can only be opened again, with `{"status": "open"}` |
+| `POST /api/v1/incidents/{id}/items` | operator | Add to an open incident: `{"type": "alarm", "ref_id": 12}`, `{"type": "bookmark", "ref_id": 3}`, `{"type": "export", "sha256": "..."}`, `{"type": "clip", "camera_id": 2, "at": "...", "end_at": "..."}` (up to 24 hours) or `{"type": "note", "text": "..."}`, each with an optional `text`. 409 for an alarm, bookmark or export already in it |
+| `DELETE /api/v1/incidents/{id}/items/{item}` | operator | Take an item out of an open incident; a note only by whoever wrote it, or an admin |
+| `DELETE /api/v1/incidents/{id}` | admin | Delete an incident, with the bookmarks it made |
+| `GET /api/v1/incidents/{id}/report` | operator | A printable report of the incident as one HTML file (audited) |
+| `GET /api/v1/reports/alarms?after=...&before=...&camera=3&group=Head%20office` | operator | Alarm figures for a range (RFC 3339 times; the last 7 days when left out, at most 366 days), for one camera, a group (with its subgroups) or every camera you can see: `totals` (`alarms`, `acknowledged`, `resolved`, `escalated`, `waiting`, `false_alarms`), `by_priority`, `by_kind`, `by_disposition`, `false_alarm_rate`, `by_day`, `by_hour`, `top_cameras`, `time_to_ack` and `time_to_resolve` (median and 90th percentile, overall and by priority), `operators`, `alarm_rate` and `truncated`. See [Reports](#reports) |
+| `GET /api/v1/reports/alarms.csv?after=...&before=...&camera=3&group=...` | operator | The same alarms as CSV, one row each, newest first (audited as `report.alarms.export`). `X-Truncated: true` when the range held more than 200,000 |
+| `GET /api/v1/cameras/{id}/export?start=...&end=...&stream=hi` | operator | Download a recorded clip (MP4, up to 2 hours). The export and the file's SHA-256 are written to the audit log. The answer ends with the trailers `Amax-Sha256` and `Amax-Bytes`, to check the file against. If the recording can't be read to the end, the transfer is broken off, not ended, so a cut file is never taken for a whole one (`export.incomplete` in the audit log) |
 | `GET /api/v1/exports/verify?sha256=...` | operator | Says whether this server exported a file with this SHA-256, and which clip, by whom and when. In the app: account menu, **Check an exported clip** (the file is hashed on the device, not uploaded) |
 | `GET /api/v1/cameras/{id}/ptz` | operator | `{"supported": true, "presets": [{"token","name"}]}` for a camera with ONVIF pan, tilt or zoom; `{"supported": false}` otherwise |
 | `POST /api/v1/cameras/{id}/ptz/move` `{"pan","tilt","zoom"}` | operator | Move at speeds from -1 to 1 (right, up and zoom in are positive). The camera stops by itself a second after the last move, so send it again while moving. Audited once a minute per user and camera |
@@ -177,14 +243,43 @@ All endpoints except health and login need `Authorization: Bearer <token>`. The 
 | `GET /api/v1/maps`, `GET /api/v1/maps/{id}` | viewer | Site maps: name, plan size, and a layout of camera markers (position and direction as fractions of the plan), drawings (lines, arrows, rectangles, circles, zones, labels) and icons (`devices`: a symbol such as `smoke` or `fire_exit`, a label and size, an optional `point_id` or `door_id` whose state it shows, and the `cameras` it opens) |
 | `GET /api/v1/maps/{id}/image` | viewer | The map's floor plan (PNG or JPEG) |
 | `POST /api/v1/maps` `{"name"}`, `PUT /api/v1/maps/{id}` `{"name","layout"}`, `DELETE /api/v1/maps/{id}` | admin | Create, change or delete a site map |
-| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. The app draws PDF plans itself and sends the first page as a PNG |
-| `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera and recording events; admins also get security events |
-| `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only |
-| `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook |
+| `PUT /api/v1/maps/{id}/image` | admin | Upload the floor plan as the raw PNG or JPEG body, or an ASCII DXF drawing (drawn into a PNG by the server: lines, polylines, circles, arcs, text and blocks), up to 15 MB. A drawing that would take too long to draw, such as blocks inserted inside each other millions of times over, gets 400 "the drawing is too complex"; past 50,000 labels the rest are left out. The app draws PDF plans itself and sends the first page as a PNG |
+| `GET /api/v1/events` | viewer | Live events as Server-Sent Events. Viewers get camera, recording, alarm, incident, bookmark, map, door, point and taught class events, and rules' popups, sounds and views; operators also get health and media server events; admins also get the rest, such as security, storage, rule and settings events (see [Events and webhooks](#events-and-webhooks)) |
+| `GET /api/v1/webhooks`, `POST /api/v1/webhooks` | admin | List or add webhooks: `{"url", "events": ["camera.*"]}`. The signing secret is in the create response only. Each has `last_success_at`, `last_failure_at`, `last_error`, `pending` and `failed` |
+| `PATCH /api/v1/webhooks/{id}` | admin | `{"enabled": false}` pauses a webhook and drops the events waiting for it |
 | `DELETE /api/v1/webhooks/{id}` | admin | Remove a webhook |
 | `POST /api/v1/webhooks/{id}/test` | admin | Send a `webhook.test` event now and report the result |
+| `GET /api/v1/rules`, `POST /api/v1/rules`, `PUT /api/v1/rules/{id}`, `DELETE /api/v1/rules/{id}` | admin | List, add, change or delete rules: `name`, `description`, `enabled`, `when`, `actions`, `cooldown` and the response `plan`. See [Rules](#rules) |
+| `GET /api/v1/buttons` | viewer | The rule buttons you may press. See [Rules: buttons, times and actions](#rules-buttons-times-and-actions) |
+| `POST /api/v1/buttons/{id}/press` `{"camera_id"}` | operator | Run a button's rule, for the tile it was pressed on (optional; one of the button's cameras) |
+| `GET /api/v1/mail`, `PUT /api/v1/mail` | admin | The email server: `host`, `port`, `security`, `username`, `from`, and `password`, which is never sent back (`password_set` says there is one; `clear_password` removes it) |
+| `POST /api/v1/mail/test` `{"to"}` | admin | Send a test email with the saved settings: `{"ok"}`, with `error` when it failed |
+| `GET /api/v1/email-groups`, `PUT /api/v1/email-groups` `{"groups": [{"name", "to"}]}` | admin | Email groups rules can send to; `PUT` replaces them all |
+| `GET /api/v1/recording-templates`, `PUT /api/v1/recording-templates` `{"templates": [{"id", "name", "windows"}], "reassign": {"Office hours": "Nights"}}` | admin | Recording schedules cameras can share; `PUT` replaces them all and applies them to the cameras that use them. Send a schedule's `id` back to rename it: its cameras follow the new name. Removing a schedule that cameras use is refused (409, naming them) unless `reassign` says where they go: another schedule, or `""` for each camera's own. The answer lists the cameras `moved`; each gets a `camera.changed` event and is named in the audit log |
+| `GET /api/v1/access/systems`, `POST /api/v1/access/systems` | admin | List or add access control systems. See [Access control](#access-control) |
+| `POST /api/v1/access/systems/test` | admin | Connect to a system once, without saving, and show the doors found |
+| `PATCH /api/v1/access/systems/{id}`, `DELETE /api/v1/access/systems/{id}` | admin | Change a system (`name`, `address`, `username`, `password`, `client_id`, `disabled`, `silent_minutes`, `trust_new_certificate`) or remove it |
+| `POST /api/v1/access/systems/{id}/token` | admin | A new token for a system that sends events, replacing the old one (shown once); 409 for a system the server connects to |
+| `POST /api/v1/access/events` | none | An event from an access control system, signed in with `Authorization: Bearer acs_...`: `{"door", "door_name", "event", "person", "credential", "at"}`; `{"heartbeat": true}` says it is there with nothing to report (204) |
+| `GET /api/v1/doors` | viewer | The doors you can see, each with its last event |
+| `GET /api/v1/doors/events?door=1&kind=forced&person=...&after=...&before=...&limit=100` | viewer | Door events, newest first; `kind` can be given more than once. Each has `door_name`, the door's name when it happened; a deleted door's events stay with `door_id` 0 (shown to users who see every camera) |
+| `PATCH /api/v1/doors/{id}` `{"name", "cameras", "unlock_url"}` | admin | Rename a door, link it to cameras, or set its unlock address (stored encrypted and never shown) |
+| `DELETE /api/v1/doors/{id}` | admin | Remove a door |
+| `POST /api/v1/doors/{id}/unlock` | operator | Open a door through its access control system; recorded with who did it. 409 for a door with no unlock address |
+| `GET /api/v1/integrations`, `POST /api/v1/integrations` | admin | List or add integrations: `type` (`serial`, `mqtt` or `http`), `name`, `enabled` and `config`; an HTTP integration's `token` is in the answer once. See [Integrations](#integrations) |
+| `GET /api/v1/integrations/presets` | admin | Starting settings, such as fire panel line patterns |
+| `POST /api/v1/integrations/test-line` `{"patterns", "kind", "line"}` | admin | What the patterns make of one panel line: `{"matched": false}`, or `{"matched": true}` with the `point`, `state` and `kind` it found (or `"reset": true`) |
+| `PUT /api/v1/integrations/{id}`, `DELETE /api/v1/integrations/{id}` | admin | Change an integration (`clear_password` removes a saved password) or remove it |
+| `POST /api/v1/integrations/{id}/token` | admin | A new token for an HTTP integration, replacing the old one (shown once) |
+| `GET /api/v1/points` | viewer | The points you can see (those linked to your cameras), with `state`, `kind`, `cameras` and when each changed |
+| `PUT /api/v1/points/{id}` `{"name", "kind", "cameras"}` | admin | Name a point, say what it is and link it to cameras |
+| `DELETE /api/v1/points/{id}` | admin | Remove a point |
+| `POST /api/v1/points/events` | none | A point change from another system, signed in with `Authorization: Bearer int_...`: `{"point", "state", "text", "kind"}`, or `{"reset": true}` |
+| `GET /api/v1/data?q=...&source=...&camera=...&after=...&before=...&before_id=...&limit=100` | viewer | Search external data, newest first (only records of cameras you can see). See [External data](#external-data) |
+| `GET /api/v1/data/sources` | viewer | The systems that send data (`id`, `name`), for the search filter |
+| `POST /api/v1/data` | none | A record from another system, signed in with its HTTP integration's `Authorization: Bearer int_...`: `{"text", "fields", "camera" or "cameras", "at"}` |
 
-Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together.
+Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the key in `data/secret.key`. Back up both together. A server that finds `amaxvms.db` with cameras or users in it but no `secret.key` beside it stops with a message, rather than make a new key that can't read the passwords: put the key back (or restore a settings backup), or move `amaxvms.db` away to start afresh. If one camera's password still can't be read, the other cameras carry on and that camera is marked to have its password entered again.
 
 ### Camera notes
 
@@ -212,6 +307,14 @@ The server keeps every camera's clock on its own, so recordings, events and the 
 | `PUT /api/v1/cameras/{id}/clock` | admin | `{"sync": false}` leaves one camera's clock alone |
 | `POST /api/v1/cameras/{id}/clock/sync` | admin | Check and correct one camera now |
 
+### Settings backups
+
+A settings backup holds the cameras, users, rules, site maps, doors, integrations and every other setting, the key that encrypts the camera passwords, and the server's TLS certificate, so apps keep trusting a replacement server. It carries the alarm, door and external data history, the incidents and the audit log too. Recordings, the people and vehicles saved for the footage search, and the health problems raised now are not in it. It is encrypted with a passphrase you choose (AES-256-GCM, with the key made from the passphrase by PBKDF2-SHA256). Make one in the app (**Server settings › Backup**) or the Admin Tool.
+
+The file holds every camera password, so the server needs your password again (and your authenticator code, with two-factor sign-in) unless you signed in within the last 10 minutes: a stolen session token alone can't take a backup. If it says it needs your password, sign out and in again. A backup that would be bigger than the 256 MB a restore takes (many training pictures or large site map plans) is refused when you make it, with its size, rather than fail when it is needed.
+
+Restoring keeps the files it replaces in a `before-restore-<time>` folder in the data directory and finishes when the server next starts. The audit log is kept across it: everything the server recorded that isn't in the backup (since it was made, or on another server) stays, followed by a `settings.restored` entry naming who restored it (`server computer` from the Admin Tool) and how many entries were kept. So a restore can't wind the log back.
+
 ## Live view and recording
 
 Live view and recording run in [MediaMTX](https://github.com/bluenviron/mediamtx) (MIT licence), which release downloads include beside `amaxvms`. When building from source, put the `mediamtx` binary next to `amaxvms`, on the PATH, or pass `-mediamtx /path/to/mediamtx`.
@@ -230,17 +333,28 @@ Every media listener uses the server's TLS certificate, and nobody can publish s
 | Recordings list | `https://<server>:9996/list?path=cam1_hi` |
 | Recorded clip | `https://<server>:9996/get?path=cam1_hi&start=2026-12-10T09:00:00Z&duration=60` |
 
-The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection, digital inputs and analytics need to be turned on in the camera itself. Alarm history is kept as long as recordings.
+Viewers can fetch at most 30 minutes of recording in one request (the app plays shorter clips); operators and admins can fetch more, and export.
+
+The server subscribes to every camera's ONVIF events (PullPoint), so motion detection, tamper detection, digital inputs and analytics need to be turned on in the camera itself. Alarm history is kept as long as recordings by default (see **Event history** below), and alarms in an incident until it is deleted.
 
 Camera analytics come in as detections. The server reads the ONVIF rule engine events (area intrusion `FieldDetector`, line crossing `LineDetector`, loitering, `ObjectDetection` with its classes) and the vendors' own, such as AXIS Object Analytics scenarios. When the camera says what it saw, the kind is `person` or `vehicle`; otherwise it is `object`, named after the camera's rule or scenario. A detection with no start and end, such as a line being crossed, is recorded as a moment. Detections, like motion, need no acknowledgement. Set up the rules (and, for AXIS Object Analytics, one scenario per class, such as "Humans in area") in the camera's own web page.
 
-Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. A camera can also record **only at set times**: days of the week and a window such as 18:00 to 07:00 (in the server's time zone; a window past midnight counts from the day it starts). Outside it the camera doesn't record but live video still works; the server checks schedules every 20 seconds and MediaMTX starts or stops recording without dropping the live stream. The server, not MediaMTX, deletes old recordings, every 15 minutes:
+Recordings are kept for `-retention-days` (30 by default; 0 keeps them until the disk needs the space). Admins can give a camera its own retention, or turn its recording off, with `PATCH /api/v1/cameras/{id}` (`retention_days`, 0 for the default, up to 3650; `recording_off`) or in the app's **Camera settings**. A camera can also record **only at set times**: days of the week and a window such as 18:00 to 07:00 (in the server's time zone; a window past midnight counts from the day it starts). Outside it the camera doesn't record but live video still works; the server checks schedules every 20 seconds and MediaMTX starts or stops recording without dropping the live stream. The server, not MediaMTX, deletes old recordings, every 5 minutes:
 
 - each camera's recordings go once they are older than its retention;
 - a removed camera's recordings stay until they reach the default age;
-- recording that a bookmark covers (a single-moment bookmark covers a minute either side) is kept until the bookmark is removed.
+- recording on demand (by an operator or a rule) is kept for the camera's whole retention, even on a camera that otherwise keeps only the minutes around events. It still counts after a restart, and recording on demand carries on after one until its time is up;
+- recording that a bookmark covers (a single-moment bookmark covers a minute either side) is kept until the bookmark is removed. This includes the bookmarks [incidents](#incidents) make for their alarms and recordings.
 
-The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes the oldest recordings, across all cameras, until there is enough again. It never deletes the file a camera is recording into. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
+Retention goes by the server's clock. If the clock jumps more than a day ahead (a failed clock battery, a bad time server), deleting by age stops, so the jump doesn't make every recording look old. Event history (alarms, door events, the search index, external data) and the audit log wait too, and are looked at again hourly. It starts again when the clock is put right, when an admin chooses **The new time is right** on the problem in System health (with their password), or when the server restarts. The clock being set in the first 15 minutes after the server starts, as a time server does once the network is up on a computer without a clock battery (a Raspberry Pi starts at the time it was shut down), and the time a computer spends asleep don't count as jumps; on Linux the service also starts after the clock is synchronised where the system says when that is. Health shows it as a problem.
+
+**Event history** (alarms with their notes, door events, external data, the footage search index and recording on demand) is deleted once a day when it is older than its own retention, set by an admin with `GET/PUT /api/v1/history/settings`. By default (`retention_days` 0) it follows the video: it is kept as long as the camera that keeps video longest, and for a year (`default_retention_days`, 365) when video is kept until the disk needs the space. A set time of 7 to 3660 days keeps it that long whatever the video does. Two things keep history longer than that: alarms in an [incident](#incidents) stay as long as the incident, and a camera that keeps only its events' video after a while needs their alarms as long as that video, so history is kept at least that long (and not deleted while such a camera keeps video until the disk is full). `kept_days` says what applies now. Deleting a door or an access system keeps its door events, with the name the door had.
+
+The server also keeps free space on the recordings disk. Each minute it checks, and if free space is below `-min-free-gb` (by default 5% of the disk, between 1 and 50 GB) it deletes recordings, across all cameras, until there is that much free and another 1% of the disk (at most 10 GB), so it doesn't have to start again a minute later. It takes first from the cameras furthest through their retention, not simply the oldest files, so cameras kept for 90 days don't lose their video to those kept for 14. It never deletes the file a camera is recording into, or recording a bookmark covers. Admins get a `storage.pruned` event when that happens, and the app's **Server settings › System** tab shows disk space and what each camera uses.
+
+If the disk does fill up, recording stops with nowhere to write, and the files the media server was starting are left empty or cut off. One such file makes the media server refuse to list any of that day's recordings for the camera. So each minute the server also deletes the recording files the media server cannot read, once they have gone two minutes without a change. These files hold no video. It logs how many it deleted. The first check after the server starts looks at every recording.
+
+A recordings folder on a disk of its own (one chosen in the app or with `-recordings`) is marked. If that disk drops out (a USB, iSCSI or network disk that unmounts), every camera stops recording until it is back, so the system disk doesn't fill and no video is hidden under the disk once it returns.
 
 Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC), 8888 (HLS), 8322 (RTSPS), 9996 (playback).
 
@@ -252,12 +366,12 @@ Open these ports in the server's firewall: 7443 (API), 8889 and 8189/UDP (WebRTC
 | App ↔ live video | WebRTC: DTLS-SRTP, always encrypted; the offer goes over the pinned HTTPS link |
 | App ↔ recordings | HTTPS to the playback service, same pinned certificate |
 | App ↔ server from outside | through the relay, still end-to-end TLS; the relay can't read it |
-| Server ↔ camera control (ONVIF) | **HTTPS when the camera has it**, else HTTP; the password is never sent in plain text either way (WS-Security digest) |
+| Server ↔ camera control (ONVIF) | **HTTPS when the camera has it**, else HTTP; the password is never sent in plain text either way (WS-Security digest, or HTTP digest for cameras that ask for it) |
 | Server ↔ camera video | **RTSPS when the camera offers it** (ONVIF Media2), else RTSP; MediaMTX answers digest challenges, so the password stays hidden whenever the camera supports digest |
 | Server ↔ MediaMTX | loopback only; MediaMTX's API needs credentials made fresh at each start |
 | Stored camera passwords | AES-GCM with `secret.key`, kept beside the database |
 
-Cameras sign their own certificates, so no certificate authority vouches for them. When a camera is added, the server tries HTTPS (on the standard port, for an address typed without one) and asks Media2 for an RTSPS address, checks the camera really answers RTSP over TLS there, and **pins the certificate it saw** (trust on first use). From then on only that certificate is accepted: a camera that was reset shows "the camera's certificate has changed"; **Replace device** trusts the new one. Cameras that can't do TLS keep working over plain links: keep those on their own network (VLAN). Cameras added before this existed are moved to HTTPS and RTSPS at the next server start where they can.
+Cameras sign their own certificates, so no certificate authority vouches for them. When a camera is added, the server tries HTTPS (on the standard port, for an address typed without one) and asks Media2 for an RTSPS address, checks the camera really answers RTSP over TLS there, and **pins the certificate it saw** (trust on first use). From then on only that certificate is accepted: a camera that was reset shows "the camera's certificate has changed"; **Replace device** trusts the new one. Cameras that can't do TLS keep working over plain links: keep those on their own network (VLAN). Cameras added before this existed are moved to HTTPS and RTSPS at the next server start where they can. That check at each start never lowers a camera's security: an RTSPS stream whose port doesn't answer then, or that shows another certificate, stays as it was (the log warns), and only an admin's **Encrypt video** takes a camera's new certificate (it is in the audit log) or **Use plain video** moves its video to plain RTSP.
 
 In **Server settings › Devices** each camera shows how its video comes in, with **Encrypt video** (check again) and **Use plain video** (for a camera whose RTSPS misbehaves; remembered). API: `POST /api/v1/cameras/{id}/encryption` with `{"video": true|false}`. Turning on HTTPS and RTSPS is done in the camera's own web page (Axis: System › Security / Plain config RTSPS; Hanwha and Hikvision: Network › HTTPS / RTSP).
 
@@ -279,24 +393,85 @@ Measured with `cmd/camsim` (8 simulated cameras at 720p, RTSPS) and `tools/loadt
 cd server/tools/loadtest && go run . -server https://<server> -user <name> -token <session token> -paths cam1_lo,cam2_lo -viewers 100 -for 30s
 ```
 
+## System health
+
+**Health** (operators and admins) shows everything wrong with the system in one place, worst first, so a silent failure doesn't go unnoticed until someone needs the video. The server checks every 30 seconds:
+
+| Area | Problem | Severity |
+| --- | --- | --- |
+| `server` | The media server (MediaMTX) is not installed, has stopped answering, or stopped 3 times in 10 minutes | critical |
+| `cameras` | A camera is offline, or gives no stream the server can record (no usable RTSP address) | critical |
+| `recording` | A camera should be recording now (by its schedule, or on demand) but isn't | critical |
+| `storage` | The recordings disk can't be read, or has less than half the free space the server keeps (`-min-free-gb`): deleting the oldest recordings can't keep up, so recording may stop | critical |
+| `storage` | The recordings disk is missing (unplugged or not mounted), so nothing records | critical |
+| `storage` | The server's clock jumped more than a day ahead, so old recordings are not being deleted | critical |
+| `storage` | At today's rate the disk can't hold every camera's retention, so the oldest recordings go early | warning |
+| `storage` | The disk was full, so a camera's recordings were deleted before its retention was up: it keeps about this many days | warning |
+| `integrations` | An integration is not connected, or has sent nothing for longer than its **Expect a message every** setting | warning |
+| `access` | The server can't connect to an access control system it should, or one that sends its events has sent nothing for longer than its **Expect a message every** setting | warning |
+| `time` | A camera's clock was last measured further out than the allowed drift, even in **Measure only** or for a camera whose clock is left alone | warning |
+| `time` | The server's own clock is not kept right by a time server (Linux), so the cameras that follow it may all be wrong | warning |
+| `certificate` | The server's certificate has expired (critical), or expires within 30 days | warning |
+| `backup` | The settings were never backed up, or not for 30 days (the app's and the Admin Tool's backups both count) | warning |
+
+While the media server is down, that is one problem: cameras are counted offline but not each listed, and their `camera.offline` and `recording.stopped` events wait until it is back. Cameras that are still not back 15 seconds after it returns get their own.
+
+A problem must last a minute before it is raised, so a camera rebooting or the media server restarting doesn't raise one. Then the server sends a `health.problem` event, which the app shows at once, and a `health.resolved` event when it clears; both can start [rules](#rules). Each problem has a `key` that stays the same while it lasts, such as `camera.offline:3` or `integration.silent:2`. The health page lists only raised problems, with when each began (`since`). Raised problems are remembered across a restart: one still there after the server starts again is not raised again (so no rule sends its message twice) and keeps when it began, and one that cleared while the server was off is resolved a minute after the start, once the server has had the chance to see it. A settings backup doesn't carry them: a server restored from one finds its problems afresh.
+
+**The server's clock jumped ahead.** If the new time is right (the clock had been wrong for a long time and was set right while the server ran), an admin chooses **The new time is right** on the problem and enters their password: deleting old recordings starts again at the next sweep, and old event history and audit entries within the hour, now going by the new time. The problem lists `"actions": ["accept_clock"]` in the overview for admins; other problems, and other users, have no `actions`. Otherwise set the clock right, or restart the server.
+
+Someone limited to some cameras sees the problems and counts of their cameras, the integrations and access systems linked to them (through points and doors), and the problems of the whole server, such as the media server or the disk.
+
+**Integrations and access systems.** Each shows `connected`, `disconnected`, `silent` or `off` (turned off), with when it last sent something (`last_message_at`, `last_event_at`). A serial panel or MQTT broker counts any line or message on its topics (not retained ones, which the broker keeps from before); an HTTP integration any call with its token. An HTTP integration, or an access system that sends events, has no link the server can watch, so it shows connected while it is on. Give it an **Expect a message every** time (`silent_minutes`) to notice when it goes quiet: an access system's quiet time counts any call with its token, such as an event or a heartbeat.
+
 ## Events and webhooks
 
 | Event | When |
 | --- | --- |
 | `camera.added`, `camera.removed` | A camera is added or removed |
 | `camera.changed` | An admin renamed a camera or moved it to another group |
-| `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 10 seconds) |
+| `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 3 seconds). A camera back within 20 seconds (a network blip) raises neither |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
-| `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history |
+| `recording.manual` | Someone started a camera recording by hand, or stopped it: `data.by` and `data.until` (empty when it stopped). Everyone who can see the camera gets it |
+| `alarm.started`, `alarm.ended` | A camera reported a detection, motion, tampering or an input change. `data.kind` is `person`, `vehicle`, `object`, `motion`, `tamper` or `input`; `data.alarm_id` matches the alarm history. Every alarm event also has `data.priority`, 1 (low) to 4 (critical) |
+| `alarm.claimed` | Someone said they are dealing with an alarm, or let it go. `data.by` is who holds it now, empty when nobody does |
+| `alarm.note` | Someone wrote a note on an alarm: `data.by` and `data.text` |
 | `alarm.acknowledged` | Someone acknowledged an alarm. `data.by` is their username |
+| `alarm.resolved` | Someone resolved an alarm: `data.by`, `data.disposition` (the outcome's code, empty for none) and `data.note` |
+| `alarm.snoozed` | Someone snoozed an alarm for `data.minutes`, until `data.until`, or brought it back (`data.minutes` is 0). `data.by` and `data.note` |
+| `alarm.forwarded` | Someone passed an alarm to another user: `data.by`, `data.to` and `data.note` |
+| `alarm.escalated` | An alarm waited too long to be acknowledged: `data.priority`, `data.escalations` (how many times so far) and `data.waiting_seconds` (since it started). For an alarm a rule raised, `data.rule_id` names the rule |
+| `alarm_settings.changed` | An admin changed the alarm settings |
 | `map.changed` | An admin created, changed or deleted a site map. `data.map_id` names it |
 | `bookmark.added` / `bookmark.removed` | Someone bookmarked a recording, or removed a bookmark. `data.id` names it |
+| `incident.created` | Someone opened an incident. `data.incident_id`, `data.title`, `data.status`, `data.priority`, `data.owner`, `data.by` and `data.cameras` (the cameras of what it holds) |
+| `incident.changed` | An incident changed: `data.change` is `edited`, `reopened`, `item_added`, `item_removed` (both with `data.item_id`, `data.item_type` and `data.item_camera_id`, 0 for a note or an alarm with no camera) or `deleted`; `data.previous_owner` when the owner changed. The same fields as `incident.created`. Someone limited to some cameras gets only theirs in `data.cameras`, and an item added to or taken from another camera as `edited`, so they learn nothing of cameras they can't see |
+| `incident.closed` | Someone closed an incident. The same fields as `incident.created` |
 | `security.login_failed` | Someone gave a wrong username or password |
 | `security.login_blocked` | An address made 5 failed logins in 15 minutes and is blocked |
+| `media.down` | The media server (MediaMTX) stopped answering 3 checks in a row, so no camera shows live video or records. `data.since` and `data.error`. Every stream is then shown offline and not recording, without a `camera.offline` for each. Operators and admins |
+| `media.up` | The media server answers again: `data.down_since`. Cameras still not back 15 seconds later get their own `camera.offline` or `recording.stopped`. Operators and admins |
+| `health.problem` | A problem on the health page has lasted a minute: `data.key` (stays the same while it lasts, such as `camera.offline:3`), `data.area`, `data.severity` (`critical` or `warning`), `data.title`, `data.detail`, `data.since`, and when they apply `data.integration_id`, `data.access_system_id` and `data.cameras`. The camera is the event's own. Operators and admins; someone limited to some cameras gets those about their cameras and about the whole server. See [System health](#system-health) |
+| `health.resolved` | A problem `health.problem` announced has cleared: the same fields, without `data.detail` |
+| `audit_settings.changed` | An admin changed how long the audit log is kept: `data.retention_days` (0 keeps it forever). Admins only |
+| `history_settings.changed` | An admin changed how long event history is kept: `data.retention_days`. Admins only |
 | `storage.pruned` | The recordings disk was nearly full, so the oldest recordings were deleted early. `data.files`, `data.bytes`, `data.free`. Admins only |
+| `door.event` | An access control system reported a door event: `data.event_id`, `data.door_id`, `data.door`, `data.kind` (`granted`, `forced`, ...), `data.person` when known, and `data.cameras`. Someone limited to some cameras gets those of doors linked to one of theirs. See [Access control](#access-control) |
+| `point.changed` | A point from an integration changed: `data.point_id`, `data.integration_id`, `data.key`, `data.name`, `data.kind`, `data.state`, `data.text` and `data.cameras`, filtered like door events. See [Integrations](#integrations) |
+| `data.received` | Another system sent a record of external data: `data.record_id`, `data.source_id`, `data.source`, `data.text`, `data.fields` and `data.cameras`. Admins only. See [External data](#external-data) |
+| `object.class` | A person or vehicle matching a class taught to the footage search was seen: `data.kind` (the class's name), `data.class_id`, `data.object_id`, `data.object_kind`, `data.started_at` and `data.ended_at` |
+| `camera.clock_set` | The server corrected a camera's clock: `data.name`, `data.was_ms`, `data.now_ms` and `data.method`. Admins only. See [Camera clocks](#camera-clocks) |
+| `rule.fired` | A rule ran: `data.rule_id`, `data.name`, `data.event` (what started it) and `data.results` (how each action went). Admins only |
+| `rule.popup`, `rule.sound`, `rule.view` | A rule asks open apps to show a camera full size, play an alert sound, or open the saved view named `data.view`: `data.rule_id`, `data.name` and `data.note` |
+| `mail.failed` | An email a rule sent could not be delivered: `data.rule` and `data.error`. Admins only |
+| `server.started`, `server.stopping` | The server started (`data.version`) or is stopping. Admins only |
+| `user.action` | Someone did something the audit log records: `data.kind` (such as `login`, `settings` or `door`), `data.action`, `data.actor`, `data.target` and `data.ip`. For rules and webhooks only; apps read the audit log instead |
 | `webhook.test` | The test button was pressed |
+| `events.resync` | Sent only to live clients (the app, and MQTT publishing), never to webhooks or rules: this client fell behind and missed `data.missed` events, so it should read alarms and other state again. Everyone gets it |
 
-A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all. Each delivery is a JSON `POST` of the event, retried twice (after 5 and 30 seconds) if the receiver doesn't answer 2xx. These headers come with it:
+Rules and webhooks get every event, even a burst of hundreds at once (a network switch restarting takes many cameras offline together): events wait in a queue for them rather than being missed. A live client that can't keep up misses events instead of slowing the server down, and then gets `events.resync`. Missed events are logged.
+
+A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all. Each delivery is a JSON `POST` of the event. Deliveries are saved before they are sent, so they survive the receiver being down and the server restarting, and each webhook gets its events in order. One the receiver doesn't answer with 2xx is tried again after 5 seconds, 30 seconds, 2, 10 and 30 minutes, then every hour, and given up after a day. One it refuses for good (4xx other than 408, 425 and 429, or a redirect, which isn't followed) is given up at once, so the events after it aren't held up; `last_error` then says why, and where a redirect points. Up to 10,000 events wait for each webhook; past that the oldest are dropped. The webhook list shows how each one is doing: `last_success_at`, `last_failure_at`, `last_error`, `pending` (events waiting) and `failed` (events given up). Turning a webhook off drops what is waiting for it. These headers come with each delivery:
 
 | Header | Value |
 | --- | --- |
@@ -307,6 +482,66 @@ A webhook subscribes to event types, `"camera.*"` for a family or `"*"` for all.
 
 Receivers should recompute the signature, compare it in constant time and reject timestamps more than 5 minutes old. Webhook secrets are stored encrypted, like camera passwords.
 
+Webhooks, rule actions and chats, door unlock addresses and access control systems are called only at the address set: door unlock addresses, rule actions and chats follow a redirect only on the same device (such as from http to https, or to a result page after the call), never to another host or from https to http, and webhooks and access control systems follow none; the error says where a redirect that wasn't followed pointed. The server won't connect to this computer itself (127.0.0.1, `localhost`) or cloud metadata services (169.254.169.254 and the like). It checks the address it actually connects to, so a name that later points somewhere else can't get round this, and through a proxy it checks the name before handing it on. That way someone who gets hold of an admin login can't use the server, which sits on the camera network, to reach the media server's own API or the cloud account the server runs in. Private and link-local addresses (10.x, 172.16 to 31.x, 192.168.x, and the 169.254.x a device gives itself without DHCP) are allowed, as sirens, I/O boxes and access systems live there. To call something on the server computer itself, such as Node-RED or an access control server installed alongside, start the server with `-allow-local-calls` (`install -allow-local-calls` for the service). A refused call says so in the webhook's `last_error`, the rule's log line or the door's error.
+
+## Alarm handling
+
+Every alarm has a **priority**: critical, high, normal or low. It comes from the alarm's kind when the alarm starts:
+
+| Priority | Kinds |
+| --- | --- |
+| 4, critical | `fire`, `smoke`, `heat`, `call_point`, `panic`, `manual` (raised by hand) |
+| 3, high | `tamper`, `door_forced`, `intruder`, `sprinkler`, `input`, `rule` |
+| 2, normal | everything else, such as `person`, `vehicle` and `door_held` |
+| 1, low | `motion` |
+
+Admins can change the priority of any kind in the alarm settings (Settings, Alarm handling). An alarm keeps the priority it started with. Alarms recorded before priorities existed get their kind's priority when the server is upgraded.
+
+An alarm is in one of these states:
+
+- **Waiting**: nobody has acknowledged it.
+- **In hand**: someone has claimed it (they are dealing with it) but not acknowledged it yet. Anyone can take it over.
+- **Snoozed**: hidden from the waiting queue for 1 to 480 minutes, also called shelving. It comes back by itself when the time is up, or sooner if someone brings it back.
+- **Acknowledged**: someone has seen it and is dealing with it, with an optional note.
+- **Resolved**: someone has closed the handling with an **outcome**, such as "False alarm: weather, animals or light", and an optional note. Resolving an alarm nobody had acknowledged acknowledges it too.
+
+The outcomes are set in the alarm settings: up to 30, each with a code (1 to 32 lower-case letters, digits or `_`) and a label of up to 100 characters. The defaults are `genuine` (Genuine: police or keyholder called), `false_environment` (False alarm: weather, animals or light), `false_equipment` (False alarm: equipment fault), `test` (Test or maintenance), `duplicate` (Duplicate of another alarm) and `other` (Other, see note). Admins can make picking an outcome necessary.
+
+**Forwarding** passes an alarm to another operator or admin who can see its camera. It is claimed for them, and brought back if it was snoozed, so they see it. Their app hears it from the `alarm.forwarded` event. A viewer, a disabled user or someone who can't see the camera can't be picked.
+
+**Acknowledging many at once** takes up to 200 alarms and one note for all of them. Each one is in the audit log and sends its own event, as if acknowledged on its own.
+
+**Escalation.** Every 30 seconds the server looks for alarms nobody has acknowledged in time. By default that is 2 minutes for critical alarms, 5 for high and 15 for normal; low alarms never escalate. Motion and detections (person, vehicle, object, line crossing, loitering, crowd) need no acknowledgement, so they never escalate, whatever their priority. Admins can set 0 (never) to 1440 minutes for each priority. Such an alarm is escalated: counted, noted in its history and announced with `alarm.escalated`. It escalates again each time the same time passes, at most 10 times, and not once it is a day old. Alarms from before the server was upgraded from v0.18.4 or before never escalate, as nobody had to acknowledge them in time. Time spent snoozed doesn't count: the wait starts again when the snooze ends. Escalating never changes an alarm's priority. Rules can start on it, to email a supervisor or post to chat. An alarm a rule raised never starts rules when it escalates, so a rule that raises an alarm on escalation cannot feed itself.
+
+**History.** Each alarm keeps a timeline of what happened to it and who did it: claimed, released, acknowledged, resolved, snoozed, forwarded, escalated and notes. It is deleted with the alarm when old alarm history is pruned, unless the alarm is in an [incident](#incidents). Every change is in the audit log: `alarm.claim`, `alarm.release`, `alarm.note`, `alarm.acknowledge`, `alarm.resolve`, `alarm.snooze`, `alarm.wake`, `alarm.forward` and, for the settings, `settings.alarms`.
+
+## Incidents
+
+An **incident** gathers what an investigation needs in one place: the alarms, recordings, bookmarks, exported clips and notes about one event, such as a break-in that set off three alarms on two cameras. Each incident has a title, a priority (critical, high, normal or low), an owner, a summary and a status, open or closed.
+
+- **Opening one.** An operator opens an incident, on its own or from one or more alarms, and becomes its owner. Left out, its priority is the most urgent alarm's. Anyone who works on it can change the title, priority, summary or owner. The owner must be an enabled operator or admin who can see the incident.
+- **What it holds.** Alarms (with their notes and outcome), bookmarks, exported clips (found by their SHA-256 in the exports log), stretches of recording (a camera, a start and an end, up to 24 hours) and notes. Each can carry a note of its own. The same alarm, bookmark or export is in an incident once. The timeline lists them in the order they happened, with who added each.
+- **Closing.** Closing needs an outcome of 1 to 2000 characters, saying how it ended. A closed incident can't be changed or added to; it can be opened again, keeping its outcome. Notes can be taken out by whoever wrote them, or an admin; other items by any operator, while the incident is open. Only admins delete incidents.
+- **Report.** **Open report** makes a printable HTML file: the title, status, priority, owner, times, summary, outcome and the whole timeline, with export hashes and who added what. It holds its own style, runs no scripts and loads nothing, so it can be emailed or printed as it is. Its footer says which server made it, when and for whom. Making one is in the audit log.
+- **Who sees what.** Someone limited to some cameras sees an incident when it holds something about one of their cameras, or nothing about any camera (only notes and alarms with no camera, which are in their alarm queue too). Items about other cameras are left out of what they see, of the item count, and of their report, which then says so.
+- **Kept until deleted.** Incidents are kept until an admin deletes them, as a legal hold. Alarms in an incident are not pruned with old alarm history. Adding an alarm or a stretch of recording makes a bookmark named after the incident, such as "Incident #12: Break-in at the yard", so its video is kept like any bookmarked recording; an alarm still going when it was added is kept to its end. A bookmark an incident holds can't be removed. Taking the item out, or deleting the incident, removes the bookmarks it made, and the video then ages out as usual. Renaming the incident renames its bookmarks.
+
+Every change is in the audit log: `incident.create`, `incident.update`, `incident.close`, `incident.reopen`, `incident.item.add`, `incident.item.remove`, `incident.delete` and `incident.report`. Open apps hear of changes from the `incident.created`, `incident.changed` and `incident.closed` events.
+
+## Reports
+
+Supervisors and operators can see how alarms were handled over a range: the last 24 hours, 7 days, 30 days or any range up to 366 days, for every camera, one camera or a group (with its subgroups). Someone limited to some cameras only ever counts theirs, and alarms with no camera. A report covers the alarms that started in the range:
+
+- **Totals.** How many alarms there were, how many were acknowledged, resolved and escalated, how many are still waiting now (not acknowledged and not snoozed; motion and detections, which need no acknowledgement, never wait), and how many were false alarms.
+- **What they were.** Counts by priority, by kind and by outcome (resolved alarms given none count as "No outcome given"). The **false-alarm rate** is the share of resolved alarms whose outcome code starts with `false_`, such as `false_environment` and `false_equipment`; it is empty when none were resolved.
+- **When.** Alarms each day, split by priority, and by hour of the day, in the server's time zone. Every day of the range is listed, even with no alarms.
+- **Where.** The 10 cameras with the most alarms, with how many of theirs were false alarms. Alarms with no camera count in the totals but not here.
+- **How fast.** The time to acknowledge and the time to resolve, counted from when the alarm started: the median and the 90th percentile (9 in 10 were handled at least this fast), overall and for each priority, in seconds. These are the response times alarm receiving centres report on (BS 8418, EN 50518).
+- **Who.** For each user, how many alarms they acknowledged and resolved, and their median time to acknowledge.
+- **Alarm rate.** The average number of alarms per 10 minutes over the range (up to now), and the most that started within any 10 minutes, with when. EEMUA 191 and ISA-18.2 see an average of up to about 1 alarm per 10 minutes as very likely acceptable for one operator, and more than 10 within 10 minutes as an alarm flood.
+
+A report reads at most 200,000 alarms. A range with more covers the newest 200,000 and says `truncated`. **Download CSV** gives the same alarms with one row each: `id`, `started`, `ended`, `camera_id`, `camera`, `kind`, `priority`, `acked_at`, `acked_by`, `resolved_at`, `resolved_by`, `disposition`, `escalations`, `seconds_to_ack` and `seconds_to_resolve`. Times are in the server's time zone with their offset. A text cell that a spreadsheet would run as a formula (one starting with `=`, `+`, `-` or `@`) starts with an apostrophe. Each download is in the audit log as `report.alarms.export`, with how many alarms it held and what it covered.
+
 ## Rules
 
 Admins set rules in the app (Settings, Rules). A rule says **when**, optionally **which kinds**, **which cameras** (cameras or groups), **only while** (conditions) and **what times** (days of the week and a window such as 18:00 to 06:00, in the server's time zone), and then **what to do**. A rule can do several things at once.
@@ -314,11 +549,13 @@ Admins set rules in the app (Settings, Rules). A rule says **when**, optionally 
 When:
 
 - an alarm or detection starts or ends (person, vehicle, motion, a detector from an integration, ...);
+- an alarm nobody acknowledged in time is escalated (see [Alarm handling](#alarm-handling)), for any kind or chosen kinds, such as emailing a supervisor or posting to chat when a fire alarm is unattended;
 - a camera goes offline or comes back;
 - a door event from an access control system (access granted or denied, door forced or held open, ...), for any door or chosen doors;
 - a detector or zone from an [integration](#integrations) goes active, reports a fault or goes back to normal, for any point or chosen ones, by kind (smoke, heat, call point, intruder, ...);
 - someone fails to sign in;
 - the disk fills up and the oldest recordings are deleted early;
+- a problem on the [health page](#system-health) has lasted a minute (event `health.problem`), or has cleared (event `health.resolved`, for an all-clear message), in any area or chosen areas (`cameras`, `recording`, `storage`, `integrations`, `access`, `server`, `time`, `certificate`, `backup`), such as emailing the installer when a fire panel goes quiet and again when it is back. An integration's or access system's problem counts as on the cameras linked to it. A problem runs a rule once per cooldown. The rule's message is the problem's title, such as "Gate is offline", or "Resolved: Gate is offline" when it clears;
 - something [taught to the footage search](#searching-footage-for-people-and-vehicles) is seen, such as a hi-vis vest or a forklift, for anything taught or chosen classes (event `object.class`). It comes a few seconds after the person or vehicle leaves the camera's view, once the search model has looked at its picture, and a bookmark from it starts just before it came into view.
 
 Only while: each condition names a detector or zone and the state it must be in, such as "only while the intruder alarm set point is active". All conditions must hold.
@@ -330,17 +567,18 @@ Then:
 - send an email;
 - call a URL (GET or POST), for an I/O box, a siren or another system;
 - switch a camera output (relay) on for a few seconds, such as a gate, a light or a siren on the camera that raised it or another one;
-- **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message;
+- **raise an alarm** that operators see in Alarms until they acknowledge it (kind `rule`), with an optional message. It is high priority unless the action picks another (`"priority"`, 1 to 4);
 - **show a camera**: every open app that can see the camera opens it full size, with the rule's message (event `rule.popup`);
-- **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS.
+- **post to chat**: Microsoft Teams (a "Post to a channel when a webhook request is received" workflow), Slack, Google Chat or Discord incoming webhooks, over HTTPS. The rule's note is posted as written; what happened, which can hold text from outside (such as a username someone typed at the sign-in page, cut to 64 characters), is posted as plain text, so it can't mention everyone or hide a link;
+- **acknowledge alarms** on a camera (the one that raised it, or another one): only those of the kinds the action names (`"kinds"`), or else of the alarm's kind that started the rule, or else of any kind. Critical alarms, such as fire and panic, are never acknowledged by a rule: they need a person.
 
-Events with no camera (a point with no linked camera, a failed sign-in, a full disk) still run rules that are not limited to cameras; actions that need a camera (PTZ, output, bookmark) then need one picked in the action. Alarms and popups a rule makes never start other rules, so rules cannot loop.
+Events with no camera (a point with no linked camera, a failed sign-in, a full disk) still run rules that are not limited to cameras; actions that need a camera (PTZ, output, bookmark) then need one picked in the action. Alarms and popups a rule makes never start other rules. A point a rule sets can start other rules, but only 3 rules in a row, so rules that set each other's points stop too: rules cannot loop.
 
-A rule runs at most once per camera (and per door or point) in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged.
+A rule runs at most once per camera (and per door or point) in its cooldown (once a minute by default), so a busy scene doesn't send a flood of emails. The cooldown holds back only the actions: the rule's response plan still goes with every alarm it matches. A button press always runs its rule. After running, the server sends a `rule.fired` event (to admins and webhooks) saying how each action went, and failures are logged. A rule whose saved settings can't be read (after a hand edit of the database, say) never runs and is listed with `broken` saying so; the other rules carry on, and saving it with new settings mends it.
 
 **Email** goes through an SMTP server set once under Settings, Rules, Set up email: STARTTLS (port 587, for example Microsoft 365 `smtp.office365.com` or Google `smtp.gmail.com` with an app password), TLS (port 465), or none for a relay on a trusted network. The password is stored encrypted and never sent back to the app. "Save and send test" checks it.
 
-**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
+**Camera outputs.** Cameras with relay outputs (ONVIF `GetRelayOutputs`) show switches under the video in the camera's full view for operators and admins: "On for 5 s", "On" and "Off". Each switch is in the audit log. A timed switch goes off again by itself, retried once if the camera does not answer, and still goes off if the server restarts in between. Switching an output on again while it is timed lengthens the time, never shortens it; switching it off cancels it. API: `GET /api/v1/cameras/{id}/relays` and `POST /api/v1/cameras/{id}/relays/{token}` with `{"active": true, "seconds": 5}` (operators; seconds 1 to 600, or leave it out to stay on or off).
 
 API: `GET/POST /api/v1/rules`, `PUT/DELETE /api/v1/rules/{id}`, `GET/PUT /api/v1/mail`, `POST /api/v1/mail/test`, all for admins.
 
@@ -492,14 +730,21 @@ system, and the admin adds it in **Doors > Access control systems >
 Connect a 2N, Paxton Net2 or ACM system** (kind, address, user, password;
 **Test** shows what the server finds before saving). The server finds the
 doors, follows the events as they happen, reconnects by itself, and
-operators get **Unlock** on doors the system lets it open. The password is
-stored encrypted; the system's HTTPS certificate is trusted the first time
-and pinned (**Trust new certificate** after replacing the device).
+operators get **Unlock** on doors the system lets it open. After a lost
+connection or a restart it catches up on the events of up to the last hour
+that it missed, from the last event it recorded, and does not report any
+event twice. If that last event is ahead of the server's clock (the
+system's clock was ahead when it happened), it doesn't catch up that time,
+and reports what happens from then on. The password is stored encrypted and is only ever sent to the
+address it was entered for: changing the address, or testing a saved
+system at another address, needs the password typed again. The system's
+HTTPS certificate is trusted the first time and pinned (**Trust new
+certificate** after replacing the device).
 
 | System | Integration user | Doors | Events | Unlock | Licence |
 |---|---|---|---|---|---|
-| 2N IP intercoms and access units | HTTP API account (Services > HTTP API) with System, Switches, Access Control (Monitoring + Control) and Logging (Monitoring) | each enabled switch | live: card, PIN, mobile key, fingerprint, user granted/rejected, door open/closed, door held, forced | switch trigger | none on 2N OS 2.35+ |
-| Paxton Net2 | Net2 operator, plus the Local API client ID | Net2 doors | polled every 3 s: granted, denied, opened, closed, left open | `commands/door/open` | Net2 Local API licence from Paxton (approved integrators) |
+| 2N IP intercoms and access units | HTTP API account (Services > HTTP API) with System, Switches, Access Control (Monitoring + Control) and Logging (Monitoring) | each enabled switch | live: card, PIN, mobile key, fingerprint, user granted/rejected, door open/closed, door held, forced; missed ones from the device's log | switch trigger | none on 2N OS 2.35+ |
+| Paxton Net2 | Net2 operator, plus the Local API client ID | Net2 doors | polled every 3 s: granted, denied, opened, closed, left open; missed ones from Net2's event list | `commands/door/open` | Net2 Local API licence from Paxton (approved integrators) |
 | Avigilon ACM | identity with remote (REST) access and REST rights | ACM doors | not yet: ACM sends events through its XML collaboration licence | not yet | ACM REST API licence |
 
 A new door is linked to any camera at the same address (a 2N intercom's
@@ -525,17 +770,32 @@ without saving.
    `event` is one of `granted`, `denied`, `forced`, `held`, `opened`,
    `closed`. `at` (RFC 3339) is optional; the default is now. A door the
    server hasn't seen is added at its first event.
-3. The admin links each door to its cameras (**Edit door**). Then `forced`,
+3. The admin links each door to its cameras (**Edit door**). `forced`,
    `held` and `denied` become alarms on those cameras (kinds `door_forced`,
    `door_held`, `access_denied`), so they show in Alarms and Search, keep
-   their video under "keep only events", and can start rules.
+   their video under "keep only events", and can start rules. At a door
+   with no camera yet, they are alarms with no camera, so a forced fire
+   exit still reaches the operators.
 4. Optional: an **unlock address** the server calls with POST to open the
    door, from the access control system's own API. Operators then get an
    **Unlock** button; each unlock is recorded with who did it. The address
    is stored encrypted and never shown again.
+5. Optional: **Expect a message every** (`silent_minutes` when adding or
+   changing the system, 1 to 10080 minutes, or 0 for no check). The
+   server can't see a link to a system that sends its events, so it can't
+   tell a quiet night from a system or script that has stopped; with this
+   set, the system shows `silent` and the [health page](#system-health)
+   raises a problem when nothing comes with its token for that long. A
+   system with nothing to report can send `{"heartbeat": true}` with its
+   token now and then (the server answers 204), so a quiet site doesn't
+   look like a broken link. Systems the server connects to don't take this
+   setting: the server watches the connection itself.
 
 Live clients and webhooks get a `door.event` for each event. Users limited
-to some cameras only see the doors of those cameras.
+to some cameras only see the doors of those cameras. The list of systems
+gives each connected one's `status`, with `last_event_at`, its last door
+event since the server started; the [health page](#system-health) shows
+every system's state and last door event.
 
 ## Integrations
 
@@ -558,13 +818,31 @@ these alarms like any other. Points appear as `point.changed` events.
   optional). Each topic is a point; payloads `ON`/`OFF`, `1`/`0`, `alarm`,
   `fault` or JSON `{"state": "active", "text": "...", "kind": "smoke"}` set
   it. With a publish prefix, every server event is also sent to
-  `<prefix>/<event type>` as JSON.
+  `<prefix>/<event type>` as JSON. The server keeps one session on the
+  broker for each integration (client id `amaxvms-<id>-...`, clean session
+  off), so messages sent with QoS 1 while it was disconnected or restarting
+  are handed over when it is back. The client id changes with the topics,
+  and differs on a server restored from a backup onto another computer.
+  Changing the topics or the broker, turning the integration off or
+  deleting it drops the old session on the broker, and a message on a
+  topic the integration doesn't have sets no point. A message over 256 KB,
+  such as a camera snapshot on a wildcard topic, is skipped and logged once
+  per topic.
 - **HTTP**: other systems call `POST /api/v1/points/events` with
   `Authorization: Bearer int_...` and `{"point": "...", "state": "active"}`
   or `{"reset": true}`.
 
 New points are named after their key; name them, set what they are and link
-cameras by tapping them in the list.
+cameras by tapping them in the list. Renaming a point that is not normal,
+changing its kind or its cameras, ends its alarms and starts them again
+under what it is now; deleting it ends them.
+
+**Expect a message every** (`config.silent_minutes`, 1 to 10080 minutes, or
+0 for no check) suits a panel or system that sends something regularly,
+such as a heartbeat or polling line. When nothing comes for that long, the
+integration shows `silent` and the [health page](#system-health) raises a
+problem. The list of integrations gives `last_message_at`, when it last
+sent anything, kept across restarts (saved at most once a minute).
 
 ### External data
 
@@ -590,17 +868,28 @@ Besides camera, door, point and system events, a rule can start:
 
 - **When an operator presses its button.** The rule's name is the button;
   it shows in the tile menu of the rule's cameras, or for the whole site in
-  the live toolbar. `GET /api/v1/buttons`, `POST /api/v1/buttons/{id}/press`.
+  the live toolbar. Every press runs the rule, whatever its cooldown.
+  `GET /api/v1/buttons`, `POST /api/v1/buttons/{id}/press`.
 - **At set times of day** (`time.of_day`), on chosen days.
 - **When another system sends data** (`data.received`), from chosen systems
   and containing some text.
+- **When a camera is added, removed or changed, or its recording starts or
+  stops; when the server starts or is stopping; or when an email a rule
+  sent could not be delivered** (`mail.failed`; an email from such a rule
+  that fails starts no more).
+- **When someone does something the audit log records** (`user.action`),
+  by kind: `login`, `logout`, `password`, `settings`, `camera`,
+  `bookmark`, `export`, `ptz`, `output`, `door` or `alarm`.
 
 Actions include **Call a URL** with GET, POST, PUT or DELETE, a body and
 headers; **Publish an MQTT message** on one of the MQTT integrations;
 **Record a camera** for 10 seconds to an hour even when its schedule says
-not to (no pre-event recording); and **Set a virtual input**, a point of an
-HTTP integration other rules can use as a condition. URLs, bodies, topics
-and messages can hold `{rule}`, `{event}`, `{text}`, `{camera}`,
+not to (no pre-event recording); **Set a virtual input**, a point of an
+HTTP integration other rules can use as a condition; **Play an alert
+sound** in every open app, showing the rule's note; **Open a saved view**,
+by its name, in every open app that has one; **Restart a camera**; and
+**Turn a PTZ camera to its home position**. URLs, bodies, topics and
+messages can hold `{rule}`, `{event}`, `{text}`, `{camera}`,
 `{camera_id}`, `{kind}`, `{time}` and `{server}`; in a JSON body they are
 escaped to fit inside quotes.
 
@@ -631,7 +920,9 @@ include `amaxrelay-<version>-linux-<arch>.tar.gz` with a systemd unit
 (`amaxrelay.service`; set your domain in it). `-domain` gets a Let's
 Encrypt certificate by itself; `-cert`/`-key` use your
 own instead. Without a join key, any server could use the relay, so `-open`
-must be passed to allow that.
+must be passed to allow that. A request to the relay must be done within 30
+seconds (a joined connection then has no limit), and a connection left idle
+between requests is closed after 2 minutes.
 
 On the site, an admin opens Server settings → System → Set up remote access
 and enters the relay address and join key (or `PUT /api/v1/remote` with

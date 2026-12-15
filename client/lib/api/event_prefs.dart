@@ -32,7 +32,9 @@ enum EventLevel {
   bool get audible => index >= EventLevel.sound.index;
 }
 
-/// How urgent a kind of event is, 1 (low) to 4 (critical).
+/// How urgent a kind of event usually is, 1 (low) to 4 (critical). From
+/// 0.19 the server sets each alarm's priority, which admins can change
+/// per kind; this is its built-in default, for older servers.
 int eventPriority(String kind) => switch (kind) {
   'motion' => 1,
   'fire' || 'smoke' || 'heat' || 'call_point' || 'panic' || 'manual' => 4,
@@ -109,9 +111,15 @@ class EventPrefs {
   EventLevel levelFor(String kind) => kinds[kind] ?? other;
 
   /// How an event of [kind] on a camera (0 for none) in [group] reaches
-  /// this user.
-  EventLevel levelOf(String kind, {int cameraId = 0, String group = ''}) {
-    if (eventPriority(kind) < minPriority) return EventLevel.log;
+  /// this user. [priority] is the event's own, as the server set it; the
+  /// kind's usual priority stands in when it is not known.
+  EventLevel levelOf(
+    String kind, {
+    int cameraId = 0,
+    String group = '',
+    int? priority,
+  }) {
+    if ((priority ?? eventPriority(kind)) < minPriority) return EventLevel.log;
     if (cameraId != 0 &&
         !allCameras &&
         !cameras.contains(cameraId) &&

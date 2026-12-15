@@ -9,6 +9,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
+// listEmailGroups lists the email groups rules and alarms can send to.
 func (s *Server) listEmailGroups(w http.ResponseWriter, r *http.Request) {
 	groups, err := s.Store.EmailGroups(r.Context())
 	if err != nil {

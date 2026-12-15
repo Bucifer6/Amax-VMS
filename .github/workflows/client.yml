@@ -31,9 +31,11 @@ jobs:
       - run: dart format --output=none --set-exit-if-changed lib test
       - run: flutter analyze
       - run: flutter test
+      # The operator workspace in the dark, light and control room looks,
+      # and on a phone.
       - name: Render operator workspace previews
         if: github.event_name == 'pull_request'
-        run: flutter test tool/screenshots/screens_test.dart --update-goldens --name '^(desktop (dark|light)|phone)$'
+        run: flutter test tool/screenshots/screens_test.dart --update-goldens --name '^(desktop (dark|light|control room)|phone)$'
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
         with:

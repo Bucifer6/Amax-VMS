@@ -113,7 +113,7 @@ func TestConnectedAccessSystem(t *testing.T) {
 		t.Fatalf("door %+v last %+v", door, door.Last)
 	}
 	_, body = doAs(t, ts, token, "GET", "/api/v1/access/systems", nil)
-	if !strings.Contains(string(body), `"connected":true`) || !strings.Contains(string(body), `"tls_fingerprint"`) {
+	if !strings.Contains(string(body), `"connected":true`) || !strings.Contains(string(body), `"tls_fingerprint"`) || !strings.Contains(string(body), `"last_event_at"`) {
 		t.Errorf("list: %s", body)
 	}
 	if _, body := doAs(t, ts, token, "GET", "/api/v1/doors", nil); !strings.Contains(string(body), `"can_open":true`) {
@@ -139,8 +139,34 @@ func TestConnectedAccessSystem(t *testing.T) {
 	if res, _ := doAs(t, ts, token, "POST", "/api/v1/doors/"+itoa(door.ID)+"/unlock", nil); res.StatusCode != http.StatusBadGateway {
 		t.Errorf("unlock while off: %d", res.StatusCode)
 	}
-	// A new address forgets the pinned certificate.
+	// The saved password is never sent to another address: a test or a
+	// change of address needs it typed again.
+	var heard int
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		heard++
+		mu.Unlock()
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer other.Close()
+	res, body = doAs(t, ts, token, "POST", "/api/v1/access/systems/test", map[string]any{"id": sys.ID, "address": other.URL})
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "enter the integration user's password again") {
+		t.Errorf("test saved password at a new address: %d %s", res.StatusCode, body)
+	}
+	mu.Lock()
+	if heard != 0 {
+		t.Errorf("the other address was reached %d times", heard)
+	}
+	mu.Unlock()
+	if entries, _, _ := s.Store.AuditEntries(ctx, store.AuditFilter{Action: "access.system.test.refused"}); len(entries) != 1 {
+		t.Errorf("refused test audited %d times", len(entries))
+	}
 	res, body = doAs(t, ts, token, "PATCH", "/api/v1/access/systems/"+itoa(sys.ID), map[string]any{"address": "10.0.0.9:8443"})
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "enter the integration user's password again") {
+		t.Errorf("new address without the password: %d %s", res.StatusCode, body)
+	}
+	// With it, a new address forgets the pinned certificate.
+	res, body = doAs(t, ts, token, "PATCH", "/api/v1/access/systems/"+itoa(sys.ID), map[string]any{"address": "10.0.0.9:8443", "password": "pw"})
 	if res.StatusCode != http.StatusOK || strings.Contains(string(body), "tls_fingerprint") || !strings.Contains(string(body), `"address":"https://10.0.0.9:8443"`) {
 		t.Errorf("new address: %d %s", res.StatusCode, body)
 	}

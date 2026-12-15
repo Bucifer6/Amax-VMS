@@ -3,10 +3,10 @@
 ;   iscc /DAppVersion=0.15.0 /DNumVersion=0.15.0 /DServer=<staged server folder>
 ;        /DClient=<Flutter Release folder> /DOutDir=<dir> amaxvms.iss
 ; The server goes in Program Files\Amax VMS and runs as the "amaxvms"
-; Windows service; the app goes in Program Files\Amax VMS\App. On first
-; run the app finds the server and sets it up (administrator account,
-; recordings disk, cameras). Uninstalling keeps the data in
-; ProgramData\Amax VMS, with recordings.
+; Windows service, as the account NT SERVICE\amaxvms; the app goes in
+; Program Files\Amax VMS\App. On first run the app finds the server and
+; sets it up (administrator account, recordings disk, cameras).
+; Uninstalling keeps the data in ProgramData\Amax VMS, with recordings.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -79,11 +79,7 @@ Name: "{group}\Server data folder"; Filename: "{commonappdata}\Amax VMS"; Compon
 Name: "{group}\Uninstall Amax VMS"; Filename: "{uninstallexe}"
 
 [Run]
-; A new install sets up the service; an upgrade starts the one it has.
-Filename: "{app}\amaxvms.exe"; Parameters: "install"; StatusMsg: "Setting up the Amax VMS service..."; Flags: runhidden waituntilterminated; Components: server; Check: not ServiceExists
-; "service start" waits for a service still stopping, and turns on the
-; restart-after-error setting that services from 0.15.0 and earlier lack.
-Filename: "{app}\amaxvms.exe"; Parameters: "service start"; StatusMsg: "Starting the Amax VMS service..."; Flags: runhidden waituntilterminated; Components: server; Check: ServiceExists
+; The service is set up, or on an upgrade updated, in CurStepChanged below.
 ; Apps and cameras reach the server over TCP; apps find it over UDP.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Amax VMS"""; Flags: runhidden waituntilterminated; Components: server
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Amax VMS"" dir=in action=allow program=""{app}\amaxvms.exe"" enable=yes"; Flags: runhidden waituntilterminated; Components: server
@@ -148,13 +144,37 @@ begin
     RemoveOldApp;
 end;
 
+// Sets the service up. On an upgrade, "install" keeps the service's
+// settings (data and recordings folders, address, retention) and moves a
+// service that ran as LocalSystem, as earlier releases' did, to its own
+// account NT SERVICE\amaxvms; when the account can't be given its
+// folders, the service stays on LocalSystem. Should install fail, the
+// service is started as it was: "service start" waits for a service
+// still stopping.
+procedure SetUpService;
+var
+  Code: Integer;
+begin
+  WizardForm.StatusLabel.Caption := 'Setting up the Amax VMS service...';
+  if (not Exec(ExpandConstant('{app}\amaxvms.exe'), 'install', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0)) and
+     ServiceExists then
+  begin
+    Log(Format('amaxvms install failed (%d); starting the service as it was', [Code]));
+    WizardForm.StatusLabel.Caption := 'Starting the Amax VMS service...';
+    Exec(ExpandConstant('{app}\amaxvms.exe'), 'service start', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
+end;
+
 // Taking the server off a computer that has it removes the service; its
 // data and recordings stay.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
 begin
-  if (CurStep = ssPostInstall) and not WizardIsComponentSelected('server') and ServiceExists and
-     FileExists(ExpandConstant('{app}\amaxvms.exe')) then
+  if CurStep <> ssPostInstall then
+    Exit;
+  if WizardIsComponentSelected('server') then
+    SetUpService
+  else if ServiceExists and FileExists(ExpandConstant('{app}\amaxvms.exe')) then
     Exec(ExpandConstant('{app}\amaxvms.exe'), 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;

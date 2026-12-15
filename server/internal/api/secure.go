@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/events"
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -56,13 +57,15 @@ func probe(ctx context.Context, deviceURL, pinned, username, password string) (o
 	if c.Secure() {
 		info.Fingerprint = c.SeenFingerprint()
 	}
-	secureProfiles(ctx, c, profiles)
+	secureProfiles(ctx, c, profiles, nil)
 	return info, profiles, nil
 }
 
 // secureProfiles switches each profile to RTSPS when the camera offers it
-// and really answers RTSP over TLS there.
-func secureProfiles(ctx context.Context, c *onvif.Client, profiles []onvif.Profile) {
+// and really answers RTSP over TLS there. pins holds certificates already
+// pinned, by profile token: a profile with one must show that certificate
+// again, so a check can't learn an impostor's.
+func secureProfiles(ctx context.Context, c *onvif.Client, profiles []onvif.Profile, pins map[string]string) {
 	for i := range profiles {
 		u, err := c.SecureStreamURI(ctx, profiles[i].Token)
 		if err != nil {
@@ -71,7 +74,7 @@ func secureProfiles(ctx context.Context, c *onvif.Client, profiles []onvif.Profi
 			}
 			continue
 		}
-		fp, err := onvif.CheckRTSPS(ctx, u, "")
+		fp, err := onvif.CheckRTSPS(ctx, u, pins[profiles[i].Token])
 		if err != nil {
 			continue
 		}
@@ -79,17 +82,54 @@ func secureProfiles(ctx context.Context, c *onvif.Client, profiles []onvif.Profi
 	}
 }
 
-// streamsFrom turns probed profiles into a camera's streams.
-func streamsFrom(profiles []onvif.Profile) []store.Stream {
-	var out []store.Stream
+// secureCheck says how SecureCamera checks a camera.
+type secureCheck struct {
+	// Video true uses RTSPS where the camera has it; false moves the
+	// video back to plain RTSP.
+	Video bool
+	// Relearn takes the certificates the camera shows now, for an admin
+	// who asked for the check (a camera given a new certificate, say).
+	// Without it, streams already pinned must show the same certificate.
+	Relearn bool
+}
+
+// secureResult is what SecureCamera found.
+type secureResult struct {
+	Camera  store.Camera
+	Changed bool
+	// Kept counts encrypted streams that could not be checked, or showed
+	// another certificate, and were kept as they were rather than moved
+	// to plain RTSP or to the new certificate.
+	Kept int
+}
+
+// streamsFrom turns probed profiles into a camera's streams. A profile
+// whose stream address the media server can't pull (one that is not
+// rtsp:// or rtsps://) is left out; if every profile has such an address
+// the camera can't be used, and err says why.
+func streamsFrom(profiles []onvif.Profile) (out []store.Stream, err error) {
 	for _, p := range profiles {
+		if bad := media.CheckStreamURL(p.StreamURI); bad != nil {
+			err = bad
+			continue
+		}
 		out = append(out, store.Stream{
 			ProfileToken: p.Token, Name: p.Name, Encoding: p.Encoding,
 			Width: p.Width, Height: p.Height, FrameRate: p.FrameRate, BitrateKbps: p.Bitrate,
 			RTSPURL: p.StreamURI, TLSFingerprint: p.Fingerprint,
 		})
 	}
-	return out
+	if len(out) > 0 {
+		err = nil
+	}
+	return out, err
+}
+
+// badStreams answers that a camera gives no stream address the media
+// server can use.
+func badStreams(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera gives no video stream the server can record: " + err.Error() +
+		"; check its RTSP settings"})
 }
 
 // reachedAt is where a probe found the camera: the address it asked for,
@@ -102,10 +142,14 @@ func reachedAt(asked string, info onvif.DeviceInfo) (string, string) {
 }
 
 // SecureCamera tries to move one camera to encrypted links: HTTPS for
-// ONVIF and RTSPS for its streams. With video false it moves its video
-// back to plain RTSP instead (for a camera whose RTSPS misbehaves). It
-// saves what changed and reports whether anything did.
-func SecureCamera(ctx context.Context, db *store.Store, cam store.Camera, video bool) (store.Camera, bool, error) {
+// ONVIF and RTSPS for its streams. With check.Video false it moves its
+// video back to plain RTSP instead (for a camera whose RTSPS misbehaves).
+// It never lowers a stream's security otherwise: an RTSPS stream whose
+// check fails (its port busy or blocked at a restart, say) stays RTSPS
+// with its pinned certificate. It saves what changed.
+func SecureCamera(ctx context.Context, db *store.Store, cam store.Camera, check secureCheck) (secureResult, error) {
+	video := check.Video
+	none := secureResult{Camera: cam}
 	deviceURL, fp := cam.DeviceURL, cam.TLSFingerprint
 	c := onvif.NewClient(deviceURL, cam.Username, cam.Password).Pin(fp)
 	if secure := onvif.HTTPSDeviceURL(deviceURL); secure != "" {
@@ -121,44 +165,69 @@ func SecureCamera(ctx context.Context, db *store.Store, cam store.Camera, video 
 		}
 	}
 	if err := c.Connect(ctx); err != nil {
-		return cam, false, err
+		return none, err
 	}
 	if c.Secure() && fp == "" {
 		fp = c.SeenFingerprint() // an HTTPS address typed in before pinning
 	}
 	profiles, err := c.Profiles(ctx)
 	if err != nil {
-		return cam, false, err
+		return none, err
 	}
 	if video {
-		secureProfiles(ctx, c, profiles)
+		var pins map[string]string
+		if !check.Relearn {
+			pins = map[string]string{}
+			for _, st := range cam.Streams {
+				if rtsps(st.RTSPURL) {
+					pins[st.ProfileToken] = st.TLSFingerprint
+				}
+			}
+		}
+		secureProfiles(ctx, c, profiles, pins)
 	}
 	byToken := map[string]onvif.Profile{}
 	for _, p := range profiles {
 		byToken[p.Token] = p
 	}
-	changed := deviceURL != cam.DeviceURL || fp != cam.TLSFingerprint || cam.PlainVideo == video
+	res := secureResult{Changed: deviceURL != cam.DeviceURL || fp != cam.TLSFingerprint || cam.PlainVideo == video}
 	streams := make([]store.Stream, 0, len(cam.Streams))
 	for _, st := range cam.Streams {
 		p, ok := byToken[st.ProfileToken]
 		if !ok {
 			continue
 		}
+		if media.CheckStreamURL(p.StreamURI) != nil {
+			// An address the media server can't pull would stop the
+			// camera's video: keep the one that works.
+			streams = append(streams, st)
+			continue
+		}
+		if video && rtsps(st.RTSPURL) && !rtsps(p.StreamURI) {
+			// The camera's RTSPS didn't answer as it should: keep it,
+			// rather than send its video in the clear from now on.
+			res.Kept++
+			streams = append(streams, st)
+			continue
+		}
 		if p.StreamURI != st.RTSPURL || p.Fingerprint != st.TLSFingerprint {
 			st.RTSPURL, st.TLSFingerprint = p.StreamURI, p.Fingerprint
-			changed = true
+			res.Changed = true
 		}
 		streams = append(streams, st)
 	}
-	if !changed {
-		return cam, false, nil
+	if !res.Changed {
+		res.Camera = cam
+		return res, nil
 	}
 	if err := db.SetCameraSecurity(ctx, cam.ID, deviceURL, fp, !video, streams); err != nil {
-		return cam, false, err
+		return none, err
 	}
-	fresh, err := db.Camera(ctx, cam.ID)
-	return fresh, true, err
+	res.Camera, err = db.Camera(ctx, cam.ID)
+	return res, err
 }
+
+func rtsps(u string) bool { return strings.HasPrefix(strings.ToLower(u), "rtsps://") }
 
 // SecureCameras tries every camera still on a plain link once, so
 // cameras added before this release move to HTTPS and RTSPS where they
@@ -176,15 +245,18 @@ func (s *Server) SecureCameras(ctx context.Context) {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-		fresh, changed, err := SecureCamera(cctx, s.Store, cam, !cam.PlainVideo)
+		res, err := SecureCamera(cctx, s.Store, cam, secureCheck{Video: !cam.PlainVideo})
 		cancel()
 		if err != nil {
 			s.Log.Info("camera encryption unchanged", "camera", cam.ID, "reason", err)
 			continue
 		}
-		if changed {
+		if res.Kept > 0 {
+			s.Log.Warn("camera RTSPS could not be checked; it stays encrypted", "camera", cam.ID, "streams", res.Kept)
+		}
+		if res.Changed {
 			changedAny = true
-			s.Log.Info("camera link encrypted", "camera", cam.ID, "control", fresh.Secure.Control, "video", fresh.Secure.Video)
+			s.Log.Info("camera link encryption checked", "camera", cam.ID, "control", res.Camera.Secure.Control, "video", res.Camera.Secure.Video)
 		}
 	}
 	if changedAny {
@@ -216,7 +288,10 @@ func (s *Server) setCameraEncryption(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
-	fresh, changed, err := SecureCamera(ctx, s.Store, cam, video)
+	// The admin asked: certificates the camera shows now are taken, and
+	// the change is in the audit log.
+	res, err := SecureCamera(ctx, s.Store, cam, secureCheck{Video: video, Relearn: true})
+	fresh, changed := res.Camera, res.Changed
 	if errors.Is(err, onvif.ErrUnauthorized) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "the camera rejected the username or password"})
 		return

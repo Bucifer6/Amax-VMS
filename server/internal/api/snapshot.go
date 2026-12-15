@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image/jpeg"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -67,7 +70,32 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera sent something that is not a picture"})
 		return
 	}
+	if covered, err := coverPrivacy(cam, b); err != nil {
+		s.Log.Info("snapshot: cannot cover privacy zones", "camera", id, "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera sent a picture the server cannot read"})
+		return
+	} else if len(covered) > 0 {
+		b, ct = covered, "image/jpeg"
+	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	_, _ = w.Write(b)
+}
+
+// coverPrivacy covers the camera's privacy zones in a picture it sent, so
+// a still never shows what live view hides. It returns the covered JPEG,
+// or nothing when the camera has no privacy zones.
+func coverPrivacy(cam store.Camera, b []byte) ([]byte, error) {
+	if cam.Privacy == nil || len(cam.Privacy.Zones) == 0 {
+		return nil, nil
+	}
+	img, err := analytics.Decode(b)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, analytics.Mask(img, cam.Privacy), &jpeg.Options{Quality: 90}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

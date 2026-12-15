@@ -23,6 +23,7 @@ const MapChanged = "map.changed"
 // MaxMapImage is the largest plan image accepted.
 const MaxMapImage = 15 << 20
 
+// listMaps lists the site maps.
 func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.Maps(r.Context())
 	if err != nil {
@@ -32,6 +33,8 @@ func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"maps": list})
 }
 
+// getMap returns a site map and its layout, keeping only the cameras the
+// user may see.
 func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -66,6 +69,7 @@ type mapRequest struct {
 	Layout *store.MapLayout `json:"layout"`
 }
 
+// createMap adds an empty site map with a name.
 func (s *Server) createMap(w http.ResponseWriter, r *http.Request) {
 	var req mapRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
@@ -90,6 +94,7 @@ func (s *Server) createMap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, m)
 }
 
+// updateMap renames a site map or replaces its layout.
 func (s *Server) updateMap(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -127,6 +132,7 @@ func (s *Server) updateMap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+// deleteMap removes a site map and its plan image.
 func (s *Server) deleteMap(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -193,6 +199,7 @@ func (s *Server) putMapImage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+// getMapImage sends a site map's plan image.
 func (s *Server) getMapImage(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

@@ -8,6 +8,7 @@ import '../api/clocks.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
+import '../ui/theme.dart';
 import '../ui/ptz.dart';
 import '../ui/widgets.dart';
 import 'camera_clocks.dart' show driftText;
@@ -903,7 +904,7 @@ class _NetworkTabState extends State<_NetworkTab> {
       key: key,
       controller: c,
       enabled: enabled && !_busy,
-      style: const TextStyle(fontSize: 16),
+      style: AmaxType.field,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(labelText: label, helperText: helper),
     ),
@@ -1338,7 +1339,7 @@ class _DeviceTabState extends State<_DeviceTab> {
           SegmentedButton<int>(
             key: const ValueKey('rotation'),
             showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            style: ButtonStyle(visualDensity: compactDensity(context)),
             segments: [
               const ButtonSegment(value: 0, label: Text('0°')),
               for (final d in lens.degrees)
@@ -1380,7 +1381,7 @@ class _DeviceTabState extends State<_DeviceTab> {
             key: const ValueKey('ir-lamp'),
             showSelectedIcon: false,
             emptySelectionAllowed: true,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            style: ButtonStyle(visualDensity: compactDensity(context)),
             segments: [
               for (final m in lens.irLamp)
                 ButtonSegment(value: m, label: Text(m)),
@@ -1536,6 +1537,10 @@ class _LensBar extends StatefulWidget {
   State<_LensBar> createState() => _LensBarState();
 }
 
+/// How often a continuous focus move is sent again while near or far is
+/// held: the server stops one 5 seconds after the last.
+const focusRenewEvery = Duration(seconds: 3);
+
 class _LensBarState extends State<_LensBar> {
   Timer? _repeat;
   String _moving = '';
@@ -1572,13 +1577,16 @@ class _LensBarState extends State<_LensBar> {
     final lens = widget.lens!;
     setState(() => _moving = action);
     _guard(() => lens.cameraFocus(widget.cameraId, action));
-    if (widget.info.focusMove == 'relative') {
-      // Cameras that move in steps get another step while held.
-      _repeat = Timer.periodic(
-        const Duration(milliseconds: 400),
-        (_) => _guard(() => lens.cameraFocus(widget.cameraId, action)),
-      );
-    }
+    // Cameras that move in steps get another step while held. A
+    // continuous move is stopped by the server 5 seconds after the last
+    // one (in case the stop is lost), so it is sent again while held.
+    final every = widget.info.focusMove == 'relative'
+        ? const Duration(milliseconds: 400)
+        : focusRenewEvery;
+    _repeat = Timer.periodic(
+      every,
+      (_) => _guard(() => lens.cameraFocus(widget.cameraId, action)),
+    );
   }
 
   void _stop() {

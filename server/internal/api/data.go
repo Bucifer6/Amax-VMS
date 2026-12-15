@@ -121,25 +121,23 @@ func (s *Server) listData(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
-	visible, err := s.visibleSet(r.Context(), who(r))
+	only, err := s.restriction(r.Context(), who(r))
 	if err != nil {
 		s.internalError(w, "list data", err)
 		return
 	}
+	// The store leaves out other cameras' records before it counts the
+	// page, so a restricted user's pages are full while records remain.
+	f.Only = only
 	list, err := s.Store.Data(r.Context(), f)
 	if err != nil {
 		s.internalError(w, "list data", err)
 		return
 	}
-	if visible != nil {
-		out := list[:0]
-		for _, d := range list {
-			if slices.ContainsFunc(d.Cameras, func(id int64) bool { return visible[id] }) {
-				d.Cameras = slices.DeleteFunc(d.Cameras, func(id int64) bool { return !visible[id] })
-				out = append(out, d)
-			}
+	if only != nil {
+		for i := range list {
+			list[i].Cameras = slices.DeleteFunc(list[i].Cameras, func(id int64) bool { return !slices.Contains(only, id) })
 		}
-		list = out
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"records": list})
 }

@@ -1,9 +1,12 @@
 package media
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,9 +41,9 @@ func TestSelectStreams(t *testing.T) {
 }
 
 func TestRenderConfig(t *testing.T) {
-	cfg, err := RenderConfig(Settings{DataDir: "/var/amax", CertFile: "/var/amax/server.crt", KeyFile: "/var/amax/server.key", AuthURL: "http://127.0.0.1:7444/media-auth"}, cams())
-	if err != nil {
-		t.Fatal(err)
+	cfg, skipped := RenderConfig(Settings{DataDir: "/var/amax", CertFile: "/var/amax/server.crt", KeyFile: "/var/amax/server.key", AuthURL: "http://127.0.0.1:7444/media-auth"}, cams())
+	if len(skipped) > 0 {
+		t.Fatal(skipped)
 	}
 	s := string(cfg)
 	for _, want := range []string{
@@ -63,10 +66,179 @@ func TestRenderConfig(t *testing.T) {
 	}
 }
 
-func TestRenderConfigRejectsOddScheme(t *testing.T) {
-	c := []store.Camera{{ID: 9, Streams: []store.Stream{{RTSPURL: "http://10.0.0.9/stream"}}}}
-	if _, err := RenderConfig(Settings{}, c); err == nil {
-		t.Error("expected error for non-RTSP stream URL")
+// One camera whose stream address MediaMTX can't use used to fail the
+// whole file, so Sync wrote nothing: new cameras were never pulled,
+// removed ones stayed, and schedules stopped working for every camera.
+// Now that camera alone is left out, and said why.
+func TestRenderConfigSkipsAnUnusableStream(t *testing.T) {
+	c := append(cams(), store.Camera{ID: 9, Streams: []store.Stream{{RTSPURL: "http://10.0.0.9/stream"}}},
+		store.Camera{ID: 10, Streams: []store.Stream{{RTSPURL: "rtsp://%zz"}}})
+	cfg, skipped := RenderConfig(Settings{}, c)
+	if len(skipped) != 2 || !strings.Contains(skipped[9], "rtsp://") || skipped[10] == "" {
+		t.Fatalf("skipped = %v", skipped)
+	}
+	for _, want := range []string{"cam1_hi:", "cam1_lo:", "cam2_hi:"} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("%s missing:\n%s", want, cfg)
+		}
+	}
+	if strings.Contains(string(cfg), "cam9_") || strings.Contains(string(cfg), "cam10_") {
+		t.Errorf("unusable cameras written:\n%s", cfg)
+	}
+
+	m, err := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Sync(c); err != nil {
+		t.Fatalf("Sync failed for every camera: %v", err)
+	}
+	if got := m.Skipped(); len(got) != 2 || got[9] == "" {
+		t.Errorf("Skipped = %v", got)
+	}
+	if err := CheckStreamURL("rtsps://10.0.0.1:322/a"); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []string{"http://10.0.0.1/a", "rtsp:///a", "", "rtsp://%zz"} {
+		if CheckStreamURL(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// A recordings disk of its own that drops out at runtime (a USB, iSCSI
+// or network disk unmounting) was noticed only at start, so MediaMTX
+// recorded on into the empty mount point and filled the system disk.
+// Now the marker is checked, recording stops while it is missing and
+// starts again when it is back.
+func TestRecordingStopsWhileTheRecordingsDiskIsGone(t *testing.T) {
+	data, rec := t.TempDir(), filepath.Join(t.TempDir(), "video")
+	if err := MarkRecordingsDir(rec); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(Settings{DataDir: data, RecordingsDir: rec}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Sync(cams()); err != nil {
+		t.Fatal(err)
+	}
+	config := func() string {
+		b, _ := os.ReadFile(m.ConfigPath())
+		return string(b)
+	}
+	if !m.CheckRecordingsDisk() || !strings.Contains(config(), "record: true") || !m.RecordingsOffline().IsZero() {
+		t.Fatal("not recording with the disk there")
+	}
+	if err := os.Remove(filepath.Join(rec, RecordingsMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if m.CheckRecordingsDisk() {
+		t.Fatal("a disk without its marker counted as connected")
+	}
+	if strings.Contains(config(), "record: true") || m.RecordingsOffline().IsZero() {
+		t.Fatalf("still recording with the disk gone:\n%s", config())
+	}
+	// Folders are not made where the disk mounts.
+	os.RemoveAll(filepath.Join(rec, "cam1_hi"))
+	m.Sync(append(cams(), store.Camera{ID: 5, Streams: []store.Stream{{RTSPURL: "rtsp://10.0.0.8/a"}}}))
+	if _, err := os.Stat(filepath.Join(rec, "cam5_hi")); err == nil {
+		t.Error("a recording folder was made on the missing disk")
+	}
+	// The storage guard leaves what is mounted there alone.
+	m.guard(context.Background(), 1<<62, func(context.Context) (Retention, error) {
+		t.Error("the storage guard ran with the disk gone")
+		return Retention{}, nil
+	}, nil)
+
+	if err := os.WriteFile(filepath.Join(rec, RecordingsMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.CheckRecordingsDisk() || !strings.Contains(config(), "record: true") || !m.RecordingsOffline().IsZero() {
+		t.Fatal("not recording again once the disk is back")
+	}
+
+	// Recordings on the data disk have no marker to miss.
+	plain, err := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plain.CheckRecordingsDisk() {
+		t.Error("recordings in the data folder counted as a missing disk")
+	}
+}
+
+type fakeRecordLog struct {
+	added [][3]any
+	ended []int64
+}
+
+func (f *fakeRecordLog) AddRecordingWindow(_ context.Context, cam int64, from, until time.Time) error {
+	f.added = append(f.added, [3]any{cam, from, until})
+	return nil
+}
+
+func (f *fakeRecordLog) EndRecordingWindows(_ context.Context, cam int64, _ time.Time) error {
+	f.ended = append(f.ended, cam)
+	return nil
+}
+
+// Recording on demand is noted, so the sweep keeps it on cameras that
+// record on motion and a restart carries it on.
+func TestRecordForIsNotedAndResumed(t *testing.T) {
+	m, err := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &fakeRecordLog{}
+	m.SetRecordLog(log)
+	list := cams()
+	for i := range list {
+		list[i].RecordingOff = true
+	}
+	m.Sync(list)
+	m.RecordFor(1, 10*time.Minute)
+	m.StopRecordingFor(1)
+	m.StopRecordingFor(2) // not recording: nothing to note
+	if len(log.added) != 1 || log.added[0][0] != int64(1) || log.added[0][2].(time.Time).Sub(log.added[0][1].(time.Time)) != 10*time.Minute {
+		t.Errorf("added = %v", log.added)
+	}
+	if len(log.ended) != 1 || log.ended[0] != 1 {
+		t.Errorf("ended = %v", log.ended)
+	}
+
+	after, _ := NewManager(Settings{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	after.Resume(map[int64]time.Time{1: time.Now().Add(time.Hour), 2: time.Now().Add(-time.Minute)})
+	after.Sync(list)
+	b, _ := os.ReadFile(after.ConfigPath())
+	if got := after.RecordingUntil(); len(got) != 1 || strings.Count(string(b), "record: true") != 2 {
+		t.Errorf("after a restart: %v\n%s", got, b)
+	}
+}
+
+// A MediaMTX output line longer than the scanner's buffer stopped the
+// reading, after which MediaMTX blocked on a full pipe and live video
+// and recording stalled. Now every byte is read.
+func TestLogLinesReadsPastALongLine(t *testing.T) {
+	r, w := io.Pipe()
+	done := make(chan []string)
+	go func() {
+		var lines []string
+		logLines(r, func(l string) { lines = append(lines, l) }, slog.New(slog.DiscardHandler))
+		done <- lines
+	}()
+	go func() {
+		w.Write([]byte("first\n" + strings.Repeat("x", 2*maxLogLine) + "\n"))
+		w.Write([]byte("after the long line\n"))
+		w.Close()
+	}()
+	select {
+	case lines := <-done:
+		if len(lines) == 0 || lines[0] != "first" {
+			t.Errorf("lines = %d", len(lines))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the output stopped being read after a long line")
 	}
 }
 
@@ -132,9 +304,9 @@ func TestSelectStreamsForLiveVideo(t *testing.T) {
 		t.Errorf("avigilon: %+v", sel)
 	}
 
-	cfg, err := RenderConfig(Settings{DataDir: "/d", CertFile: "/c", KeyFile: "/k", AuthURL: "http://x"}, []store.Camera{axis})
-	if err != nil {
-		t.Fatal(err)
+	cfg, skipped := RenderConfig(Settings{DataDir: "/d", CertFile: "/c", KeyFile: "/k", AuthURL: "http://x"}, []store.Camera{axis})
+	if len(skipped) > 0 {
+		t.Fatal(skipped)
 	}
 	s := string(cfg)
 	i := strings.Index(s, "cam4_web:")
@@ -153,9 +325,9 @@ func TestRenderConfigRecordSchedule(t *testing.T) {
 		RecordSchedule: &store.RuleSchedule{From: "18:00", To: "06:00"}}}
 	recording := func(at string) bool {
 		clock = func() time.Time { tm, _ := time.Parse("15:04", at); return tm }
-		cfg, err := RenderConfig(Settings{}, cam)
-		if err != nil {
-			t.Fatal(err)
+		cfg, skipped := RenderConfig(Settings{}, cam)
+		if len(skipped) > 0 {
+			t.Fatal(skipped)
 		}
 		return strings.Contains(string(cfg), "cam4_hi:\n    source: \"rtsp://10.0.0.7/main\"\n    sourceOnDemand: false\n    record: true")
 	}
@@ -170,9 +342,9 @@ func TestRenderConfigRecordSchedule(t *testing.T) {
 
 func TestRenderConfigICEServers(t *testing.T) {
 	set := Settings{DataDir: "/data", AuthURL: "http://127.0.0.1:1/media-auth"}
-	cfg, err := RenderConfig(set, nil)
-	if err != nil {
-		t.Fatal(err)
+	cfg, skipped := RenderConfig(set, nil)
+	if len(skipped) > 0 {
+		t.Fatal(skipped)
 	}
 	if strings.Contains(string(cfg), "webrtcICEServers2") {
 		t.Error("ICE servers without a relay")
@@ -292,9 +464,9 @@ func TestRenderConfigPinsRTSPSAndCapsReaders(t *testing.T) {
 		{Width: 3840, Height: 2160, RTSPURL: "rtsps://10.0.0.7:322/axis-media/media.amp", TLSFingerprint: "ab12"},
 		{Width: 640, Height: 360, RTSPURL: "rtsp://10.0.0.7/low", TLSFingerprint: "ignored"},
 	}}}
-	cfg, err := RenderConfig(Settings{DataDir: "/d", MaxReaders: 25}, c)
-	if err != nil {
-		t.Fatal(err)
+	cfg, skipped := RenderConfig(Settings{DataDir: "/d", MaxReaders: 25}, c)
+	if len(skipped) > 0 {
+		t.Fatal(skipped)
 	}
 	s := string(cfg)
 	if !strings.Contains(s, `source: "rtsps://root:pw@10.0.0.7:322/axis-media/media.amp"`+"\n"+`    sourceFingerprint: "ab12"`) {
@@ -321,9 +493,9 @@ func TestRenderConfigRecordStreams(t *testing.T) {
 		mode   string
 		hi, lo bool
 	}{{"", true, true}, {"hi", true, false}} {
-		cfg, err := RenderConfig(Settings{}, []store.Camera{{ID: 4, Streams: two, RecordStreams: tc.mode}})
-		if err != nil {
-			t.Fatal(err)
+		cfg, skipped := RenderConfig(Settings{}, []store.Camera{{ID: 4, Streams: two, RecordStreams: tc.mode}})
+		if len(skipped) > 0 {
+			t.Fatal(skipped)
 		}
 		s := string(cfg)
 		hi := strings.Contains(s, "cam4_hi:\n    source: \"rtsp://10.0.0.7/main\"\n    sourceOnDemand: false\n    record: true")
@@ -338,5 +510,35 @@ func TestRenderConfigRecordStreams(t *testing.T) {
 	paths := Paths([]store.Camera{{ID: 4, Streams: two, RecordStreams: "hi"}})
 	if len(paths) != 2 || !paths[0].Recorded || paths[1].Recorded {
 		t.Errorf("paths %+v", paths)
+	}
+}
+
+// The manager counts the times MediaMTX stopped, so the health page can
+// tell a media server that keeps crashing from one that runs.
+func TestManagerCountsMediaMTXStopping(t *testing.T) {
+	bin, err := exec.LookPath("false")
+	if err != nil {
+		t.Skip("no false command here")
+	}
+	m, err := NewManager(Settings{DataDir: t.TempDir(), Binary: bin}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := m.Process(); p.Running || p.Restarts != 0 || !p.Since.IsZero() {
+		t.Fatalf("before Run: %+v", p)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+	defer cancel()
+	m.Run(ctx) // false stops at once; Run starts it again after a second
+	p := m.Process()
+	if p.Running || p.Restarts != 2 || p.Since.IsZero() || p.LastExit.IsZero() || !strings.Contains(p.LastError, "exit status 1") {
+		t.Fatalf("after Run: %+v", p)
+	}
+
+	// Stops older than the window no longer count.
+	m.exited(time.Now().Add(-RestartWindow-time.Minute), nil)
+	m.exited(time.Now(), nil)
+	if p := m.Process(); p.Restarts != 3 || p.LastError != "it stopped by itself" {
+		t.Fatalf("window: %+v", p)
 	}
 }

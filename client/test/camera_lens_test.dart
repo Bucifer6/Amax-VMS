@@ -156,6 +156,33 @@ void main() {
     expect(src.calls.last, 'picture {defog: AUTO}');
   });
 
+  testWidgets('holding focus sends the move again until released', (
+    tester,
+  ) async {
+    final src = await open(tester, CameraSettingsTab.image);
+    final g = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('lens-far'))),
+    );
+    await tester.pump();
+    expect(src.calls, ['focus far']);
+    // The server stops a move 5 seconds after the last: held for 7
+    // seconds, it is sent again twice, never 5 seconds apart.
+    await tester.pump(const Duration(seconds: 2));
+    expect(src.calls, ['focus far']);
+    await tester.pump(const Duration(seconds: 1));
+    expect(src.calls, ['focus far', 'focus far']);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
+    expect(src.calls, ['focus far', 'focus far', 'focus far']);
+    await g.up();
+    await tester.pump();
+    expect(src.calls.last, 'focus stop');
+    // Nothing more once released.
+    await tester.pump(const Duration(seconds: 10));
+    expect(src.calls, ['focus far', 'focus far', 'focus far', 'focus stop']);
+    expect(focusRenewEvery, lessThan(const Duration(seconds: 5)));
+  });
+
   testWidgets('streams tab shows main and live, the rest under More streams', (
     tester,
   ) async {

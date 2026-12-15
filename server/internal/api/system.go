@@ -1,6 +1,10 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -135,6 +139,40 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 		out["cameras"] = perCam
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// acceptClock is an admin saying the server's clock is right after it
+// jumped ahead, so deleting old recordings, paused since the jump,
+// resumes at the next sweep without restarting the server. As it lets
+// recordings be deleted, it needs the admin's password again (and code,
+// with two-factor sign-in), unless they signed in moments ago. 204 when
+// done; 409 when deleting is not paused for the clock.
+func (s *Server) acceptClock(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	notPaused := func() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Deleting is not paused for the clock."})
+	}
+	if s.Media == nil || !s.Media.RetentionPaused().Paused {
+		notPaused()
+		return
+	}
+	if !s.confirmIdentity(w, r, req.Password, req.Code, "say the new time is right") {
+		return
+	}
+	by, ok := s.Media.AcceptClock()
+	if !ok {
+		notPaused() // set right meanwhile, or another admin was first
+		return
+	}
+	s.audit(r, "", "settings.clock_accept", fmt.Sprintf("the new time is right: the clock had jumped %s ahead", plainDuration(by)))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // serverLog returns the newest lines of the server's log, including the

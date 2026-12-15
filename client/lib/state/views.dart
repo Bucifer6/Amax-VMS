@@ -820,9 +820,12 @@ class Views extends ChangeNotifier {
   final List<CameraView> views;
   final ViewSaver? onSave;
   int _selected;
+  int _cell = 0;
 
-  /// The tile that a camera picked from the list goes into.
-  int selectedCell = 0;
+  /// The tile that a camera picked from the list goes into: always one of
+  /// the open view's tiles, whatever happened to the view since.
+  int get selectedCell => _cell.clamp(0, current.cells.length - 1);
+  set selectedCell(int cell) => _cell = cell;
 
   int get selected => _selected.clamp(0, views.length - 1);
   CameraView get current => views[selected];
@@ -861,18 +864,42 @@ class Views extends ChangeNotifier {
 
   /// Replaces the open view's layout, cameras and tours together, as the
   /// view editor does; [name] renames it when given.
-  void replaceCurrent(CameraView edited) {
-    current
-      ..name = edited.name.trim().isEmpty ? current.name : edited.name.trim()
+  void replaceCurrent(CameraView edited) => replaceView(current, edited);
+
+  /// Replaces [target]'s layout, cameras and tours with [edited], as the
+  /// view editor does, wherever it is now. The editor works on a copy, so alarms
+  /// that came up on [target] meanwhile are kept, and alarms acknowledged
+  /// meanwhile stay off. If [target] was closed meanwhile (an alarm view
+  /// whose alarms were all acknowledged), the edit is kept as a new view.
+  void replaceView(CameraView target, CameraView edited) {
+    final i = views.indexWhere((v) => identical(v, target));
+    final name = edited.name.trim().isEmpty ? target.name : edited.name.trim();
+    if (i < 0) {
+      addView(edited.copy(name)..forAlarms = false);
+      return;
+    }
+    final now = target.alarms;
+    final kept = <int, TileAlarm>{
+      for (final e in edited.alarms.entries)
+        if (now.values.any((a) => a.alarmId == e.value.alarmId)) e.key: e.value,
+    };
+    final n = edited.layout.tiles.length;
+    for (final e in now.entries) {
+      final a = e.value;
+      if (kept.values.any((k) => k.alarmId == a.alarmId)) continue;
+      if (e.key < n && !kept.containsKey(e.key)) kept[e.key] = a;
+    }
+    target
+      ..name = name
       ..layout = edited.layout
       ..cells = List.of(edited.cells)
       ..tours = {...edited.tours}
       ..armed = {...edited.armed}
-      ..alarms = {...edited.alarms}
+      ..alarms = kept
       ..panels = {...edited.panels}
       ..items = {for (final e in edited.items.entries) e.key: List.of(e.value)};
-    current._fit();
-    _pointAtEmpty();
+    target._fit();
+    if (i == selected) _pointAtEmpty();
     _changed();
   }
 
@@ -1126,26 +1153,55 @@ class Views extends ChangeNotifier {
     _changed();
   }
 
-  void remove(int index) {
-    if (views.length <= 1) return;
-    views.removeAt(index);
-    if (_selected >= views.length) _selected = views.length - 1;
+  /// Deletes a view and returns it, for [restore]; the last view stays.
+  /// The open view stays open, or, when it is the one deleted, the next
+  /// one opens.
+  CameraView? remove(int index) {
+    if (views.length <= 1 || index < 0 || index >= views.length) return null;
+    final open = selected;
+    final gone = views.removeAt(index);
+    if (open > index) {
+      _selected = open - 1;
+    } else {
+      _selected = open.clamp(0, views.length - 1);
+    }
+    if (open == index) {
+      selectedCell = 0;
+      placingItems = null;
+    }
+    final back = _beforeAlarms;
+    if (back != null) {
+      _beforeAlarms = back == index ? null : (back > index ? back - 1 : back);
+    }
     _changed();
+    return gone;
   }
 
-  /// Takes out cameras that no longer exist.
-  void prune(Set<int> cameraIds) {
+  /// Puts back a view [remove] deleted, where it was, and opens it.
+  void restore(int index, CameraView view) {
+    final at = index.clamp(0, views.length);
+    final back = _beforeAlarms;
+    if (back != null && back >= at) _beforeAlarms = back + 1;
+    views.insert(at, view);
+    select(at);
+  }
+
+  /// Takes out cameras that no longer exist. Cameras for which [unsure]
+  /// is true stay: their server did not answer, so they come back when it
+  /// does.
+  void prune(Set<int> cameraIds, {bool Function(int id)? unsure}) {
+    bool known(int id) => cameraIds.contains(id) || (unsure?.call(id) ?? false);
     var changed = false;
     for (final v in views) {
       for (var i = 0; i < v.cells.length; i++) {
         final id = v.cells[i];
-        if (id != null && !cameraIds.contains(id)) {
+        if (id != null && !known(id)) {
           v.cells[i] = null;
           changed = true;
         }
       }
       for (final e in v.tours.entries.toList()) {
-        final kept = e.value.cameras.where(cameraIds.contains).toList();
+        final kept = e.value.cameras.where(known).toList();
         if (kept.length == e.value.cameras.length) continue;
         changed = true;
         if (kept.length < 2) {

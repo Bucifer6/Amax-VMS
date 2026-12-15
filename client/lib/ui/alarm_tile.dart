@@ -4,6 +4,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
+import 'priority.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -58,7 +59,7 @@ class ArmedBadge extends StatelessWidget {
               Icon(
                 Icons.notifications_active,
                 size: 14,
-                color: Color(0xFFFFC94D),
+                color: VideoColors.armed,
               ),
               SizedBox(width: 4),
               Text(
@@ -120,8 +121,17 @@ class TileAlarmOverlay extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
                   child: Row(
                     children: [
-                      const Icon(Icons.warning, color: Colors.white, size: 18),
-                      const SizedBox(width: 6),
+                      if (a != null && roomy) ...[
+                        PriorityBadge(a.priority, dense: true),
+                        const SizedBox(width: 6),
+                      ] else ...[
+                        const Icon(
+                          Icons.warning,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       Expanded(
                         child: Text(
                           roomy
@@ -143,7 +153,7 @@ class TileAlarmOverlay extends StatelessWidget {
                                 style: FilledButton.styleFrom(
                                   backgroundColor: Colors.white,
                                   foregroundColor: red,
-                                  visualDensity: VisualDensity.compact,
+                                  visualDensity: compactDensity(context),
                                 ),
                                 onPressed: () =>
                                     acknowledgeTileAlarm(context, board, alarm),
@@ -152,7 +162,7 @@ class TileAlarmOverlay extends StatelessWidget {
                               )
                             : IconButton(
                                 tooltip: 'Acknowledge',
-                                visualDensity: VisualDensity.compact,
+                                visualDensity: compactDensity(context),
                                 color: Colors.white,
                                 onPressed: () =>
                                     acknowledgeTileAlarm(context, board, alarm),
@@ -171,8 +181,9 @@ class TileAlarmOverlay extends StatelessWidget {
 }
 
 /// The window a rule's alarm brings up: its message, the camera live
-/// when [video] is given, and Acknowledge.
-class AlarmPopupDialog extends StatelessWidget {
+/// when [video] is given, and Acknowledge. While it shows, the board
+/// counts the alarm as open, so its escalations don't sound again.
+class AlarmPopupDialog extends StatefulWidget {
   const AlarmPopupDialog({
     super.key,
     required this.board,
@@ -193,7 +204,39 @@ class AlarmPopupDialog extends StatelessWidget {
   final VoidCallback? onView;
 
   @override
+  State<AlarmPopupDialog> createState() => _AlarmPopupDialogState();
+}
+
+class _AlarmPopupDialogState extends State<AlarmPopupDialog> {
+  @override
+  void initState() {
+    super.initState();
+    widget.board.openedAlarm(widget.popup.alarm.id);
+  }
+
+  @override
+  void didUpdateWidget(AlarmPopupDialog old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board ||
+        old.popup.alarm.id != widget.popup.alarm.id) {
+      old.board.closedAlarm(old.popup.alarm.id);
+      widget.board.openedAlarm(widget.popup.alarm.id);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.board.closedAlarm(widget.popup.alarm.id);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final board = widget.board;
+    final popup = widget.popup;
+    final canAcknowledge = widget.canAcknowledge;
+    final video = widget.video;
+    final onView = widget.onView;
     final red = StateColors.read(context).alarm;
     return ListenableBuilder(
       listenable: board,
@@ -215,6 +258,11 @@ class AlarmPopupDialog extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: PriorityBadge(a.priority),
+                  ),
+                  const SizedBox(height: 8),
                   if (popup.message.isNotEmpty)
                     Text(
                       popup.message,
@@ -262,7 +310,7 @@ class AlarmPopupDialog extends StatelessWidget {
               TextButton(
                 onPressed: () {
                   Navigator.pop(context);
-                  onView!();
+                  onView();
                 },
                 child: const Text('View camera'),
               ),

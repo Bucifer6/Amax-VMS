@@ -41,7 +41,7 @@ func TestPublish(t *testing.T) {
 		}
 	}()
 	m := &Manager{
-		Store: &fakeStore{[]store.Integration{{ID: 3, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true,
+		Store: &fakeStore{list: []store.Integration{{ID: 3, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true,
 			Config: store.IntegrationConfig{Address: ln.Addr().String(), Topics: []string{"x"}}}}},
 		Log: slog.New(slog.DiscardHandler),
 	}

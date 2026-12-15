@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -143,13 +144,13 @@ func TestAlarmClaimNotesAndPlan(t *testing.T) {
 	if _, ok, err := s.AckAlarm(ctx, a.ID, "jo", t0.Add(3*time.Minute)); !ok || err != nil {
 		t.Fatalf("ack: %v %v", ok, err)
 	}
-	if _, err := s.ClaimAlarm(ctx, a.ID, "sam", false, t0); err != ErrNotFound {
+	if _, err := s.ClaimAlarm(ctx, a.ID, "sam", false, t0); err != ErrAlarmAcked {
 		t.Fatalf("claim acknowledged alarm: %v", err)
 	}
 	if _, err := s.PruneAlarms(ctx, t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if notes, _ := s.AlarmNotes(ctx, a.ID); len(notes) != 0 {
+	if notes, _ := s.AlarmHistory(ctx, a.ID); len(notes) != 0 {
 		t.Fatalf("notes left after prune: %+v", notes)
 	}
 }
@@ -170,5 +171,68 @@ func TestRulePlanIsTidied(t *testing.T) {
 	}
 	if err := r.Validate(); err == nil {
 		t.Fatal("too many steps accepted")
+	}
+}
+
+// Paging by Before and BeforeID lists every alarm once, newest first,
+// when many start in the same millisecond across a page boundary; with
+// no BeforeID, Before alone still leaves that millisecond out.
+func TestAlarmPagesShareAMillisecond(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 123_000_000, time.UTC)
+	for i := range 30 {
+		at := t0
+		switch {
+		case i < 3:
+			at = t0.Add(-time.Second)
+		case i >= 27:
+			at = t0.Add(time.Second)
+		}
+		a, _, err := s.StartAlarm(ctx, int64(i%3+1), "motion", strconv.Itoa(i), at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i%2 == 0 {
+			if _, ok, err := s.AckAlarm(ctx, a.ID, "guard", t0.Add(time.Minute)); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+		}
+	}
+	for _, f := range []AlarmFilter{{}, {State: AlarmAcknowledged}, {Unacked: true}, {Only: Restriction{1, 2}}, {CameraID: 3}} {
+		all, err := s.Alarms(ctx, AlarmFilter{State: f.State, Unacked: f.Unacked, Only: f.Only, CameraID: f.CameraID, Before: t0.Add(time.Hour)})
+		if err != nil || len(all) == 0 {
+			t.Fatal(all, err)
+		}
+		var got []Alarm
+		f.Before, f.Limit = t0.Add(time.Hour), 4
+		for range 20 {
+			page, err := s.Alarms(ctx, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) == 0 {
+				break
+			}
+			got = append(got, page...)
+			last := page[len(page)-1]
+			f.Before, f.BeforeID = last.Started, last.ID
+		}
+		if len(got) != len(all) {
+			t.Errorf("%+v: paged %d of %d alarms", f, len(got), len(all))
+			continue
+		}
+		for i := range all {
+			if got[i].ID != all[i].ID {
+				t.Errorf("%+v: alarm %d is %d, want %d", f, i, got[i].ID, all[i].ID)
+			}
+			if i > 0 && (all[i].Started.After(all[i-1].Started) || all[i].Started.Equal(all[i-1].Started) && all[i].ID > all[i-1].ID) {
+				t.Errorf("%+v: not newest first at %d", f, i)
+			}
+		}
+	}
+	// Before alone, as an older app sends it, is unchanged.
+	if page, _ := s.Alarms(ctx, AlarmFilter{Before: t0}); len(page) != 3 {
+		t.Errorf("before only: %d alarms, want the 3 before t0", len(page))
 	}
 }

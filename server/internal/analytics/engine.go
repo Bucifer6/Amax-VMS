@@ -152,7 +152,11 @@ func (e *Engine) reconcile(ctx context.Context) {
 // key changes when anything the job depends on changes.
 func key(c store.Camera) string {
 	b, _ := json.Marshal(c.Analytics)
-	return fmt.Sprint(c.DeviceURL, "\x00", c.Username, "\x00", c.Password, "\x00", string(b))
+	var zones []byte
+	if c.Privacy != nil {
+		zones, _ = json.Marshal(c.Privacy.Zones)
+	}
+	return fmt.Sprint(c.DeviceURL, "\x00", c.Username, "\x00", c.Password, "\x00", string(b), "\x00", string(zones))
 }
 
 // watch analyses one camera's frames until ctx ends.
@@ -241,6 +245,9 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 			continue
 		}
 		failures = 0
+		// Privacy zones are covered before anything looks at the picture,
+		// so nothing in them is detected or kept in an object's picture.
+		img = Mask(img, cam.Privacy)
 		now := e.Now()
 		was := m.Active()
 		if is := m.Feed(img); is != was && report {

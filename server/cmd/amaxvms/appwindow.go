@@ -5,22 +5,37 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
 )
+
+// windowGrace is how long the window's browser must keep running, or end
+// cleanly, before the tool counts the window as open. A browser that can't
+// start (one with a missing library, or Chrome refusing to run as root)
+// fails within this time, and the tool tries the default browser instead.
+var windowGrace = 2 * time.Second
 
 // openAppWindow opens url in a window of its own, without tabs or an
 // address bar, using the Edge or Chrome on the computer in app mode (Edge
 // comes with Windows 10 and 11). It has its own browser profile, so it
-// opens as a separate window and not as a tab of the user's browser. It
-// reports false when no such browser was found, and the caller opens the
-// default browser instead.
+// opens as a separate window and not as a tab of the user's browser. When
+// the tool was started with sudo, the window runs as the person who ran
+// sudo, as Chrome and Edge won't run as root. It reports false when no such
+// browser was found or it failed at once, and the caller opens the default
+// browser instead.
 func openAppWindow(url string) bool {
 	exe := appBrowser()
 	if exe == "" {
 		return false
 	}
-	profile := filepath.Join(appWindowProfileBase(), "Amax VMS", "Admin Tool window")
-	_ = os.MkdirAll(profile, 0o700)
-	c := exec.Command(exe,
+	c := exec.Command(exe)
+	base := runAsDesktopUser(c)
+	if base == "" {
+		base = appWindowProfileBase()
+	}
+	// The browser makes the profile folder itself, so under sudo it
+	// belongs to the person and not to root.
+	profile := filepath.Join(base, "Amax VMS", "Admin Tool window")
+	c.Args = append(c.Args,
 		"--app="+url,
 		"--user-data-dir="+profile,
 		"--window-size=1360,920",
@@ -30,11 +45,25 @@ func openAppWindow(url string) bool {
 		// with it rather than reopening it as the signed-in user.
 		"--do-not-de-elevate",
 	)
+	return windowStarted(c, windowGrace)
+}
+
+// windowStarted starts the window's browser and reports whether it opened:
+// it is still running after grace, or it ended cleanly in that time, as
+// Chrome does when it hands the link to a window that is already open. A
+// browser that fails in that time reports false.
+func windowStarted(c *exec.Cmd, grace time.Duration) bool {
 	if err := c.Start(); err != nil {
 		return false
 	}
-	go c.Wait()
-	return true
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	select {
+	case err := <-done:
+		return err == nil
+	case <-time.After(grace):
+		return true
+	}
 }
 
 func appWindowProfileBase() string {

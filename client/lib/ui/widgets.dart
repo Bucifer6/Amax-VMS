@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 
 import 'dart:typed_data';
 
@@ -201,7 +203,9 @@ class ChromeVisible extends InheritedWidget {
   bool updateShouldNotify(ChromeVisible old) => old.visible != visible;
 }
 
-/// Shows its child only while [ChromeVisible] says so, fading.
+/// Shows its child only while [ChromeVisible] says so, fading. Hidden,
+/// it takes no clicks or taps, but a screen reader still finds and uses
+/// its buttons, and while one is running they always show.
 class HoverOnly extends StatelessWidget {
   const HoverOnly({super.key, required this.child});
 
@@ -209,21 +213,67 @@ class HoverOnly extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final on = ChromeVisible.of(context);
-    return IgnorePointer(
+    final on =
+        ChromeVisible.of(context) ||
+        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+    return _NoHits(
       ignoring: !on,
       child: AnimatedOpacity(
         opacity: on ? 1 : 0,
         duration: const Duration(milliseconds: 150),
+        alwaysIncludeSemantics: true,
         child: child,
       ),
     );
   }
 }
 
+/// Lets clicks and taps through while [ignoring], unlike [IgnorePointer]
+/// leaving screen reader actions alone.
+class _NoHits extends SingleChildRenderObjectWidget {
+  const _NoHits({required this.ignoring, super.child});
+
+  final bool ignoring;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderNoHits(ignoring);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderNoHits renderObject) {
+    renderObject.ignoring = ignoring;
+  }
+}
+
+class _RenderNoHits extends RenderProxyBox {
+  _RenderNoHits(this.ignoring);
+
+  bool ignoring;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      !ignoring && super.hitTest(result, position: position);
+}
+
+/// The side of a button on the picture: room for a finger on phones and
+/// tablets (48), smaller for a mouse so a crowded wall keeps its picture.
+double onVideoButtonSize(BuildContext context, {required bool compact}) =>
+    touchFirst(context) ? Targets.touch : (compact ? 36 : 40);
+
+/// Buttons on the picture draw a white ring while the keyboard is on
+/// them, so it shows over any video.
+final ButtonStyle onVideoButtonStyle = ButtonStyle(
+  side: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.focused)
+        ? const BorderSide(color: Colors.white, width: 2)
+        : null,
+  ),
+);
+
 /// Live video of one camera with its name and state over the picture.
 /// Used by the view grid and the preview panel. Its buttons show only
-/// while the pointer is over it (or just after a touch).
+/// while the pointer is over it, just after a touch, or while the
+/// keyboard is on one of them.
 class VideoTile extends StatefulWidget {
   const VideoTile({
     super.key,
@@ -252,6 +302,7 @@ class VideoTile extends StatefulWidget {
 class _VideoTileState extends State<VideoTile> {
   bool _hover = false;
   bool _touched = false;
+  bool _focused = false;
   Timer? _touchTimer;
 
   @override
@@ -281,9 +332,14 @@ class _VideoTileState extends State<VideoTile> {
       onExit: (_) => setState(() => _hover = false),
       child: Listener(
         onPointerDown: _touch,
-        child: ChromeVisible(
-          visible: _hover || _touched,
-          child: _build(context, tile, video, selected, labels, menu),
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onFocusChange: (f) => setState(() => _focused = f),
+          child: ChromeVisible(
+            visible: _hover || _touched || _focused,
+            child: _build(context, tile, video, selected, labels, menu),
+          ),
         ),
       ),
     );
@@ -302,12 +358,12 @@ class _VideoTileState extends State<VideoTile> {
     final edge = switch (a) {
       Attention.alarm => colors.alarm,
       Attention.motion => colors.motion,
-      _ => selected ? AmaxBrand.gold : Colors.transparent,
+      _ => selected ? colors.selected : Colors.transparent,
     };
     return DecoratedBox(
       position: DecorationPosition.foreground,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(Corners.tile),
         border: Border.all(
           color: edge,
           width: a == Attention.alarm || a == Attention.motion || selected
@@ -316,13 +372,15 @@ class _VideoTileState extends State<VideoTile> {
         ),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(Corners.tile),
         child: ColoredBox(
           color: Colors.black,
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (tile.online != false && video != null)
+              if (tile.mediaStopped)
+                const MediaStoppedNote()
+              else if (tile.online != false && video != null)
                 video
               else
                 Center(
@@ -342,7 +400,7 @@ class _VideoTileState extends State<VideoTile> {
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [Color(0xB3000000), Color(0x00000000)],
+                        colors: [VideoColors.scrim, Colors.transparent],
                       ),
                     ),
                     child: Padding(
@@ -377,6 +435,62 @@ class _VideoTileState extends State<VideoTile> {
   }
 }
 
+/// What a camera's tile shows while the media server that carries its
+/// video has stopped, in place of a black picture.
+class MediaStoppedNote extends StatelessWidget {
+  const MediaStoppedNote({super.key, this.detail = false});
+
+  /// Also say what happens next, where there is room.
+  final bool detail;
+
+  static const text = 'The video server has stopped';
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme;
+    // Words wrap to the tile's width; a tile too low for them shrinks
+    // them to fit rather than cut them off.
+    return LayoutBuilder(
+      builder: (context, box) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 28),
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: SizedBox(
+              width: (box.maxWidth - 24).clamp(120, 480).toDouble(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.videocam_off,
+                    color: Colors.white54,
+                    size: 32,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    text,
+                    textAlign: TextAlign.center,
+                    style: (detail ? style.titleMedium : style.labelLarge)
+                        ?.copyWith(color: Colors.white),
+                  ),
+                  if (detail) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Live video and recording come back when it starts again.',
+                      textAlign: TextAlign.center,
+                      style: style.bodyMedium?.copyWith(color: Colors.white70),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _OverlayState extends StatelessWidget {
   const _OverlayState(this.tile);
 
@@ -384,7 +498,7 @@ class _OverlayState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = StateColors.dark.of(tile.attention);
+    final color = StateColors.video.of(tile.attention);
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Row(
@@ -469,6 +583,16 @@ String formatWhen(BuildContext context, DateTime t) {
   return sameDay ? time : '${loc.formatShortMonthDay(t)}, $time';
 }
 
+/// How long before [now] [t] was, in words: "just now", "5 min ago",
+/// "3 h ago", "2 days ago".
+String formatAgo(DateTime t, DateTime now) {
+  final d = now.difference(t);
+  if (d.inMinutes < 1) return 'just now';
+  if (d.inMinutes < 60) return '${d.inMinutes} min ago';
+  if (d.inHours < 48) return '${d.inHours} h ago';
+  return '${d.inDays} days ago';
+}
+
 /// A size in bytes as people read it: "820 MB", "1.4 GB", "2.1 TB".
 String formatBytes(int bytes) {
   const units = ['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -481,6 +605,70 @@ String formatBytes(int bytes) {
   if (u == 0) return '$bytes bytes';
   return '${v < 10 ? v.toStringAsFixed(1) : v.round()} ${units[u]}';
 }
+
+/// A number of minutes after "every", as people say it: "minute",
+/// "15 minutes", "hour", "2 hours", "day", "7 days".
+String formatEvery(int minutes) {
+  final m = minutes;
+  if (m % (24 * 60) == 0) {
+    final d = m ~/ (24 * 60);
+    return d == 1 ? 'day' : '$d days';
+  }
+  if (m % 60 == 0) {
+    final h = m ~/ 60;
+    return h == 1 ? 'hour' : '$h hours';
+  }
+  return m == 1 ? 'minute' : '$m minutes';
+}
+
+/// The longest wait a [silentMinutesField] takes: a week.
+const maxSilentMinutes = 7 * 24 * 60;
+
+/// What a [silentMinutesField] says when its minutes are out of range.
+const silentMinutesProblem =
+    'Expect a message every 1 to 10080 minutes (a week), or leave it '
+    'empty for no check.';
+
+/// The minutes typed in a [silentMinutesField]: empty is 0, for no
+/// check; null when out of range.
+int? parseSilentMinutes(String text) {
+  final t = text.trim();
+  if (t.isEmpty) return 0;
+  final n = int.tryParse(t);
+  return n == null || n < 0 || n > maxSilentMinutes ? null : n;
+}
+
+/// How often an integration or access system must send something before
+/// System health says it has gone quiet, in minutes; empty for no check.
+/// It says when the minutes are out of range; [onChanged] lets the form
+/// check again as they are typed.
+Widget silentMinutesField({
+  Key? key,
+  required TextEditingController controller,
+  required VoidCallback onChanged,
+  InputBorder? border,
+  bool isDense = false,
+}) => TextField(
+  key: key,
+  controller: controller,
+  keyboardType: TextInputType.number,
+  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+  decoration: InputDecoration(
+    labelText: 'Expect a message every (minutes)',
+    hintText: 'No check',
+    helperText:
+        'Quiet for longer, it shows as silent in System health. Leave it '
+        'empty for no check.',
+    helperMaxLines: 2,
+    errorText: parseSilentMinutes(controller.text) == null
+        ? silentMinutesProblem
+        : null,
+    errorMaxLines: 2,
+    border: border,
+    isDense: isDense,
+  ),
+  onChanged: (_) => onChanged(),
+);
 
 String formatLength(Duration d) {
   if (d.inSeconds < 60) return '${d.inSeconds} s';
@@ -525,5 +713,51 @@ class _AckButtonState extends State<AckButton> {
     return widget.filled
         ? FilledButton(onPressed: _busy ? null : _go, child: label)
         : OutlinedButton(onPressed: _busy ? null : _go, child: label);
+  }
+}
+
+/// A short line saying where a related setting is, with a button that
+/// opens that settings [tab].
+class OtherTabLine extends StatelessWidget {
+  const OtherTabLine({
+    super.key,
+    required this.icon,
+    required this.text,
+    required this.action,
+    required this.tab,
+    this.indent = false,
+  });
+
+  final IconData icon;
+  final String text;
+
+  /// The button's words, naming the tab.
+  final String action;
+  final int tab;
+
+  /// Lines up with a list tile's words rather than its icon.
+  final bool indent;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Padding(
+      padding: EdgeInsetsDirectional.only(start: indent ? 40 : 0),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Expanded(child: Text(text, style: muted)),
+          TextButton(
+            onPressed: () =>
+                DefaultTabController.maybeOf(context)?.animateTo(tab),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
   }
 }

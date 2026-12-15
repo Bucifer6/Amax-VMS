@@ -50,7 +50,7 @@ func installService(exe, dataDir, recDir string, args []string) error {
 		if d == "" {
 			continue
 		}
-		if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, d); err != nil {
+		if err := giveTree(d); err != nil {
 			return err
 		}
 	}
@@ -105,8 +105,8 @@ func systemdUnit(exe, dataDir string, args []string, recDir ...string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Amax VMS server
 Documentation=https://github.com/Bucifer6/Amax-VMS
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
 
 [Service]
 Type=simple
@@ -178,6 +178,12 @@ func (systemService) Logs(_ string, lines int) (string, error) {
 
 func (systemService) Own(path string) error {
 	return runCmd("chown", "-R", serviceUser+":"+serviceUser, path)
+}
+
+// grantFolderHint says how to give a folder the server can't write to
+// the service's account.
+func grantFolderHint(dir string) string {
+	return fmt.Sprintf("The server runs as the %[1]s user: make the folder and give it to that user with\n  sudo mkdir -p '%[2]s' && sudo chown %[1]s: '%[2]s'\nthen try again", serviceUser, dir)
 }
 
 // unitExec reads the program and arguments from a unit's ExecStart.

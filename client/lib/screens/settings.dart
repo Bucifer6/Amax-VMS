@@ -7,9 +7,14 @@ import '../api/client.dart';
 import '../api/clocks.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
+import '../state/board.dart';
+import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'alarm_settings.dart';
+import 'audit_log.dart';
 import 'camera_clocks.dart';
 import 'event_prefs.dart';
+import 'history_retention.dart';
 import 'integrations.dart';
 import 'rules.dart';
 import 'server_log.dart';
@@ -18,9 +23,13 @@ import 'setup.dart';
 import 'streaming.dart';
 import 'training.dart';
 
+/// A tab Server settings can open on, for pages that send admins to fix
+/// something there.
+enum SettingsTab { setup, integrations, backup, audit }
+
 /// Server settings for admins: a Setup page of tiles, then devices,
-/// users, rules, email groups, integrations, webhooks, backups and the
-/// audit log.
+/// users, rules, alarm handling, email groups, integrations, webhooks,
+/// backups and the audit log.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
@@ -31,7 +40,16 @@ class SettingsPage extends StatelessWidget {
     this.setup,
     this.online,
     this.onCameraSettings,
+    this.board,
+    this.initialTab = SettingsTab.setup,
   });
+
+  /// Live events, for tabs that follow changes other admins make; null
+  /// leaves that out.
+  final Board? board;
+
+  /// The tab it opens on; Setup when that tab isn't offered.
+  final SettingsTab initialTab;
 
   /// Opens a camera's settings page; null hides the button.
   final void Function(BuildContext context, Camera camera)? onCameraSettings;
@@ -68,10 +86,12 @@ class SettingsPage extends StatelessWidget {
       const Tab(icon: Icon(Icons.apps), text: 'Setup'),
       const SizedBox(),
     ));
+    // Its body comes once the Audit log tab, which it points to, has a
+    // place.
     final system = add(
       Icons.monitor_heart_outlined,
       'System',
-      SystemTab(source: source, cameras: cameras),
+      const SizedBox(),
     );
     final devices = s == null
         ? null
@@ -123,6 +143,14 @@ class SettingsPage extends StatelessWidget {
       'Rules',
       RulesTab(source: source, cameras: cameras, ptz: ptz, setup: s),
     );
+    final alarmSource = source;
+    final alarmHandling = alarmSource is AlarmLifecycleSource
+        ? add(
+            Icons.notification_important_outlined,
+            'Alarm handling',
+            AlarmSettingsTab(source: alarmSource as AlarmLifecycleSource),
+          )
+        : null;
     final email = s == null
         ? null
         : add(Icons.group_outlined, 'Email groups', EmailGroupsTab(setup: s));
@@ -139,10 +167,26 @@ class SettingsPage extends StatelessWidget {
     final backup = s == null
         ? null
         : add(Icons.settings_backup_restore, 'Backup', BackupTab(setup: s));
-    final audit = add(
-      Icons.receipt_long_outlined,
-      'Audit log',
-      AuditTab(source: source),
+    final auditSource = source;
+    final audit = auditSource is AuditSource
+        ? add(
+            Icons.receipt_long_outlined,
+            'Audit log',
+            AuditLogTab(
+              source: auditSource as AuditSource,
+              board: board,
+              historyTab: auditSource is HistorySource ? system : null,
+            ),
+          )
+        : null;
+    tabs[system] = (
+      tabs[system].$1,
+      SystemTab(
+        source: source,
+        cameras: cameras,
+        board: board,
+        auditTab: audit,
+      ),
     );
 
     groups['Site'] = [
@@ -159,12 +203,13 @@ class SettingsPage extends StatelessWidget {
           'Backup and restore',
           'Save every setting to an encrypted file, or load one back',
         ),
-      SetupTile(
-        audit,
-        Icons.receipt_long_outlined,
-        'Audit log',
-        'Who signed in and what they changed',
-      ),
+      if (audit != null)
+        SetupTile(
+          audit,
+          Icons.receipt_long_outlined,
+          'Audit log',
+          'Who signed in, what they changed and what they watched',
+        ),
     ];
     groups['Cameras'] = [
       if (devices != null)
@@ -224,6 +269,13 @@ class SettingsPage extends StatelessWidget {
         'Rules',
         'When something happens, tell people or act on it',
       ),
+      if (alarmHandling != null)
+        SetupTile(
+          alarmHandling,
+          Icons.notification_important_outlined,
+          'Alarm handling',
+          'Priorities, outcomes and when unattended alarms escalate',
+        ),
       SetupTile(
         webhooks,
         Icons.webhook,
@@ -235,6 +287,12 @@ class SettingsPage extends StatelessWidget {
 
     return DefaultTabController(
       length: tabs.length,
+      initialIndex: switch (initialTab) {
+        SettingsTab.setup => 0,
+        SettingsTab.integrations => integrations,
+        SettingsTab.backup => backup ?? 0,
+        SettingsTab.audit => audit ?? 0,
+      },
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Server settings'),
@@ -424,6 +482,55 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
     return n == 1 ? '1 camera' : '$n cameras';
   }
 
+  /// Signs a user out on every device, for a lost laptop or a token that
+  /// got out; their account stays as it is.
+  Future<void> _endSessions(UserAccount u) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Sign ${u.username} out everywhere?'),
+        content: Text(
+          'Every app and device signed in as ${u.username} is signed out '
+          'and must sign in again. Their password, role and cameras stay '
+          'as they are. Use it for a lost laptop or phone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('End sessions'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final n = await widget.source.endUserSessions(u.id);
+      if (!mounted) return;
+      _snack(
+        context,
+        n == 0
+            ? '${u.username} was not signed in anywhere.'
+            : n == 1
+            ? 'Signed ${u.username} out of 1 session.'
+            : 'Signed ${u.username} out of $n sessions.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _snack(
+        context,
+        olderServer(e)
+            ? 'This server is older than 0.19 and can’t end sessions. '
+                  'Set a new password for ${u.username} instead: that signs '
+                  'them out everywhere.'
+            : _message(e),
+      );
+    }
+  }
+
   Future<void> _remove(UserAccount u) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -507,6 +614,7 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                   'password' => _password(u),
                                   'cameras' => _cameras(u),
                                   '2fa-off' => _twoFactorOff(u),
+                                  'sessions' => _endSessions(u),
                                   'disable' => change(
                                     () => widget.source.updateUser(
                                       u.id,
@@ -545,6 +653,10 @@ class _UsersTabState extends _Loading<UserAccount, UsersTab> {
                                         'Turn off two-factor sign-in',
                                       ),
                                     ),
+                                  const PopupMenuItem(
+                                    value: 'sessions',
+                                    child: Text('End sessions'),
+                                  ),
                                   PopupMenuItem(
                                     value: 'disable',
                                     child: Text(
@@ -613,7 +725,7 @@ class _UserDialogState extends State<_UserDialog> {
             TextField(
               controller: _name,
               autofocus: true,
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: InputDecoration(
                 labelText: 'Username',
                 errorText: _nameError,
@@ -623,7 +735,7 @@ class _UserDialogState extends State<_UserDialog> {
             TextField(
               controller: _pw,
               obscureText: true,
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: InputDecoration(
                 labelText: 'Password',
                 helperText: 'At least 10 characters. Tell them separately.',
@@ -686,7 +798,7 @@ class _NewPasswordDialogState extends State<_NewPasswordDialog> {
       controller: _pw,
       autofocus: true,
       obscureText: true,
-      style: const TextStyle(fontSize: 16),
+      style: AmaxType.field,
       decoration: InputDecoration(
         labelText: 'New password',
         helperText: 'They are signed out everywhere.',
@@ -715,13 +827,18 @@ class _NewPasswordDialogState extends State<_NewPasswordDialog> {
 /// Event families a webhook can choose, with what each covers.
 const webhookFamilies = {
   '*': 'Everything',
-  'alarm.*': 'Alarms: started, ended, acknowledged',
+  'alarm.*':
+      'Alarms: started, ended, taken, acknowledged, resolved, snoozed, '
+      'forwarded and escalated',
+  'incident.*': 'Incidents opened, changed or closed',
   'camera.*': 'Cameras: online, offline, added, changed, removed',
   'recording.*': 'Recording started or stopped',
   'security.*': 'Failed and blocked logins',
   'map.*': 'Site maps changed',
   'storage.*': 'Disk nearly full, oldest recordings deleted',
   'bookmark.*': 'Bookmarks added or removed',
+  'health.*': 'System health: problems found and cleared',
+  'media.*': 'Media server stopped or back',
 };
 
 /// Lists webhooks; admins add, pause, test and remove them.
@@ -804,13 +921,21 @@ class _WebhooksTabState extends _Loading<Webhook, WebhooksTab> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              onPressed: _add,
-              icon: const Icon(Icons.add_link),
-              label: const Text('Add webhook'),
-            ),
+          child: Row(
+            children: [
+              FilledButton.icon(
+                onPressed: _add,
+                icon: const Icon(Icons.add_link),
+                label: const Text('Add webhook'),
+              ),
+              const Spacer(),
+              // How deliveries go changes as events are sent.
+              IconButton(
+                tooltip: 'Check again',
+                onPressed: load,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
           ),
         ),
         Expanded(
@@ -834,12 +959,7 @@ class _WebhooksTabState extends _Loading<Webhook, WebhooksTab> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            subtitle: Text(
-                              [
-                                h.events.join(', '),
-                                if (!h.enabled) 'Paused',
-                              ].join(' · '),
-                            ),
+                            subtitle: _WebhookState(h),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -877,6 +997,71 @@ class _WebhooksTabState extends _Loading<Webhook, WebhooksTab> {
                       ],
                     )),
         ),
+      ],
+    );
+  }
+}
+
+/// How a webhook's deliveries go, in words: when one last got through,
+/// how many events wait and how many were given up. Empty for servers
+/// before 0.19, which don't say.
+String webhookDelivery(Webhook h, DateTime now) {
+  if (!h.reportsDelivery) return '';
+  String events(int n) => n == 1 ? '1 event' : '$n events';
+  final ok = h.lastSuccess;
+  final pending = h.pending ?? 0, failed = h.failed ?? 0;
+  return [
+    ok == null ? 'Nothing delivered yet' : 'Delivered ${formatAgo(ok, now)}',
+    if (pending > 0) '${events(pending)} waiting',
+    if (failed > 0) '${events(failed)} given up',
+  ].join(' · ');
+}
+
+/// When a webhook's delivery last failed and why, in words; empty when
+/// none has.
+String webhookFailure(Webhook h, DateTime now) {
+  final bad = h.lastFailure;
+  if (bad == null) return '';
+  return 'Last failed ${formatAgo(bad, now)}'
+      '${h.lastError.isEmpty ? '' : ': ${h.lastError}'}';
+}
+
+/// A webhook's events and how its deliveries go. A failure since the
+/// last delivery shows with a warning icon in the fault colour.
+class _WebhookState extends StatelessWidget {
+  const _WebhookState(this.hook);
+
+  final Webhook hook;
+
+  @override
+  Widget build(BuildContext context) {
+    final h = hook;
+    final now = DateTime.now();
+    final delivery = webhookDelivery(h, now);
+    final failure = webhookFailure(h, now);
+    final fault = StateColors.read(context).fault;
+    final small = Theme.of(context).textTheme.bodySmall;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text([h.events.join(', '), if (!h.enabled) 'Paused'].join(' · ')),
+        if (delivery.isNotEmpty) Text(delivery, style: small),
+        if (failure.isNotEmpty)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (h.failing) ...[
+                Icon(Icons.warning_amber, size: 16, color: fault),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: Text(
+                  failure,
+                  style: h.failing ? small?.copyWith(color: fault) : small,
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }
@@ -933,7 +1118,7 @@ class _WebhookDialogState extends State<_WebhookDialog> {
               controller: _url,
               autofocus: true,
               keyboardType: TextInputType.url,
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: InputDecoration(
                 labelText: 'Address',
                 hintText: 'https://example.com/hooks/vms',
@@ -963,103 +1148,6 @@ class _WebhookDialogState extends State<_WebhookDialog> {
       FilledButton(onPressed: _save, child: const Text('Add webhook')),
     ],
   );
-}
-
-/// The newest audit log entries, with a filter.
-class AuditTab extends StatefulWidget {
-  const AuditTab({super.key, required this.source});
-
-  final AdminSource source;
-
-  @override
-  State<AuditTab> createState() => _AuditTabState();
-}
-
-class _AuditTabState extends _Loading<AuditEntry, AuditTab> {
-  final _filter = TextEditingController();
-
-  @override
-  Future<List<AuditEntry>> fetch() => widget.source.auditLog(limit: 500);
-
-  @override
-  void dispose() {
-    _filter.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final wait = status('the audit log');
-    final q = _filter.text.trim().toLowerCase();
-    final shown = items
-        ?.where(
-          (e) =>
-              q.isEmpty ||
-              [
-                e.actor,
-                e.action,
-                e.target,
-                e.ip,
-              ].any((s) => s.toLowerCase().contains(q)),
-        )
-        .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _filter,
-                  onChanged: (_) => setState(() {}),
-                  style: const TextStyle(fontSize: 16),
-                  decoration: const InputDecoration(
-                    labelText: 'Filter',
-                    hintText: 'User, action or camera',
-                    prefixIcon: Icon(Icons.filter_list),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: 'Load newest',
-                onPressed: load,
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child:
-              wait ??
-              (shown!.isEmpty
-                  ? const EmptyState(
-                      icon: Icons.receipt_long_outlined,
-                      title: 'Nothing matches',
-                    )
-                  : ListView.builder(
-                      itemCount: shown.length,
-                      itemBuilder: (context, i) {
-                        final e = shown[i];
-                        return ListTile(
-                          dense: false,
-                          title: Text(
-                            '${e.actor.isEmpty ? 'system' : e.actor}: ${e.action}'
-                            '${e.target.isEmpty ? '' : ', ${e.target}'}',
-                          ),
-                          subtitle: Text(
-                            '${formatWhen(context, e.at)}'
-                            '${e.ip.isEmpty ? '' : ' from ${e.ip}'}',
-                          ),
-                        );
-                      },
-                    )),
-        ),
-      ],
-    );
-  }
 }
 
 /// Asks for the current password and a new one, twice. Returns
@@ -1110,7 +1198,7 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
             controller: c,
             autofocus: first,
             obscureText: true,
-            style: const TextStyle(fontSize: 16),
+            style: AmaxType.field,
             decoration: InputDecoration(labelText: label),
           ),
         );
@@ -1149,9 +1237,23 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
 
 /// Disk space, recordings by camera and how long the disk can keep them.
 class SystemTab extends StatefulWidget {
-  const SystemTab({super.key, required this.source, this.cameras = const []});
+  const SystemTab({
+    super.key,
+    required this.source,
+    this.cameras = const [],
+    this.board,
+    this.auditTab,
+  });
 
   final AdminSource source;
+
+  /// The Audit log tab, which keeps its own setting for how long entries
+  /// are kept; null leaves the pointer to it out.
+  final int? auditTab;
+
+  /// Live events, so settings other admins change show; null leaves that
+  /// out.
+  final Board? board;
 
   /// The cameras, to take training pictures from.
   final List<Camera> cameras;
@@ -1337,6 +1439,12 @@ class _SystemTabState extends State<SystemTab> {
                     builder: (_) => ServerLogPage(source: logs),
                   ),
                 ),
+              ),
+            if (widget.source case final HistorySource history)
+              HistoryRetentionTile(
+                source: history,
+                board: widget.board,
+                auditTab: widget.auditTab,
               ),
             ListTile(
               contentPadding: EdgeInsets.zero,

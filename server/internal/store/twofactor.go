@@ -67,6 +67,12 @@ func (s *Store) DisableTwoFactor(ctx context.Context, userID int64, code string)
 	return err
 }
 
+// CheckCode checks a code from the user's authenticator app, for an
+// action that asks for it again, and uses it up.
+func (s *Store) CheckCode(ctx context.Context, userID int64, code string) error {
+	return s.useCode(ctx, userID, code)
+}
+
 // useCode checks a code from the user's app and marks its time step used,
 // so the same code can't sign in twice.
 func (s *Store) useCode(ctx context.Context, userID int64, code string) error {

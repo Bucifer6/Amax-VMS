@@ -3,6 +3,8 @@ import 'dart:io';
 
 import '../ui/file_dialogs.dart';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -12,6 +14,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
 import '../ui/bookmarks.dart';
+import '../ui/incident_dialogs.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../ui/zoom.dart';
@@ -36,7 +39,13 @@ class PlaybackPage extends StatefulWidget {
     this.userName = '',
     this.isAdmin = false,
     this.privacy = const [],
+    this.incidents,
   });
+
+  /// Where clips, bookmarks and exports of this camera are added to
+  /// incidents; null leaves out Add to incident. Only for operators, and
+  /// only for the home server's cameras.
+  final IncidentSource? incidents;
 
   /// Areas to cover, for cameras that can't hide them themselves.
   final List<Zone> privacy;
@@ -74,7 +83,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   PlaybackProxy? _proxy;
   final _subs = <StreamSubscription<Object?>>[];
 
-  late DateTime _day = widget.startAt ?? DateTime.now();
+  // The local day, also when the moment to start at came as a UTC time
+  // (such as the start of a recorded span).
+  late DateTime _day = (widget.startAt ?? DateTime.now()).toLocal();
   late DateTime? _seek = widget.startAt;
   List<RecordingSpan> _spans = const [];
   List<Alarm> _alarms = const [];
@@ -94,6 +105,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   DateTime? get _now => _clipStart?.add(_position);
 
+  /// Counts day loads, so an older day's answer that comes late is
+  /// dropped instead of drawn over the day now picked.
+  int _dayRun = 0;
+
   @override
   void initState() {
     super.initState();
@@ -106,7 +121,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
       }),
     );
     _subs.add(
-      _player.stream.playing.listen((p) => setState(() => _playing = p)),
+      _player.stream.playing.listen((p) {
+        if (mounted) setState(() => _playing = p);
+      }),
     );
     _subs.add(
       _player.stream.completed.listen((done) {
@@ -135,6 +152,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _loadDay() async {
+    final run = ++_dayRun;
     setState(() {
       _loading = true;
       _error = null;
@@ -164,7 +182,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
             ) ??
             const [];
       } catch (_) {}
-      if (!mounted) return;
+      if (!mounted || run != _dayRun) return;
       setState(() {
         _spans = spans;
         _alarms = alarms;
@@ -185,10 +203,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
         _play(t.isBefore(last.start) ? last.start : t);
       } else {
         await _player.stop();
-        setState(() => _clipStart = null);
+        if (mounted && run == _dayRun) setState(() => _clipStart = null);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && run == _dayRun) {
         setState(() {
           _loading = false;
           _error = errorText(e);
@@ -227,7 +245,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final theme = Theme.of(context);
     String describe() {
       if (a == null && b == null) {
-        return 'Set the start and end of a clip to export it.';
+        return widget.incidents == null
+            ? 'Set the start and end of a clip to export it.'
+            : 'Set the start and end of a clip to export it or add it to an '
+                  'incident.';
       }
       if (a == null || b == null) {
         return a != null ? 'Starts ${clock(a)}' : 'Ends ${clock(b!)}';
@@ -280,9 +301,56 @@ class _PlaybackPageState extends State<PlaybackPage> {
           icon: const Icon(Icons.download),
           label: const Text('Export clip'),
         ),
+        if (widget.incidents != null)
+          OutlinedButton.icon(
+            onPressed: a != null && b != null
+                ? () => _clipToIncident(a, b)
+                : null,
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: const Text('Add to incident'),
+          ),
       ],
     );
   }
+
+  /// Adds the clip between the start and end to an incident, which keeps
+  /// its video with a bookmark of its own.
+  Future<void> _clipToIncident(DateTime from, DateTime to) async {
+    final length = to.difference(from);
+    if (length < const Duration(seconds: 1)) {
+      _snack('A clip must be at least 1 second long. Move the start or end.');
+      return;
+    }
+    if (length > const Duration(hours: 24)) {
+      _snack(
+        'An incident keeps clips of up to 24 hours. Move the start or end.',
+      );
+      return;
+    }
+    final got = await addToIncident(
+      context,
+      source: widget.incidents!,
+      item: NewIncidentItem.clip(widget.stream.cameraId, from, to),
+      title: 'Clip of ${widget.title}',
+    );
+    // The incident keeps the clip's video with a bookmark: show it.
+    if (got != null && got.problem == null) await _reloadBookmarks();
+  }
+
+  Future<void> _bookmarkToIncident(Bookmark b) => addToIncident(
+    context,
+    source: widget.incidents!,
+    item: NewIncidentItem.bookmark(b.id),
+    title: b.note.isEmpty ? 'Bookmark on ${widget.title}' : b.note,
+  );
+
+  Future<void> _exportToIncident(String sha256) => addToIncident(
+    context,
+    source: widget.incidents!,
+    item: NewIncidentItem.export(sha256),
+    what: 'the exported clip',
+    title: 'Clip of ${widget.title}',
+  );
 
   Future<void> _export(DateTime from, DateTime to) async {
     if (to.difference(from) > const Duration(hours: 2)) {
@@ -295,8 +363,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
         '${widget.title.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}_'
         '${l.year}-${two(l.month)}-${two(l.day)}_'
         '${two(l.hour)}-${two(l.minute)}-${two(l.second)}.mp4';
+    // On Android the clip goes into the app's cache first. Once it is all
+    // in and checked, Android's own Save dialog copies it out to where the
+    // person picks, such as Downloads, where it can be opened and shared.
+    final android = defaultTargetPlatform == TargetPlatform.android;
     String? path;
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (android) {
+      path = (await cacheFile(name)).path;
+    } else if (Platform.isIOS) {
       final dir = await getApplicationDocumentsDirectory();
       path = '${dir.path}/$name';
     } else {
@@ -308,30 +382,34 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
       path = loc?.path;
     }
-    if (path == null || !mounted) return;
+    if (path == null) return;
     final file = File(path);
-    final progress = ValueNotifier<int>(0);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('Exporting clip'),
-        content: ValueListenableBuilder(
-          valueListenable: progress,
-          builder: (context, n, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const LinearProgressIndicator(),
-              const SizedBox(height: 16),
-              Text('${(n / 1048576).toStringAsFixed(1)} MB saved'),
-            ],
-          ),
-        ),
+    if (!mounted) {
+      if (android) await _deleteQuietly(file);
+      return;
+    }
+    final progress = ValueNotifier<ExportProgress>(const (0, Duration.zero));
+    final stop = Completer<void>();
+    BuildContext? dialog;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) {
+          dialog = context;
+          return ExportProgressDialog(
+            length: to.difference(from),
+            progress: progress,
+            onCancel: () {
+              if (!stop.isCompleted) stop.complete();
+            },
+          );
+        },
       ),
     );
     String? hash;
     Object? error;
+    var received = 0;
     final out = file.openWrite();
     try {
       hash = await widget.client.exportClip(
@@ -339,34 +417,80 @@ class _PlaybackPageState extends State<PlaybackPage> {
         from,
         to,
         out,
-        onBytes: (n) => progress.value = n,
+        onBytes: (n) => progress.value = (received = n, progress.value.$2),
+        onTime: (t) => progress.value = (progress.value.$1, t),
+        cancel: stop.future,
       );
     } catch (e) {
       error = e;
     }
-    await out.close();
-    if (error != null) {
-      try {
-        await file.delete();
-      } catch (_) {}
+    try {
+      await out.close();
+    } catch (e) {
+      error ??= e;
     }
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    // What arrived matched the server's SHA-256 and length; the file on
+    // disk must hold all of it too.
+    error ??= await checkSavedClip(file, received);
+    if (error != null) {
+      // A part of a clip is no evidence; don't leave it looking like one.
+      await _deleteQuietly(file);
+    }
+    // The dialog closes even when this page has gone meanwhile.
+    final shown = dialog;
+    if (shown != null && shown.mounted) Navigator.of(shown).pop();
     progress.dispose();
+    if (!mounted) {
+      if (android) await _deleteQuietly(file);
+      return;
+    }
+    if (error is ExportCancelled) {
+      _snack('Export cancelled. The part already saved was deleted.');
+      return;
+    }
+    var notSaved = false;
+    if (android && error == null) {
+      try {
+        path = await saveCachedFile(file, name, mimeType: 'video/mp4');
+      } catch (e) {
+        error = e;
+        notSaved = true;
+      }
+      if (!mounted) return;
+      if (path == null && error == null) {
+        _snack('The clip was not saved.');
+        return;
+      }
+    }
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(error == null ? 'Clip saved' : 'Could not export the clip'),
+        title: Text(
+          error == null
+              ? 'Clip saved'
+              : notSaved
+              ? 'Could not save the clip'
+              : 'Could not export the clip',
+        ),
         content: SelectableText(
           error == null
               ? 'Saved to $path\n\nSHA-256: $hash\n\n'
                     'The server keeps the same fingerprint in its audit log, '
                     'so this copy can be checked later.'
-              : error is ApiException
-              ? error.message
-              : '$error',
+              : notSaved
+              ? saveFailure(error)
+              : exportFailure(error, saved: received),
         ),
         actions: [
+          if (error == null && hash != null && widget.incidents != null)
+            TextButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _exportToIncident(hash!);
+              },
+              icon: const Icon(Icons.create_new_folder_outlined),
+              label: const Text('Add to incident'),
+            ),
           FilledButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Done'),
@@ -374,6 +498,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ],
       ),
     );
+  }
+
+  static Future<void> _deleteQuietly(File file) async {
+    try {
+      await file.delete();
+    } catch (_) {}
   }
 
   Future<void> _reloadBookmarks() async {
@@ -428,17 +558,26 @@ class _PlaybackPageState extends State<PlaybackPage> {
           child: BookmarkList(
             bookmarks: _bookmarks,
             onOpen: (b) => Navigator.pop(context, b),
+            onAddToIncident: widget.incidents == null
+                ? null
+                : (b) {
+                    Navigator.pop(context);
+                    _bookmarkToIncident(b);
+                  },
             canRemove: _canRemove,
             onRemove: (b) async {
               if (!await confirmRemoveBookmark(context, b)) return;
               try {
                 await widget.bookmarks!.deleteBookmark(b.id);
-              } on ApiException catch (e) {
-                _snack('Could not remove the bookmark: ${e.message}');
+              } catch (e) {
+                if (mounted) {
+                  _snack('Could not remove the bookmark: ${errorText(e)}');
+                }
                 return;
               }
               await _reloadBookmarks();
-              setSheet(() {});
+              // The sheet may have been closed while it was removed.
+              if (context.mounted) setSheet(() {});
             },
           ),
         ),
@@ -457,13 +596,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final keep = widget.media.retentionDays > 0
         ? widget.media.retentionDays
         : 365;
+    final first = today.subtract(Duration(days: keep));
     final picked = await showDatePicker(
       context: context,
       initialDate: _day,
-      firstDate: today.subtract(Duration(days: keep)),
+      // An alarm older than the recordings kept still opens on its day.
+      firstDate: _day.isBefore(first) ? _day : first,
       lastDate: today,
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() => _day = picked);
       _loadDay();
     }
@@ -513,7 +654,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                 if (_loading)
                   const Center(child: CircularProgressIndicator())
                 else if (_error != null)
-                  _Message(_error!)
+                  _Message(_error!, onRetry: _loadDay)
                 else if (_spans.isEmpty)
                   const _Message('Nothing was recorded on this day.'),
               ],
@@ -707,19 +848,143 @@ class _Key extends StatelessWidget {
 }
 
 class _Message extends StatelessWidget {
-  const _Message(this.text);
+  const _Message(this.text, {this.onRetry});
 
   final String text;
+
+  /// Offers Try again under the text, for a load that failed.
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Center(
     child: Padding(
       padding: const EdgeInsets.all(24),
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: const TextStyle(color: Colors.white70),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white70),
+          ),
+          if (onRetry != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again'),
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+            ),
+          ],
+        ],
       ),
+    ),
+  );
+}
+
+/// Checks that [file] holds all [bytes] of an exported clip once closed:
+/// a full disk can leave it short. Returns why it does not, or null.
+Future<ExportIncomplete?> checkSavedClip(File file, int bytes) async {
+  int saved;
+  try {
+    saved = await file.length();
+  } catch (_) {
+    return const ExportIncomplete('The saved clip could not be read back.');
+  }
+  if (saved == bytes) return null;
+  return ExportIncomplete(
+    'Only $saved of the clip’s $bytes bytes were saved. Check that the '
+    'disk has room.',
+  );
+}
+
+/// Why an export failed, for people, after the part of it already
+/// [saved] (in bytes) was deleted.
+String exportFailure(Object error, {required int saved}) {
+  final why = errorText(error);
+  if (saved == 0 && error is! ExportIncomplete) return why;
+  return '$why\n\nThe part already saved was deleted, so it can’t be taken '
+      'for the whole clip. Try the export again.';
+}
+
+/// Why a whole, checked clip could not be saved where the user chose
+/// (Android's Save dialog), for people. Nothing is left there.
+String saveFailure(Object error) =>
+    'The whole clip was exported, but it could not be saved where you '
+    'chose: ${errorText(error)}\n\nNothing was left there. Try the export '
+    'again, or choose another place.';
+
+/// How far an export has got: the bytes saved, and how far into the clip
+/// the video has come.
+typedef ExportProgress = (int bytes, Duration received);
+
+/// Shows an export as it runs, against the clip's length, with a way to
+/// stop it. Back does nothing while it runs, so an export is never left
+/// going with nothing on screen.
+class ExportProgressDialog extends StatefulWidget {
+  const ExportProgressDialog({
+    super.key,
+    required this.length,
+    required this.progress,
+    required this.onCancel,
+  });
+
+  /// How long the clip is.
+  final Duration length;
+  final ValueListenable<ExportProgress> progress;
+  final VoidCallback onCancel;
+
+  @override
+  State<ExportProgressDialog> createState() => _ExportProgressDialogState();
+}
+
+class _ExportProgressDialogState extends State<ExportProgressDialog> {
+  bool _cancelling = false;
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    child: AlertDialog(
+      title: const Text('Exporting clip'),
+      content: ValueListenableBuilder(
+        valueListenable: widget.progress,
+        builder: (context, p, _) {
+          final (bytes, received) = p;
+          final total = widget.length.inMilliseconds;
+          final done = total <= 0 || received <= Duration.zero
+              ? null
+              : (received.inMilliseconds / total).clamp(0.0, 1.0);
+          final mb = '${(bytes / 1048576).toStringAsFixed(1)} MB saved';
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LinearProgressIndicator(value: _cancelling ? null : done),
+              const SizedBox(height: 16),
+              Text(
+                _cancelling
+                    ? 'Cancelling…'
+                    : done == null
+                    ? 'Starting… $mb'
+                    : '${formatLength(received)} of '
+                          '${formatLength(widget.length)} '
+                          '(${(done * 100).floor()}%). $mb',
+              ),
+            ],
+          );
+        },
+      ),
+      actions: [
+        TextButton(
+          onPressed: _cancelling
+              ? null
+              : () {
+                  setState(() => _cancelling = true);
+                  widget.onCancel();
+                },
+          child: const Text('Cancel'),
+        ),
+      ],
     ),
   );
 }

@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -46,6 +48,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/relay"
 	"github.com/Bucifer6/amax-vms/server/internal/rules"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -126,6 +129,7 @@ func serve(ctx context.Context, args []string) error {
 	analyticsEvery := fs.Duration("analytics-interval", time.Second, "time between the pictures the server's own analytics look at, per camera")
 	ntpListen := fs.String("ntp-listen", ":123", "UDP address of the server's NTP service, which cameras set their clocks from (empty: off; cameras then have their clocks set directly)")
 	logFile := fs.String("log", "", "append the log to this file instead of the console, as the service does on Windows and macOS")
+	fs.BoolVar(&outbound.AllowLoopback, "allow-local-calls", false, "let webhooks, rule actions, door unlock addresses and access systems call this computer itself (127.0.0.1), such as a Node-RED on the same computer")
 	fs.Parse(args)
 
 	var out io.Writer = os.Stderr
@@ -143,7 +147,9 @@ func serve(ctx context.Context, args []string) error {
 
 	// A settings backup restored from the app replaces the database, key
 	// and certificate before anything opens them.
-	if ok, err := store.ApplyRestore(cfg.DataDir); err != nil {
+	if ok, err := store.ApplyRestore(cfg.DataDir); errors.Is(err, store.ErrAuditNotKept) {
+		log.Warn("restored a settings backup", "err", err)
+	} else if err != nil {
 		return fmt.Errorf("restore settings backup: %w", err)
 	} else if ok {
 		log.Info("restored a settings backup; the previous files are in a before-restore folder in the data directory")
@@ -173,6 +179,24 @@ func serve(ctx context.Context, args []string) error {
 	defer db.Close()
 	ctx, stopServing := context.WithCancel(ctx)
 	defer stopServing()
+	// Sessions that have ended (idle, or past their lifetime) are deleted
+	// every hour, so the table doesn't grow with every sign-in.
+	go func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			if n, err := db.PruneSessions(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("cannot delete ended sessions", "err", err)
+			} else if n > 0 {
+				log.Info("deleted ended sessions", "count", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 	var restart atomic.Bool
 
 	// A server with no account waits for its first-run setup, done from
@@ -213,6 +237,8 @@ func serve(ctx context.Context, args []string) error {
 	}
 	watcher := &alarms.Watcher{Store: db, Bus: bus, Log: log}
 	go watcher.Run(ctx)
+	// Alarms nobody acknowledges in time are escalated, every 30 s.
+	go (&alarms.Escalator{Store: db, Bus: bus, Log: log}).Run(ctx)
 	liveBoxes := &analytics.Live{}
 	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Live: liveBoxes, Interval: max(*analyticsEvery, 200*time.Millisecond)}
 	ai := loadAI(*ortPath, *aiDevice, log)
@@ -241,16 +267,17 @@ func serve(ctx context.Context, args []string) error {
 	go engine.Run(ctx)
 	searchModel := &embed.Service{Dir: filepath.Join(cfg.DataDir, "models", "siglip2"), Runtime: ai.Runtime, Store: db, Log: log, Bus: bus}
 	go searchModel.Run(ctx)
-	go pruneAlarms(ctx, db, *retention, log)
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
-	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: api.ONVIFRelays{}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: &api.ONVIFRelays{Store: db}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
 	if site != nil {
 		apiServer.Site = site
 	}
 	apiServer.Live = liveBoxes
 	apiServer.SetupCode = setupCode
 	apiServer.RecentLog = recent.Tail
+	// Outputs a pulse left on when the server stopped are switched off.
+	go apiServer.Relays.(*api.ONVIFRelays).Resume(ctx)
 	apiServer.Volumes = media.Volumes
 	apiServer.RecordingsDir, apiServer.RecordingsFixed = *recordingsDir, recordingsFixed
 	apiServer.ChooseRecordings = func(dir string) error { return chooseRecordings(cfg.DataDir, dir) }
@@ -279,7 +306,11 @@ func serve(ctx context.Context, args []string) error {
 	go clocks.Run(ctx)
 	apiServer.Clocks = clocks
 	host, _ := os.Hostname()
-	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
+	install, err := store.InstallID(cfg.DataDir)
+	if err != nil {
+		log.Warn("cannot read or make the server's install id; MQTT sessions are told apart by the settings only", "err", err)
+	}
+	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log, InstallID: install}
 	links.Start(ctx)
 	apiServer.Integrations = links
 	access := &accessctl.Manager{Store: db, Sink: apiServer.AccessSink(), Log: log}
@@ -294,6 +325,10 @@ func serve(ctx context.Context, args []string) error {
 	go ruleEngine.Run(rulesCtx)
 
 	// Live view and recording run in MediaMTX. Without it the API still works.
+	// clockHeld reports whether deleting by age is paused because the
+	// clock jumped ahead (media.Manager.RetentionPaused); without the
+	// media server nothing watches the clock, so nothing is held.
+	clockHeld := func() bool { return false }
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
 		log.Warn("live view and recording are off", "reason", err)
 	} else {
@@ -340,6 +375,14 @@ func serve(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		// Recording on demand (Record now, a rule's record action) is
+		// noted, so the sweep keeps it and a restart carries it on.
+		mgr.SetRecordLog(db)
+		if windows, err := db.RecordingWindows(ctx, time.Now()); err == nil {
+			mgr.Resume(lastUntil(windows))
+		} else {
+			log.Warn("cannot read the recordings started on demand", "err", err)
+		}
 		if err := mgr.Sync(cams); err != nil {
 			return err
 		}
@@ -352,6 +395,9 @@ func serve(ctx context.Context, args []string) error {
 		// bookmarked ones; when the disk is nearly full, the oldest go first.
 		policy := retentionPolicy(db, *retention)
 		go mgr.RunRetention(ctx, 5*time.Minute, policy)
+		// Event history and the audit log wait, like video, while the
+		// clock has jumped ahead and nobody has said the new time is right.
+		clockHeld = func() bool { return mgr.RetentionPaused().Paused }
 		go mgr.RunStorageGuard(ctx, time.Minute, apiServer.MinFree, policy, func(files int, bytes int64, d media.Disk) {
 			bus.Publish(events.New(api.StoragePruned, 0, map[string]any{"files": files, "bytes": bytes, "free": d.Free, "total": d.Total}))
 		})
@@ -367,11 +413,28 @@ func serve(ctx context.Context, args []string) error {
 		go apiServer.SecureCameras(ctx)
 	}
 
+	go pruneAlarms(ctx, db, *retention, clockHeld, log)
+	go pruneAudit(ctx, db, clockHeld, log)
+
+	// The health monitor checks every part of the system every 30
+	// seconds and raises health.problem events for what stays wrong.
+	if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
+		apiServer.CertExpires = leaf.NotAfter
+	}
+	apiServer.ClockSynced = timesync.ClockSynced
+	go apiServer.RunHealth(ctx)
+
+	// Headers must come within 10 seconds and bodies keep arriving (the
+	// API's handler sees to that), and a connection left idle between
+	// requests is closed after 2 minutes, so slow or silent clients
+	// can't hold connections until the server runs out. There is no
+	// whole-request limit: event streams and exports run for hours.
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           apiServer.Handler(),
 		TLSConfig:         tlsutil.ServerConfig(cert),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	// Remote access: apps outside the site reach the API, and the media
@@ -517,7 +580,20 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 			}
 		}
 		if len(r.KeepAllDays) > 0 {
-			if r.Events, err = db.AlarmRanges(ctx); err != nil {
+			// Events matter only for these cameras' video, which goes
+			// back at most their retention.
+			cams, days := eventCameras(r, defaultDays)
+			since := time.Time{}
+			if days > 0 {
+				since = time.Now().AddDate(0, 0, -days)
+			}
+			if r.Events, err = db.AlarmRanges(ctx, cams, since); err != nil {
+				return media.Retention{}, err
+			}
+		}
+		if len(r.OnEvents) > 0 || len(r.KeepAllDays) > 0 {
+			// Recording asked for on demand is kept like an event.
+			if r.Forced, err = db.RecordingWindows(ctx, time.Time{}); err != nil {
 				return media.Retention{}, err
 			}
 		}
@@ -534,46 +610,136 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 	}
 }
 
-// pruneAlarms deletes alarm history older than the longest recordings
-// retention, daily. Alarms are kept as long as any camera keeps video,
-// since a camera that keeps only its events needs them.
-func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, log *slog.Logger) {
-	if retentionDays <= 0 {
-		return
+// eventCameras lists the cameras that keep all of their video only some
+// days, whose events' video retention must know, and how many days back
+// their events matter: the longest any of them keeps video, or 0 when
+// one keeps it until the disk is full, so every alarm counts.
+func eventCameras(r media.Retention, defaultDays int) ([]int64, int) {
+	cams := make([]int64, 0, len(r.KeepAllDays))
+	days, forever := 0, false
+	for id := range r.KeepAllDays {
+		cams = append(cams, id)
+		d := r.CameraDays[id]
+		if d <= 0 {
+			d = defaultDays
+		}
+		if d <= 0 {
+			forever = true
+		}
+		days = max(days, d)
 	}
-	t := time.NewTicker(24 * time.Hour)
-	defer t.Stop()
-	for {
-		days := retentionDays
-		if cams, err := db.Cameras(ctx); err == nil {
-			for _, c := range cams {
-				days = max(days, c.RetentionDays)
+	slices.Sort(cams)
+	if forever {
+		days = 0
+	}
+	return cams, days
+}
+
+// lastUntil gives, by camera, when the last of its recording windows
+// ends.
+func lastUntil(windows map[int64][][2]time.Time) map[int64]time.Time {
+	out := map[int64]time.Time{}
+	for cam, list := range windows {
+		for _, w := range list {
+			if w[1].After(out[cam]) {
+				out[cam] = w[1]
 			}
 		}
-		if n, err := db.PruneAlarms(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune alarm history", "err", err)
-		} else if n > 0 {
-			log.Info("pruned old alarm history", "alarms", n)
+	}
+	return out
+}
+
+// pruneAlarms deletes event history (alarms, the footage search index,
+// external data, recordings started on demand and door events) older
+// than its retention, daily: the admin's setting, or as long as any
+// camera keeps video (store.HistorySettings.Days). While held reports
+// that the clock has jumped ahead, it deletes nothing and looks again
+// hourly, as a clock a year ahead would otherwise take a year of
+// history with it (see media.ClockJumpLimit).
+func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, held func() bool, log *slog.Logger) {
+	daily(ctx, held, "event history", log, func() {
+		cams, err := db.Cameras(ctx)
+		if err == nil {
+			var set store.HistorySettings
+			if set, err = db.HistorySettings(ctx); err == nil {
+				pruneHistory(ctx, db, set.Days(retentionDays, cams), log)
+			}
 		}
-		if n, err := db.PruneObjects(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune the footage search index", "err", err)
-		} else if n > 0 {
-			log.Info("pruned old footage search entries", "objects", n)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("cannot prune event history", "err", err)
 		}
-		if n, err := db.PruneData(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune external data", "err", err)
+	})
+}
+
+// pruneHistory deletes event history from more than days ago; 0 keeps it.
+func pruneHistory(ctx context.Context, db *store.Store, days int, log *slog.Logger) {
+	if days <= 0 {
+		return
+	}
+	before := time.Now().AddDate(0, 0, -days)
+	if n, err := db.PruneAlarms(ctx, before); err != nil {
+		log.Warn("cannot prune alarm history", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old alarm history", "alarms", n, "days", days)
+	}
+	if n, err := db.PruneObjects(ctx, before); err != nil {
+		log.Warn("cannot prune the footage search index", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old footage search entries", "objects", n, "days", days)
+	}
+	if n, err := db.PruneData(ctx, before); err != nil {
+		log.Warn("cannot prune external data", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old external data", "records", n, "days", days)
+	}
+	if _, err := db.PruneRecordingWindows(ctx, before); err != nil {
+		log.Warn("cannot prune the recordings started on demand", "err", err)
+	}
+	if n, err := db.PruneDoorEvents(ctx, before); err != nil {
+		log.Warn("cannot prune door events", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old door events", "events", n, "days", days)
+	}
+}
+
+// pruneAudit deletes audit entries older than the audit log's retention
+// (Settings, Audit log), daily, and not while held reports that the
+// clock has jumped ahead. The deletion is itself in the log.
+func pruneAudit(ctx context.Context, db *store.Store, held func() bool, log *slog.Logger) {
+	daily(ctx, held, "the audit log", log, func() {
+		if n, err := db.PruneAudit(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			log.Warn("cannot prune the audit log", "err", err)
 		} else if n > 0 {
-			log.Info("pruned old external data", "records", n)
+			log.Info("pruned old audit entries", "entries", n)
 		}
-		if n, err := db.PruneDoorEvents(ctx, time.Now().AddDate(0, 0, -days)); err != nil {
-			log.Warn("cannot prune door events", "err", err)
-		} else if n > 0 {
-			log.Info("pruned old door events", "events", n)
+	})
+}
+
+// pruneEvery and pruneHeldEvery are how often daily runs prune, and how
+// soon they look again while the clock holds them.
+var pruneEvery, pruneHeldEvery = 24 * time.Hour, time.Hour
+
+// daily runs prune now and every pruneEvery until ctx ends. While held
+// reports true it skips the run, says so once, and tries again after
+// pruneHeldEvery, so pruning resumes soon after an admin accepts the
+// new time or the clock is set right.
+func daily(ctx context.Context, held func() bool, what string, log *slog.Logger, prune func()) {
+	wasHeld := false
+	for {
+		wait := pruneEvery
+		if held != nil && held() {
+			if !wasHeld {
+				log.Warn("old "+what+" is not deleted while the clock has jumped ahead", "until", "the clock is set right, an admin says the new time is right, or the server restarts")
+			}
+			wasHeld, wait = true, pruneHeldEvery
+		} else {
+			wasHeld = false
+			prune()
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(wait):
 		}
 	}
 }
@@ -613,8 +779,10 @@ func chooseRecordings(dataDir, dir string) error {
 		return fmt.Errorf("give the recordings folder's full path, such as %s", exampleFolder())
 	}
 	err := media.ChooseRecordingsDir(dataDir, dir)
-	if err != nil && runtime.GOOS == "linux" && errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("%w. The server runs as the amaxvms user: make the folder and give it to that user with\n  sudo mkdir -p '%s' && sudo chown amaxvms: '%s'\nthen try again", err, dir, dir)
+	if err != nil && errors.Is(err, os.ErrPermission) {
+		if hint := grantFolderHint(dir); hint != "" {
+			return fmt.Errorf("%w. %s", err, hint)
+		}
 	}
 	return err
 }

@@ -84,4 +84,27 @@ void main() {
     expect(labels.last, DateTime(2026, 12, 10, 9, 30));
     expect(labels, hasLength(6));
   });
+
+  test('a UTC time counts in the local day it falls in', () {
+    // A recorded span's start comes as UTC. East of Greenwich, late
+    // evening UTC is already the next local day; west of it, the small
+    // hours UTC are still the day before. (Run with TZ=Pacific/Auckland
+    // or TZ=America/Los_Angeles to see the difference.)
+    for (final t in [
+      DateTime.utc(2026, 12, 12, 22),
+      DateTime.utc(2026, 12, 13, 2),
+    ]) {
+      final l = t.toLocal();
+      final (start, end) = dayBounds(t);
+      expect(start, DateTime(l.year, l.month, l.day));
+      expect(end, DateTime(l.year, l.month, l.day + 1));
+      expect(dayFraction(start, end, t), inInclusiveRange(0.0, 1.0));
+      expect(t.isBefore(start), isFalse);
+      expect(t.isBefore(end), isTrue);
+      final (from, to) = timelineWindow(t, const Duration(hours: 1), t);
+      expect(t.isBefore(from) || !t.isBefore(to), isFalse);
+      final labels = timelineLabels(from, to, const Duration(minutes: 10));
+      expect(labels.every((x) => x.minute % 10 == 0), isTrue);
+    }
+  });
 }

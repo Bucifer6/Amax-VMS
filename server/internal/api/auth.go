@@ -9,6 +9,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,9 @@ type principal struct {
 	Token string
 	// Access limits the cameras the user sees; nil means all.
 	Access *store.CameraAccess
+	// SignedIn is when the session started (when the password, and code,
+	// were last checked); zero for the bootstrap admin token.
+	SignedIn time.Time
 }
 
 type ctxKey struct{}
@@ -50,11 +54,11 @@ func (s *Server) authenticate(ctx context.Context, token string) (principal, boo
 	if s.Store == nil {
 		return principal{}, false
 	}
-	u, _, err := s.Store.UserForToken(ctx, token)
+	u, ses, err := s.Store.UserForSession(ctx, token)
 	if err != nil {
 		return principal{}, false
 	}
-	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token, Access: u.Access}, true
+	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token, Access: u.Access, SignedIn: ses.Created}, true
 }
 
 // require lets a request through only with a valid token whose role is at least min.
@@ -84,7 +88,13 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// auditTimeout bounds writing one audit entry.
+const auditTimeout = 5 * time.Second
+
 // audit records an action by the request's user. Failures are logged only.
+// The entry is written even when the client has gone (net/http cancels
+// the request's context then), so an export cut off half-way is still
+// recorded.
 func (s *Server) audit(r *http.Request, actor, action, target string) {
 	if s.Store == nil {
 		return
@@ -92,7 +102,9 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 	if actor == "" {
 		actor = who(r).Name
 	}
-	if err := s.Store.Audit(r.Context(), actor, action, target, clientIP(r)); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), auditTimeout)
+	defer cancel()
+	if err := s.Store.Audit(ctx, actor, action, target, clientIP(r)); err != nil {
 		s.Log.Error("cannot write audit log", "err", err)
 	}
 	// Rules can follow what users do. The event goes to admins only.
@@ -102,10 +114,17 @@ func (s *Server) audit(r *http.Request, actor, action, target string) {
 }
 
 // loginLimiter slows password guessing: after 5 failures from one IP in
-// 15 minutes, further attempts from it are refused until the window passes.
+// 15 minutes, further attempts from it are refused until the window
+// passes. An attempt holds its place while its password is checked, so
+// requests sent together can't all get past the limit: with 5 checks
+// already under way, the next waits for one of them to finish.
 type loginLimiter struct {
 	mu   sync.Mutex
 	fail map[string][]time.Time
+	// busy counts each IP's attempts being checked now.
+	busy map[string]int
+	// freed is closed, and replaced, whenever an attempt finishes.
+	freed chan struct{}
 }
 
 const (
@@ -113,13 +132,69 @@ const (
 	loginMaxFails = 5
 )
 
+// loginWait is the longest an attempt waits for others from its address
+// to finish.
+var loginWait = 10 * time.Second
+
 func (l *loginLimiter) blocked(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.recent(ip, now)) >= loginMaxFails
 }
 
-func (l *loginLimiter) failed(ip string, now time.Time) {
+// begin reserves an attempt for ip, waiting while the address's attempts
+// under way could use up what it has left. It reports false when the
+// address is blocked, or still would have to wait after loginWait; a
+// true answer must be followed by done once the check is over.
+func (l *loginLimiter) begin(ctx context.Context, ip string) bool {
+	timer := time.NewTimer(loginWait)
+	defer timer.Stop()
+	for {
+		l.mu.Lock()
+		fails := len(l.recent(ip, time.Now()))
+		if fails >= loginMaxFails {
+			l.mu.Unlock()
+			return false
+		}
+		if fails+l.busy[ip] < loginMaxFails {
+			if l.busy == nil {
+				l.busy = map[string]int{}
+			}
+			l.busy[ip]++
+			l.mu.Unlock()
+			return true
+		}
+		if l.freed == nil {
+			l.freed = make(chan struct{})
+		}
+		freed := l.freed
+		l.mu.Unlock()
+		select {
+		case <-freed:
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// done ends an attempt begin reserved. Call failed first if it failed.
+func (l *loginLimiter) done(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.busy[ip]--; l.busy[ip] <= 0 {
+		delete(l.busy, ip)
+	}
+	if l.freed != nil {
+		close(l.freed)
+		l.freed = nil
+	}
+}
+
+// failed records a failure from ip. It reports whether this failure is
+// the one that blocks the address.
+func (l *loginLimiter) failed(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.fail == nil {
@@ -133,6 +208,18 @@ func (l *loginLimiter) failed(ip string, now time.Time) {
 		}
 	}
 	l.fail[ip] = append(l.recent(ip, now), now)
+	return len(l.fail[ip]) == loginMaxFails
+}
+
+// retryAfter is how long until ip may try again.
+func (l *loginLimiter) retryAfter(ip string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	recent := l.recent(ip, now)
+	if len(recent) < loginMaxFails {
+		return time.Second
+	}
+	return recent[len(recent)-loginMaxFails].Add(loginWindow).Sub(now)
 }
 
 func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
@@ -150,12 +237,31 @@ func (l *loginLimiter) recent(ip string, now time.Time) []time.Time {
 	return keep
 }
 
+// tooManyAttempts answers a request from an address with too many
+// failed attempts, saying when to try again.
+func (s *Server) tooManyAttempts(w http.ResponseWriter, ip, msg string) {
+	wait := s.limiter.retryAfter(ip, time.Now())
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": msg})
+}
+
+// serverBusy answers a sign-in the server has no time to check now,
+// because many are being checked already.
+func serverBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": store.ErrBusy.Error()})
+}
+
+// login checks a username and password, and the authenticator app's code for
+// users with two-factor sign-in, and returns a session token. Failed
+// attempts are counted per address: too many block it for 15 minutes.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed logins; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed logins; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -173,21 +279,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
 		return
 	}
+	if errors.Is(err, store.ErrBusy) {
+		serverBusy(w)
+		return
+	}
 	if errors.Is(err, store.ErrBadCode) {
-		s.limiter.failed(ip, time.Now())
+		blocks := s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "two-factor code")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
-		if s.limiter.blocked(ip, time.Now()) {
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
+		if blocks {
 			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
 		}
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
 		return
 	}
 	if errors.Is(err, store.ErrBadLogin) {
-		s.limiter.failed(ip, time.Now())
+		blocks := s.limiter.failed(ip, time.Now())
 		s.audit(r, req.Username, "login.failed", "")
-		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": req.Username})
-		if s.limiter.blocked(ip, time.Now()) {
+		s.publish(events.LoginFailed, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
+		if blocks {
 			// Sent once, when this failure is the one that blocks the address.
 			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip})
 		}
@@ -202,6 +312,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
 
+// logout ends the session the request was made with.
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.Token != "" {
@@ -214,6 +325,89 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// endMySessions signs the user out on every other device, for one who
+// left an app signed in somewhere. This device stays signed in.
+func (s *Server) endMySessions(w http.ResponseWriter, r *http.Request) {
+	p := who(r)
+	if p.UserID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no sessions to end"})
+		return
+	}
+	n, err := s.Store.EndSessions(r.Context(), p.UserID, p.Token)
+	if err != nil {
+		s.internalError(w, "end sessions", err)
+		return
+	}
+	s.audit(r, "", "sessions.end", fmt.Sprintf("%d other sessions", n))
+	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
+}
+
+// endUserSessions signs a user out everywhere, for an admin dealing with
+// a lost laptop or a token that got out. The account itself is unchanged.
+func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	u, err := s.Store.UserByID(r.Context(), id)
+	if !s.userError(w, err) {
+		return
+	}
+	n, err := s.Store.EndSessions(r.Context(), id, "")
+	if err != nil {
+		s.internalError(w, "end sessions", err)
+		return
+	}
+	s.audit(r, "", "sessions.end", fmt.Sprintf("%s: %d sessions", u.Username, n))
+	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
+}
+
+// stepUpWindow is how long after signing in a user may do something
+// that asks for their password again without typing it.
+var stepUpWindow = 10 * time.Minute
+
+// confirmIdentity checks a user's password, and code with two-factor
+// sign-in, again before something that hands out every secret, so a
+// stolen session token alone can't do it. A session started within
+// stepUpWindow has just had them checked. It answers the request and
+// returns false when they are needed and missing or wrong.
+func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, password, code, what string) bool {
+	p := who(r)
+	if p.UserID == 0 || time.Since(p.SignedIn) < stepUpWindow {
+		return true // the bootstrap token, or a sign-in moments ago
+	}
+	if password == "" || p.TwoFactor && strings.TrimSpace(code) == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "enter your password" + map[bool]string{true: " and the code from your authenticator app", false: ""}[p.TwoFactor] + " to " + what,
+			"password_required": true, "two_factor_required": p.TwoFactor})
+		return false
+	}
+	ip := clientIP(r)
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
+		return false
+	}
+	defer s.limiter.done(ip)
+	_, err := s.Store.CheckPassword(r.Context(), p.Name, password)
+	if err == nil && p.TwoFactor {
+		err = s.Store.CheckCode(r.Context(), p.UserID, code)
+	}
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrBusy):
+		serverBusy(w)
+	case errors.Is(err, store.ErrBadLogin), errors.Is(err, store.ErrBadCode):
+		s.limiter.failed(ip, time.Now())
+		s.audit(r, "", "password.confirm_failed", what)
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "your password or code is wrong", "password_required": true, "two_factor_required": p.TwoFactor})
+	default:
+		s.internalError(w, "confirm identity", err)
+	}
+	return false
+}
+
+// me returns the signed-in user's name and role, and whether they have
+// two-factor sign-in.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	writeJSON(w, http.StatusOK, map[string]any{"username": p.Name, "role": p.Role, "two_factor": p.TwoFactor})
@@ -229,10 +423,11 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Current string `json:"current"`
 		New     string `json:"new"`
@@ -246,6 +441,10 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.Store.CheckPassword(r.Context(), p.Name, req.Current)
+	if errors.Is(err, store.ErrBusy) {
+		serverBusy(w)
+		return
+	}
 	if errors.Is(err, store.ErrBadLogin) {
 		s.limiter.failed(ip, time.Now())
 		s.audit(r, "", "password.change_failed", "")
@@ -268,6 +467,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
 
+// listUsers lists every user account.
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.Store.Users(r.Context())
 	if err != nil {
@@ -277,6 +477,8 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
+// addUser adds a user account with a role and, optionally, the cameras it
+// may see.
 func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string     `json:"username"`
@@ -289,11 +491,13 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	setAccess, access, err := decodeAccess(req.Access)
+	_, access, err := decodeAccess(req.Access)
 	if !s.userError(w, err) {
 		return
 	}
-	u, err := s.Store.AddUser(r.Context(), req.Username, req.Password, req.Role)
+	// The access list is saved with the account, so a bad one can't leave
+	// an account behind that sees every camera.
+	u, err := s.Store.AddUserWithAccess(r.Context(), req.Username, req.Password, req.Role, access)
 	if errors.Is(err, store.ErrUsernameTaken) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -301,15 +505,13 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	if !s.userError(w, err) {
 		return
 	}
-	if setAccess && access != nil {
-		if u, err = s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{SetAccess: true, Access: access}); !s.userError(w, err) {
-			return
-		}
-	}
 	s.audit(r, "", "user.add", u.Username+" ("+string(u.Role)+")"+accessNote(u.Access))
 	writeJSON(w, http.StatusCreated, u)
 }
 
+// updateUser changes a user's role, password, cameras or whether the account
+// is disabled, or turns off their two-factor sign-in. Fields left out are
+// kept.
 func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -362,6 +564,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, u)
 }
 
+// deleteUser removes a user account.
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -395,14 +598,23 @@ func (s *Server) userError(w http.ResponseWriter, err error) bool {
 	return false
 }
 
-func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	entries, err := s.Store.AuditLog(r.Context(), limit)
+// MaxViewerClip is the longest recording a user who may not export can
+// fetch from the playback port in one request: the clips the app plays
+// are at most this long.
+const MaxViewerClip = 30 * time.Minute
+
+// viewerClip reports whether a playback request's query asks for no more
+// than MaxViewerClip of recording. Listing recordings asks for none.
+func viewerClip(query string) bool {
+	v, err := url.ParseQuery(query)
 	if err != nil {
-		s.internalError(w, "read audit log", err)
-		return
+		return false
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	if !v.Has("duration") {
+		return true
+	}
+	secs, err := strconv.ParseFloat(v.Get("duration"), 64)
+	return err == nil && secs >= 0 && secs <= MaxViewerClip.Seconds()
 }
 
 // MediaAuthHandler answers MediaMTX's "may this request go ahead?" calls.
@@ -422,6 +634,9 @@ func (s *Server) MediaAuthHandler() http.Handler {
 			Action   string `json:"action"`
 			Path     string `json:"path"`
 			Protocol string `json:"protocol"`
+			// Query is the request's query, such as a recording's
+			// start and duration.
+			Query string `json:"query"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -450,6 +665,14 @@ func (s *Server) MediaAuthHandler() http.Handler {
 				ok = false
 			}
 			if ok && p.Role.AtLeast(store.RoleViewer) && s.mayWatchPath(r.Context(), p, req.Path) {
+				if req.Action == "playback" && !p.Role.AtLeast(store.RoleOperator) && !viewerClip(req.Query) {
+					// Only those who may export take recordings away: a
+					// longer clip from the playback port would be an
+					// export without its record or SHA-256.
+					s.Log.Info("recording download refused", "user", p.Name, "path", req.Path, "query", req.Query)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
 				// HLS asks again for every segment, so only stream
 				// openings (WebRTC, RTSPS) are counted against limits.
 				if req.Action == "read" && (req.Protocol == "webrtc" || req.Protocol == "rtsp") {
@@ -459,6 +682,8 @@ func (s *Server) MediaAuthHandler() http.Handler {
 						return
 					}
 				}
+				// Who watched what is in the audit log.
+				s.auditVideo(r.Context(), p, req.Action, req.Path, req.Query, req.IP)
 				var exp *time.Time
 				if p.Token != "" {
 					if _, e, err := s.Store.UserForToken(r.Context(), token); err == nil {
@@ -484,10 +709,11 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -495,7 +721,10 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	if _, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password); errors.Is(err, store.ErrBadLogin) {
+	if _, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password); errors.Is(err, store.ErrBusy) {
+		serverBusy(w)
+		return
+	} else if errors.Is(err, store.ErrBadLogin) {
 		s.limiter.failed(ip, time.Now())
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "your password is wrong"})
 		return
@@ -523,6 +752,9 @@ func (s *Server) disableTwoFactor(w http.ResponseWriter, r *http.Request) {
 	s.twoFactorCode(w, r, "2fa.disable", s.Store.DisableTwoFactor)
 }
 
+// twoFactorCode checks the signed-in user's authenticator code with
+// apply, which turns two-factor sign-in on or off, and audits it as action.
+// Wrong codes count towards the failed attempts from the address.
 func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action string, apply func(context.Context, int64, string) error) {
 	p := who(r)
 	if p.UserID == 0 {
@@ -530,10 +762,11 @@ func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action st
 		return
 	}
 	ip := clientIP(r)
-	if s.limiter.blocked(ip, time.Now()) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again in 15 minutes"})
+	if !s.limiter.begin(r.Context(), ip) {
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again in 15 minutes")
 		return
 	}
+	defer s.limiter.done(ip)
 	var req struct {
 		Code string `json:"code"`
 	}
@@ -565,3 +798,8 @@ func accessNote(a *store.CameraAccess) string {
 	}
 	return fmt.Sprintf(" %d cameras, groups %q", len(a.Cameras), a.Groups)
 }
+
+// eventUsername is a username someone typed at the sign-in page, as
+// failed sign-in events carry it: anyone can type anything there, so it
+// is cut to 64 characters before it reaches rules, emails and chats.
+func eventUsername(name string) string { return truncate(name, 64) }

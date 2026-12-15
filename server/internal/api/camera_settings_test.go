@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
@@ -119,6 +121,7 @@ func TestCheckEncoderQuality(t *testing.T) {
 // fakeLens is a camera with a motorised lens, rotation and an IR lamp.
 type fakeLens struct {
 	fakeSettings
+	mu sync.Mutex
 }
 
 func (f *fakeLens) Lens(context.Context, store.Camera) (onvif.Lens, error) {
@@ -127,8 +130,52 @@ func (f *fakeLens) Lens(context.Context, store.Camera) (onvif.Lens, error) {
 }
 
 func (f *fakeLens) Focus(_ context.Context, _ store.Camera, action string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.set = append(f.set, "focus "+action)
 	return nil
+}
+
+func (f *fakeLens) actions() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.set, ",")
+}
+
+// A focus move ran until the app sent stop, so an app that lost its
+// connection left the lens running to its end and the camera recording
+// blurred video. Now the server stops it unless another move renews it.
+func TestFocusMoveStopsByItself(t *testing.T) {
+	defer func(d time.Duration) { FocusMoveTimeout = d }(FocusMoveTimeout)
+	FocusMoveTimeout = 100 * time.Millisecond
+	s := newCameraAPI(t)
+	fl := &fakeLens{}
+	s.Settings = fl
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	c := store.Camera{Name: "Gate", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	s.Store.AddCamera(context.Background(), &c)
+	focus := fmt.Sprintf("/api/v1/cameras/%d/settings/focus", c.ID)
+
+	doAs(t, ts, token, "POST", focus, map[string]any{"action": "near"})
+	time.Sleep(FocusMoveTimeout / 2)
+	doAs(t, ts, token, "POST", focus, map[string]any{"action": "near"}) // still held
+	time.Sleep(FocusMoveTimeout * 3 / 4)
+	if got := fl.actions(); got != "focus near,focus near" {
+		t.Fatalf("stopped while still held: %s", got)
+	}
+	time.Sleep(FocusMoveTimeout)
+	if got := fl.actions(); got != "focus near,focus near,focus stop" {
+		t.Fatalf("the move was not stopped: %s", got)
+	}
+
+	// The app's own stop leaves nothing for the server to do.
+	doAs(t, ts, token, "POST", focus, map[string]any{"action": "far"})
+	doAs(t, ts, token, "POST", focus, map[string]any{"action": "stop"})
+	time.Sleep(2 * FocusMoveTimeout)
+	if got := fl.actions(); got != "focus near,focus near,focus stop,focus far,focus stop" {
+		t.Errorf("after the app stopped: %s", got)
+	}
 }
 
 func (f *fakeLens) SetOrientation(_ context.Context, _ store.Camera, mode string, degree int) error {
@@ -143,7 +190,7 @@ func (f *fakeLens) SetIRLamp(_ context.Context, _ store.Camera, state string) er
 
 func TestCameraLens(t *testing.T) {
 	s := newCameraAPI(t)
-	fl := &fakeLens{fakeSettings{picture: onvif.Picture{IRCut: "AUTO"}}}
+	fl := &fakeLens{fakeSettings: fakeSettings{picture: onvif.Picture{IRCut: "AUTO"}}}
 	s.Settings = fl
 	ts := httptest.NewTLSServer(s.Handler())
 	defer ts.Close()

@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import '../ui/theme.dart';
 
 /// Opens a camera's own web page in the browser.
 typedef OpenWebPage = Future<bool> Function(Uri page);
@@ -283,7 +284,7 @@ class _CameraPictureFormState extends State<CameraPictureForm>
               key: key,
               showSelectedIcon: false,
               emptySelectionAllowed: true,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              style: ButtonStyle(visualDensity: compactDensity(context)),
               segments: [
                 for (final m in shown)
                   ButtonSegment(value: m, label: Text(names[match(m)]!)),
@@ -378,9 +379,7 @@ class _CameraPictureFormState extends State<CameraPictureForm>
               const SizedBox(width: _labelWidth, child: Text('Day and night')),
               Expanded(
                 child: SegmentedButton<String>(
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                  ),
+                  style: ButtonStyle(visualDensity: compactDensity(context)),
                   segments: [
                     for (final m in irModes)
                       ButtonSegment(value: m, label: Text(dayNight[m]!)),

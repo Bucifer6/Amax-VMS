@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -73,7 +74,7 @@ func (a *acm) Doors(ctx context.Context) ([]store.SystemDoor, error) {
 }
 
 // Events waits: ACM's REST API has no event feed.
-func (a *acm) Events(ctx context.Context, emit func(Event)) error {
+func (a *acm) Events(ctx context.Context, _ time.Time, emit func(Event)) error {
 	<-ctx.Done()
 	return nil
 }

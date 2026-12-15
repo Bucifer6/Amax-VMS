@@ -1,5 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/cameras.dart';
+import 'package:amax_vms/ui/zones.dart';
 import 'package:amax_vms/ui/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -138,6 +141,87 @@ void main() {
     await tester.pumpAndSettle();
     expect(result!.analytics!.objects, isTrue);
     expect(result!.analytics!.motion, isFalse);
+  });
+
+  /// Opens the zone editor on [zones]; the result is what Done gave.
+  Future<List<Zone>? Function()> openZones(
+    WidgetTester tester,
+    List<Zone> zones,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    List<Zone>? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => result = await showDialog<List<Zone>>(
+              context: context,
+              builder: (_) => ZoneEditorDialog(zones: zones),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    return () => result;
+  }
+
+  Future<void> tapArea(WidgetTester tester, Offset at) async {
+    final area = tester.getRect(find.byKey(const ValueKey('zone-area')));
+    await tester.tapAt(
+      Offset(area.left + area.width * at.dx, area.top + area.height * at.dy),
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+  }
+
+  testWidgets('a tap does not start a ninth zone', (tester) async {
+    final zones = [
+      for (var i = 0; i < 8; i++)
+        Zone(
+          name: 'Zone ${i + 1}',
+          points: [
+            Offset(0.05 + i * 0.1, 0.05),
+            Offset(0.1 + i * 0.1, 0.05),
+            Offset(0.1 + i * 0.1, 0.1),
+          ],
+        ),
+    ];
+    final result = await openZones(tester, zones);
+    await tapArea(tester, const Offset(0.5, 0.6));
+    expect(find.textContaining('Zone 9'), findsNothing);
+    expect(
+      find.text('A camera takes up to 8 zones of up to 32 corners each.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(result()!.length, 8);
+  });
+
+  testWidgets('a full zone takes no more corners from its edges', (
+    tester,
+  ) async {
+    final ring = [
+      for (var i = 0; i < 32; i++)
+        Offset(
+          0.5 + 0.4 * math.cos(i * math.pi / 16),
+          0.5 + 0.4 * math.sin(i * math.pi / 16),
+        ),
+    ];
+    final result = await openZones(tester, [Zone(name: 'Yard', points: ring)]);
+    // Pick the zone by its first corner, then press the dot in the middle
+    // of its first edge.
+    await tapArea(tester, ring[0]);
+    expect(find.text('Yard (32 corners)'), findsOneWidget);
+    await tapArea(tester, edgeMiddle(ring, 0));
+    expect(find.text('Yard (32 corners)'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(result()!.single.points.length, 32);
   });
 
   test('analytics round-trip through JSON', () {

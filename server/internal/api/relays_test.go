@@ -106,24 +106,96 @@ func TestRelays(t *testing.T) {
 	}
 }
 
+// relayLog is a fake output switch that notes each switch.
+type relayLog struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (l *relayLog) switchTo(_ context.Context, cam store.Camera, token string, active bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, fmt.Sprintf("%s %v", token, active))
+	return nil
+}
+
+func (l *relayLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.calls, ",")
+}
+
 func TestPulseTurnsOff(t *testing.T) {
-	fr := &fakeRelays{}
-	if err := pulse(context.Background(), fr, store.Camera{Name: "Gate"}, "1", 0); err != nil {
+	defer func(d time.Duration) { relaySecond = d }(relaySecond)
+	relaySecond = time.Millisecond
+	l := &relayLog{}
+	var saved [][]store.RelayOff
+	var mu sync.Mutex
+	rt := &relayTimers{switchTo: l.switchTo, save: func(_ context.Context, offs []store.RelayOff) error {
+		mu.Lock()
+		defer mu.Unlock()
+		saved = append(saved, offs)
+		return nil
+	}}
+	if err := rt.pulse(context.Background(), store.Camera{ID: 1}, "1", 0); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; ; i++ {
-		fr.mu.Lock()
-		n := len(fr.calls)
-		fr.mu.Unlock()
-		if n == 2 {
-			break
-		}
+	for i := 0; l.String() != "1 true,1 false"; i++ {
 		if i > 1000 {
-			t.Fatalf("calls = %v", fr.calls)
+			t.Fatalf("calls = %s", l)
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if strings.Join(fr.calls, ",") != "Gate 1 true,Gate 1 false" {
-		t.Errorf("calls = %v", fr.calls)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(saved) < 2 || len(saved[0]) != 1 || saved[0][0].Token != "1" || len(saved[len(saved)-1]) != 0 {
+		t.Errorf("saved = %v", saved)
+	}
+}
+
+// Each pulse had its own timer, so a second pulse was cut short when the
+// first one ended, and an output switched on by hand during a pulse was
+// switched off when the pulse ran out. Now one switch-off is kept per
+// output: a later pulse moves it later, and switching by hand cancels it.
+func TestPulsesShareOneSwitchOff(t *testing.T) {
+	defer func(d time.Duration) { relaySecond = d }(relaySecond)
+	relaySecond = 50 * time.Millisecond
+	l := &relayLog{}
+	rt := &relayTimers{switchTo: l.switchTo}
+	ctx := context.Background()
+	gate := store.Camera{ID: 1}
+
+	// Floodlight on for 3 at 0 and again at 2: off at 5, not 3.
+	rt.pulse(ctx, gate, "light", 3)
+	time.Sleep(2 * relaySecond)
+	rt.pulse(ctx, gate, "light", 3)
+	time.Sleep(2 * relaySecond)
+	if got := l.String(); got != "light true,light true" {
+		t.Fatalf("switched off when the first pulse ended: %s", got)
+	}
+	// A shorter pulse doesn't bring the switch-off forward.
+	rt.pulse(ctx, gate, "light", 0)
+	time.Sleep(relaySecond / 2)
+	if strings.Contains(l.String(), "false") {
+		t.Fatalf("a short pulse cut a long one: %s", l)
+	}
+	time.Sleep(3 * relaySecond)
+	if got := l.String(); got != "light true,light true,light true,light false" {
+		t.Fatalf("after the pulses: %s", got)
+	}
+
+	// A gate pulsed open, then latched open by hand, stays open.
+	rt.pulse(ctx, gate, "gate", 1)
+	rt.set(ctx, gate, "gate", true)
+	time.Sleep(3 * relaySecond)
+	if strings.Contains(l.String(), "gate false") {
+		t.Fatalf("the pulse closed a gate latched open: %s", l)
+	}
+
+	// A switch-off kept from before a restart, already due, happens now.
+	rt.resume(store.Camera{ID: 2}, "siren", time.Now().Add(-time.Minute))
+	time.Sleep(relaySecond)
+	if !strings.Contains(l.String(), "siren false") {
+		t.Errorf("a switch-off due during a restart was not made: %s", l)
 	}
 }

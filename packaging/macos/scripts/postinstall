@@ -1,11 +1,13 @@
 #!/bin/sh
-# Sets up and starts the service on a new install; on an upgrade, restarts
-# it with the settings it already has.
+# Sets up and starts the service. On an upgrade, install keeps the
+# service's settings (data and recordings folders, address, retention)
+# and moves a service that ran as root, as earlier releases' did, to its
+# own _amaxvms account. Should that fail, the service is started again as
+# it was. Running this again changes nothing more.
 PLIST=/Library/LaunchDaemons/com.amaxvms.server.plist
-if [ -f "$PLIST" ]; then
+if ! /usr/local/amaxvms/amaxvms install && [ -f "$PLIST" ]; then
   launchctl bootout system/com.amaxvms.server 2>/dev/null || true
-  launchctl bootstrap system "$PLIST"
-else
-  /usr/local/amaxvms/amaxvms install
+  launchctl bootstrap system "$PLIST" || true
+  echo "Amax VMS: the service could not be updated, so it was started again as it was. Try: sudo amaxvms install"
 fi
 exit 0

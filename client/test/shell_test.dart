@@ -1,12 +1,17 @@
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:amax_vms/api/client.dart' show ApiException;
 import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/cameras.dart' show openCamera;
 import 'package:amax_vms/screens/shell.dart';
 import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/views.dart';
+import 'package:amax_vms/ui/command_palette.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'board_test.dart' show FakeSource;
 
@@ -296,6 +301,52 @@ void main() {
     board.dispose();
   });
 
+  testWidgets('tiles say when the video server has stopped', (tester) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    addTearDown(board.dispose);
+    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('tile:cam1_'), findsOneWidget);
+    expect(find.text('The video server has stopped'), findsNothing);
+    board.apply(
+      VmsEvent(
+        id: 'd',
+        type: 'media.down',
+        at: DateTime.now(),
+        data: {'since': DateTime.now().toUtc().toIso8601String()},
+      ),
+    );
+    await tester.pumpAndSettle();
+    // In place of a black picture or the last state it had.
+    expect(find.text('The video server has stopped'), findsOneWidget);
+    expect(find.textContaining('tile:cam1_'), findsNothing);
+    expect(find.text('Rec'), findsNothing);
+
+    // Full size, it says what happens next.
+    openCamera(
+      tester.element(find.byType(HomeShell)),
+      board,
+      admin,
+      videoActions(),
+      1,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('The video server has stopped'), findsOneWidget);
+    expect(
+      find.text('Live video and recording come back when it starts again.'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    board.apply(
+      VmsEvent(id: 'u', type: 'media.up', at: DateTime.now(), data: const {}),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('The video server has stopped'), findsNothing);
+  });
+
   testWidgets('focus shows each camera by state; selecting previews it', (
     tester,
   ) async {
@@ -320,6 +371,88 @@ void main() {
     await tester.tap(find.text('Acknowledge'));
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel(RegExp('Front, Online')), findsOneWidget);
+    board.dispose();
+  });
+
+  testWidgets('focus previews a card only once the pointer rests on it', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
+    await tester.tap(find.text('Focus'));
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    // Sweeping across a card opens nothing.
+    await mouse.moveTo(
+      tester.getCenter(find.bySemanticsLabel(RegExp('Front, Online'))),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('tile:cam1_lo'), findsNothing);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('tile:cam1_lo'), findsNothing);
+    // Resting on it does.
+    await mouse.moveTo(
+      tester.getCenter(find.bySemanticsLabel(RegExp('Front, Online'))),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('tile:cam1_lo'), findsOneWidget);
+    board.dispose();
+  });
+
+  testWidgets('the Live page keeps its camera search across pages', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
+    await tester.enterText(find.byType(TextField), 'Yard');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
+    await tester.tap(find.text('Focus'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find a camera'), findsNothing, reason: 'hidden');
+    await tester.tap(find.text('Live'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Yard'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
+    board.dispose();
+  });
+
+  testWidgets('on a touch screen the camera list scrolls on a swipe', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    Future<Axis?> affinityOn(TargetPlatform platform) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(platform: platform),
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: admin,
+            theme: ThemeChoice(),
+            onLogout: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(); // the theme fades from the last one
+      return tester
+          .widget<Draggable<int>>(find.byType(Draggable<int>).first)
+          .affinity;
+    }
+
+    expect(await affinityOn(TargetPlatform.android), Axis.horizontal);
+    expect(await affinityOn(TargetPlatform.iOS), Axis.horizontal);
+    expect(
+      await affinityOn(TargetPlatform.windows),
+      isNull,
+      reason: 'with a mouse a camera drags any way',
+    );
     board.dispose();
   });
 
@@ -403,6 +536,141 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('full:cam1_hi'), findsOneWidget);
+  });
+
+  testWidgets('the account menu switches to the control room theme', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    final choice = ThemeChoice();
+    await tester.pumpWidget(
+      ValueListenableBuilder(
+        valueListenable: choice,
+        builder: (context, look, _) => MaterialApp(
+          theme: buildTheme(Brightness.light),
+          darkTheme: look.darkTheme(),
+          themeMode: look.mode,
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: admin,
+            theme: choice,
+            onLogout: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Account and settings'));
+    await tester.pumpAndSettle();
+    for (final look in ThemeLook.values) {
+      expect(find.text(look.label), findsOneWidget);
+    }
+    final item = find.ancestor(
+      of: find.text('Control room theme'),
+      matching: find.byType(CheckedPopupMenuItem<String>),
+    );
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(choice.value, ThemeLook.controlRoom);
+    final page = tester.element(find.byType(HomeShell));
+    expect(Theme.of(page).brightness, Brightness.dark);
+    expect(StateColors.read(page), StateColors.controlRoom);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('ui.theme'), 'controlRoom');
+
+    await tester.tap(find.byTooltip('Account and settings'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckedPopupMenuItem<String>>(item).checked, isTrue);
+    await tester.tap(
+      find.ancestor(
+        of: find.text('Light theme'),
+        matching: find.byType(CheckedPopupMenuItem<String>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(choice.value, ThemeLook.light);
+    expect(prefs.getString('ui.theme'), 'light');
+
+    // The command palette offers it too.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(CommandPalette),
+        matching: find.byType(TextField),
+      ),
+      'control room',
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(choice.value, ThemeLook.controlRoom);
+    board.dispose();
+  });
+
+  testWidgets('the account menu signs out everywhere else', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    setSize(tester, const Size(1400, 900));
+    final (board, views, _) = await setUpBoard();
+    var calls = 0;
+    final answers = <Object>[
+      3,
+      0,
+      const ApiException(500, 'database is locked'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: HomeShell(
+          board: board,
+          views: views,
+          user: admin,
+          theme: ThemeChoice(),
+          onLogout: () {},
+          onEndOtherSessions: () async {
+            final a = answers[calls++];
+            if (a is Exception) throw a;
+            return a as int;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> choose({bool confirm = true}) async {
+      await tester.tap(find.byTooltip('Account and settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign out everywhere else'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sign out everywhere else?'), findsOneWidget);
+      expect(find.textContaining('This one stays signed in'), findsOneWidget);
+      await tester.tap(find.text(confirm ? 'Sign out others' : 'Cancel'));
+      await tester.pumpAndSettle();
+    }
+
+    await choose(confirm: false);
+    expect(calls, 0);
+    await choose();
+    expect(calls, 1);
+    expect(find.text('Signed out 3 other sessions.'), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(find.byType(HomeShell)))
+        .removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    await choose();
+    expect(find.text('No other device was signed in.'), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(find.byType(HomeShell)))
+        .removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    await choose();
+    expect(
+      find.text('Other devices are still signed in: database is locked'),
+      findsOneWidget,
+    );
   });
 }
 

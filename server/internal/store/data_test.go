@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -23,13 +24,17 @@ func TestDataRecords(t *testing.T) {
 	if err := s.AddData(ctx, &DataRecord{SourceID: 1}); err == nil {
 		t.Error("empty record saved")
 	}
-	for q, want := range map[DataQuery]int{
-		{}: 2, {Text: "ab12_"}: 1, {Text: "%"}: 0, {CameraID: 3}: 1, {CameraID: 9}: 0,
-		{From: time.Now().Add(-time.Hour)}: 1, {Before: d.ID}: 1,
+	for _, c := range []struct {
+		q    DataQuery
+		want int
+	}{
+		{DataQuery{}, 2}, {DataQuery{Text: "ab12_"}, 1}, {DataQuery{Text: "%"}, 0}, {DataQuery{CameraID: 3}, 1}, {DataQuery{CameraID: 9}, 0},
+		{DataQuery{From: time.Now().Add(-time.Hour)}, 1}, {DataQuery{Before: d.ID}, 1},
+		{DataQuery{Only: Restriction{2, 7}}, 1}, {DataQuery{Only: Restriction{7}}, 0}, {DataQuery{Only: Restriction{}}, 0},
 	} {
-		got, err := s.Data(ctx, q)
-		if err != nil || len(got) != want {
-			t.Errorf("%+v: %d records (%v), want %d", q, len(got), err, want)
+		got, err := s.Data(ctx, c.q)
+		if err != nil || len(got) != c.want {
+			t.Errorf("%+v: %d records (%v), want %d", c.q, len(got), err, c.want)
 		}
 	}
 	if n, _ := s.PruneData(ctx, time.Now().Add(-24*time.Hour)); n != 1 {
@@ -70,5 +75,26 @@ func TestAxisStyleRules(t *testing.T) {
 	tr := Rule{When: RuleTrigger{Event: RuleTime, Times: []string{"18:00"}, Schedule: &RuleSchedule{Days: []int{1}}}}
 	if !tr.AtTime(time.Date(2026, 12, 14, 18, 0, 30, 0, time.UTC)) || tr.AtTime(time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)) {
 		t.Error("AtTime")
+	}
+}
+
+// TestDataPagesForRestrictedUsers checks that records of other cameras
+// don't use up a restricted user's page, which made it look as if there
+// were no more.
+func TestDataPagesForRestrictedUsers(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	mine := DataRecord{SourceID: 1, Text: "gate", Cameras: []int64{1}}
+	if err := s.AddData(ctx, &mine); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		if err := s.AddData(ctx, &DataRecord{SourceID: 1, Text: "yard " + strconv.Itoa(i), Cameras: []int64{2}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.Data(ctx, DataQuery{Limit: 3, Only: Restriction{1}})
+	if err != nil || len(got) != 1 || got[0].ID != mine.ID {
+		t.Fatalf("got %+v (%v), want the gate record on the first page", got, err)
 	}
 }

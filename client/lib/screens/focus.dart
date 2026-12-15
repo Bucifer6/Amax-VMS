@@ -1,8 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/theme.dart';
@@ -38,6 +38,29 @@ class FocusPage extends StatefulWidget {
 class _FocusPageState extends State<FocusPage> {
   int? _hovered;
   int? _selected;
+
+  /// A camera's live preview starts only once the pointer rests on its
+  /// card, so sweeping across the grid doesn't open a stream for every
+  /// card it crosses.
+  static const hoverDelay = Duration(milliseconds: 400);
+  Timer? _hovering;
+
+  void _hover(int? id) {
+    _hovering?.cancel();
+    if (id == null) {
+      if (_hovered != null) setState(() => _hovered = null);
+      return;
+    }
+    _hovering = Timer(hoverDelay, () {
+      if (mounted) setState(() => _hovered = id);
+    });
+  }
+
+  @override
+  void dispose() {
+    _hovering?.cancel();
+    super.dispose();
+  }
 
   /// Shows only cameras in this state; null shows all.
   Attention? _only;
@@ -137,9 +160,7 @@ class _FocusPageState extends State<FocusPage> {
                           StatusGrid(
                             tiles: e.value,
                             selected: _selected,
-                            onHover: widget.wide
-                                ? (id) => setState(() => _hovered = id)
-                                : null,
+                            onHover: widget.wide ? _hover : null,
                             onTap: _pick,
                           ),
                         ],
@@ -167,6 +188,7 @@ class _FocusPageState extends State<FocusPage> {
                       onClose: _selected == null
                           ? null
                           : () => setState(() {
+                              _hovering?.cancel();
                               _selected = null;
                               _hovered = null;
                             }),
@@ -405,24 +427,35 @@ class _AreaHeading extends StatelessWidget {
             width: 4,
             height: 16,
             decoration: BoxDecoration(
-              color: AmaxBrand.gold,
-              borderRadius: BorderRadius.circular(2),
+              color: Theme.of(context).colorScheme.primary,
+              borderRadius: BorderRadius.circular(Space.xxs),
             ),
           ),
-          const SizedBox(width: 8),
-          Text(
-            name.toUpperCase(),
-            style: theme.textTheme.labelLarge?.copyWith(letterSpacing: 1.1),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            alarms > 0
-                ? '${tiles.length} cameras · $alarms in alarm'
-                : '${tiles.length} ${tiles.length == 1 ? 'camera' : 'cameras'}',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: alarms > 0
-                  ? StateColors.read(context).alarm
-                  : theme.colorScheme.onSurfaceVariant,
+          const SizedBox(width: Space.sm),
+          // The count goes under the name when both don't fit.
+          Expanded(
+            child: Wrap(
+              spacing: Space.sm,
+              runSpacing: Space.xxs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  name.toUpperCase(),
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                Text(
+                  alarms > 0
+                      ? '${tiles.length} cameras · $alarms in alarm'
+                      : '${tiles.length} ${tiles.length == 1 ? 'camera' : 'cameras'}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: alarms > 0
+                        ? StateColors.read(context).alarm
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -659,7 +692,7 @@ class _AttentionList extends StatelessWidget {
       ),
     );
     Widget row(Alarm a) {
-      final color = priorityColor(context, eventPriority(a.kind));
+      final color = priorityColor(context, a.priority);
       final name = a.cameraId == 0
           ? alarmSourceLabel(a.source)
           : board.tile(a.cameraId)?.name ?? 'Camera ${a.cameraId}';

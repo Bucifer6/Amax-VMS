@@ -1,0 +1,236 @@
+: connected
+
+id: 0d99de131edac50d
+event: alarm_settings.changed
+data: {"id":"0d99de131edac50d","type":"alarm_settings.changed","at":"2026-12-14T00:19:57.127927681Z"}
+
+id: 41ee5a8c76a88764
+event: alarm.started
+data: {"id":"41ee5a8c76a88764","type":"alarm.started","at":"2026-12-14T00:19:57.184362826Z","camera_id":1,"data":{"alarm_id":1,"by":"sam","kind":"manual","priority":4,"source":"Raised by sam: Man climbing the gate"}}
+
+id: 97a109821a900f29
+event: alarm.ended
+data: {"id":"97a109821a900f29","type":"alarm.ended","at":"2026-12-14T00:19:57.185515331Z","camera_id":1,"data":{"alarm_id":1,"kind":"manual","priority":4,"source":"Raised by sam: Man climbing the gate","started_at":"2026-12-14T00:19:57.183Z"}}
+
+id: c4e54042e54ec940
+event: alarm.started
+data: {"id":"c4e54042e54ec940","type":"alarm.started","at":"2026-12-14T00:19:57.246101339Z","camera_id":2,"data":{"alarm_id":2,"by":"sam","kind":"manual","priority":4,"source":"Raised by sam: Van reversing into the shutter"}}
+
+id: 049a06614b187aa4
+event: alarm.ended
+data: {"id":"049a06614b187aa4","type":"alarm.ended","at":"2026-12-14T00:19:57.246987341Z","camera_id":2,"data":{"alarm_id":2,"kind":"manual","priority":4,"source":"Raised by sam: Van reversing into the shutter","started_at":"2026-12-14T00:19:57.244Z"}}
+
+id: 52edd562f2892617
+event: alarm.started
+data: {"id":"52edd562f2892617","type":"alarm.started","at":"2026-12-14T00:19:57.289044082Z","camera_id":1,"data":{"alarm_id":3,"by":"sam","kind":"manual","priority":4,"source":"Raised by sam"}}
+
+id: a39995558dc33179
+event: alarm.ended
+data: {"id":"a39995558dc33179","type":"alarm.ended","at":"2026-12-14T00:19:57.28961138Z","camera_id":1,"data":{"alarm_id":3,"kind":"manual","priority":4,"source":"Raised by sam","started_at":"2026-12-14T00:19:57.288Z"}}
+
+id: b9438c03b4fceb7b
+event: alarm.started
+data: {"id":"b9438c03b4fceb7b","type":"alarm.started","at":"2026-12-14T00:19:57.32527351Z","camera_id":2,"data":{"alarm_id":4,"by":"sam","kind":"manual","priority":4,"source":"Raised by sam"}}
+
+id: 6d9797cd86fa4590
+event: alarm.ended
+data: {"id":"6d9797cd86fa4590","type":"alarm.ended","at":"2026-12-14T00:19:57.326229957Z","camera_id":2,"data":{"alarm_id":4,"kind":"manual","priority":4,"source":"Raised by sam","started_at":"2026-12-14T00:19:57.322Z"}}
+
+id: c655f3079dbfa0f1
+event: alarm.claimed
+data: {"id":"c655f3079dbfa0f1","type":"alarm.claimed","at":"2026-12-14T00:19:57.379973654Z","camera_id":1,"data":{"alarm_id":1,"by":"sam","kind":"manual","priority":4}}
+
+id: a343b43212439443
+event: alarm.note
+data: {"id":"a343b43212439443","type":"alarm.note","at":"2026-12-14T00:19:57.452656806Z","camera_id":1,"data":{"alarm_id":1,"by":"sam","kind":"manual","note_id":2,"priority":4,"text":"Police called, ref 4471"}}
+
+id: bb4b88ea8e3f04bc
+event: alarm.snoozed
+data: {"id":"bb4b88ea8e3f04bc","type":"alarm.snoozed","at":"2026-12-14T00:19:57.497846274Z","camera_id":2,"data":{"alarm_id":2,"by":"sam","kind":"manual","minutes":15,"note":"Driver known, back in 15","priority":4,"until":"2026-12-14T00:34:57.491Z"}}
+
+id: aa82e3133201a0a1
+event: alarm.claimed
+data: {"id":"aa82e3133201a0a1","type":"alarm.claimed","at":"2026-12-14T00:19:57.650410514Z","camera_id":1,"data":{"alarm_id":3,"by":"jo","kind":"manual","priority":4}}
+
+id: 1bfc17e721d40a93
+event: alarm.forwarded
+data: {"id":"1bfc17e721d40a93","type":"alarm.forwarded","at":"2026-12-14T00:19:57.650413773Z","camera_id":1,"data":{"alarm_id":3,"by":"sam","kind":"manual","note":"Jo has the gate camera on the wall","priority":4,"to":"jo"}}
+
+id: cd9aba2416941037
+event: alarm.note
+data: {"id":"cd9aba2416941037","type":"alarm.note","at":"2026-12-14T00:19:57.741044688Z","camera_id":1,"data":{"alarm_id":3,"by":"jo","kind":"manual","note_id":5,"priority":4,"text":"Checked on the wall, all clear"}}
+
+id: dcde518ec3e88401
+event: alarm.acknowledged
+data: {"id":"dcde518ec3e88401","type":"alarm.acknowledged","at":"2026-12-14T00:19:57.741047662Z","camera_id":1,"data":{"alarm_id":3,"by":"jo","kind":"manual","priority":4}}
+
+id: 6eed98624c0de7ce
+event: alarm.note
+data: {"id":"6eed98624c0de7ce","type":"alarm.note","at":"2026-12-14T00:19:57.74205497Z","camera_id":2,"data":{"alarm_id":4,"by":"jo","kind":"manual","note_id":6,"priority":4,"text":"Checked on the wall, all clear"}}
+
+id: ccd3d3e9680254a3
+event: alarm.acknowledged
+data: {"id":"ccd3d3e9680254a3","type":"alarm.acknowledged","at":"2026-12-14T00:19:57.742057465Z","camera_id":2,"data":{"alarm_id":4,"by":"jo","kind":"manual","priority":4}}
+
+id: 7da8b50ab6ea69d1
+event: alarm.acknowledged
+data: {"id":"7da8b50ab6ea69d1","type":"alarm.acknowledged","at":"2026-12-14T00:19:57.825264358Z","camera_id":1,"data":{"alarm_id":1,"by":"sam","kind":"manual","priority":4}}
+
+id: 80741381ea692e4c
+event: alarm.resolved
+data: {"id":"80741381ea692e4c","type":"alarm.resolved","at":"2026-12-14T00:19:57.825656228Z","camera_id":1,"data":{"alarm_id":1,"by":"sam","disposition":"genuine","kind":"manual","note":"Police attended, man arrested","priority":4}}
+
+id: 405c8da2d718e31f
+event: alarm.note
+data: {"id":"405c8da2d718e31f","type":"alarm.note","at":"2026-12-14T00:19:57.875381782Z","camera_id":2,"data":{"alarm_id":2,"by":"sam","kind":"manual","note_id":9,"priority":4,"text":"Van gone"}}
+
+id: 1486bbf22fb21dae
+event: alarm.acknowledged
+data: {"id":"1486bbf22fb21dae","type":"alarm.acknowledged","at":"2026-12-14T00:19:57.875384649Z","camera_id":2,"data":{"alarm_id":2,"by":"sam","kind":"manual","priority":4}}
+
+id: a9228544e66d15bd
+event: alarm.started
+data: {"id":"a9228544e66d15bd","type":"alarm.started","at":"2026-12-14T00:19:57.986358007Z","camera_id":2,"data":{"alarm_id":5,"by":"sam","kind":"manual","priority":4,"source":"Raised by sam: Gate left open"}}
+
+id: 02c305df5cc02286
+event: alarm.ended
+data: {"id":"02c305df5cc02286","type":"alarm.ended","at":"2026-12-14T00:19:57.98714676Z","camera_id":2,"data":{"alarm_id":5,"kind":"manual","priority":4,"source":"Raised by sam: Gate left open","started_at":"2026-12-14T00:19:57.985Z"}}
+
+id: 95fdb1cc743038d2
+event: alarm.snoozed
+data: {"id":"95fdb1cc743038d2","type":"alarm.snoozed","at":"2026-12-14T00:19:58.031941775Z","camera_id":2,"data":{"alarm_id":5,"by":"sam","kind":"manual","minutes":5,"note":"","priority":4,"until":"2026-12-14T00:24:58.03Z"}}
+
+id: 39103d5491d97edc
+event: alarm.snoozed
+data: {"id":"39103d5491d97edc","type":"alarm.snoozed","at":"2026-12-14T00:19:58.049779529Z","camera_id":2,"data":{"alarm_id":5,"by":"sam","kind":"manual","minutes":0,"note":"Back on the list","priority":4}}
+
+id: c6c27b0ceca7481b
+event: alarm.acknowledged
+data: {"id":"c6c27b0ceca7481b","type":"alarm.acknowledged","at":"2026-12-14T00:19:58.108294003Z","camera_id":2,"data":{"alarm_id":5,"by":"sam","kind":"manual","priority":4}}
+
+id: 50f69da3537d1b6b
+event: alarm.resolved
+data: {"id":"50f69da3537d1b6b","type":"alarm.resolved","at":"2026-12-14T00:19:58.108973615Z","camera_id":2,"data":{"alarm_id":5,"by":"sam","disposition":"false_environment","kind":"manual","note":"Wind blew the gate","priority":4}}
+
+id: ae7c00156dee9dcb
+event: alarm.started
+data: {"id":"ae7c00156dee9dcb","type":"alarm.started","at":"2026-12-14T00:19:58.121904018Z","camera_id":1,"data":{"alarm_id":6,"by":"sam","kind":"manual","priority":4,"source":"Raised by sam: Smoke seen near the bins"}}
+
+id: d1f512560947fee3
+event: alarm.ended
+data: {"id":"d1f512560947fee3","type":"alarm.ended","at":"2026-12-14T00:19:58.122512781Z","camera_id":1,"data":{"alarm_id":6,"kind":"manual","priority":4,"source":"Raised by sam: Smoke seen near the bins","started_at":"2026-12-14T00:19:58.121Z"}}
+
+id: f6b5d0121e92be15
+event: bookmark.added
+data: {"id":"f6b5d0121e92be15","type":"bookmark.added","at":"2026-12-14T00:19:58.171261023Z","camera_id":1,"data":{"by":"sam","id":1,"note":"Incident #1: Break-in at the front gate","start":"2026-12-14T00:19:57.183Z"}}
+
+id: 10c135d3965f4006
+event: bookmark.added
+data: {"id":"10c135d3965f4006","type":"bookmark.added","at":"2026-12-14T00:19:58.171292351Z","camera_id":1,"data":{"by":"sam","id":2,"note":"Incident #1: Break-in at the front gate","start":"2026-12-14T00:19:57.288Z"}}
+
+id: bd7d7e2138b77488
+event: incident.created
+data: {"id":"bd7d7e2138b77488","type":"incident.created","at":"2026-12-14T00:19:58.171359296Z","data":{"by":"sam","cameras":[1],"incident_id":1,"owner":"sam","priority":4,"status":"open","title":"Break-in at the front gate"}}
+
+id: dac6b93b9656b72b
+event: incident.changed
+data: {"id":"dac6b93b9656b72b","type":"incident.changed","at":"2026-12-14T00:19:58.264821352Z","data":{"by":"sam","cameras":[1],"change":"item_added","incident_id":1,"item_id":3,"item_type":"note","owner":"sam","priority":4,"status":"open","title":"Break-in at the front gate"}}
+
+id: d904676de3a8fe27
+event: bookmark.added
+data: {"id":"d904676de3a8fe27","type":"bookmark.added","at":"2026-12-14T00:19:58.28307923Z","camera_id":2,"data":{"by":"sam","id":3,"note":"Incident #1: Break-in at the front gate","start":"2026-12-14T00:09:58Z"}}
+
+id: 1e4f9d0215b2f1b8
+event: incident.changed
+data: {"id":"1e4f9d0215b2f1b8","type":"incident.changed","at":"2026-12-14T00:19:58.283487727Z","data":{"by":"sam","cameras":[1,2],"change":"item_added","incident_id":1,"item_id":4,"item_type":"clip","owner":"sam","priority":4,"status":"open","title":"Break-in at the front gate"}}
+
+id: 07de85703da272d5
+event: bookmark.added
+data: {"id":"07de85703da272d5","type":"bookmark.added","at":"2026-12-14T00:19:58.355966916Z","camera_id":1,"data":{"by":"sam","id":4,"note":"Man at the gate","start":"2026-12-14T00:09:58Z"}}
+
+id: 2545feb91dce7381
+event: incident.changed
+data: {"id":"2545feb91dce7381","type":"incident.changed","at":"2026-12-14T00:19:58.413124704Z","data":{"by":"sam","cameras":[1,2],"change":"item_added","incident_id":1,"item_id":5,"item_type":"bookmark","owner":"sam","priority":4,"status":"open","title":"Break-in at the front gate"}}
+
+id: 8a6a518b84ebc6db
+event: incident.closed
+data: {"id":"8a6a518b84ebc6db","type":"incident.closed","at":"2026-12-14T00:19:58.550829842Z","data":{"by":"sam","cameras":[1,2],"incident_id":1,"owner":"sam","priority":4,"status":"closed","title":"Break-in at the front gate"}}
+
+id: 02832ea45c3e2a28
+event: incident.changed
+data: {"id":"02832ea45c3e2a28","type":"incident.changed","at":"2026-12-14T00:19:58.61979604Z","data":{"by":"sam","cameras":[1,2],"change":"reopened","incident_id":1,"owner":"jo","previous_owner":"sam","priority":4,"status":"open","title":"Break-in at the front gate"}}
+
+id: fdaee26dd4c7bb12
+event: incident.changed
+data: {"id":"fdaee26dd4c7bb12","type":"incident.changed","at":"2026-12-14T00:19:58.718671961Z","data":{"by":"jo","cameras":[1,2],"change":"item_removed","incident_id":1,"item_id":5,"item_type":"bookmark","owner":"jo","priority":4,"status":"open","title":"Break-in at the front gate"}}
+
+id: 1ab91c4d0f2cc4fb
+event: incident.created
+data: {"id":"1ab91c4d0f2cc4fb","type":"incident.created","at":"2026-12-14T00:19:58.731348193Z","data":{"by":"jo","cameras":[],"incident_id":2,"owner":"jo","priority":2,"status":"open","title":"Test incident"}}
+
+id: 0b236df9baeef6f7
+event: incident.changed
+data: {"id":"0b236df9baeef6f7","type":"incident.changed","at":"2026-12-14T00:19:58.804303386Z","data":{"by":"admin","cameras":[],"change":"deleted","incident_id":2,"owner":"jo","priority":2,"status":"open","title":"Test incident"}}
+
+: ping
+
+: ping
+
+id: c85084e3cd06395e
+event: health.problem
+data: {"id":"c85084e3cd06395e","type":"health.problem","at":"2026-12-14T00:20:49.212320694Z","data":{"area":"time","detail":"No time service keeps this computer's clock in step, so it drifts, and the cameras kept on it drift with it. Recordings and events then carry the wrong time. Turn on the computer's time service and give it a time server it can reach.","key":"time.server","severity":"warning","since":"2026-12-14T00:19:49.211162293Z","title":"The server's clock is not kept right"}}
+
+id: 795911062aa8de77
+event: alarm.started
+data: {"id":"795911062aa8de77","type":"alarm.started","at":"2026-12-14T00:21:00.212361731Z","camera_id":2,"data":{"alarm_id":7,"kind":"person","priority":2,"source":"VideoSource_1"}}
+
+id: df9d8877d9c0095b
+event: alarm.ended
+data: {"id":"df9d8877d9c0095b","type":"alarm.ended","at":"2026-12-14T00:21:00.212361731Z","camera_id":2,"data":{"alarm_id":7,"kind":"person","priority":2,"source":"VideoSource_1","started_at":"2026-12-14T00:21:00.212Z"}}
+
+: ping
+
+id: 443ab8772d8e7519
+event: alarm.escalated
+data: {"id":"443ab8772d8e7519","type":"alarm.escalated","at":"2026-12-14T00:21:19.211088134Z","camera_id":1,"data":{"alarm_id":6,"escalations":1,"kind":"manual","priority":4,"source":"Raised by sam: Smoke seen near the bins","started_at":"2026-12-14T00:19:58.121Z","waiting_seconds":81}}
+
+: ping
+
+id: f541986b0c11359d
+event: health.problem
+data: {"id":"f541986b0c11359d","type":"health.problem","at":"2026-12-14T00:21:49.213788423Z","data":{"area":"server","detail":"The media server (MediaMTX) is not installed beside the server, so no camera can show live video or record.","key":"media.missing","severity":"critical","since":"2026-12-14T00:20:19.211504203Z","title":"Live video and recording are off"}}
+
+id: ad86c96134cbcc35
+event: health.problem
+data: {"id":"ad86c96134cbcc35","type":"health.problem","at":"2026-12-14T00:21:49.21379446Z","data":{"area":"integrations","cameras":[],"detail":"Its points can't change and its alarms won't come in. The server keeps trying to reconnect. Last error: dial tcp 127.0.0.1:18883: connect: connection refused.","integration_id":2,"key":"integration.disconnected:2","severity":"warning","since":"2026-12-14T00:20:19.211504203Z","title":"Site broker is not connected"}}
+
+id: 3af3cd2c5f31bbf0
+event: health.problem
+data: {"id":"3af3cd2c5f31bbf0","type":"health.problem","at":"2026-12-14T00:21:49.213797142Z","data":{"area":"backup","detail":"Make one in Settings, Backup, and keep it off the server, so the server can be set up again quickly if its disk fails.","key":"backup.none","severity":"warning","since":"2026-12-14T00:20:19.211504203Z","title":"The settings have never been backed up"}}
+
+id: 431adb2236a1d608
+event: alarm.started
+data: {"id":"431adb2236a1d608","type":"alarm.started","at":"2026-12-14T00:22:00.248611974Z","camera_id":2,"data":{"alarm_id":8,"kind":"person","priority":2,"source":"VideoSource_1"}}
+
+id: 1b269e72cea8a589
+event: alarm.ended
+data: {"id":"1b269e72cea8a589","type":"alarm.ended","at":"2026-12-14T00:22:00.248611974Z","camera_id":2,"data":{"alarm_id":8,"kind":"person","priority":2,"source":"VideoSource_1","started_at":"2026-12-14T00:22:00.248Z"}}
+
+: ping
+
+: ping
+
+id: feb683c26450824b
+event: health.problem
+data: {"id":"feb683c26450824b","type":"health.problem","at":"2026-12-14T00:22:49.212271388Z","data":{"area":"integrations","cameras":[],"detail":"Nothing has come from it for 2 minutes, and it should send something at least every 1 minute. Check the panel or system and its link.","integration_id":1,"key":"integration.silent:1","severity":"warning","since":"2026-12-14T00:19:58.973Z","title":"Fire panel gateway has gone quiet"}}
+
+id: 905f9bdff4345d69
+event: alarm.escalated
+data: {"id":"905f9bdff4345d69","type":"alarm.escalated","at":"2026-12-14T00:22:49.210352728Z","camera_id":1,"data":{"alarm_id":6,"escalations":2,"kind":"manual","priority":4,"source":"Raised by sam: Smoke seen near the bins","started_at":"2026-12-14T00:19:58.121Z","waiting_seconds":171}}
+
+id: 149d95ea6c6ce3c6
+event: alarm.acknowledged
+data: {"id":"149d95ea6c6ce3c6","type":"alarm.acknowledged","at":"2026-12-14T00:22:50.658317286Z","camera_id":1,"data":{"alarm_id":6,"by":"sam","kind":"manual","priority":4}}
+
+: ping
+

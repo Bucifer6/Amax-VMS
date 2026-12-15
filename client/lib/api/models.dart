@@ -4,6 +4,8 @@ library;
 import 'dart:math' show max;
 import 'dart:ui' show Offset, Rect;
 
+import 'event_prefs.dart' show eventPriority;
+
 class User {
   const User({
     required this.id,
@@ -575,18 +577,44 @@ class StreamStatus {
 
 /// The server's stream status, or [available] false when it has no media server.
 class ServerStatus {
-  const ServerStatus({required this.available, required this.streams});
+  const ServerStatus({
+    required this.available,
+    required this.streams,
+    this.stopped = const {},
+    this.checkedAt,
+  });
 
+  /// Whether the server has a media server at all.
   final bool available;
   final List<StreamStatus> streams;
 
-  factory ServerStatus.fromJson(Map<String, dynamic> j) => ServerStatus(
-    available: j['available'] as bool? ?? false,
-    streams: [
-      for (final s in (j['streams'] as List? ?? const []))
-        StreamStatus.fromJson(s as Map<String, dynamic>),
-    ],
-  );
+  /// The servers whose media server has stopped answering, by the id
+  /// offset of their cameras (0 for a server on its own, and for the home
+  /// server of a fleet): their cameras show no live video and don't
+  /// record. Empty while every media server runs, and for servers before
+  /// 0.19, which don't say.
+  final Set<int> stopped;
+
+  /// When the media server last answered; null if it never has since the
+  /// server started, and for servers before 0.19.
+  final DateTime? checkedAt;
+
+  /// Whether every media server answers.
+  bool get running => stopped.isEmpty;
+
+  factory ServerStatus.fromJson(Map<String, dynamic> j) {
+    final available = j['available'] as bool? ?? false;
+    return ServerStatus(
+      available: available,
+      streams: [
+        for (final s in (j['streams'] as List? ?? const []))
+          StreamStatus.fromJson(s as Map<String, dynamic>),
+      ],
+      // From 0.19; older servers don't say, so it is taken as running.
+      stopped: available && j['running'] == false ? const {0} : const {},
+      checkedAt: DateTime.tryParse(j['checked_at'] as String? ?? '')?.toLocal(),
+    );
+  }
 }
 
 /// Something that happened on the server, such as a camera going offline.
@@ -844,11 +872,20 @@ class ExportRecord {
     required this.at,
     this.stream = 'hi',
     this.bytes = 0,
+    this.id = 0,
+    this.cameraId = 0,
+    this.sha256 = '',
   });
 
   final String cameraName, stream, by;
   final DateTime start, end, at;
   final int bytes;
+
+  /// The export's id and camera, 0 when the server did not say.
+  final int id, cameraId;
+
+  /// The file's SHA-256 as 64 hex digits; empty when not sent.
+  final String sha256;
 
   factory ExportRecord.fromJson(Map<String, dynamic> j) => ExportRecord(
     cameraName: j['camera_name'] as String? ?? '',
@@ -858,6 +895,9 @@ class ExportRecord {
     at: DateTime.parse(j['at'] as String),
     stream: j['stream'] as String? ?? 'hi',
     bytes: (j['bytes'] as num?)?.toInt() ?? 0,
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    sha256: j['sha256'] as String? ?? '',
   );
 }
 
@@ -927,6 +967,18 @@ class Alarm {
     this.ruleId = 0,
     this.notes = const [],
     this.plan = const [],
+    this._priority = 0,
+    this.resolved,
+    this.resolvedBy = '',
+    this.disposition = '',
+    this.snoozedUntil,
+    this.snoozedBy = '',
+    this.escalated,
+    this.escalations = 0,
+    this.forwardedTo = '',
+    this.history = const [],
+    this.lifecycle = false,
+    this.startedText = '',
   });
 
   final int id;
@@ -938,6 +990,11 @@ class Alarm {
   /// Which input or detector, when the camera has several.
   final String source;
   final DateTime started;
+
+  /// [started] exactly as the server wrote it, so asking for the alarms
+  /// before this one sends back the very same moment; empty for an alarm
+  /// not read from a server.
+  final String startedText;
 
   /// Null while the alarm is still active.
   final DateTime? ended;
@@ -958,11 +1015,69 @@ class Alarm {
   final List<AlarmNote> notes;
   final List<String> plan;
 
+  /// The priority the server gave it, 0 when it gave none.
+  final int _priority;
+
+  /// How urgent it is, 1 (low) to 4 (critical). The server sets it when
+  /// the alarm starts; servers before 0.19 send none, so the kind's usual
+  /// priority stands in.
+  int get priority =>
+      _priority > 0 ? (_priority > 4 ? 4 : _priority) : eventPriority(kind);
+
+  /// When someone resolved it, who, and the outcome code they chose
+  /// (empty for none).
+  final DateTime? resolved;
+  final String resolvedBy;
+  final String disposition;
+
+  /// While snoozed: when it comes back by itself, and who snoozed it.
+  final DateTime? snoozedUntil;
+  final String snoozedBy;
+
+  /// When it last escalated for waiting too long, and how many times.
+  final DateTime? escalated;
+  final int escalations;
+
+  /// Who it was forwarded to, while they still hold it.
+  final String forwardedTo;
+
+  /// Everything done to it, oldest first: taken, let go, acknowledged,
+  /// resolved, snoozed, forwarded, escalated and notes. Only a single
+  /// alarm read from a 0.19 or later server carries it.
+  final List<AlarmNote> history;
+
+  /// Whether its server can resolve, snooze and forward alarms (0.19 and
+  /// later).
+  final bool lifecycle;
+
   bool get active => ended == null;
 
   /// Motion and analytics detections are shown but need no
   /// acknowledgement; tampering and inputs do.
   bool get needsAck => !isActivityKind(kind) && acked == null;
+
+  /// Snoozed now: set aside for a while, not yet acknowledged.
+  bool get snoozed {
+    final until = snoozedUntil;
+    return until != null &&
+        acked == null &&
+        resolved == null &&
+        until.isAfter(DateTime.now());
+  }
+
+  /// Waiting in the queue: it needs acknowledging and isn't snoozed.
+  bool get waiting => needsAck && !snoozed;
+
+  /// Where it is in its handling now, as the server judges it.
+  AlarmState get state => resolved != null
+      ? AlarmState.resolved
+      : acked != null
+      ? AlarmState.acknowledged
+      : snoozed
+      ? AlarmState.snoozed
+      : claimedBy.isNotEmpty
+      ? AlarmState.inHand
+      : AlarmState.waiting;
 
   /// The same alarm under other ids, as the app shows alarms from
   /// several servers together.
@@ -972,6 +1087,7 @@ class Alarm {
     kind: kind,
     source: source,
     started: started,
+    startedText: startedText,
     ended: ended,
     acked: acked,
     ackedBy: ackedBy,
@@ -980,6 +1096,17 @@ class Alarm {
     ruleId: ruleId,
     notes: notes,
     plan: plan,
+    priority: _priority,
+    resolved: resolved,
+    resolvedBy: resolvedBy,
+    disposition: disposition,
+    snoozedUntil: snoozedUntil,
+    snoozedBy: snoozedBy,
+    escalated: escalated,
+    escalations: escalations,
+    forwardedTo: forwardedTo,
+    history: history,
+    lifecycle: lifecycle,
   );
 
   Alarm copyWith({
@@ -988,25 +1115,70 @@ class Alarm {
     String? ackedBy,
     DateTime? Function()? claimed,
     String? claimedBy,
+    int? ruleId,
     List<AlarmNote>? notes,
+    List<String>? plan,
+    int? priority,
+    DateTime? resolved,
+    String? resolvedBy,
+    String? disposition,
+    DateTime? Function()? snoozedUntil,
+    String? snoozedBy,
+    DateTime? escalated,
+    int? escalations,
+    String? forwardedTo,
+    List<AlarmNote>? history,
+    bool? lifecycle,
   }) => Alarm(
     id: id,
     cameraId: cameraId,
     kind: kind,
     source: source,
     started: started,
+    startedText: startedText,
     ended: ended ?? this.ended,
     acked: acked ?? this.acked,
     ackedBy: ackedBy ?? this.ackedBy,
     claimed: claimed != null ? claimed() : this.claimed,
     claimedBy: claimedBy ?? this.claimedBy,
-    ruleId: ruleId,
+    ruleId: ruleId ?? this.ruleId,
     notes: notes ?? this.notes,
-    plan: plan,
+    plan: plan ?? this.plan,
+    priority: priority ?? _priority,
+    resolved: resolved ?? this.resolved,
+    resolvedBy: resolvedBy ?? this.resolvedBy,
+    disposition: disposition ?? this.disposition,
+    snoozedUntil: snoozedUntil != null ? snoozedUntil() : this.snoozedUntil,
+    snoozedBy: snoozedBy ?? this.snoozedBy,
+    escalated: escalated ?? this.escalated,
+    escalations: escalations ?? this.escalations,
+    forwardedTo: forwardedTo ?? this.forwardedTo,
+    history: history ?? this.history,
+    lifecycle: lifecycle ?? this.lifecycle,
+  );
+
+  /// This alarm's live state with the notes, history and plan of [detail],
+  /// the same alarm as last read on its own.
+  Alarm withDetail(Alarm detail) => copyWith(
+    ruleId: detail.ruleId,
+    notes: detail.notes,
+    plan: detail.plan,
+    history: detail.history,
+    lifecycle: lifecycle || detail.lifecycle,
   );
 
   static DateTime? _time(Object? v) =>
       v is String ? DateTime.tryParse(v)?.toLocal() : null;
+
+  static String _text(Object? v) => v is String ? v : '';
+
+  static int _int(Object? v) => v is num ? v.toInt() : 0;
+
+  static List<AlarmNote> _entries(Object? v) => [
+    if (v is List)
+      for (final n in v)
+        if (n is Map) AlarmNote.fromJson(n.cast<String, dynamic>()),
+  ];
 
   factory Alarm.fromJson(Map<String, dynamic> j) => Alarm(
     id: (j['id'] as num?)?.toInt() ?? 0,
@@ -1014,33 +1186,138 @@ class Alarm {
     kind: j['kind'] as String? ?? '',
     source: j['source'] as String? ?? '',
     started: _time(j['started_at']) ?? DateTime.now(),
+    startedText: _time(j['started_at']) == null
+        ? ''
+        : j['started_at'] as String,
     ended: _time(j['ended_at']),
     acked: _time(j['acked_at']),
     ackedBy: j['acked_by'] as String? ?? '',
     claimed: _time(j['claimed_at']),
     claimedBy: j['claimed_by'] as String? ?? '',
     ruleId: (j['rule_id'] as num?)?.toInt() ?? 0,
-    notes: [
-      for (final n in j['notes'] as List? ?? const [])
-        AlarmNote.fromJson(n as Map<String, dynamic>),
+    notes: _entries(j['notes']),
+    plan: [
+      for (final p in j['plan'] as List? ?? const [])
+        if (p is String) p,
     ],
-    plan: [for (final p in j['plan'] as List? ?? const []) p as String],
+    priority: _int(j['priority']),
+    resolved: _time(j['resolved_at']),
+    resolvedBy: _text(j['resolved_by']),
+    disposition: _text(j['disposition']),
+    snoozedUntil: _time(j['snoozed_until']),
+    snoozedBy: _text(j['snoozed_by']),
+    escalated: _time(j['escalated_at']),
+    escalations: _int(j['escalations']),
+    forwardedTo: _text(j['forwarded_to']),
+    history: _entries(j['history']),
+    // Servers from 0.19 always send both; older ones neither.
+    lifecycle: j['state'] is String || j['priority'] is num,
   );
 }
 
-/// Something an operator wrote about an alarm.
+/// Alarm history's order, newest first: by start, then by id, as the
+/// server lists it, so alarms that start together keep one order.
+int newestFirst(Alarm a, Alarm b) {
+  final t = b.started.compareTo(a.started);
+  return t != 0 ? t : b.id.compareTo(a.id);
+}
+
+/// Where a page of alarm history stops, in the newest-first order
+/// ([newestFirst]): the next page holds the alarms after it in that
+/// order, which are older.
+class AlarmCursor {
+  /// Before [started]: the alarms that started earlier, and with [id],
+  /// also those that started at that very moment with a lower id.
+  const AlarmCursor(this.started, {this.text = '', this.id = 0});
+
+  /// Just past [a]: the alarms older than it, including those that
+  /// started at the same moment with a lower id.
+  AlarmCursor.after(Alarm a) : this(a.started, text: a.startedText, id: a.id);
+
+  final DateTime started;
+
+  /// [started] as the server wrote it; empty when not known.
+  final String text;
+
+  /// The alarm's id, sent as before_id; 0 for none. Servers before
+  /// before_id ignore it and list only the alarms started earlier.
+  final int id;
+
+  /// [started] as sent to the server: as the server wrote it when known,
+  /// so no precision is lost on the way back.
+  String get wire => text.isNotEmpty ? text : started.toUtc().toIso8601String();
+
+  /// Whether [a] belongs after this point, as a server with before_id
+  /// lists it.
+  bool isOlder(Alarm a) =>
+      a.started.isBefore(started) ||
+      id > 0 && a.started.isAtSameMomentAs(started) && a.id < id;
+
+  /// The same point for the server whose ids the app shows moved up by
+  /// [offset] (see the fleet): the alarms of that server older than it in
+  /// the app's order.
+  AlarmCursor forOffset(int offset) {
+    if (id == 0 || offset == 0) return this;
+    final local = id - offset;
+    return AlarmCursor(started, text: text, id: local > 0 ? local : 0);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AlarmCursor &&
+      other.started.isAtSameMomentAs(started) &&
+      other.text == text &&
+      other.id == id;
+
+  @override
+  int get hashCode => Object.hash(started.microsecondsSinceEpoch, text, id);
+
+  @override
+  String toString() => 'AlarmCursor($wire, id: $id)';
+}
+
+/// Where an alarm is in its handling, in the order it gets there.
+enum AlarmState {
+  waiting('waiting', 'Waiting'),
+  inHand('in_hand', 'In hand'),
+  snoozed('snoozed', 'Snoozed'),
+  acknowledged('acknowledged', 'Acknowledged'),
+  resolved('resolved', 'Resolved');
+
+  const AlarmState(this.wire, this.label);
+  final String wire, label;
+}
+
+/// One step in an alarm's handling, or something an operator wrote
+/// about it.
 class AlarmNote {
   const AlarmNote({
     required this.id,
     required this.at,
     required this.by,
     required this.text,
+    this.action = 'note',
+    this.detail = '',
   });
 
   final int id;
   final DateTime at;
+
+  /// Who did it: a username, empty for the server itself, or "rule: name"
+  /// when a rule acknowledged the alarm.
   final String by;
+
+  /// What they wrote; empty when nothing.
   final String text;
+
+  /// claimed, released, acknowledged, resolved, snoozed, forwarded,
+  /// escalated or note.
+  final String action;
+
+  /// More about the step: the outcome code of resolved, the minutes of
+  /// snoozed ("0" when brought back early), who it was forwarded to, or
+  /// the escalation's count.
+  final String detail;
 
   factory AlarmNote.fromJson(Map<String, dynamic> j) => AlarmNote(
     id: (j['id'] as num?)?.toInt() ?? 0,
@@ -1049,6 +1326,250 @@ class AlarmNote {
         DateTime.now(),
     by: j['by'] as String? ?? '',
     text: j['text'] as String? ?? '',
+    action: switch (j['action']) {
+      final String a when a.isNotEmpty => a,
+      _ => 'note',
+    },
+    detail: switch (j['detail']) {
+      final String d => d,
+      final num n => '$n',
+      _ => '',
+    },
+  );
+}
+
+/// An outcome an alarm can be resolved with: a short code kept with the
+/// alarm, and the words operators pick it by.
+class Disposition {
+  const Disposition(this.code, this.label);
+
+  final String code, label;
+
+  @override
+  bool operator ==(Object other) =>
+      other is Disposition && other.code == code && other.label == label;
+
+  @override
+  int get hashCode => Object.hash(code, label);
+}
+
+/// How the server handles alarms: each kind's priority, the outcomes
+/// operators resolve alarms with, and how soon unattended alarms escalate.
+/// Servers before 0.19 have none of it.
+class AlarmSettings {
+  const AlarmSettings({
+    this.priorities = const {},
+    this.dispositions = const [],
+    this.requireDisposition = false,
+    this.escalation = defaultEscalation,
+    this.defaultPriorities = const {},
+    this.fallbackPriority = 2,
+  });
+
+  /// The admin's own priority for some kinds, 1 to 4.
+  final Map<String, int> priorities;
+
+  /// The outcomes, in the order operators see them.
+  final List<Disposition> dispositions;
+
+  /// Whether resolving an alarm needs an outcome.
+  final bool requireDisposition;
+
+  /// Minutes an alarm of each priority (1 to 4) waits before it escalates;
+  /// 0 never escalates.
+  final Map<int, int> escalation;
+
+  /// The server's built-in priorities of kinds that aren't normal, and the
+  /// priority of every other kind.
+  final Map<String, int> defaultPriorities;
+  final int fallbackPriority;
+
+  static const defaultEscalation = {1: 0, 2: 15, 3: 5, 4: 2};
+
+  /// The most outcomes the server keeps.
+  static const maxDispositions = 30;
+
+  /// The longest wait the server accepts before escalating, in minutes.
+  static const maxEscalationMinutes = 1440;
+
+  /// The priority a new alarm of [kind] gets.
+  int priorityOf(String kind) =>
+      priorities[kind] ??
+      defaultPriorities[kind] ??
+      (defaultPriorities.isEmpty ? eventPriority(kind) : fallbackPriority);
+
+  /// The priority of [kind] with no override of the admin's.
+  int builtInPriorityOf(String kind) =>
+      defaultPriorities[kind] ??
+      (defaultPriorities.isEmpty ? eventPriority(kind) : fallbackPriority);
+
+  /// The words for an outcome code, or the code itself if it is no longer
+  /// in the list.
+  String labelOf(String code) {
+    for (final d in dispositions) {
+      if (d.code == code) return d.label;
+    }
+    return code;
+  }
+
+  /// Why the server would refuse these settings, in plain words, or null.
+  String? get problem {
+    if (dispositions.length > maxDispositions) {
+      return 'Keep to $maxDispositions outcomes or fewer.';
+    }
+    final codes = <String>{};
+    for (final d in dispositions) {
+      if (!dispositionCode.hasMatch(d.code)) {
+        return 'The code "${d.code}" can only have lower-case letters, '
+            'digits and _, up to 32 of them.';
+      }
+      if (!codes.add(d.code)) return 'Two outcomes have the code "${d.code}".';
+      final label = d.label.trim();
+      if (label.isEmpty) return 'Every outcome needs a name.';
+      if (label.length > 100) {
+        return 'Keep the name "${label.substring(0, 20)}..." to 100 '
+            'characters.';
+      }
+    }
+    if (requireDisposition && dispositions.isEmpty) {
+      return 'Add an outcome, or stop asking for one when resolving.';
+    }
+    for (final e in escalation.entries) {
+      if (e.value < 0 || e.value > maxEscalationMinutes) {
+        return 'Escalate after 0 to $maxEscalationMinutes minutes.';
+      }
+    }
+    for (final e in priorities.entries) {
+      if (e.value < 1 || e.value > 4) {
+        return 'The priority of "${e.key}" must be low, normal, high or '
+            'critical.';
+      }
+    }
+    return null;
+  }
+
+  /// What an outcome code may be.
+  static final dispositionCode = RegExp(r'^[a-z0-9_]{1,32}$');
+
+  AlarmSettings copyWith({
+    Map<String, int>? priorities,
+    List<Disposition>? dispositions,
+    bool? requireDisposition,
+    Map<int, int>? escalation,
+  }) => AlarmSettings(
+    priorities: priorities ?? this.priorities,
+    dispositions: dispositions ?? this.dispositions,
+    requireDisposition: requireDisposition ?? this.requireDisposition,
+    escalation: escalation ?? this.escalation,
+    defaultPriorities: defaultPriorities,
+    fallbackPriority: fallbackPriority,
+  );
+
+  static Map<String, int> _priorities(Object? v) => {
+    if (v is Map)
+      for (final e in v.entries)
+        if (e.value is num && (e.value as num).toInt() >= 1)
+          '${e.key}': (e.value as num).toInt().clamp(1, 4),
+  };
+
+  factory AlarmSettings.fromJson(Map<String, dynamic> j) {
+    final esc = j['escalation'];
+    return AlarmSettings(
+      priorities: _priorities(j['priorities']),
+      dispositions: [
+        if (j['dispositions'] is List)
+          for (final d in j['dispositions'] as List)
+            if (d is Map && d['code'] is String)
+              Disposition(
+                d['code'] as String,
+                d['label'] is String && (d['label'] as String).isNotEmpty
+                    ? d['label'] as String
+                    : d['code'] as String,
+              ),
+      ],
+      requireDisposition: j['require_disposition'] == true,
+      escalation: {
+        ...defaultEscalation,
+        if (esc is Map)
+          for (final e in esc.entries)
+            if (int.tryParse('${e.key}') case final p?
+                when p >= 1 && p <= 4 && e.value is num)
+              p: (e.value as num).toInt(),
+      },
+      defaultPriorities: _priorities(j['default_priorities']),
+      fallbackPriority: switch (j['fallback_priority']) {
+        final num n when n >= 1 && n <= 4 => n.toInt(),
+        _ => 2,
+      },
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'priorities': priorities,
+    'dispositions': [
+      for (final d in dispositions) {'code': d.code, 'label': d.label.trim()},
+    ],
+    'require_disposition': requireDisposition,
+    'escalation': {for (final e in escalation.entries) '${e.key}': e.value},
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is AlarmSettings &&
+      other.requireDisposition == requireDisposition &&
+      _sameMap(other.priorities, priorities) &&
+      _sameMap(other.escalation, escalation) &&
+      _sameList(other.dispositions, dispositions);
+
+  @override
+  int get hashCode =>
+      Object.hash(requireDisposition, priorities.length, dispositions.length);
+}
+
+bool _sameMap<K, V>(Map<K, V> a, Map<K, V> b) =>
+    a.length == b.length &&
+    a.entries.every((e) => b.containsKey(e.key) && b[e.key] == e.value);
+
+bool _sameList<T>(List<T> a, List<T> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// Someone an alarm can be forwarded to.
+class ForwardTarget {
+  const ForwardTarget({required this.username, this.role = ''});
+
+  final String username;
+
+  /// operator or admin.
+  final String role;
+
+  factory ForwardTarget.fromJson(Map<String, dynamic> j) => ForwardTarget(
+    username: j['username'] is String ? j['username'] as String : '',
+    role: j['role'] is String ? j['role'] as String : '',
+  );
+}
+
+/// What acknowledging many alarms at once did: the alarms acknowledged,
+/// and those left alone because they were already acknowledged, gone, or
+/// on a camera the user can't see.
+class AckResult {
+  const AckResult({this.acknowledged = const [], this.skipped = const []});
+
+  final List<int> acknowledged, skipped;
+
+  static List<int> _ids(Object? v) => [
+    if (v is List)
+      for (final i in v)
+        if (i is num) i.toInt(),
+  ];
+
+  factory AckResult.fromJson(Map<String, dynamic> j) => AckResult(
+    acknowledged: _ids(j['acknowledged']),
+    skipped: _ids(j['skipped']),
   );
 }
 
@@ -1333,6 +1854,11 @@ class Webhook {
     required this.events,
     required this.enabled,
     this.secret = '',
+    this.lastSuccess,
+    this.lastFailure,
+    this.lastError = '',
+    this.pending,
+    this.failed,
   });
 
   final int id;
@@ -1343,18 +1869,48 @@ class Webhook {
   /// The signing secret, only in the answer to creating the webhook.
   final String secret;
 
-  factory Webhook.fromJson(Map<String, dynamic> j) => Webhook(
-    id: (j['id'] as num).toInt(),
-    url: j['url'] as String? ?? '',
-    events: [for (final e in (j['events'] as List? ?? const [])) e as String],
-    enabled: j['enabled'] as bool? ?? true,
-    secret: j['secret'] as String? ?? '',
-  );
+  /// When an event last reached the receiver, and when a delivery last
+  /// failed and why; null and empty when none has.
+  final DateTime? lastSuccess, lastFailure;
+  final String lastError;
+
+  /// How many events wait to be sent, and how many were given up (after a
+  /// day of retries, or refused for good). Null from servers before 0.19,
+  /// which don't say how deliveries go.
+  final int? pending, failed;
+
+  /// Whether the server says how its deliveries go (0.19 and later).
+  bool get reportsDelivery => pending != null;
+
+  /// Whether the latest delivery failed, with none getting through since.
+  bool get failing {
+    final bad = lastFailure, ok = lastSuccess;
+    return bad != null && (ok == null || bad.isAfter(ok));
+  }
+
+  factory Webhook.fromJson(Map<String, dynamic> j) {
+    int? count(String key) => j[key] is num ? (j[key] as num).toInt() : null;
+    DateTime? time(String key) =>
+        DateTime.tryParse(j[key] as String? ?? '')?.toLocal();
+    return Webhook(
+      id: (j['id'] as num).toInt(),
+      url: j['url'] as String? ?? '',
+      events: [for (final e in (j['events'] as List? ?? const [])) e as String],
+      enabled: j['enabled'] as bool? ?? true,
+      secret: j['secret'] as String? ?? '',
+      lastSuccess: time('last_success_at'),
+      lastFailure: time('last_failure_at'),
+      lastError: j['last_error'] as String? ?? '',
+      pending: count('pending'),
+      failed: count('failed'),
+    );
+  }
 }
 
 /// One line of the audit log: who did what, when, from where.
 class AuditEntry {
   const AuditEntry({
+    this.id = 0,
     required this.at,
     required this.actor,
     required this.action,
@@ -1362,15 +1918,28 @@ class AuditEntry {
     this.ip = '',
   });
 
+  /// Goes up with each entry: the newest has the highest.
+  final int id;
   final DateTime at;
-  final String actor, action, target, ip;
+
+  /// A user name, or "system", "server" (the server's own jobs) or
+  /// "server computer" (the Admin Tool).
+  final String actor;
+
+  /// A dotted name such as "user.add" or "video.live".
+  final String action;
+  final String target, ip;
 
   factory AuditEntry.fromJson(Map<String, dynamic> j) => AuditEntry(
-    at: DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ?? DateTime(0),
-    actor: j['actor'] as String? ?? '',
-    action: j['action'] as String? ?? '',
-    target: j['target'] as String? ?? '',
-    ip: j['ip'] as String? ?? '',
+    id: j['id'] is num ? (j['id'] as num).toInt() : 0,
+    at:
+        DateTime.tryParse(j['at'] is String ? j['at'] as String : '')
+            ?.toLocal() ??
+        DateTime(0),
+    actor: j['actor'] is String ? j['actor'] as String : '',
+    action: j['action'] is String ? j['action'] as String : '',
+    target: j['target'] is String ? j['target'] as String : '',
+    ip: j['ip'] is String ? j['ip'] as String : '',
   );
 }
 
@@ -1502,7 +2071,9 @@ class AIStatus {
 
 /// Alarm kinds that report activity in view: motion, and the camera's
 /// analytics detections of a person, a vehicle or another object (line
-/// crossing, area intrusion, loitering). They need no acknowledgement.
+/// crossing, loitering, a crowd). They need no acknowledgement, and the
+/// server never escalates them (server/internal/store/alarms.go keeps
+/// the same list). Area intrusion and left objects are alarms.
 const activityKinds = {
   'motion',
   'person',
@@ -1537,6 +2108,7 @@ const alarmKinds = [
 const ruleEvents = {
   'alarm.started': 'An alarm or detection starts',
   'alarm.ended': 'An alarm or detection ends',
+  'alarm.escalated': 'An alarm waits too long to be acknowledged',
   'camera.offline': 'A camera goes offline',
   'camera.online': 'A camera comes back online',
   'door.event': 'A door event (access, forced, held)',
@@ -1554,15 +2126,27 @@ const ruleEvents = {
   'server.started': 'The server starts',
   'server.stopping': 'The server shuts down',
   'mail.failed': 'An email from a rule can\'t be sent',
+  'health.problem': 'Something stops working (system health)',
+  'health.resolved': 'Something works again (system health)',
   'user.action': 'A user does something (sign-in, settings, export...)',
   'button.pressed': 'An operator presses its button',
   'time.of_day': 'At set times of day',
   'data.received': 'Another system sends data (plates, tills…)',
 };
 
+/// How the app names a rule's event, also one from a newer server that
+/// this app doesn't know.
+String ruleEventLabel(String event) =>
+    ruleEvents[event] ?? 'An event this app doesn\'t know ($event)';
+
 /// [ruleEvents] in the groups the rule editor shows them in.
 const ruleEventGroups = {
-  'Video and detection': ['alarm.started', 'alarm.ended', 'object.class'],
+  'Video and detection': [
+    'alarm.started',
+    'alarm.ended',
+    'alarm.escalated',
+    'object.class',
+  ],
   'Cameras': [
     'camera.offline',
     'camera.online',
@@ -1579,6 +2163,8 @@ const ruleEventGroups = {
     'point.normal',
   ],
   'Server': [
+    'health.problem',
+    'health.resolved',
     'server.started',
     'server.stopping',
     'storage.pruned',
@@ -1586,6 +2172,20 @@ const ruleEventGroups = {
   ],
   'Users': ['user.action', 'security.login_failed'],
   'Buttons, times and data': ['button.pressed', 'time.of_day', 'data.received'],
+};
+
+/// The areas of system health problems that 'health.problem' and
+/// 'health.resolved' rules can pick, as the rule editor names them.
+const healthRuleAreas = {
+  'cameras': 'Cameras offline',
+  'recording': 'Recording stopped',
+  'storage': 'Storage',
+  'integrations': 'Integrations',
+  'access': 'Access control',
+  'server': 'Server and media server',
+  'time': 'Camera clocks',
+  'certificate': 'Certificate',
+  'backup': 'Backup',
 };
 
 /// What users do that rules can follow, for 'user.action' rules.
@@ -1658,11 +2258,30 @@ class Rule {
     this.times = const [],
     this.sources = const [],
     this.match = '',
+    this.broken = '',
+    this.whenJson,
   });
 
   final int id;
   final String name;
   final bool enabled;
+
+  /// Why the server can't read the rule's saved settings (after a hand
+  /// edit or a downgrade, say); empty when it can. A broken rule never
+  /// runs until it is set up again and saved, or removed.
+  final String broken;
+
+  bool get isBroken => broken.isNotEmpty;
+
+  /// The rule's "when" as the server sent it, kept so that a rule on an
+  /// event this app doesn't know goes back unchanged; null for a rule
+  /// made in the app.
+  final Map<String, dynamic>? whenJson;
+
+  /// Whether the event is one a newer server knows and this app doesn't.
+  /// The app leaves such an event, and all its settings, as they are.
+  bool get isUnknownEvent =>
+      !isBroken && event.isNotEmpty && !ruleEvents.containsKey(event);
 
   /// What the rule is for, for other admins.
   final String description;
@@ -1714,13 +2333,18 @@ class Rule {
   /// Something a user did; [kinds] are [userActionKinds]' keys.
   bool get isUserAction => event == 'user.action';
 
+  /// A system health problem starting or clearing; [kinds] are
+  /// [healthRuleAreas]' keys.
+  bool get isHealth => event == 'health.problem' || event == 'health.resolved';
+
   /// An action button in live view; its cameras are where it shows.
   bool get isButton => event == 'button.pressed';
   bool get isTime => event == 'time.of_day';
   bool get isData => event == 'data.received';
 
   /// Whether [kinds] means something for the event.
-  bool get hasKinds => isAlarm || isDoor || isPoint || isTaught || isUserAction;
+  bool get hasKinds =>
+      isAlarm || isDoor || isPoint || isTaught || isUserAction || isHealth;
 
   /// Whether the event can come from cameras, so the camera filter counts.
   bool get hasCameras =>
@@ -1749,6 +2373,8 @@ class Rule {
     times: times,
     sources: sources,
     match: match,
+    broken: broken,
+    whenJson: whenJson,
   );
 
   factory Rule.fromJson(Map<String, dynamic> j) {
@@ -1800,6 +2426,8 @@ class Rule {
           (s as num).toInt(),
       ],
       match: when['match'] as String? ?? '',
+      broken: j['broken'] as String? ?? '',
+      whenJson: j['when'] is Map ? {...when} : null,
     );
   }
 
@@ -1809,19 +2437,23 @@ class Rule {
     'plan': plan,
     'enabled': enabled,
     'cooldown': cooldown,
-    'when': {
-      'event': event,
-      'kinds': hasKinds ? kinds : const <String>[],
-      'cameras': hasCameras ? cameras : const <int>[],
-      'groups': hasCameras ? groups : const <String>[],
-      'schedule': schedule?.toJson(),
-      'doors': isDoor ? doors : const <int>[],
-      'points': isPoint ? points : const <int>[],
-      'conditions': [for (final c in conditions) c.toJson()],
-      if (isTime) 'times': times,
-      if (isData) 'sources': sources,
-      if (isData) 'match': match,
-    },
+    // An event this app doesn't know goes back as the server sent it, so
+    // saving the rule here loses none of its settings.
+    'when': isUnknownEvent && whenJson != null
+        ? {...whenJson!}
+        : {
+            'event': event,
+            'kinds': hasKinds ? kinds : const <String>[],
+            'cameras': hasCameras ? cameras : const <int>[],
+            'groups': hasCameras ? groups : const <String>[],
+            'schedule': schedule?.toJson(),
+            'doors': isDoor ? doors : const <int>[],
+            'points': isPoint ? points : const <int>[],
+            'conditions': [for (final c in conditions) c.toJson()],
+            if (isTime) 'times': times,
+            if (isData) 'sources': sources,
+            if (isData) 'match': match,
+          },
     'actions': [for (final a in actions) a.toJson()],
   };
 }
@@ -1852,7 +2484,16 @@ class RuleSchedule {
 
 /// A named weekly recording plan cameras pick, such as "Office hours".
 class RecordingTemplate {
-  const RecordingTemplate({required this.name, this.windows = const []});
+  const RecordingTemplate({
+    required this.name,
+    this.windows = const [],
+    this.id = '',
+  });
+
+  /// The server's id for it, which stays the same when it is renamed, so
+  /// its cameras follow the new name. Empty for a new one (the server
+  /// gives it one) and on servers before 0.19.
+  final String id;
 
   final String name;
 
@@ -1861,6 +2502,7 @@ class RecordingTemplate {
 
   factory RecordingTemplate.fromJson(Map<String, dynamic> j) =>
       RecordingTemplate(
+        id: j['id'] as String? ?? '',
         name: j['name'] as String? ?? '',
         windows: [
           for (final w in (j['windows'] as List? ?? const []))
@@ -1869,6 +2511,7 @@ class RecordingTemplate {
       );
 
   Map<String, dynamic> toJson() => {
+    if (id.isNotEmpty) 'id': id,
     'name': name,
     'windows': [for (final w in windows) w.toJson()],
   };
@@ -1933,6 +2576,38 @@ class RecordingTemplate {
   int get hoursAWeek => grid.fold(0, (n, d) => n + d.where((h) => h).length);
 }
 
+/// A camera the server moved to another recording schedule, because its
+/// own was renamed or removed.
+class TemplateMove {
+  const TemplateMove({
+    required this.cameraId,
+    required this.camera,
+    required this.from,
+    this.to = '',
+  });
+
+  final int cameraId;
+
+  /// The camera's name.
+  final String camera;
+
+  /// The schedule it was on, and the one it is on now: empty for its own.
+  final String from, to;
+
+  factory TemplateMove.fromJson(Map<String, dynamic> j) => TemplateMove(
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
+    camera: j['camera'] as String? ?? '',
+    from: j['from'] as String? ?? '',
+    to: j['to'] as String? ?? '',
+  );
+}
+
+/// The recording schedules as saved, and the cameras that moved.
+typedef SavedTemplates = ({
+  List<RecordingTemplate> templates,
+  List<TemplateMove> moved,
+});
+
 /// Kinds of rule action, with how the app names them.
 const ruleActions = {
   'ptz_preset': 'Turn a PTZ camera to a preset',
@@ -1992,14 +2667,26 @@ class RuleAction {
     this.state = 'active',
     this.popup = false,
     this.message = '',
+    this.priority = 0,
+    this.kinds = const [],
   });
 
   final String type;
+
+  /// For ack_alarm: the alarm kinds it acknowledges. Empty means the kind
+  /// of the alarm that started the rule, or any kind when something else
+  /// did. Critical alarms are never acknowledged by a rule.
+  final List<String> kinds;
 
   /// For alarm: also bring up a window on every open app showing
   /// [message] (or, when empty, what happened).
   final bool popup;
   final String message;
+
+  /// For alarm: its priority, 1 (low) to 4 (critical); 0 gives it the
+  /// priority alarm settings give rule alarms (high unless changed).
+  /// Servers before 0.19 ignore it.
+  final int priority;
 
   /// For email: email groups, by name, as well as [to].
   final List<String> groups;
@@ -2058,6 +2745,11 @@ class RuleAction {
     state: j['state'] as String? ?? 'active',
     popup: j['popup'] == true,
     message: j['message'] as String? ?? '',
+    priority: switch (j['priority']) {
+      final num p when p >= 1 && p <= 4 => p.toInt(),
+      _ => 0,
+    },
+    kinds: [for (final k in (j['kinds'] as List? ?? const [])) k as String],
   );
 
   Map<String, dynamic> toJson() => switch (type) {
@@ -2069,9 +2761,12 @@ class RuleAction {
       if (groups.isNotEmpty) 'groups': groups,
     },
     'view' => {'type': type, 'view': view},
-    'reboot' ||
-    'ptz_home' ||
-    'ack_alarm' => {'type': type, 'camera_id': cameraId},
+    'reboot' || 'ptz_home' => {'type': type, 'camera_id': cameraId},
+    'ack_alarm' => {
+      'type': type,
+      'camera_id': cameraId,
+      if (kinds.isNotEmpty) 'kinds': kinds,
+    },
     'http' => {
       'type': type,
       'method': method,
@@ -2099,6 +2794,7 @@ class RuleAction {
       'note': note,
       if (popup) 'popup': true,
       if (popup && message.isNotEmpty) 'message': message,
+      if (priority >= 1 && priority <= 4) 'priority': priority,
     },
     'popup' => {'type': type, 'camera_id': cameraId, 'note': note},
     'chat' => {'type': type, 'chat': chat, 'url': url, 'note': note},
@@ -2153,6 +2849,7 @@ class AccessStatus {
     this.since,
     this.error = '',
     this.info = '',
+    this.lastEventAt,
   });
 
   final bool connected;
@@ -2162,11 +2859,17 @@ class AccessStatus {
   /// What the system is, such as its model and firmware.
   final String info;
 
+  /// When it last reported a door event since the server started; null
+  /// before one (and from servers before 0.19).
+  final DateTime? lastEventAt;
+
   factory AccessStatus.fromJson(Map<String, dynamic> j) => AccessStatus(
     connected: j['connected'] as bool? ?? false,
     since: DateTime.tryParse(j['since'] as String? ?? '')?.toLocal(),
     error: j['error'] as String? ?? '',
     info: j['info'] as String? ?? '',
+    lastEventAt: DateTime.tryParse(j['last_event_at'] as String? ?? '')
+        ?.toLocal(),
   );
 }
 
@@ -2185,6 +2888,8 @@ class AccessSystem {
     this.clientId = '',
     this.disabled = false,
     this.status,
+    this.silentMinutes = 0,
+    this.watchesSilence = true,
   });
 
   final int id;
@@ -2192,6 +2897,19 @@ class AccessSystem {
 
   /// push, 2n, net2 or acm.
   final String kind;
+
+  /// For a system that sends its events: how often, in minutes, it must
+  /// send something (an event or a heartbeat) before System health says
+  /// it has gone quiet; 0 for no check. Always 0 for the kinds the server
+  /// connects to, as it watches the connection itself.
+  final int silentMinutes;
+
+  /// Whether the server can expect messages every so often: false for
+  /// servers before the check, which leave [silentMinutes] out.
+  final bool watchesSilence;
+
+  /// The longest [silentMinutes] can be: a week.
+  static const maxSilentMinutes = 7 * 24 * 60;
 
   /// Only set when the system was just added or given a new token.
   final String token;
@@ -2228,6 +2946,8 @@ class AccessSystem {
     status: j['status'] == null
         ? null
         : AccessStatus.fromJson(j['status'] as Map<String, dynamic>),
+    silentMinutes: (j['silent_minutes'] as num?)?.toInt() ?? 0,
+    watchesSilence: j['silent_minutes'] is num,
   );
 }
 
@@ -2621,6 +3341,8 @@ class Integration {
     this.since,
     this.error = '',
     this.lines = const [],
+    this.silentMinutes = 0,
+    this.lastMessageAt,
   });
 
   final int id;
@@ -2649,6 +3371,17 @@ class Integration {
   /// The last lines a panel sent, newest last.
   final List<String> lines;
 
+  /// How often it must send something, in minutes: quiet for longer, it
+  /// shows as silent in System health. 0 for no check, and on servers
+  /// older than 0.19.
+  final int silentMinutes;
+
+  /// The last time it sent something; null before the first message.
+  final DateTime? lastMessageAt;
+
+  /// The longest [silentMinutes] can be: a week.
+  static const maxSilentMinutes = 7 * 24 * 60;
+
   factory Integration.fromJson(Map<String, dynamic> j) {
     final c = j['config'] as Map<String, dynamic>? ?? const {};
     final st = j['status'] as Map<String, dynamic>?;
@@ -2674,7 +3407,22 @@ class Integration {
       since: since == null ? null : DateTime.tryParse(since)?.toLocal(),
       error: st?['error'] as String? ?? '',
       lines: [for (final l in st?['lines'] as List? ?? const []) l as String],
+      silentMinutes: c['silent_minutes'] is num
+          ? (c['silent_minutes'] as num).toInt()
+          : 0,
+      lastMessageAt: _lastMessage(st?['last_message_at'], j['last_message_at']),
     );
+  }
+
+  /// The later of the live time, which is exact but only since the server
+  /// started, and the saved one, which is kept across restarts but saved
+  /// at most once a minute.
+  static DateTime? _lastMessage(Object? live, Object? saved) {
+    DateTime? read(Object? v) =>
+        v is String ? DateTime.tryParse(v)?.toLocal() : null;
+    final a = read(live), b = read(saved);
+    if (a == null || b == null) return a ?? b;
+    return a.isAfter(b) ? a : b;
   }
 
   /// The body for saving it; an empty [password] keeps the saved one.
@@ -2691,6 +3439,8 @@ class Integration {
       'publish': publish,
       'patterns': [for (final p in patterns) p.toJson()],
       'kind': kind,
+      // Every save sends it, as the server replaces the whole config.
+      'silent_minutes': silentMinutes,
     },
   };
 }
@@ -3145,6 +3895,52 @@ class EmailGroup {
   );
 
   Map<String, dynamic> toJson() => {'name': name, 'to': to};
+}
+
+/// How long event history is kept: alarms with their notes, door events,
+/// external data and the footage search index. Servers before 0.19 have
+/// no such setting.
+class HistorySettings {
+  const HistorySettings({
+    this.retentionDays = 0,
+    this.keptDays = 365,
+    this.defaultRetentionDays = 365,
+    this.minRetentionDays = 7,
+    this.maxRetentionDays = 3660,
+  });
+
+  /// Days history is kept; 0 keeps it as long as the video.
+  final int retentionDays;
+
+  /// Days it is kept now: a camera that keeps its events' video longer
+  /// keeps their alarms as long. 0 while such a camera keeps video until
+  /// the disk is full.
+  final int keptDays;
+
+  /// How long it is kept, following the video, while video is kept until
+  /// the disk needs the space.
+  final int defaultRetentionDays;
+  final int minRetentionDays, maxRetentionDays;
+
+  bool get followsVideo => retentionDays == 0;
+
+  /// What is wrong with keeping history [days] days, in words, or null.
+  String? problem(int days) =>
+      days == 0 || (days >= minRetentionDays && days <= maxRetentionDays)
+      ? null
+      : 'Keep it for $minRetentionDays to $maxRetentionDays days.';
+
+  factory HistorySettings.fromJson(Map<String, dynamic> j) {
+    int read(String key, int fallback) =>
+        j[key] is num ? (j[key] as num).toInt() : fallback;
+    return HistorySettings(
+      retentionDays: read('retention_days', 0),
+      keptDays: read('kept_days', 365),
+      defaultRetentionDays: read('default_retention_days', 365),
+      minRetentionDays: read('min_retention_days', 7),
+      maxRetentionDays: read('max_retention_days', 3660),
+    );
+  }
 }
 
 /// What a settings backup holds.
@@ -3700,4 +4496,326 @@ Map<int, List<LiveBox>> liveBoxesFromJson(Map<String, dynamic> j) {
     ];
   }
   return out;
+}
+
+/// The longest incident title, summary, outcome and note the server
+/// takes, in characters.
+const incidentTitleMax = 200;
+const incidentSummaryMax = 5000;
+const incidentOutcomeMax = 2000;
+const incidentNoteMax = 2000;
+
+DateTime? _incidentTime(Object? v) =>
+    v is String ? DateTime.tryParse(v)?.toLocal() : null;
+
+int _incidentInt(Object? v) => v is num ? v.toInt() : 0;
+
+String _incidentText(Object? v) => v is String ? v : '';
+
+Map<String, dynamic>? _incidentMap(Object? v) =>
+    v is Map ? v.cast<String, dynamic>() : null;
+
+/// An investigation: the alarms, clips, bookmarks, exports and notes about
+/// one event, with someone in charge of it, a status and, once closed, how
+/// it ended. Incidents are kept until an admin deletes them. Servers from
+/// 0.19 keep them.
+class Incident {
+  const Incident({
+    required this.id,
+    required this.title,
+    required this.created,
+    required this.updated,
+    this.status = 'open',
+    this.priority = 2,
+    this.owner = '',
+    this.createdBy = '',
+    this.closed,
+    this.closedBy = '',
+    this.summary = '',
+    this.outcome = '',
+    this.itemCount = 0,
+    this.items = const [],
+  });
+
+  final int id;
+  final String title;
+
+  /// "open" or "closed".
+  final String status;
+
+  /// 1 (low) to 4 (critical), on the same scale as alarms.
+  final int priority;
+
+  /// Who is in charge of it; at first whoever opened it.
+  final String owner;
+  final String createdBy;
+  final DateTime created;
+
+  /// The last change to it or to what it holds.
+  final DateTime updated;
+
+  /// When it was closed and by whom; null and empty while open.
+  final DateTime? closed;
+  final String closedBy;
+
+  /// What it is about; may be empty, may run over several lines.
+  final String summary;
+
+  /// How it ended. Kept when the incident is opened again.
+  final String outcome;
+
+  /// How many items the user may see in it.
+  final int itemCount;
+
+  /// What it holds, oldest first. Only a single incident read from the
+  /// server carries them.
+  final List<IncidentItem> items;
+
+  bool get isOpen => status != 'closed';
+
+  factory Incident.fromJson(Map<String, dynamic> j) {
+    final created = _incidentTime(j['created_at']) ?? DateTime.now();
+    final items = [
+      for (final i in j['items'] as List? ?? const [])
+        // Kinds a newer server may add, that this app can't show, are
+        // left out.
+        if (_incidentMap(i) case final m?) ?IncidentItem.tryParse(m),
+    ];
+    final p = _incidentInt(j['priority']);
+    return Incident(
+      id: _incidentInt(j['id']),
+      title: _incidentText(j['title']),
+      status: j['status'] == 'closed' ? 'closed' : 'open',
+      priority: p < 1 ? 2 : (p > 4 ? 4 : p),
+      owner: _incidentText(j['owner']),
+      createdBy: _incidentText(j['created_by']),
+      created: created,
+      updated: _incidentTime(j['updated_at']) ?? created,
+      closed: _incidentTime(j['closed_at']),
+      closedBy: _incidentText(j['closed_by']),
+      summary: _incidentText(j['summary']),
+      outcome: _incidentText(j['outcome']),
+      itemCount: j['item_count'] is num
+          ? _incidentInt(j['item_count'])
+          : items.length,
+      items: items,
+    );
+  }
+}
+
+/// What an incident can hold.
+enum IncidentItemType {
+  alarm('alarm', 'Alarm'),
+  bookmark('bookmark', 'Bookmark'),
+  export('export', 'Export'),
+  clip('clip', 'Clip'),
+  note('note', 'Note');
+
+  const IncidentItemType(this.wire, this.label);
+  final String wire, label;
+
+  static IncidentItemType? parse(Object? v) {
+    for (final t in values) {
+      if (t.wire == v) return t;
+    }
+    return null;
+  }
+}
+
+/// A stretch of one camera's recordings, to play.
+typedef IncidentVideo = ({int cameraId, DateTime start, DateTime? end});
+
+/// One thing in an incident: an alarm, a bookmark, an export, a clip or a
+/// note, with who added it.
+class IncidentItem {
+  const IncidentItem({
+    required this.id,
+    required this.type,
+    required this.at,
+    required this.added,
+    this.incidentId = 0,
+    this.refId = 0,
+    this.cameraId = 0,
+    this.cameraName = '',
+    this.end,
+    this.text = '',
+    this.addedBy = '',
+    this.bookmarkId = 0,
+    this.alarm,
+    this.bookmark,
+    this.export,
+  });
+
+  final int id, incidentId;
+  final IncidentItemType type;
+
+  /// The alarm, bookmark or export it is about; 0 for clips and notes.
+  final int refId;
+
+  /// The camera it is about, 0 for notes and alarms with no camera, and
+  /// the camera's name (empty when the server did not say).
+  final int cameraId;
+  final String cameraName;
+
+  /// When it happened, and until when (null for notes and alarms still
+  /// going).
+  final DateTime at;
+  final DateTime? end;
+
+  /// A note's words; for the other kinds, a comment written when it was
+  /// added (empty for none).
+  final String text;
+  final String addedBy;
+  final DateTime added;
+
+  /// The bookmark the server made to keep an alarm's or a clip's video;
+  /// 0 for none.
+  final int bookmarkId;
+
+  /// The alarm, with its notes, for alarm items.
+  final Alarm? alarm;
+
+  /// The bookmark, for bookmark items.
+  final Bookmark? bookmark;
+
+  /// The export, with its SHA-256, for export items.
+  final ExportRecord? export;
+
+  /// The recording to play for it, or null for notes and items with no
+  /// camera.
+  IncidentVideo? get video {
+    switch (type) {
+      case IncidentItemType.note:
+        return null;
+      case IncidentItemType.bookmark:
+        final b = bookmark;
+        if (b != null && b.cameraId != 0) {
+          return (cameraId: b.cameraId, start: b.start, end: b.end);
+        }
+      case IncidentItemType.export:
+        final e = export;
+        if (e != null && e.cameraId != 0) {
+          return (
+            cameraId: e.cameraId,
+            start: e.start.toLocal(),
+            end: e.end.toLocal(),
+          );
+        }
+      case IncidentItemType.alarm:
+        final a = alarm;
+        if (cameraId == 0 && a != null && a.cameraId != 0) {
+          return (cameraId: a.cameraId, start: a.started, end: a.ended);
+        }
+      case IncidentItemType.clip:
+        break;
+    }
+    return cameraId == 0 ? null : (cameraId: cameraId, start: at, end: end);
+  }
+
+  /// Read from the server's answer; null for kinds this app does not know.
+  static IncidentItem? tryParse(Map<String, dynamic> j) {
+    final type = IncidentItemType.parse(j['type']);
+    if (type == null) return null;
+    final added = _incidentTime(j['added_at']) ?? DateTime.now();
+    ExportRecord? export;
+    if (_incidentMap(j['export']) case final m?) {
+      try {
+        export = ExportRecord.fromJson(m);
+      } catch (_) {
+        // An export record with missing times: its hash is still shown.
+        export = null;
+      }
+    }
+    return IncidentItem(
+      id: _incidentInt(j['id']),
+      incidentId: _incidentInt(j['incident_id']),
+      type: type,
+      refId: _incidentInt(j['ref_id']),
+      cameraId: _incidentInt(j['camera_id']),
+      cameraName: _incidentText(j['camera_name']),
+      at: _incidentTime(j['at']) ?? added,
+      end: _incidentTime(j['end_at']),
+      text: _incidentText(j['text']),
+      addedBy: _incidentText(j['added_by']),
+      added: added,
+      bookmarkId: _incidentInt(j['bookmark_id']),
+      alarm: switch (_incidentMap(j['alarm'])) {
+        final m? => Alarm.fromJson(m),
+        null => null,
+      },
+      bookmark: switch (_incidentMap(j['bookmark'])) {
+        final m? => Bookmark.fromJson(m),
+        null => null,
+      },
+      export: export,
+    );
+  }
+
+  factory IncidentItem.fromJson(Map<String, dynamic> j) =>
+      tryParse(j) ??
+      (throw FormatException('Unknown incident item type: ${j['type']}'));
+}
+
+/// Something to add to an incident.
+class NewIncidentItem {
+  const NewIncidentItem._(
+    this.type, {
+    this.refId = 0,
+    this.cameraId = 0,
+    this.start,
+    this.end,
+    this.sha256 = '',
+    this.text = '',
+  });
+
+  /// An alarm, by its id.
+  const NewIncidentItem.alarm(int id, {String comment = ''})
+    : this._(IncidentItemType.alarm, refId: id, text: comment);
+
+  /// A bookmark, by its id.
+  const NewIncidentItem.bookmark(int id, {String comment = ''})
+    : this._(IncidentItemType.bookmark, refId: id, text: comment);
+
+  /// An exported file, by its SHA-256.
+  const NewIncidentItem.export(String sha256, {String comment = ''})
+    : this._(IncidentItemType.export, sha256: sha256, text: comment);
+
+  /// A stretch of a camera's recordings: 1 second to 24 hours.
+  const NewIncidentItem.clip(
+    int cameraId,
+    DateTime start,
+    DateTime end, {
+    String comment = '',
+  }) : this._(
+         IncidentItemType.clip,
+         cameraId: cameraId,
+         start: start,
+         end: end,
+         text: comment,
+       );
+
+  /// A note, written now.
+  const NewIncidentItem.note(String text)
+    : this._(IncidentItemType.note, text: text);
+
+  final IncidentItemType type;
+  final int refId, cameraId;
+  final DateTime? start, end;
+  final String sha256, text;
+
+  /// What it is, for messages: "the alarm", "the clip".
+  String get name => 'the ${type.label.toLowerCase()}';
+
+  Map<String, dynamic> toJson() => {
+    'type': type.wire,
+    if (type == IncidentItemType.alarm || type == IncidentItemType.bookmark)
+      'ref_id': refId,
+    if (type == IncidentItemType.export) 'sha256': sha256.trim(),
+    if (type == IncidentItemType.clip) ...{
+      'camera_id': cameraId,
+      'at': start!.toUtc().toIso8601String(),
+      'end_at': end!.toUtc().toIso8601String(),
+    },
+    if (text.trim().isNotEmpty) 'text': text.trim(),
+  };
 }

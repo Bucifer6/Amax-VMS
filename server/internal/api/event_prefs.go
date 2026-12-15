@@ -13,6 +13,8 @@ import (
 // Which events each operator sees: their own choices, kept on the server
 // so they follow them to every device, and admin defaults per role.
 
+// myEventPrefs returns the events the user is told about, where that choice
+// comes from, and their role's default.
 func (s *Server) myEventPrefs(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.UserID == 0 {
@@ -37,6 +39,8 @@ func (s *Server) myEventPrefs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"prefs": prefs, "source": from, "role_default": def})
 }
 
+// setMyEventPrefs saves the user's own choice of the events they are told
+// about.
 func (s *Server) setMyEventPrefs(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.UserID == 0 {
@@ -64,6 +68,8 @@ func (s *Server) setMyEventPrefs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"prefs": saved, "source": store.PrefsMine})
 }
 
+// clearMyEventPrefs drops the user's own choice of events, so their role's
+// default applies again.
 func (s *Server) clearMyEventPrefs(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.UserID != 0 {
@@ -99,6 +105,9 @@ func (s *Server) eventDefaults(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"roles": roles, "built_in": store.DefaultEventPrefs()})
 }
 
+// setEventDefaults saves each role's default choice of events. With
+// reset_users it also drops users' own choices, so the defaults apply to
+// everyone.
 func (s *Server) setEventDefaults(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Roles      map[store.Role]store.EventPrefs `json:"roles"`

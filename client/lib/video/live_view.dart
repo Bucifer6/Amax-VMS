@@ -5,6 +5,31 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../state/live_audio.dart';
+import '../ui/theme.dart';
+import 'seen.dart';
+
+/// Makes the native peer connection for a stream; tests swap in a fake.
+@visibleForTesting
+Future<RTCPeerConnection> Function(Map<String, dynamic> config) createPeer =
+    createPeerConnection;
+
+/// Ends a peer connection for good. Closing alone leaves the native
+/// connection and its event listener behind, so it is disposed as well.
+Future<void> closePeer(RTCPeerConnection pc) async {
+  pc.onTrack = null;
+  pc.onConnectionState = null;
+  pc.onIceGatheringState = null;
+  try {
+    await pc.close();
+  } catch (_) {
+    // Already closed: disposing still frees it.
+  }
+  try {
+    await pc.dispose();
+  } catch (_) {
+    // The platform no longer knows it: nothing is left to free.
+  }
+}
 
 /// Plays one stream from the media server over WebRTC (WHEP), and
 /// reconnects by itself if the stream stops.
@@ -12,7 +37,8 @@ import '../state/live_audio.dart';
 /// To spare the server, the network and the phone's battery and data, it
 /// only streams while it can be seen: it stops when the app goes to the
 /// background or another page covers it, and starts again when it is back.
-/// When the server refuses [path] (it is busy, or the user watches too
+/// A connection that drops for a moment is given a few seconds to come
+/// back before it reconnects. When the server refuses [path] (it is busy, or the user watches too
 /// many streams) it plays [fallbackPath], the camera's small stream, and
 /// tries [path] again a minute later.
 class LiveView extends StatefulWidget {
@@ -49,12 +75,21 @@ class LiveView extends StatefulWidget {
   final int? cameraId;
   final RTCVideoViewObjectFit fit;
 
+  /// How long a dropped connection may take to come back by itself.
+  static const dropGrace = Duration(seconds: 5);
+
   @override
   State<LiveView> createState() => _LiveViewState();
 }
 
-class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
+class _LiveViewState extends State<LiveView> {
   final _renderer = RTCVideoRenderer();
+  late final _seen = StreamWhenSeen(_seenChanged);
+
+  /// Counts connects and teardowns, so a connect overtaken by a newer one
+  /// stops at its next step and leaves the newer one alone.
+  int _generation = 0;
+  Timer? _dropped;
 
   /// The path playing: [LiveView.path], or its fallback while the server
   /// refuses it.
@@ -62,11 +97,8 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
   Timer? _backToBest;
 
   /// Whether the app is in front and this view on a visible page.
-  bool _foreground = true;
-  bool _onScreen = true;
-  bool get _wanted => _foreground && _onScreen;
+  bool get _wanted => _seen.wanted;
   bool _ready = false;
-  Timer? _pause;
   RTCPeerConnection? _pc;
   Uri? _session;
   Timer? _retry;
@@ -111,48 +143,32 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
     super.initState();
     if (_camera != null) LiveAudio.instance.join(_camera!, this);
     LiveAudio.instance.addListener(_audioChanged);
-    WidgetsBinding.instance.addObserver(this);
-    final life = WidgetsBinding.instance.lifecycleState;
-    _foreground = life == null || life == AppLifecycleState.resumed;
     _renderer.initialize().then((_) {
+      if (_disposed) return;
       _renderer.onFirstFrameRendered = () {
         _failures = 0;
         _noPicture?.cancel();
         if (mounted) setState(() => _playing = true);
       };
       _ready = true;
-      if (_wanted) _connect();
+      if (_wanted && _pc == null) _connect();
     });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Pages under another full-screen page have their tickers turned off.
-    _setVisible(onScreen: TickerMode.valuesOf(context).enabled);
+    _seen.onScreen(TickerMode.valuesOf(context).enabled);
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _setVisible(foreground: state == AppLifecycleState.resumed);
-  }
-
-  void _setVisible({bool? foreground, bool? onScreen}) {
-    final was = _wanted;
-    _foreground = foreground ?? _foreground;
-    _onScreen = onScreen ?? _onScreen;
-    if (_wanted == was || !_ready || _disposed) return;
-    _pause?.cancel();
-    if (_wanted) {
+  void _seenChanged(bool wanted) {
+    if (!_ready || _disposed) return;
+    if (wanted) {
       _restart(Duration.zero);
     } else {
-      // A short wait, so a quick switch away and back keeps playing.
-      _pause = Timer(const Duration(seconds: 2), () {
-        if (_wanted || _disposed) return;
-        _retry?.cancel();
-        _teardown();
-        if (mounted) setState(() => _playing = false);
-      });
+      _retry?.cancel();
+      _teardown();
+      if (mounted) setState(() => _playing = false);
     }
   }
 
@@ -173,7 +189,10 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
   }
 
   Future<void> _connect() async {
-    if (_disposed || !_wanted) return;
+    if (_disposed || !_wanted || !_ready) return;
+    if (_pc != null) _teardown();
+    final gen = ++_generation;
+    bool stale() => _disposed || gen != _generation;
     if (widget.onNoPicture != null && !_playing) {
       _noPicture ??= Timer(const Duration(seconds: 8), () {
         if (_playing || _disposed) return;
@@ -185,18 +204,19 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
       });
     }
     try {
-      final pc = await createPeerConnection({
+      final pc = await createPeer({
         'iceServers': <Map<String, dynamic>>[
           for (final u in widget.iceServers) {'urls': u},
         ],
         'sdpSemantics': 'unified-plan',
       });
-      if (_disposed) {
-        await pc.close();
+      if (stale()) {
+        unawaited(closePeer(pc));
         return;
       }
       _pc = pc;
       pc.onTrack = (e) {
+        if (stale()) return;
         if (e.track.kind == 'video' && e.streams.isNotEmpty) {
           _renderer.srcObject = e.streams.first;
         } else if (e.track.kind == 'audio') {
@@ -204,12 +224,7 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
           _applyAudio();
         }
       };
-      pc.onConnectionState = (s) {
-        if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-            s == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
-          _fail('The stream stopped. Reconnecting.');
-        }
-      };
+      pc.onConnectionState = (s) => _connectionState(gen, s);
       final gathered = Completer<void>();
       pc.onIceGatheringState = (s) {
         if (s == RTCIceGatheringState.RTCIceGatheringStateComplete &&
@@ -221,26 +236,31 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
         kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
+      if (stale()) return;
       _withAudio = _wantsAudio;
       if (_withAudio) {
         await pc.addTransceiver(
           kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
           init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
         );
+        if (stale()) return;
       }
       await pc.setLocalDescription(await pc.createOffer());
+      if (stale()) return;
       // On a local network host candidates arrive at once; don't wait long.
       await gathered.future.timeout(
         const Duration(seconds: 3),
         onTimeout: () {},
       );
+      if (stale()) return;
       final offer = await pc.getLocalDescription();
+      if (stale()) return;
       final answer = await widget.client.whepOffer(
         widget.port,
         _path,
         offer!.sdp!,
       );
-      if (_disposed || _pc != pc) {
+      if (stale() || _pc != pc) {
         // Restarted while waiting: end the session this answer opened.
         if (answer.session != null) widget.client.whepClose(answer.session!);
         return;
@@ -249,8 +269,11 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
       await pc.setRemoteDescription(
         RTCSessionDescription(answer.sdp, 'answer'),
       );
+      if (stale()) return;
       if (mounted) setState(() => _error = null);
     } on ApiException catch (e) {
+      // A connect overtaken by a newer one says nothing.
+      if (stale()) return;
       final fallback = widget.fallbackPath;
       if (e.statusCode == 401 && fallback != null && _path != fallback) {
         // Refused: most likely the server is busy. The small stream costs
@@ -268,9 +291,31 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
       }
       _fail(e.message);
     } on UntrustedCertificate catch (e) {
-      _fail(e.toString());
+      if (!stale()) _fail(e.toString());
     } catch (e) {
-      _fail('Cannot play this stream: $e');
+      if (!stale()) _fail('Cannot play this stream: $e');
+    }
+  }
+
+  /// A failed connection reconnects. One that drops is given a few
+  /// seconds, as it often comes back by itself after a network blip.
+  void _connectionState(int gen, RTCPeerConnectionState s) {
+    if (_disposed || gen != _generation) return;
+    switch (s) {
+      case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+        _fail('The stream stopped. Reconnecting.');
+      case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+        _dropped ??= Timer(LiveView.dropGrace, () {
+          _dropped = null;
+          if (!_disposed && gen == _generation) {
+            _fail('The stream stopped. Reconnecting.');
+          }
+        });
+      case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+        _dropped?.cancel();
+        _dropped = null;
+      default:
+        break;
     }
   }
 
@@ -296,14 +341,16 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
   }
 
   void _teardown() {
+    _generation++;
+    _dropped?.cancel();
+    _dropped = null;
     final pc = _pc, session = _session;
     _pc = null;
     _session = null;
     _audioTrack = null;
     if (session != null) widget.client.whepClose(session);
-    pc?.onConnectionState = null;
-    pc?.close();
-    _renderer.srcObject = null;
+    if (pc != null) unawaited(closePeer(pc));
+    if (_ready) _renderer.srcObject = null;
   }
 
   @override
@@ -311,8 +358,7 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
     _disposed = true;
     LiveAudio.instance.removeListener(_audioChanged);
     if (_camera != null) LiveAudio.instance.leave(_camera!, this);
-    WidgetsBinding.instance.removeObserver(this);
-    _pause?.cancel();
+    _seen.dispose();
     _backToBest?.cancel();
     _retry?.cancel();
     _noPicture?.cancel();
@@ -337,7 +383,7 @@ class _LiveViewState extends State<LiveView> with WidgetsBindingObserver {
                   'stream. The full one is tried again in a minute.',
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: Color(0x99000000),
+                  color: VideoColors.shade,
                   borderRadius: BorderRadius.all(Radius.circular(4)),
                 ),
                 child: Padding(

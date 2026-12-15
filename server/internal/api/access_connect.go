@@ -45,6 +45,9 @@ type accessRequest struct {
 	Password *string `json:"password"`
 	ClientID *string `json:"client_id"`
 	Disabled *bool   `json:"disabled"`
+	// SilentMinutes is how often a system that sends its events must
+	// send something; 0 for no check.
+	SilentMinutes *int `json:"silent_minutes"`
 	// TrustNewCertificate forgets the pinned certificate.
 	TrustNewCertificate bool `json:"trust_new_certificate"`
 }
@@ -56,7 +59,12 @@ func deref(p *string) string {
 	return *p
 }
 
+// addConnectedSystem adds a system the server connects to with an
+// integration user.
 func (s *Server) addConnectedSystem(w http.ResponseWriter, r *http.Request, req accessRequest) {
+	if req.SilentMinutes != nil && s.doorError(w, "add access system", store.CheckAccessSilentMinutes(req.Kind, *req.SilentMinutes)) {
+		return
+	}
 	sys, err := s.Store.AddConnectedAccessSystem(r.Context(), deref(req.Name), store.AccessConnection{
 		Kind: req.Kind, Address: deref(req.Address), Username: deref(req.Username), Password: req.Password, ClientID: deref(req.ClientID),
 	})
@@ -68,6 +76,9 @@ func (s *Server) addConnectedSystem(w http.ResponseWriter, r *http.Request, req 
 	writeJSON(w, http.StatusCreated, sys)
 }
 
+// updateAccessSystem changes a system: its name, whether it is on, how
+// often it must send something, and for a connected system how it is
+// reached. A new address needs the password again.
 func (s *Server) updateAccessSystem(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -82,7 +93,7 @@ func (s *Server) updateAccessSystem(w http.ResponseWriter, r *http.Request) {
 	if s.doorError(w, "update access system", err) {
 		return
 	}
-	u := store.AccessSystemUpdate{Name: req.Name, Disabled: req.Disabled, ResetCertificate: req.TrustNewCertificate}
+	u := store.AccessSystemUpdate{Name: req.Name, Disabled: req.Disabled, SilentMinutes: req.SilentMinutes, ResetCertificate: req.TrustNewCertificate}
 	if req.Address != nil || req.Username != nil || req.Password != nil || req.ClientID != nil {
 		c := store.AccessConnection{Kind: req.Kind, Address: cur.Address, Username: cur.Username, ClientID: cur.ClientID, Password: req.Password}
 		if req.Address != nil {
@@ -110,6 +121,9 @@ func (s *Server) updateAccessSystem(w http.ResponseWriter, r *http.Request) {
 	if req.Disabled != nil {
 		note += fmt.Sprintf(" disabled=%v", sys.Disabled)
 	}
+	if req.SilentMinutes != nil {
+		note += fmt.Sprintf(" silent_minutes=%d", sys.SilentMinutes)
+	}
 	if req.TrustNewCertificate {
 		note += " trust new certificate"
 	}
@@ -132,6 +146,7 @@ func (s *Server) testAccessSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	sys := store.AccessSystem{Name: deref(req.Name), Kind: req.Kind, Username: strings.TrimSpace(deref(req.Username)),
 		Password: deref(req.Password), ClientID: strings.TrimSpace(deref(req.ClientID))}
+	savedAddress := ""
 	if req.ID > 0 {
 		list, err := s.Store.ConnectedAccessSystems(r.Context())
 		if err != nil {
@@ -141,7 +156,7 @@ func (s *Server) testAccessSystem(w http.ResponseWriter, r *http.Request) {
 		found := false
 		for _, a := range list {
 			if a.ID == req.ID {
-				found = true
+				found, savedAddress = true, a.Address
 				if sys.Password == "" {
 					sys.Password = a.Password
 				}
@@ -173,7 +188,14 @@ func (s *Server) testAccessSystem(w http.ResponseWriter, r *http.Request) {
 		if s.doorError(w, "test access system", err) {
 			return
 		}
-		if req.ID > 0 && sys.Address != "" && addr != sys.Address {
+		if savedAddress != "" && addr != savedAddress {
+			// The saved password is only ever sent to the address it was
+			// entered for: a test against another one needs it again.
+			if req.Password == nil || *req.Password == "" {
+				s.audit(r, "", "access.system.test.refused", fmt.Sprintf("system %d saved password not sent to %s", req.ID, addr))
+				s.doorError(w, "test access system", store.ErrPasswordForNewAddress)
+				return
+			}
 			sys.Fingerprint = ""
 		}
 		sys.Address = addr

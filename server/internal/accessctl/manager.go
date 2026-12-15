@@ -15,6 +15,10 @@ type Store interface {
 	ConnectedAccessSystems(ctx context.Context) ([]store.AccessSystem, error)
 	SetAccessFingerprint(ctx context.Context, id int64, fingerprint string) error
 	TouchAccessSystem(ctx context.Context, id int64, now time.Time) error
+	// SetAccessEventCursor saves when the newest event the server
+	// recorded from a system happened, so it can catch up from there
+	// after a reconnect or a restart.
+	SetAccessEventCursor(ctx context.Context, id int64, at time.Time) error
 }
 
 // Sink takes what connected systems report.
@@ -32,6 +36,9 @@ type Status struct {
 	Error     string    `json:"error,omitempty"`
 	// Info describes the system, such as its model and firmware.
 	Info string `json:"info,omitempty"`
+	// LastEvent is when the system last reported a door event since the
+	// server started.
+	LastEvent time.Time `json:"last_event_at,omitzero"`
 }
 
 // ErrNotConnected means the server is not connected to the system now.
@@ -174,9 +181,12 @@ func (m *Manager) Test(ctx context.Context, sys store.AccessSystem) (string, []s
 func (m *Manager) run(ctx context.Context, sys store.AccessSystem) {
 	log := m.Log.With("access_system", sys.ID, "name", sys.Name, "kind", sys.Kind)
 	backoff := 5 * time.Second
+	// cursor is when the newest recorded event happened; each new session
+	// catches up on what happened after it.
+	cursor := sys.EventCursor
 	for ctx.Err() == nil {
 		start := time.Now()
-		err := m.session(ctx, sys, log)
+		err := m.session(ctx, sys, &cursor, log)
 		if ctx.Err() != nil {
 			return
 		}
@@ -199,7 +209,7 @@ func (m *Manager) run(ctx context.Context, sys store.AccessSystem) {
 }
 
 // session connects once and follows the system until the connection fails.
-func (m *Manager) session(ctx context.Context, sys store.AccessSystem, log *slog.Logger) error {
+func (m *Manager) session(ctx context.Context, sys store.AccessSystem, cursor *time.Time, log *slog.Logger) error {
 	c, pin, err := m.newConnector(sys)
 	if err != nil {
 		return err
@@ -239,10 +249,26 @@ func (m *Manager) session(ctx context.Context, sys store.AccessSystem, log *slog
 	evCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	done := make(chan error, 1)
+	m.mu.Lock()
+	since := *cursor
+	m.mu.Unlock()
 	go func() {
-		done <- c.Events(evCtx, func(e Event) {
-			_ = m.Store.TouchAccessSystem(ctx, sys.ID, time.Now())
+		done <- c.Events(evCtx, since, func(e Event) {
+			now := time.Now()
+			_ = m.Store.TouchAccessSystem(ctx, sys.ID, now)
+			m.setStatus(sys.ID, func(s *Status) { s.LastEvent = now.UTC() })
 			m.Sink.DoorEvent(ctx, sys.ID, e)
+			m.mu.Lock()
+			newer := e.At.After(*cursor)
+			if newer {
+				*cursor = e.At
+			}
+			m.mu.Unlock()
+			if newer {
+				if err := m.Store.SetAccessEventCursor(ctx, sys.ID, e.At); err != nil {
+					log.Warn("access system: cannot save where its events got to", "err", err)
+				}
+			}
 		})
 	}()
 	tick := time.NewTicker(doorRefresh)

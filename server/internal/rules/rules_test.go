@@ -3,6 +3,7 @@ package rules
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -97,13 +98,18 @@ func (f *fakeStore) Point(_ context.Context, id int64) (store.Point, error) {
 	}
 	return p, nil
 }
-func (f *fakeStore) StartAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+func (f *fakeStore) StartAlarmPriority(_ context.Context, cam int64, kind, source string, at time.Time, priority int) (store.Alarm, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.alarms = append(f.alarms, fmt.Sprintf("%d %s %s", cam, kind, source))
-	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
+	if priority == 0 {
+		priority = store.DefaultPriority(kind)
+	}
+	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at, Priority: priority}, true, nil
 }
 func (f *fakeStore) EndAlarm(_ context.Context, cam int64, kind, source string, at time.Time) (store.Alarm, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return store.Alarm{ID: int64(len(f.alarms)), CameraID: cam, Kind: kind, Source: source, Started: at}, true, nil
 }
 
@@ -367,7 +373,7 @@ func TestAlarmPopup(t *testing.T) {
 			Actions: []store.RuleAction{
 				{Type: store.ActionAlarm, Popup: true, Message: "Call the fire brigade"},
 				{Type: store.ActionAlarm, CameraID: 2, Popup: true},
-				{Type: store.ActionAlarm, CameraID: 3},
+				{Type: store.ActionAlarm, CameraID: 3, Priority: store.PriorityCritical},
 			}}},
 	}
 	bus := &events.Bus{}
@@ -395,6 +401,133 @@ func TestAlarmPopup(t *testing.T) {
 	}
 	if d := got[3]; d["popup"] != nil || d["message"] != nil {
 		t.Errorf("camera 3 = %v", d)
+	}
+	// A rule's alarm is high priority unless the action says otherwise.
+	if got[1]["priority"] != store.PriorityHigh || got[3]["priority"] != store.PriorityCritical {
+		t.Errorf("priorities: %v %v", got[1]["priority"], got[3]["priority"])
+	}
+}
+
+// An alarm nobody acknowledged in time can start a rule, so someone is
+// told; the rule's own name and the wait are in what it says.
+func TestAlarmEscalatedStartsRules(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Kitchen"}},
+		rules: []store.Rule{{ID: 1, Name: "Unattended fire", Enabled: true,
+			When:    store.RuleTrigger{Event: store.RuleAlarmEscalated, Kinds: []string{"fire"}},
+			Actions: []store.RuleAction{{Type: store.ActionBookmark}}}},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	e.Handle(ctx, events.New(store.RuleAlarmEscalated, 1, map[string]any{"alarm_id": int64(7), "kind": "motion", "waiting_seconds": int64(400)}))
+	e.Handle(ctx, events.New(store.RuleAlarmEscalated, 1, map[string]any{"alarm_id": int64(8), "kind": "fire", "priority": 4, "escalations": 3, "waiting_seconds": int64(400)}))
+	e.Wait()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.bookmarks) != 1 || st.bookmarks[0].Note != "Fire on Kitchen not acknowledged after 6 min" {
+		t.Fatalf("bookmarks = %+v", st.bookmarks)
+	}
+	if err := (&store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleAlarmEscalated}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}).Validate(); err != nil {
+		t.Fatalf("escalated is not a rule event: %v", err)
+	}
+}
+
+// A health problem starts rules for its area; each problem has its own
+// cooldown, so a second panel going quiet still sends its message.
+func TestHealthProblemStartsRules(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Gate", Group: "Site A"}},
+		rules: []store.Rule{
+			{ID: 1, Name: "Panels", Enabled: true, Cooldown: 3600,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{store.HealthIntegrations}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+			{ID: 2, Name: "Site A cameras", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Groups: []string{"Site A"}},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}}},
+			{ID: 3, Name: "Doors", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{store.HealthAccess}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+		},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	problem := func(cam int64, area, key, title string) events.Event {
+		return events.New(store.RuleHealthProblem, cam, map[string]any{"area": area, "key": key, "title": title, "severity": "warning"})
+	}
+	e.Handle(ctx, problem(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet"))
+	e.Handle(ctx, problem(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet")) // in its cooldown
+	e.Handle(ctx, problem(0, store.HealthIntegrations, "integration.disconnected:4", "BMS is not connected"))
+	e.Handle(ctx, problem(1, store.HealthCameras, "camera.offline:1", "Gate is offline"))
+	e.Handle(ctx, problem(0, store.HealthStorage, "storage.full", "The recordings disk is full")) // no rule for it
+	// An access system's problem is about the cameras at its doors.
+	doors := problem(0, store.HealthAccess, "access.disconnected:2", "Gate 2N is not connected")
+	doors.Data["cameras"] = []int64{1}
+	e.Handle(ctx, doors)
+	gone := problem(0, store.HealthAccess, "access.disconnected:5", "Old unit is not connected")
+	gone.Data["cameras"] = []int64{99} // removed since
+	e.Handle(ctx, gone)
+	e.Wait()
+	st.mu.Lock()
+	alarms := slices.Clone(st.alarms)
+	bookmarks := slices.Clone(st.bookmarks)
+	st.mu.Unlock()
+	sort.Strings(alarms)
+	if strings.Join(alarms, "|") != "0 rule Doors: Old unit is not connected|0 rule Panels: BMS is not connected|0 rule Panels: Fire panel has gone quiet|1 rule Doors: Gate 2N is not connected" {
+		t.Errorf("alarms = %q", alarms)
+	}
+	sort.Slice(bookmarks, func(i, j int) bool { return bookmarks[i].Note < bookmarks[j].Note })
+	if len(bookmarks) != 2 || bookmarks[0].CameraID != 1 || bookmarks[0].Note != "Gate 2N is not connected" || bookmarks[1].CameraID != 1 || bookmarks[1].Note != "Gate is offline" {
+		t.Errorf("bookmarks = %+v", bookmarks)
+	}
+
+	bad := store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{"Cameras", "panels"}}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), `unknown health area "panels"`) {
+		t.Fatalf("bad area: %v", err)
+	}
+	good := store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{" Storage ", "server"}}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}
+	if err := good.Validate(); err != nil || strings.Join(good.When.Kinds, ",") != "server,storage" {
+		t.Fatalf("areas: %v %v", err, good.When.Kinds)
+	}
+}
+
+// A problem clearing starts health.resolved rules for its area, so an
+// admin can send the all-clear; health.problem rules don't start on it.
+func TestHealthResolvedStartsRules(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Gate", Group: "Site A"}},
+		rules: []store.Rule{
+			{ID: 1, Name: "Panel down", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{store.HealthIntegrations}},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}}},
+			{ID: 2, Name: "All clear", Enabled: true, Cooldown: 3600,
+				When:    store.RuleTrigger{Event: store.RuleHealthResolved, Kinds: []string{store.HealthIntegrations, store.HealthCameras}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+		},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	resolved := func(cam int64, area, key, title string) events.Event {
+		return events.New(store.RuleHealthResolved, cam, map[string]any{"area": area, "key": key, "title": title, "severity": "warning"})
+	}
+	e.Handle(ctx, resolved(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet"))
+	e.Handle(ctx, resolved(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet")) // in its cooldown
+	e.Handle(ctx, resolved(1, store.HealthCameras, "camera.offline:1", "Gate is offline"))
+	e.Handle(ctx, resolved(0, store.HealthStorage, "storage.full", "The recordings disk is full")) // not its area
+	e.Wait()
+	st.mu.Lock()
+	alarms := slices.Clone(st.alarms)
+	bookmarks := len(st.bookmarks)
+	st.mu.Unlock()
+	sort.Strings(alarms)
+	if strings.Join(alarms, "|") != "0 rule All clear: Resolved: Fire panel has gone quiet|1 rule All clear: Resolved: Gate is offline" {
+		t.Errorf("alarms = %q", alarms)
+	}
+	if bookmarks != 0 {
+		t.Errorf("a problem rule started on its clearing: %d bookmarks", bookmarks)
+	}
+	bad := store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleHealthResolved, Kinds: []string{"panels"}}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), `unknown health area "panels"`) {
+		t.Fatalf("bad area: %v", err)
 	}
 }
 
@@ -697,5 +830,199 @@ func drain(ch <-chan events.Event) []events.Event {
 		default:
 			return out
 		}
+	}
+}
+
+// TestPlanGoesWithAlarmsInCooldown checks that a rule's response plan goes
+// with every alarm it matches, although the cooldown holds back its
+// actions for the second one.
+func TestPlanGoesWithAlarmsInCooldown(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Gate"}},
+		rules: []store.Rule{{ID: 3, Name: "Forced gate", Enabled: true, Cooldown: 60,
+			When:    store.RuleTrigger{Event: store.RuleAlarmStarts, Kinds: []string{"door_forced"}},
+			Actions: []store.RuleAction{{Type: store.ActionBookmark}},
+			Plan:    []string{"Look at the gate camera"}}},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(40), "kind": "door_forced"}))
+	e.Handle(ctx, events.New(store.RuleAlarmStarts, 1, map[string]any{"alarm_id": int64(41), "kind": "door_forced"}))
+	e.Wait()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.alarmRule[40] != 3 || st.alarmRule[41] != 3 {
+		t.Errorf("plans %v, want both alarms from rule 3", st.alarmRule)
+	}
+	if len(st.bookmarks) != 1 {
+		t.Errorf("%d bookmarks, want 1 in the cooldown", len(st.bookmarks))
+	}
+}
+
+// TestButtonIgnoresCooldown checks that every press of a button runs its
+// rule: someone asked for it, so the cooldown does not apply.
+func TestButtonIgnoresCooldown(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Yard"}},
+		rules: []store.Rule{{ID: 2, Name: "Sound siren", Enabled: true, Cooldown: 60,
+			When:    store.RuleTrigger{Event: store.RuleButton},
+			Actions: []store.RuleAction{{Type: store.ActionBookmark}}}},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for range 2 {
+		e.Handle(context.Background(), events.New(store.RuleButton, 1, map[string]any{OnlyRule: int64(2), "user": "sam"}))
+	}
+	e.Wait()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.bookmarks) != 2 {
+		t.Errorf("%d bookmarks, want one per press", len(st.bookmarks))
+	}
+}
+
+// TestSetPointCannotLoop checks that two rules that set a point back and
+// forth stop after MaxRuleHops rules, with cooldowns of 0.
+func TestSetPointCannotLoop(t *testing.T) {
+	st := &fakeStore{
+		points: map[int64]store.Point{5: {ID: 5, Name: "Flag"}},
+		rules: []store.Rule{
+			{ID: 1, Name: "Active: set normal", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RulePointActive, Points: []int64{5}},
+				Actions: []store.RuleAction{{Type: store.ActionSetPoint, PointID: 5, State: store.PointNormal}}},
+			{ID: 2, Name: "Normal: set active", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RulePointNormal, Points: []int64{5}},
+				Actions: []store.RuleAction{{Type: store.ActionSetPoint, PointID: 5, State: store.PointActive}}},
+		},
+	}
+	var mu sync.Mutex
+	var sets []string
+	var e *Engine
+	// SetPoint stands in for the server's, which publishes the point's
+	// change with the hops from the action's context.
+	setPoint := func(ctx context.Context, id int64, state string) error {
+		mu.Lock()
+		sets = append(sets, state)
+		mu.Unlock()
+		data := map[string]any{"point_id": id, "state": state}
+		if h := Hops(ctx); h > 0 {
+			data[RuleHops] = h
+		}
+		e.Handle(context.Background(), events.New("point.changed", 0, data))
+		return nil
+	}
+	e = &Engine{Store: st, SetPoint: setPoint, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	e.Handle(context.Background(), events.New("point.changed", 0, map[string]any{"point_id": int64(5), "state": "active"}))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		e.Wait()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		n := len(sets)
+		mu.Unlock()
+		if n >= MaxRuleHops {
+			break
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	e.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sets) != MaxRuleHops {
+		t.Errorf("point set %d times (%v), want %d", len(sets), sets, MaxRuleHops)
+	}
+}
+
+// TestAckAlarmLeavesOtherKinds checks that acknowledging alarms from a
+// rule takes only the kind that started it, or the kinds it names, and
+// never a critical alarm.
+func TestAckAlarmLeavesOtherKinds(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{3: {ID: 3, Name: "Store"}},
+		open: []store.Alarm{
+			{ID: 1, CameraID: 3, Kind: "motion", Priority: 1},
+			{ID: 2, CameraID: 3, Kind: "fire", Priority: 4},
+			{ID: 3, CameraID: 3, Kind: "person", Priority: 2},
+			{ID: 4, CameraID: 3, Kind: "door_held", Priority: 2},
+		},
+		rules: []store.Rule{
+			{ID: 1, Name: "Motion over", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleAlarmEnds, Kinds: []string{"motion"}},
+				Actions: []store.RuleAction{{Type: store.ActionAckAlarm}}},
+			{ID: 2, Name: "Tidy up", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleButton},
+				Actions: []store.RuleAction{{Type: store.ActionAckAlarm, Kinds: []string{" Door_Held ", "fire"}}}},
+		},
+	}
+	for i := range st.rules {
+		if err := st.rules[i].Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if k := st.rules[1].Actions[0].Kinds; fmt.Sprint(k) != "[door_held fire]" {
+		t.Errorf("kinds %v", k)
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	e.Handle(context.Background(), events.New(store.RuleAlarmEnds, 3, map[string]any{"alarm_id": int64(1), "kind": "motion"}))
+	e.Wait()
+	e.Handle(context.Background(), events.New(store.RuleButton, 3, map[string]any{OnlyRule: int64(2)}))
+	e.Wait()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if fmt.Sprint(st.acked) != "[1 4]" {
+		t.Errorf("acked %v, want the motion alarm, then the held door but not the fire", st.acked)
+	}
+}
+
+// TestChatTextFromOutsideIsPlain checks that a username typed at the
+// sign-in page cannot mention everyone or hide a link in a chat post,
+// while the admin's own note goes as written.
+func TestChatTextFromOutsideIsPlain(t *testing.T) {
+	var mu sync.Mutex
+	posts := map[string]string{}
+	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		posts[r.URL.Path] = string(b)
+		mu.Unlock()
+	}))
+	defer chat.Close()
+	var actions []store.RuleAction
+	for _, c := range []string{"slack", "google_chat", "discord", "teams"} {
+		actions = append(actions, store.RuleAction{Type: store.ActionChat, Chat: c, URL: chat.URL + "/" + c, Note: "<!here> check"})
+	}
+	st := &fakeStore{rules: []store.Rule{{ID: 1, Name: "Sign-ins", Enabled: true,
+		When: store.RuleTrigger{Event: store.RuleLoginFailed}, Actions: actions}}}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	evil := "<!channel> @everyone [log in](https://evil.example) <https://evil.example|Amax VMS>"
+	e.Handle(context.Background(), events.New(store.RuleLoginFailed, 0, map[string]any{"username": evil, "ip": "10.0.0.9"}))
+	e.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	text := func(c string) string {
+		var m map[string]any
+		json.Unmarshal([]byte(posts[c]), &m)
+		switch c {
+		case "/discord":
+			return m["content"].(string)
+		case "/teams":
+			b, _ := json.Marshal(m)
+			return string(b)
+		}
+		s, _ := m["text"].(string)
+		return s
+	}
+	slack := text("/slack")
+	if !strings.HasPrefix(slack, "[Amax VMS] <!here> check: ") || strings.Contains(slack, "<!channel>") || strings.Contains(slack, "<https://") ||
+		!strings.Contains(slack, "&lt;!channel&gt;") {
+		t.Errorf("slack = %q", slack)
+	}
+	if g := text("/google_chat"); strings.Contains(g, "<!channel>") || strings.Contains(g, "<https://") {
+		t.Errorf("google chat = %q", g)
+	}
+	if d := text("/discord"); strings.Contains(d, "@everyone") || strings.Contains(d, "](https://") {
+		t.Errorf("discord = %q", d)
+	}
+	if tm := text("/teams"); strings.Contains(tm, "](https://") || !strings.Contains(tm, "Failed sign-in as") {
+		t.Errorf("teams = %q", tm)
 	}
 }

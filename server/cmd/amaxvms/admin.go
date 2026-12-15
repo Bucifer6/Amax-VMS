@@ -102,6 +102,7 @@ func admin(args []string) error {
 		// The tool opens in a window of its own, and quits when that
 		// window closes; the console it was started from is not needed.
 		if !openAppWindow(url) {
+			fmt.Println("No Admin Tool window could open, so the page is opening in the default browser. If nothing opens, copy the address above into a browser on this computer.")
 			openBrowser(url)
 		}
 		hideConsole()
@@ -135,11 +136,17 @@ func openBrowser(url string) {
 }
 
 type adminTool struct {
-	svc   adminService
-	host  string // 127.0.0.1:port, the only Host the page answers
-	token string
-	mux   *http.ServeMux
-	http  *http.Client
+	svc  adminService
+	host string // 127.0.0.1:port, the only Host the page answers
+	// token is the key in the printed link. It works once: it is
+	// swapped for session, the page's cookie, which never leaves the
+	// browser. Other users of the computer can read the link from the
+	// browser's command line, but it is spent by then.
+	token   string
+	session string
+	spent   atomic.Bool
+	mux     *http.ServeMux
+	http    *http.Client
 	// seen is when the page last asked for anything and bye when it said
 	// it was closing, in Unix milliseconds, so the tool quits with its
 	// window.
@@ -189,7 +196,9 @@ const adminCookie = "amax_admin"
 func newAdminTool(svc adminService, host string) *adminTool {
 	b := make([]byte, 16)
 	rand.Read(b)
-	t := &adminTool{svc: svc, host: host, token: hex.EncodeToString(b), mux: http.NewServeMux(),
+	c := make([]byte, 32)
+	rand.Read(c)
+	t := &adminTool{svc: svc, host: host, token: hex.EncodeToString(b), session: hex.EncodeToString(c), mux: http.NewServeMux(),
 		http: &http.Client{Timeout: 10 * time.Second}}
 	t.mux.HandleFunc("GET /{$}", t.page)
 	t.mux.HandleFunc("GET /api/status", t.status)
@@ -212,9 +221,10 @@ func newAdminTool(svc adminService, host string) *adminTool {
 	return t
 }
 
-// ServeHTTP lets in only this computer's browser holding the token: the
-// page sets it as a cookie, and changes need a header no other site's
-// page can send, so a web page can't drive the tool.
+// ServeHTTP lets in only this computer's browser that opened the
+// printed link first: the link's one-time key is swapped for a cookie,
+// and changes need a header no other site's page can send, so a web page
+// can't drive the tool.
 func (t *adminTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Host != t.host {
 		http.Error(w, "wrong address", http.StatusMisdirectedRequest)
@@ -223,16 +233,16 @@ func (t *adminTool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
 	if r.URL.Path == "/" && r.URL.Query().Has("t") {
-		if !t.goodToken(r.URL.Query().Get("t")) {
-			http.Error(w, "this link has expired: start the Admin Tool again", http.StatusForbidden)
+		if !t.goodToken(r.URL.Query().Get("t")) || !t.spent.CompareAndSwap(false, true) {
+			http.Error(w, "this link has been used or has expired: start the Admin Tool again", http.StatusForbidden)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: t.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: t.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	c, err := r.Cookie(adminCookie)
-	if err != nil || !t.goodToken(c.Value) {
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(t.session)) != 1 {
 		http.Error(w, "open the Admin Tool from the link it printed", http.StatusForbidden)
 		return
 	}
@@ -250,18 +260,21 @@ func (t *adminTool) goodToken(s string) bool {
 	return subtle.ConstantTimeCompare([]byte(s), []byte(t.token)) == 1
 }
 
+// page serves the admin tool's page.
 func (t *adminTool) page(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
 	w.Write(adminPage)
 }
 
+// adminJSON answers with code and v as JSON.
 func adminJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
 }
 
+// adminError answers with code and {"error": err}.
 func adminError(w http.ResponseWriter, code int, err error) {
 	adminJSON(w, code, map[string]string{"error": err.Error()})
 }
@@ -351,9 +364,14 @@ func setFlags(args []string, set map[string]string) []string {
 			out = append(out, "-"+name, val)
 		}
 	}
-	for _, name := range []string{"listen", "retention-days", "min-free-gb", "recordings"} {
+	for _, name := range []string{"data", "listen", "retention-days", "min-free-gb", "recordings", "allow-local-calls"} {
 		if v, ok := set[name]; ok && !done[name] && v != "" {
-			out = append(out, "-"+name, v)
+			if name == "allow-local-calls" {
+				// A true/false flag takes its value only in one word.
+				out = append(out, "-"+name+"="+v)
+			} else {
+				out = append(out, "-"+name, v)
+			}
 		}
 	}
 	return out
@@ -364,13 +382,19 @@ func (t *adminTool) config() (serviceConfig, error) {
 	if err != nil {
 		return serviceConfig{}, err
 	}
+	return serviceSettings(exe, args), nil
+}
+
+// serviceSettings reads the service's settings from its arguments, as
+// parseServiceArgs does, with the recordings folder picked at first-run
+// setup when the service wasn't given one: the service needs rights to
+// it too.
+func serviceSettings(exe string, args []string) serviceConfig {
 	c := parseServiceArgs(exe, args)
 	if c.RecordingsDir == "" {
-		// The folder picked at first-run setup, when the service wasn't
-		// given one.
 		c.RecordingsDir = media.ChosenRecordingsDir(c.DataDir)
 	}
-	return c, nil
+	return c
 }
 
 type diskInfo struct {
@@ -466,6 +490,9 @@ type backupFile struct {
 
 func backupsDir(dataDir string) string { return filepath.Join(dataDir, "backups") }
 
+// status says how the service is: whether it is installed and running, its
+// settings, its disks, certificate and ports, the setup code, the saved
+// backups, and whether the server answers.
 func (t *adminTool) status(w http.ResponseWriter, r *http.Request) {
 	host, _ := os.Hostname()
 	st := adminStatus{Version: api.Version, OS: runtime.GOOS + "/" + runtime.GOARCH, Host: host}
@@ -544,6 +571,8 @@ func (t *adminTool) health(ctx context.Context, listen string, cert *x509.Certif
 	return h.Version, resp.StatusCode == http.StatusOK
 }
 
+// control starts, stops or restarts the service (POST
+// /api/service/{action}).
 func (t *adminTool) control(w http.ResponseWriter, r *http.Request) {
 	a := r.PathValue("action")
 	if a != "start" && a != "stop" && a != "restart" {
@@ -564,6 +593,9 @@ type settingsRequest struct {
 	RecordingsDir *string `json:"recordings_dir"`
 }
 
+// settings changes the service's port, how long recordings are kept, the
+// free space to keep or the recordings folder. Settings left out are kept,
+// and the service starts again with the new ones.
 func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 	var req settingsRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
@@ -629,6 +661,8 @@ func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 	adminJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// logs returns the end of the server's log: 300 lines, or as many as ?lines=
+// asks for, up to 5000.
 func (t *adminTool) logs(w http.ResponseWriter, r *http.Request) {
 	c, err := t.config()
 	if err != nil {
@@ -647,6 +681,8 @@ func (t *adminTool) logs(w http.ResponseWriter, r *http.Request) {
 	adminJSON(w, http.StatusOK, map[string]string{"log": text})
 }
 
+// backup saves the server's settings, sealed with the passphrase, to a new
+// file in the backups folder and says where it is.
 func (t *adminTool) backup(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Passphrase string }
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
@@ -661,6 +697,10 @@ func (t *adminTool) backup(w http.ResponseWriter, r *http.Request) {
 	data, m, err := store.BackupFolder(r.Context(), c.DataDir, req.Passphrase, api.Version)
 	if errors.Is(err, store.ErrShortPhrase) {
 		adminError(w, http.StatusBadRequest, err)
+		return
+	}
+	if errors.Is(err, store.ErrBackupTooBig) {
+		adminError(w, http.StatusConflict, err)
 		return
 	}
 	if err != nil {
@@ -715,7 +755,8 @@ func (t *adminTool) restore(w http.ResponseWriter, r *http.Request) {
 		adminError(w, http.StatusBadRequest, err)
 		return
 	}
-	m, err := store.StageRestore(r.Context(), c.DataDir, data, r.FormValue("passphrase"))
+	// The Admin Tool acts as the server computer, as reset-password does.
+	m, err := store.StageRestore(r.Context(), c.DataDir, data, r.FormValue("passphrase"), store.RestoredBy{Actor: "server computer", IP: "local"})
 	if err != nil {
 		adminError(w, http.StatusBadRequest, err)
 		return

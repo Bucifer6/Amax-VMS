@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/media"
@@ -24,10 +26,24 @@ import (
 // MaxExport is the longest clip one export may cover.
 const MaxExport = 2 * time.Hour
 
+// The HTTP trailers that follow an exported clip: its SHA-256 and its
+// length in bytes.
+const (
+	ExportSHA256Trailer = "Amax-Sha256"
+	ExportBytesTrailer  = "Amax-Bytes"
+)
+
 // exportClip streams a camera's recording between two times as an MP4 file
 // (fragmented, so it streams without holding the whole clip in memory). The
 // export and the file's SHA-256 go in the audit log, so a copy handed on can
-// later be checked against it.
+// later be checked against it. The SHA-256 and the length also follow the
+// file as HTTP trailers, for the app to compare with what it saved.
+//
+// The answer starts before the whole clip has been read, so a clip cut
+// short by the recording server (a segment deleted under it, a disk
+// error) can't change its status any more: the connection is broken
+// instead of ended, so the app sees a failed download, not a short file
+// that looks whole.
 func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -77,7 +93,10 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The media server checks the user's own session, like any viewer.
+	// The export is audited itself, so the check needn't record it as
+	// recorded video watched too.
 	user := who(r)
+	s.videoAudited.mark(videoKey(user.Name, VideoPlayback, media.PathName(id, role)), time.Now())
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	req.SetBasicAuth(user.Name, token)
 	res, err := client.Do(req)
@@ -101,6 +120,7 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Trailer", ExportSHA256Trailer+", "+ExportBytesTrailer)
 	w.WriteHeader(http.StatusOK)
 	sum := sha256.New()
 	n, err := io.Copy(io.MultiWriter(w, sum), res.Body)
@@ -108,8 +128,11 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 		id, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), role, n, hex.EncodeToString(sum.Sum(nil)))
 	if err != nil {
 		s.audit(r, user.Name, "export.incomplete", target)
-		return
+		s.Log.Warn("export cut short", "camera", id, "bytes", n, "err", err)
+		panic(http.ErrAbortHandler)
 	}
+	w.Header().Set(ExportSHA256Trailer, hex.EncodeToString(sum.Sum(nil)))
+	w.Header().Set(ExportBytesTrailer, strconv.FormatInt(n, 10))
 	s.audit(r, user.Name, "export", target)
 	rec := store.Export{CameraID: id, CameraName: cam.Name, Start: start, End: end, Stream: role,
 		Bytes: n, SHA256: hex.EncodeToString(sum.Sum(nil)), By: user.Name, At: time.Now()}
@@ -153,6 +176,47 @@ func (s *Server) verifyExport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sha256": sha, "matches": list})
 }
 
+// playbackClient keeps one client for the recordings across exports, so
+// each export doesn't leave a connection and its goroutines behind. It
+// is made again when the server's certificate changes.
+type playbackClient struct {
+	mu     sync.Mutex
+	der    []byte
+	client *http.Client
+}
+
+// get returns the client that trusts the certificate want, making it
+// when there is none or the certificate changed.
+func (p *playbackClient) get(want []byte) *http.Client {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.client != nil && bytes.Equal(p.der, want) {
+		return p.client
+	}
+	if p.client != nil {
+		p.client.CloseIdleConnections()
+	}
+	p.der, p.client = want, &http.Client{
+		Timeout: MaxExport + 10*time.Minute,
+		Transport: &http.Transport{
+			Proxy:           nil,
+			IdleConnTimeout: time.Minute,
+			TLSClientConfig: &tls.Config{
+				// The certificate is self-signed and names the server's own
+				// addresses, so compare it byte for byte instead.
+				InsecureSkipVerify: true,
+				VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+					if len(raw) == 0 || !bytes.Equal(raw[0], want) {
+						return errors.New("unexpected media server certificate")
+					}
+					return nil
+				},
+			},
+		},
+	}
+	return p.client
+}
+
 // playback returns the media server's playback address and a client that
 // trusts only this server's own certificate.
 func (s *Server) playback() (*url.URL, *http.Client, error) {
@@ -172,24 +236,7 @@ func (s *Server) playback() (*url.URL, *http.Client, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	client := &http.Client{
-		Timeout: MaxExport + 10*time.Minute,
-		Transport: &http.Transport{
-			Proxy: nil,
-			TLSClientConfig: &tls.Config{
-				// The certificate is self-signed and names the server's own
-				// addresses, so compare it byte for byte instead.
-				InsecureSkipVerify: true,
-				VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-					if len(raw) == 0 || string(raw[0]) != string(want) {
-						return errors.New("unexpected media server certificate")
-					}
-					return nil
-				},
-			},
-		},
-	}
-	return &url.URL{Scheme: "https", Host: fmt.Sprintf("127.0.0.1:%d", set.PlaybackPort)}, client, nil
+	return &url.URL{Scheme: "https", Host: fmt.Sprintf("127.0.0.1:%d", set.PlaybackPort)}, s.play.get(want), nil
 }
 
 func certDER(b []byte) ([]byte, error) {

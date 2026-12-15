@@ -86,6 +86,14 @@ func (s *Server) addTraining(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera did not send a picture"})
 			return
 		}
+		// Kept and shown to whoever trains the model, so privacy zones
+		// are covered as in live view.
+		if covered, err := coverPrivacy(cam, b); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera sent a picture the server cannot read"})
+			return
+		} else if len(covered) > 0 {
+			b = covered
+		}
 		p.Picture, p.CameraID = b, cam.ID
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(p.Picture))
@@ -102,6 +110,8 @@ func (s *Server) addTraining(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, p)
 }
 
+// trainingID reads the training picture's {id} in the path. It answers 400
+// and returns false when that is not a positive number.
 func trainingID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -111,6 +121,7 @@ func trainingID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
+// trainingPicture sends one saved training picture.
 func (s *Server) trainingPicture(w http.ResponseWriter, r *http.Request) {
 	id, ok := trainingID(w, r)
 	if !ok {
@@ -175,6 +186,7 @@ func (s *Server) setTrainingBoxes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
+// deleteTraining removes a training picture and its boxes.
 func (s *Server) deleteTraining(w http.ResponseWriter, r *http.Request) {
 	id, ok := trainingID(w, r)
 	if !ok {
@@ -269,6 +281,8 @@ writes amaxvms-detector.zip. Install that in the app: Settings > System >
 Site detector > Install.
 `
 
+// siteModelStatus says whether this site's own detector is installed and
+// what it finds, or why object detection is off.
 func (s *Server) siteModelStatus(w http.ResponseWriter, r *http.Request) {
 	if s.Site == nil {
 		writeJSON(w, http.StatusOK, detect.SiteStatus{Info: detect.SiteInfo{Classes: []string{}}, Error: "object detection is off on this server"})
@@ -297,6 +311,7 @@ func (s *Server) installSiteModel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+// removeSiteModel removes this site's own detector.
 func (s *Server) removeSiteModel(w http.ResponseWriter, r *http.Request) {
 	if s.Site == nil {
 		w.WriteHeader(http.StatusNoContent)

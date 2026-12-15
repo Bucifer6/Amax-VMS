@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 // RelaySettings say which relay, if any, lets apps reach this server from
@@ -80,4 +81,45 @@ func (s *Store) SetRelay(ctx context.Context, r RelaySettings, clearKey bool) (R
 	}
 	r.JoinKeySet = r.JoinKey != ""
 	return r, nil
+}
+
+// RelayOff is a camera output switched on for a while, waiting to be
+// switched off.
+type RelayOff struct {
+	CameraID int64     `json:"camera_id"`
+	Token    string    `json:"token"`
+	At       time.Time `json:"at"`
+}
+
+const relayOffsKey = "relay_offs"
+
+// RelayOffs lists the camera outputs waiting to be switched off, so that
+// a restart in the middle of a pulse still switches them off.
+func (s *Store) RelayOffs(ctx context.Context) ([]RelayOff, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, relayOffsKey).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []RelayOff
+	err = json.Unmarshal([]byte(v), &out)
+	return out, err
+}
+
+// SetRelayOffs replaces the list of camera outputs waiting to be switched
+// off.
+func (s *Store) SetRelayOffs(ctx context.Context, offs []RelayOff) error {
+	if len(offs) == 0 {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, relayOffsKey)
+		return err
+	}
+	b, err := json.Marshal(offs)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, relayOffsKey, string(b))
+	return err
 }

@@ -14,6 +14,8 @@ func TestSystemdUnit(t *testing.T) {
 		`ReadWritePaths="/srv/cctv 100%%"`,
 		"Restart=on-failure",
 		"WantedBy=multi-user.target",
+		// Started once the clock is set, where the system says when that is.
+		"After=network-online.target time-sync.target",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)

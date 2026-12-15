@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,9 +174,21 @@ func TestCameraRecordingSettings(t *testing.T) {
 	st.StartAlarm(ctx, c.ID, "person", "Gate", t0)
 	st.EndAlarm(ctx, c.ID, "person", "Gate", t0.Add(time.Second))
 	st.StartAlarm(ctx, c.ID, "motion", "", t0.Add(time.Minute))
-	ranges, err := st.AlarmRanges(ctx)
-	if err != nil || len(ranges[c.ID]) != 2 {
+	other := &Camera{Name: "Other", DeviceURL: "http://10.0.0.99/onvif/device_service"}
+	if err := st.AddCamera(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	st.StartAlarm(ctx, other.ID, "person", "", t0)
+	ranges, err := st.AlarmRanges(ctx, []int64{c.ID}, time.Time{})
+	if err != nil || len(ranges[c.ID]) != 2 || len(ranges) != 1 {
 		t.Fatalf("ranges = %v, %v", ranges, err)
+	}
+	// Only alarms still going at or after since, less the padding.
+	if r, _ := st.AlarmRanges(ctx, []int64{c.ID}, t0.Add(time.Second+EventPadding+time.Millisecond)); len(r[c.ID]) != 1 {
+		t.Errorf("since after the first alarm: %v", r)
+	}
+	if r, _ := st.AlarmRanges(ctx, []int64{c.ID}, t0.Add(time.Second+EventPadding)); len(r[c.ID]) != 2 {
+		t.Errorf("since at the first alarm's padded end: %v", r)
 	}
 	r0 := ranges[c.ID][0]
 	if !r0[0].Equal(t0.Add(-EventPadding)) || !r0[1].Equal(t0.Add(time.Second+EventPadding)) {
@@ -229,5 +243,155 @@ func TestCameraSecurityAndLimits(t *testing.T) {
 	}
 	if l, _ := s.StreamLimits(ctx); l != want {
 		t.Errorf("limits %+v, want %+v", l, want)
+	}
+}
+
+// A data folder copied without secret.key must not quietly get a new
+// key: every camera would lose its password and stop recording. A new
+// database gets one as before.
+func TestOpenRefusesANewKeyBesideAUsedDatabase(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.AddCamera(ctx, &Camera{Name: "Gate", DeviceURL: "http://10.0.0.5/onvif/device_service", Password: "s3cret!"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := os.Remove(filepath.Join(dir, "secret.key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); !errors.Is(err, ErrKeyMissing) {
+		t.Fatalf("open without the key: %v, want ErrKeyMissing", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secret.key")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a new key was made beside the database")
+	}
+
+	// A database with no cameras or users yet is fine.
+	fresh := t.TempDir()
+	s, err = Open(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	os.Remove(filepath.Join(fresh, "secret.key"))
+	if s, err = Open(fresh); err != nil {
+		t.Fatalf("open an unused database without its key: %v", err)
+	}
+	s.Close()
+}
+
+// A camera whose password can't be decrypted is listed and flagged, and
+// the others still load: before, one bad row failed the whole list, so
+// no camera recorded.
+func TestUnreadablePasswordSparesOtherCameras(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	good := &Camera{Name: "Gate", DeviceURL: "http://10.0.0.5/onvif/device_service", Password: "s3cret!",
+		Streams: []Stream{{ProfileToken: "p1", Name: "Main", RTSPURL: "rtsp://10.0.0.5/main"}}}
+	bad := &Camera{Name: "Yard", DeviceURL: "http://10.0.0.6/onvif/device_service", Password: "other",
+		Streams: []Stream{{ProfileToken: "p1", Name: "Main", RTSPURL: "rtsp://10.0.0.6/main"}, {ProfileToken: "p2", Name: "Sub", RTSPURL: "rtsp://10.0.0.6/sub"}}}
+	for _, c := range []*Camera{good, bad} {
+		if err := s.AddCamera(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE cameras SET password_enc = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' WHERE id = ?`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	cams, err := s.Cameras(ctx)
+	if err != nil {
+		t.Fatalf("one unreadable password failed the list: %v", err)
+	}
+	if len(cams) != 2 {
+		t.Fatalf("got %d cameras", len(cams))
+	}
+	if cams[0].Password != "s3cret!" || cams[0].PasswordUnreadable || len(cams[0].Streams) != 1 {
+		t.Errorf("good camera: %+v", cams[0])
+	}
+	if cams[1].Password != "" || !cams[1].PasswordUnreadable || len(cams[1].Streams) != 2 || cams[1].Streams[1].Name != "Sub" {
+		t.Errorf("unreadable camera: %+v", cams[1])
+	}
+	// One camera alone gets only its own streams.
+	one, err := s.Camera(ctx, good.ID)
+	if err != nil || len(one.Streams) != 1 || one.Streams[0].RTSPURL != "rtsp://10.0.0.5/main" {
+		t.Errorf("Camera = %+v, %v", one, err)
+	}
+}
+
+// Cameras load their streams in one query for the whole list rather than
+// one per camera, which busy loops called often. Each camera must still
+// get only its own streams, in their order, whether the whole list or one
+// camera is read.
+func TestCamerasLoadTheirOwnStreams(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	want := map[int64][]string{}
+	for i := range 12 {
+		c := &Camera{Name: fmt.Sprintf("cam %d", i), DeviceURL: fmt.Sprintf("http://10.0.1.%d/onvif/device_service", i+1)}
+		// Every third camera has no streams; the others have one to four.
+		for j := range i % 3 * (i%2 + 1) {
+			c.Streams = append(c.Streams, Stream{ProfileToken: fmt.Sprintf("c%d-p%d", i, j), Name: fmt.Sprintf("s%d", j), RTSPURL: fmt.Sprintf("rtsp://10.0.1.%d/%d", i+1, j)})
+		}
+		if err := s.AddCamera(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range c.Streams {
+			want[c.ID] = append(want[c.ID], st.ProfileToken)
+		}
+	}
+	tokens := func(c Camera) []string {
+		var out []string
+		for _, st := range c.Streams {
+			out = append(out, st.ProfileToken)
+		}
+		return out
+	}
+	cams, err := s.Cameras(ctx)
+	if err != nil || len(cams) != 12 {
+		t.Fatalf("Cameras: %d, %v", len(cams), err)
+	}
+	for _, c := range cams {
+		if got := tokens(c); !slices.Equal(got, want[c.ID]) {
+			t.Errorf("camera %d in the list has streams %v, want %v", c.ID, got, want[c.ID])
+		}
+		one, err := s.Camera(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tokens(one); !slices.Equal(got, want[c.ID]) {
+			t.Errorf("camera %d on its own has streams %v, want %v", c.ID, got, want[c.ID])
+		}
+	}
+}
+
+// BenchmarkCameras reads a large site's camera list, as the recorder and
+// status loops do.
+func BenchmarkCameras(b *testing.B) {
+	s, err := Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for i := range 200 {
+		c := &Camera{Name: fmt.Sprintf("cam %d", i), DeviceURL: fmt.Sprintf("http://10.0.%d.%d/onvif/device_service", i/250, i%250+1),
+			Streams: []Stream{{ProfileToken: "hi", RTSPURL: "rtsp://x/hi"}, {ProfileToken: "lo", RTSPURL: "rtsp://x/lo"}}}
+		if err := s.AddCamera(ctx, c); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for range b.N {
+		if _, err := s.Cameras(ctx); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +25,9 @@ type DeviceAdmin interface {
 	// signs in as.
 	SetPassword(ctx context.Context, cam store.Camera, password string) error
 	// SetPrivacyMasks has the camera hide areas itself, replacing the
-	// masks it made before (old), and returns the new masks' ids.
+	// masks it made before (old, hiding cam's zones), and returns the
+	// new masks' ids. On error it returns the ids of the masks it made
+	// that are left on the camera.
 	SetPrivacyMasks(ctx context.Context, cam store.Camera, old []string, zones []store.Zone) ([]string, error)
 }
 
@@ -68,13 +71,21 @@ func (o ONVIFDevices) SetPassword(ctx context.Context, cam store.Camera, passwor
 func (o ONVIFDevices) SetPrivacyMasks(ctx context.Context, cam store.Camera, old []string, zones []store.Zone) ([]string, error) {
 	c, err := o.client(ctx, cam)
 	if err != nil {
-		return nil, err
+		return old, err
 	}
+	var before []store.Zone
+	if cam.Privacy != nil {
+		before = cam.Privacy.Zones
+	}
+	return c.SetPrivacyMasks(ctx, old, maskAreas(before), maskAreas(zones))
+}
+
+func maskAreas(zones []store.Zone) []onvif.MaskArea {
 	areas := make([]onvif.MaskArea, len(zones))
 	for i, z := range zones {
 		areas[i] = z.Points
 	}
-	return c.SetPrivacyMasks(ctx, old, areas)
+	return areas
 }
 
 func (s *Server) devices() DeviceAdmin {
@@ -104,6 +115,8 @@ func deviceAddress(deviceURL string) (string, bool) {
 	return u.Hostname(), u.Scheme == "https"
 }
 
+// getDevice returns a camera's address and its network interfaces as the
+// camera reports them. When the camera can't be asked, error says why.
 func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -136,6 +149,7 @@ func deviceError(err error) string {
 	return "cannot reach the camera over ONVIF"
 }
 
+// rebootDevice asks a camera to restart.
 func (s *Server) rebootDevice(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -159,6 +173,8 @@ func (s *Server) rebootDevice(w http.ResponseWriter, r *http.Request) {
 // MinCameraPassword is the shortest camera password the app sets.
 const MinCameraPassword = 8
 
+// setDevicePassword changes the password of the user the server signs in to
+// a camera as: first on the camera, then in the server.
 func (s *Server) setDevicePassword(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -206,6 +222,23 @@ func (s *Server) setDevicePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "changed"})
 }
 
+// deviceFree answers 409 and reports false when a camera other than id
+// already uses one of the device addresses.
+func (s *Server) deviceFree(w http.ResponseWriter, r *http.Request, id int64, urls ...string) bool {
+	cams, err := s.Store.Cameras(r.Context())
+	if err != nil {
+		s.internalError(w, "check camera", err)
+		return false
+	}
+	for _, c := range cams {
+		if c.ID != id && c.DeviceURL != "" && slices.Contains(urls, c.DeviceURL) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "another camera already uses this device"})
+			return false
+		}
+	}
+	return true
+}
+
 // replaceDevice moves a camera onto another device, such as a new camera
 // fitted in place of a broken one, keeping its name, settings and
 // recordings. It is also how a changed address or password is entered.
@@ -229,16 +262,10 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceURL := onvif.DeviceURLForHost(req.Address)
-	if deviceURL != cam.DeviceURL {
-		exists, err := s.Store.HasDeviceURL(r.Context(), deviceURL)
-		if err != nil {
-			s.internalError(w, "check camera", err)
-			return
-		}
-		if exists {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "another camera already uses this device"})
-			return
-		}
+	// The device may be stored on the other scheme: a camera added as
+	// 10.0.0.5 that moved to HTTPS is https://10.0.0.5/...
+	if !s.deviceFree(w, r, cam.ID, deviceURL, otherScheme(deviceURL)) {
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -254,9 +281,15 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	old := cam
 	cam.DeviceURL, cam.TLSFingerprint = reachedAt(deviceURL, info)
+	if cam.DeviceURL != deviceURL && !s.deviceFree(w, r, cam.ID, cam.DeviceURL) {
+		return
+	}
 	cam.Username, cam.Password = req.Username, req.Password
 	cam.Manufacturer, cam.Model, cam.Firmware, cam.Serial = info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber
-	cam.Streams = streamsFrom(profiles)
+	if cam.Streams, err = streamsFrom(profiles); err != nil {
+		badStreams(w, err)
+		return
+	}
 	if err := s.Store.ReplaceCameraDevice(r.Context(), &cam); err != nil {
 		s.internalError(w, "replace camera", err)
 		return

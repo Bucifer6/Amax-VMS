@@ -15,12 +15,26 @@ import (
 // backup sends an encrypted settings backup: cameras, users, rules, maps,
 // doors, integrations and the rest, without recordings or detection
 // history. The passphrase is needed to restore it.
+//
+// The file holds the key to every camera password and the server's TLS
+// key, so the admin's password (and code, with two-factor sign-in) is
+// asked for again unless they signed in moments ago.
 func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Passphrase string `json:"passphrase"`
+		// Password and Code confirm it is the admin asking.
+		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if len(req.Passphrase) < store.MinBackupPassphrase {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrShortPhrase.Error()})
+		return
+	}
+	if !s.confirmIdentity(w, r, req.Password, req.Code, "make a backup") {
 		return
 	}
 	data, m, err := s.Store.Backup(r.Context(), req.Passphrase, Version)
@@ -28,11 +42,19 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if errors.Is(err, store.ErrBackupTooBig) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		s.internalError(w, "make backup", err)
 		return
 	}
 	s.audit(r, "", "settings.backup", fmt.Sprintf("%d cameras, %d users, %d rules", m.Cameras, m.Users, m.Rules))
+	// For the health page, which warns when the last backup is old.
+	if err := s.Store.SetLastBackup(r.Context(), time.Now()); err != nil {
+		s.Log.Warn("cannot save when the settings were backed up", "err", err)
+	}
 	name := "amax-vms-settings-" + time.Now().Format("2006-01-02") + ".amaxbackup"
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
@@ -61,7 +83,8 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the passphrase header is not base64"})
 		return
 	}
-	m, err := store.StageRestore(r.Context(), s.DataDir, data, string(phrase))
+	// Who restored it goes in the restored database's audit log.
+	m, err := store.StageRestore(r.Context(), s.DataDir, data, string(phrase), store.RestoredBy{Actor: who(r).Name, IP: clientIP(r)})
 	if errors.Is(err, store.ErrBadPassphrase) || errors.Is(err, store.ErrBadBackup) {
 		s.audit(r, "", "settings.restore_failed", "")
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})

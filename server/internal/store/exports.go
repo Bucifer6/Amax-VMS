@@ -64,21 +64,31 @@ func ValidSHA256(h string) bool {
 // ExportsWithHash lists the exports whose file had this SHA-256, oldest
 // first.
 func (s *Store) ExportsWithHash(ctx context.Context, sha string) ([]Export, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, camera_id, camera_name, start_ms, end_ms, stream, bytes, sha256, by_user, at
-		FROM exports WHERE sha256 = ? ORDER BY id`, strings.ToLower(sha))
+	rows, err := s.db.QueryContext(ctx, `SELECT `+exportColumns+` FROM exports WHERE sha256 = ? ORDER BY id`, strings.ToLower(sha))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Export{}
 	for rows.Next() {
-		var e Export
-		var start, end, at int64
-		if err := rows.Scan(&e.ID, &e.CameraID, &e.CameraName, &start, &end, &e.Stream, &e.Bytes, &e.SHA256, &e.By, &at); err != nil {
+		e, err := scanExport(rows)
+		if err != nil {
 			return nil, err
 		}
-		e.Start, e.End, e.At = time.UnixMilli(start).UTC(), time.UnixMilli(end).UTC(), time.UnixMilli(at).UTC()
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// exportColumns are the columns scanExport reads, in order.
+const exportColumns = `id, camera_id, camera_name, start_ms, end_ms, stream, bytes, sha256, by_user, at`
+
+func scanExport(row scanner) (Export, error) {
+	var e Export
+	var start, end, at int64
+	if err := row.Scan(&e.ID, &e.CameraID, &e.CameraName, &start, &end, &e.Stream, &e.Bytes, &e.SHA256, &e.By, &at); err != nil {
+		return Export{}, err
+	}
+	e.Start, e.End, e.At = time.UnixMilli(start).UTC(), time.UnixMilli(end).UTC(), time.UnixMilli(at).UTC()
+	return e, nil
 }

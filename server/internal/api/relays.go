@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
@@ -22,17 +24,24 @@ type RelayController interface {
 }
 
 // ONVIFRelays is the production RelayController. Outputs are used rarely,
-// so it connects for each request.
-type ONVIFRelays struct{}
+// so it connects for each request. Use one value (a pointer) for the API
+// and the rules, so their pulses share timers.
+type ONVIFRelays struct {
+	// Store keeps the outputs waiting to be switched off, so a restart
+	// in the middle of a pulse still switches them off; nil keeps them
+	// only in memory.
+	Store  *store.Store
+	timers relayTimers
+}
 
-func (ONVIFRelays) client(ctx context.Context, cam store.Camera) (*onvif.Client, error) {
+func (*ONVIFRelays) client(ctx context.Context, cam store.Camera) (*onvif.Client, error) {
 	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	c.HTTP.Timeout = 5 * time.Second
 	return c, c.Connect(ctx)
 }
 
 // Relays lists a camera's outputs.
-func (o ONVIFRelays) Relays(ctx context.Context, cam store.Camera) ([]onvif.Relay, error) {
+func (o *ONVIFRelays) Relays(ctx context.Context, cam store.Camera) ([]onvif.Relay, error) {
 	c, err := o.client(ctx, cam)
 	if err != nil {
 		return nil, err
@@ -40,37 +49,205 @@ func (o ONVIFRelays) Relays(ctx context.Context, cam store.Camera) ([]onvif.Rela
 	return c.RelayOutputs(ctx)
 }
 
-// SetRelay switches an output on or off.
-func (o ONVIFRelays) SetRelay(ctx context.Context, cam store.Camera, token string, active bool) error {
-	c, err := o.client(ctx, cam)
-	if err != nil {
-		return err
-	}
-	return c.SetRelay(ctx, token, active)
+// SetRelay switches an output on or off. It cancels a pulse's pending
+// switch-off: an output latched on stays on.
+func (o *ONVIFRelays) SetRelay(ctx context.Context, cam store.Camera, token string, active bool) error {
+	return o.pulses().set(ctx, cam, token, active)
 }
 
 // Pulse switches an output on now and off after seconds, in the
 // background, so a gate opens for a while and closes again.
-func (o ONVIFRelays) Pulse(ctx context.Context, cam store.Camera, token string, seconds int) error {
-	return pulse(ctx, o, cam, token, seconds)
+func (o *ONVIFRelays) Pulse(ctx context.Context, cam store.Camera, token string, seconds int) error {
+	return o.pulses().pulse(ctx, cam, token, seconds)
 }
 
-func pulse(ctx context.Context, rc RelayController, cam store.Camera, token string, seconds int) error {
-	if err := rc.SetRelay(ctx, cam, token, true); err != nil {
+// Resume switches off the outputs a pulse left on when the server
+// stopped: at the time they were due, or now if that has passed.
+func (o *ONVIFRelays) Resume(ctx context.Context) {
+	if o.Store == nil {
+		return
+	}
+	offs, err := o.Store.RelayOffs(ctx)
+	if err != nil {
+		slog.Warn("cannot read the camera outputs waiting to be switched off", "err", err)
+		return
+	}
+	t := o.pulses()
+	for _, off := range offs {
+		cam, err := o.Store.Camera(ctx, off.CameraID)
+		if err != nil {
+			continue // the camera has gone
+		}
+		t.resume(cam, off.Token, off.At)
+	}
+}
+
+func (o *ONVIFRelays) pulses() *relayTimers {
+	o.timers.once.Do(func() {
+		o.timers.switchTo = func(ctx context.Context, cam store.Camera, token string, active bool) error {
+			c, err := o.client(ctx, cam)
+			if err != nil {
+				return err
+			}
+			return c.SetRelay(ctx, token, active)
+		}
+		if o.Store != nil {
+			o.timers.save = o.Store.SetRelayOffs
+		}
+	})
+	return &o.timers
+}
+
+// relayTimers keeps one pending switch-off for each camera output. A new
+// pulse on an output already pulsed moves its switch-off later, never
+// earlier, and switching the output on or off by hand cancels it: an
+// untracked timer per pulse turned a floodlight off when the first pulse
+// ended, and closed a gate latched open for an evacuation. Requests to
+// one output are made one at a time.
+type relayTimers struct {
+	once sync.Once
+	// switchTo switches an output on the camera.
+	switchTo func(ctx context.Context, cam store.Camera, token string, active bool) error
+	// save keeps the pending switch-offs; nil keeps none.
+	save func(ctx context.Context, offs []store.RelayOff) error
+
+	mu      sync.Mutex
+	pending map[relayKey]*relayOff
+	locks   map[relayKey]*sync.Mutex
+	// saveMu keeps saves in order, so the last one saved is the latest.
+	saveMu sync.Mutex
+}
+
+// relaySecond is how long a pulse's second lasts; tests shorten it.
+var relaySecond = time.Second
+
+type relayKey struct {
+	camera int64
+	token  string
+}
+
+type relayOff struct {
+	cam   store.Camera
+	at    time.Time
+	timer *time.Timer
+}
+
+// lock serialises requests to one output.
+func (t *relayTimers) lock(k relayKey) *sync.Mutex {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.locks == nil {
+		t.locks = map[relayKey]*sync.Mutex{}
+	}
+	l, ok := t.locks[k]
+	if !ok {
+		l = &sync.Mutex{}
+		t.locks[k] = l
+	}
+	return l
+}
+
+// set switches an output by hand, cancelling its pending switch-off.
+func (t *relayTimers) set(ctx context.Context, cam store.Camera, token string, active bool) error {
+	k := relayKey{cam.ID, token}
+	l := t.lock(k)
+	l.Lock()
+	defer l.Unlock()
+	if err := t.switchTo(ctx, cam, token, active); err != nil {
 		return err
 	}
-	go func() {
-		time.Sleep(time.Duration(seconds) * time.Second)
-		off, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		// Try twice: leaving a gate open is worse than one extra request.
-		if rc.SetRelay(off, cam, token, false) != nil {
-			_ = rc.SetRelay(off, cam, token, false)
-		}
-	}()
+	t.schedule(k, nil)
 	return nil
 }
 
+// pulse switches an output on and schedules it off.
+func (t *relayTimers) pulse(ctx context.Context, cam store.Camera, token string, seconds int) error {
+	k := relayKey{cam.ID, token}
+	l := t.lock(k)
+	l.Lock()
+	defer l.Unlock()
+	if err := t.switchTo(ctx, cam, token, true); err != nil {
+		return err
+	}
+	at := time.Now().Add(time.Duration(seconds) * relaySecond)
+	t.mu.Lock()
+	cur := t.pending[k]
+	t.mu.Unlock()
+	if cur != nil && cur.at.After(at) {
+		return nil // a longer pulse is still running
+	}
+	t.schedule(k, &relayOff{cam: cam, at: at})
+	return nil
+}
+
+// resume schedules a switch-off kept from before a restart.
+func (t *relayTimers) resume(cam store.Camera, token string, at time.Time) {
+	t.schedule(relayKey{cam.ID, token}, &relayOff{cam: cam, at: at})
+}
+
+// schedule replaces an output's pending switch-off with off (nil for
+// none) and saves the list.
+func (t *relayTimers) schedule(k relayKey, off *relayOff) {
+	t.mu.Lock()
+	if t.pending == nil {
+		t.pending = map[relayKey]*relayOff{}
+	}
+	if cur := t.pending[k]; cur != nil {
+		cur.timer.Stop()
+		delete(t.pending, k)
+	}
+	if off != nil {
+		off.timer = time.AfterFunc(max(time.Until(off.at), 0), func() { t.fire(k, off) })
+		t.pending[k] = off
+	}
+	t.mu.Unlock()
+	t.persist()
+}
+
+// fire switches an output off when its pulse ends, unless the pulse was
+// replaced or cancelled meanwhile.
+func (t *relayTimers) fire(k relayKey, off *relayOff) {
+	l := t.lock(k)
+	l.Lock()
+	defer l.Unlock()
+	t.mu.Lock()
+	if t.pending[k] != off {
+		t.mu.Unlock()
+		return
+	}
+	delete(t.pending, k)
+	t.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// Try twice: leaving a gate open is worse than one extra request.
+	if t.switchTo(ctx, off.cam, k.token, false) != nil {
+		_ = t.switchTo(ctx, off.cam, k.token, false)
+	}
+	t.persist()
+}
+
+// persist saves the pending switch-offs as they are now.
+func (t *relayTimers) persist() {
+	if t.save == nil {
+		return
+	}
+	t.saveMu.Lock()
+	defer t.saveMu.Unlock()
+	t.mu.Lock()
+	list := make([]store.RelayOff, 0, len(t.pending))
+	for k, off := range t.pending {
+		list = append(list, store.RelayOff{CameraID: k.camera, Token: k.token, At: off.at.UTC()})
+	}
+	t.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := t.save(ctx, list); err != nil {
+		slog.Warn("cannot save the camera outputs waiting to be switched off", "err", err)
+	}
+}
+
+// listRelays lists a camera's outputs (relays). A camera without any gives
+// an empty list.
 func (s *Server) listRelays(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {

@@ -4,11 +4,13 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'api/client.dart' show BookmarkSource, ObjectSource;
 import 'api/finder.dart';
 import 'screens/connect.dart';
 import 'screens/servers.dart';
 import 'screens/shell.dart';
 import 'state/data_saver.dart';
+import 'state/exit_sign_out.dart';
 import 'state/overlays.dart';
 import 'state/saved.dart';
 import 'state/servers.dart';
@@ -32,6 +34,7 @@ Future<void> main() async {
   final monitor = await _monitorArgs();
   if (monitor != null) {
     final (controller, args) = monitor;
+    await keepSettingsInMemory();
     final place =
         await MonitorPlace.load(args.id) ??
         MonitorPlace(id: args.id, view: args.view);
@@ -93,9 +96,31 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       [for (final s in _sessions.signedIn) '${s.entry.slot}:${s.entry.label}']
           .join(',');
 
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+
   /// Signing in to or out of a server while the app is open shows the
   /// new set of servers.
   void _sessionsChanged() {
+    final gone = _sessions.ended;
+    if (gone != null) {
+      // A sign-in ran out or was ended elsewhere. Extra windows use the
+      // same sign-ins, so they close; they open again on the next one.
+      _sessions.ended = null;
+      _restored = false;
+      unawaited(Monitors.closeAll());
+      _messenger.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(
+            _sessions.signedIn.isEmpty
+                ? 'Your sign-in has ended. Sign in again to carry on.'
+                : 'Your sign-in to ${gone.label} has ended. Sign in to it '
+                      'again from the server list.',
+          ),
+          duration: const Duration(seconds: 30),
+          showCloseIcon: true,
+        ),
+      );
+    }
     final ws = _ws;
     if (ws == null || ws.signature == _signature) return;
     if (_sessions.signedIn.isEmpty) {
@@ -182,6 +207,10 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     void Function(BuildContext context)? onServers,
   }) {
     final client = ws.home.client;
+    // Search looks through every server's bookmarks, people and vehicles,
+    // each asked about its own cameras.
+    final BookmarkSource bookmarks = ws.fleet ?? client;
+    final ObjectSource objects = ws.fleet ?? client;
     return Builder(
       builder: (context) => HomeShell(
         key: ObjectKey(ws),
@@ -198,13 +227,21 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         serverName: ws.fleet == null ? null : ws.home.entry.label,
         actions: workspaceActions(ws),
         maps: client,
-        bookmarks: client,
-        objects: client,
+        bookmarks: bookmarks,
+        objects: objects,
         admin: client,
         onChangePassword: client.changePassword,
+        onEndOtherSessions: client.endOtherSessions,
         twoFactor: client,
         doors: client,
         exports: client,
+        // Incidents are the home server's; with several servers they hold
+        // only its alarms and video.
+        incidents: client,
+        // Reports, like incidents, count the home server's alarms.
+        reports: client,
+        // System health is the home server's, like reports.
+        health: client,
       ),
     );
   }
@@ -259,16 +296,22 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
   @override
   Widget build(BuildContext context) {
     final ws = _ws;
-    return ValueListenableBuilder(
-      valueListenable: widget.theme,
-      builder: (context, mode, _) => MaterialApp(
-        title: 'Amax VMS',
-        theme: buildTheme(Brightness.light),
-        darkTheme: buildTheme(Brightness.dark),
-        themeMode: mode,
-        home: ws == null
-            ? _start()
-            : _shell(ws, onLogout: _logout, onServers: _openServers),
+    // Closing the window ends the sign-ins on the servers too, so the
+    // tokens stop working at once.
+    return SignOutOnExit(
+      sessions: _sessions,
+      child: ValueListenableBuilder(
+        valueListenable: widget.theme,
+        builder: (context, look, _) => MaterialApp(
+          scaffoldMessengerKey: _messenger,
+          title: 'Amax VMS',
+          theme: buildTheme(Brightness.light),
+          darkTheme: look.darkTheme(),
+          themeMode: look.mode,
+          home: ws == null
+              ? _start()
+              : _shell(ws, onLogout: _logout, onServers: _openServers),
+        ),
       ),
     );
   }

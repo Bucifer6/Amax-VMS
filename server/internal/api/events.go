@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -95,7 +95,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if (!admin && !forViewers(e.Type)) || e.Type == store.RuleUserAction {
+			if (!admin && !forViewers(e.Type) && !(p.Role.AtLeast(store.RoleOperator) && forOperators(e.Type))) || e.Type == store.RuleUserAction {
 				// What users do is in the audit log; apps don't need it live.
 				continue
 			}
@@ -116,6 +116,17 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if (e.Type == DoorEventType || e.Type == PointChanged || e.Type == DataReceived) && !anyAllowed(allowed, e.Data["cameras"]) {
+					continue
+				}
+				if e.Type == IncidentCreated || e.Type == IncidentChanged || e.Type == IncidentClosed {
+					if !incidentAllowed(allowed, e.Data["cameras"]) {
+						continue
+					}
+					e = incidentEventFor(allowed, e)
+				}
+				// An integration's or access system's health goes to users
+				// who see one of the cameras linked to it.
+				if (e.Type == HealthProblemRaised || e.Type == HealthProblemResolved) && e.Data["cameras"] != nil && !anyAllowed(allowed, e.Data["cameras"]) {
 					continue
 				}
 			}
@@ -142,20 +153,41 @@ const (
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
-		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass:
+		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
+		AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged,
+		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass,
+		IncidentCreated, IncidentChanged, IncidentClosed, events.Resync:
 		return true
 	}
 	return false
 }
 
+// streamError is a camera the media server leaves out because it can't
+// use its stream address.
+type streamError struct {
+	CameraID int64  `json:"camera_id"`
+	Error    string `json:"error"`
+}
+
 // status returns each stream's live state, as last seen in MediaMTX.
+// running says whether MediaMTX answers (while it doesn't, every stream
+// is offline and not recording), and checked_at when it last did.
+// stream_errors lists cameras with no live video or recording because
+// their stream address can't be used.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if s.Monitor == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"available": false, "streams": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "running": false, "streams": []any{}, "stream_errors": []any{}})
 		return
 	}
+	state := s.Monitor.State()
 	streams := s.Monitor.Status()
+	bad := []streamError{}
+	if s.Media != nil {
+		for id, why := range s.Media.Skipped() {
+			bad = append(bad, streamError{CameraID: id, Error: why})
+		}
+		slices.SortFunc(bad, func(a, b streamError) int { return int(a.CameraID - b.CameraID) })
+	}
 	if p := who(r); !p.allowsAll() {
 		ids, err := s.restriction(r.Context(), p)
 		if err != nil {
@@ -169,10 +201,17 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		streams = kept
+		bad = slices.DeleteFunc(bad, func(e streamError) bool { return !slices.Contains(ids, e.CameraID) })
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"available": true, "streams": streams})
+	out := map[string]any{"available": true, "running": state.Running, "streams": streams, "stream_errors": bad}
+	if !state.CheckedAt.IsZero() {
+		out["checked_at"] = state.CheckedAt.UTC()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
+// listWebhooks lists the webhooks and how their deliveries are going,
+// without their secrets.
 func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
 	hooks, err := s.Store.Webhooks(r.Context(), false)
 	if err != nil {
@@ -182,6 +221,8 @@ func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"webhooks": hooks})
 }
 
+// addWebhook adds a webhook for some events. Its signing secret is in this
+// answer only.
 func (s *Server) addWebhook(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		URL    string   `json:"url"`
@@ -201,10 +242,12 @@ func (s *Server) addWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "webhook.add", "webhook "+strconv.FormatInt(hook.ID, 10)+" "+hook.URL)
+	s.webhooksChanged()
 	// The secret is in this response only; it is never shown again.
 	writeJSON(w, http.StatusCreated, hook)
 }
 
+// updateWebhook turns a webhook on or off.
 func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -221,6 +264,7 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "webhook.update", fmt.Sprintf("webhook %d enabled=%t", id, *req.Enabled))
+	s.webhooksChanged()
 	hook, err := s.Store.Webhook(r.Context(), id, false)
 	if !s.webhookResult(w, "get webhook", err) {
 		return
@@ -228,6 +272,7 @@ func (s *Server) updateWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, hook)
 }
 
+// deleteWebhook removes a webhook and the deliveries still waiting for it.
 func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -237,6 +282,7 @@ func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "", "webhook.delete", "webhook "+strconv.FormatInt(id, 10))
+	s.webhooksChanged()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -263,6 +309,15 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"delivered": true})
 }
 
+// webhooksChanged tells the dispatcher to read the webhooks again.
+func (s *Server) webhooksChanged() {
+	if s.Webhooks != nil {
+		s.Webhooks.Changed()
+	}
+}
+
+// webhookResult answers 404 for a missing webhook or 500 for another
+// error, and reports whether err was nil.
 func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bool {
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "webhook not found"})
@@ -276,14 +331,20 @@ func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bo
 }
 
 // listAlarms returns alarm history, newest first. Query: camera (id),
-// before (RFC 3339, for paging), limit (up to 1000, default 200).
+// after and before (RFC 3339, for paging), before_id (with before, the
+// id of the oldest alarm already listed, so the next page holds the
+// alarms that start in the same millisecond with lower ids too),
+// unacked=true, priority_min
+// (1 to 4), state (store.AlarmStates), kind (a comma list),
+// sort=priority (most urgent first) and limit (up to 1000, default 200).
 func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	bad := func(msg string) { writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg}) }
 	f := store.AlarmFilter{Before: time.Now().Add(time.Minute), Unacked: q.Get("unacked") == "true"}
 	if v := q.Get("camera"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid camera"})
+			bad("invalid camera")
 			return
 		}
 		f.CameraID = n
@@ -292,15 +353,61 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 		if v := q.Get(name); v != "" {
 			t, err := time.Parse(time.RFC3339Nano, v)
 			if err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": name + " must be an RFC 3339 time"})
+				bad(name + " must be an RFC 3339 time")
 				return
 			}
 			*dst = t
 		}
 	}
+	if v := q.Get("before_id"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			bad("before_id must be a positive whole number")
+			return
+		}
+		if q.Get("before") != "" {
+			f.BeforeID = n
+		}
+	}
+	if v := q.Get("priority_min"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < store.PriorityLow || n > store.PriorityCritical {
+			bad("priority_min must be 1 (low) to 4 (critical)")
+			return
+		}
+		f.PriorityMin = n
+	}
+	if v := q.Get("state"); v != "" {
+		if !slices.Contains(store.AlarmStates, v) {
+			bad(store.ErrBadAlarmState.Error())
+			return
+		}
+		f.State = v
+	}
+	switch q.Get("sort") {
+	case "", "newest":
+	case "priority":
+		f.ByPriority = true
+	default:
+		bad("sort must be newest or priority")
+		return
+	}
+	if v := q.Get("kind"); v != "" {
+		for _, k := range strings.Split(v, ",") {
+			k = strings.ToLower(strings.TrimSpace(k))
+			if k == "" || slices.Contains(f.Kinds, k) {
+				continue
+			}
+			if len(k) > 64 || len(f.Kinds) == 50 {
+				bad("kind is up to 50 alarm kinds, separated by commas")
+				return
+			}
+			f.Kinds = append(f.Kinds, k)
+		}
+	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	var err error
-	if f.Only, err = s.restriction(r.Context(), who(r)); err != nil {
+	if f.Only, err = s.alarmRestriction(r.Context(), who(r)); err != nil {
 		s.internalError(w, "list alarms", err)
 		return
 	}
@@ -312,21 +419,23 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"alarms": list})
 }
 
-// ackAlarm records that the user has seen an alarm and is dealing with it.
+// ackAlarm records that the user has seen an alarm and is dealing with
+// it, with an optional note.
 func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid alarm id"})
 		return
 	}
+	const gone = "no such alarm, or it is already acknowledged"
 	user := who(r).Name
 	if p := who(r); !p.allowsAll() {
 		camID, err := s.Store.AlarmCamera(r.Context(), id)
 		if err == nil {
-			_, err = s.camera(r.Context(), p, camID)
+			err = s.mayHandleAlarm(r.Context(), p, camID)
 		}
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, errNoCamera) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": gone})
 			return
 		}
 		if err != nil {
@@ -338,35 +447,42 @@ func (s *Server) ackAlarm(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Note string `json:"note"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+	if !decodeOptional(w, r, &req) {
 		return
 	}
-	if n := []rune(strings.TrimSpace(req.Note)); len(n) > store.MaxAlarmNote {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrBadNote.Error()})
+	a, entry, err := s.Store.AcknowledgeAlarm(r.Context(), id, user, req.Note, time.Now())
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrAlarmAcked) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": gone})
 		return
 	}
-	a, ok, err := s.Store.AckAlarm(r.Context(), id, user, time.Now())
-	if err != nil {
-		s.internalError(w, "acknowledge alarm", err)
+	if s.alarmError(w, "acknowledge alarm", err) {
 		return
 	}
-	if !ok {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "no such alarm, or it is already acknowledged"})
-		return
-	}
-	if strings.TrimSpace(req.Note) != "" {
-		if n, err := s.Store.AddAlarmNote(r.Context(), id, user, req.Note, time.Now()); err == nil {
-			s.publish(AlarmNoted, a.CameraID, map[string]any{"alarm_id": a.ID, "note_id": n.ID, "by": n.By, "text": n.Text})
-		}
-	}
-	s.audit(r, user, "alarm.acknowledge", strconv.FormatInt(id, 10))
-	s.publish(AlarmAcked, a.CameraID, map[string]any{"alarm_id": a.ID, "kind": a.Kind, "by": user})
+	s.acknowledged(r, a, entry)
 	writeJSON(w, http.StatusOK, a)
 }
 
 // AlarmAcked is the event sent when someone acknowledges an alarm.
 const AlarmAcked = "alarm.acknowledged"
+
+// incidentEventFor is an incident event as a user limited to allowed
+// cameras, who may hear of the incident, gets it: data.cameras lists
+// only theirs (and 0, for alarms with no camera), and an item added or
+// removed on another camera is told only as a change to the incident, so
+// they learn nothing of cameras they can't see.
+func incidentEventFor(allowed []int64, e events.Event) events.Event {
+	data := maps.Clone(e.Data)
+	cams, _ := data["cameras"].([]int64)
+	data["cameras"] = slices.DeleteFunc(slices.Clone(cams), func(c int64) bool { return c != 0 && !slices.Contains(allowed, c) })
+	if cam, _ := data["item_camera_id"].(int64); cam != 0 && !slices.Contains(allowed, cam) {
+		data["change"] = changeEdited
+		delete(data, "item_id")
+		delete(data, "item_type")
+		delete(data, "item_camera_id")
+	}
+	e.Data = data
+	return e
+}
 
 // anyAllowed reports whether any of a door event's cameras is allowed.
 func anyAllowed(allowed []int64, cams any) bool {

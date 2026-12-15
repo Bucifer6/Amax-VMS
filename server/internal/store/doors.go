@@ -40,6 +40,14 @@ type AccessSystem struct {
 	Fingerprint string `json:"tls_fingerprint,omitempty"`
 	// Disabled stops the server connecting to the system.
 	Disabled bool `json:"disabled,omitempty"`
+	// EventCursor is when the newest event recorded from a connected
+	// system happened (in the system's clock); zero if none was.
+	EventCursor time.Time `json:"-"`
+	// SilentMinutes, when not 0, is how often a system that sends its
+	// events must send something (an event or a heartbeat): the health
+	// page says when it has gone quiet for longer. The server watches its
+	// connection to the other kinds, which have none.
+	SilentMinutes int `json:"silent_minutes"`
 }
 
 // Access system kinds.
@@ -80,9 +88,12 @@ type Door struct {
 
 // DoorEvent is something that happened at a door.
 type DoorEvent struct {
-	ID     int64  `json:"id"`
-	DoorID int64  `json:"door_id"`
-	Kind   string `json:"kind"`
+	ID int64 `json:"id"`
+	// DoorID is 0 once the door has been deleted; DoorName is the name it
+	// had when the event happened.
+	DoorID   int64  `json:"door_id"`
+	DoorName string `json:"door_name"`
+	Kind     string `json:"kind"`
 	// Person and Credential say who, when the system knows.
 	Person     string    `json:"person,omitempty"`
 	Credential string    `json:"credential,omitempty"`
@@ -139,17 +150,58 @@ CREATE TABLE IF NOT EXISTS doors (
 	unlock_enc  TEXT NOT NULL DEFAULT '',
 	UNIQUE (system_id, external_id)
 );
-CREATE TABLE IF NOT EXISTS door_events (
+CREATE TABLE IF NOT EXISTS door_events (` + doorEventColumns + `);
+` + doorEventIndexes
+
+// doorEventColumns are door_events' columns. An event outlives its door:
+// deleting the door, or the access system with its doors, leaves door_id
+// empty and the name the door had in door_name, so the access history
+// stays for as long as history is kept.
+const doorEventColumns = `
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
-	door_id    INTEGER NOT NULL REFERENCES doors(id) ON DELETE CASCADE,
+	door_id    INTEGER REFERENCES doors(id) ON DELETE SET NULL,
+	door_name  TEXT NOT NULL DEFAULT '',
 	kind       TEXT NOT NULL,
 	person     TEXT NOT NULL DEFAULT '',
 	credential TEXT NOT NULL DEFAULT '',
 	at         INTEGER NOT NULL
-);
+`
+
+const doorEventIndexes = `
 CREATE INDEX IF NOT EXISTS door_events_at ON door_events (at);
 CREATE INDEX IF NOT EXISTS door_events_door ON door_events (door_id, at);
 `
+
+// keepDoorHistory rebuilds a door_events table made before events
+// outlived their doors, when deleting a door deleted its events too
+// (ON DELETE CASCADE). SQLite can't change a foreign key in place, so the
+// events are copied into a table made as doorEventColumns says, with each
+// door's name, in one transaction.
+func keepDoorHistory(db *sql.DB) error {
+	var done int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('door_events') WHERE name = 'door_name'`).Scan(&done); err != nil || done > 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE door_events_new (` + doorEventColumns + `)`,
+		`INSERT INTO door_events_new (id, door_id, door_name, kind, person, credential, at)
+			SELECT e.id, e.door_id, COALESCE(d.name, ''), e.kind, e.person, e.credential, e.at
+			FROM door_events e LEFT JOIN doors d ON d.id = e.door_id`,
+		`DROP TABLE door_events`,
+		`ALTER TABLE door_events_new RENAME TO door_events`,
+		doorEventIndexes,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("keep door history: %w", err)
+		}
+	}
+	return tx.Commit()
+}
 
 func cleanName(name string, max int, what string) (string, error) {
 	name = strings.Join(strings.Fields(name), " ")
@@ -167,10 +219,14 @@ func newAccessToken() (string, error) {
 	return "acs_" + hex.EncodeToString(b), nil
 }
 
-// AddAccessSystem saves a system with a new token, returned in it.
-func (s *Store) AddAccessSystem(ctx context.Context, name string) (AccessSystem, error) {
+// AddAccessSystem saves a system that sends its events with a new token,
+// returned in it. silentMinutes is its SilentMinutes.
+func (s *Store) AddAccessSystem(ctx context.Context, name string, silentMinutes int) (AccessSystem, error) {
 	name, err := cleanName(name, 100, "system")
 	if err != nil {
+		return AccessSystem{}, err
+	}
+	if err := CheckAccessSilentMinutes(AccessPush, silentMinutes); err != nil {
 		return AccessSystem{}, err
 	}
 	tok, err := newAccessToken()
@@ -178,13 +234,26 @@ func (s *Store) AddAccessSystem(ctx context.Context, name string) (AccessSystem,
 		return AccessSystem{}, err
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO access_systems (name, token_hash, created_at) VALUES (?, ?, ?)`,
-		name, hashToken(tok), now.UnixMilli())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO access_systems (name, token_hash, created_at, silent_minutes) VALUES (?, ?, ?, ?)`,
+		name, hashToken(tok), now.UnixMilli(), silentMinutes)
 	if err != nil {
 		return AccessSystem{}, err
 	}
 	id, err := res.LastInsertId()
-	return AccessSystem{ID: id, Name: name, Token: tok, Created: now}, err
+	return AccessSystem{ID: id, Name: name, Kind: AccessPush, Token: tok, Created: now, SilentMinutes: silentMinutes}, err
+}
+
+// CheckAccessSilentMinutes checks a system's SilentMinutes: 0 to
+// MaxSilentMinutes for a system of kind that sends its events, and 0 for
+// one the server connects to.
+func CheckAccessSilentMinutes(kind string, minutes int) error {
+	if minutes < 0 || minutes > MaxSilentMinutes {
+		return badDoor(fmt.Sprintf("expect a message every 1 to %d minutes (a week), or 0 for no check", MaxSilentMinutes))
+	}
+	if minutes != 0 && kind != "" && kind != AccessPush {
+		return badDoor("the server watches its connection to this system; expecting a message every so often is for systems that send their events")
+	}
+	return nil
 }
 
 // NewAccessSystemToken replaces a system's token; the old one stops working.
@@ -225,7 +294,7 @@ func (s *Store) accessSystems(ctx context.Context, where string, args ...any) ([
 // readAccessSystems reads systems; withSecrets decrypts their passwords.
 func (s *Store) readAccessSystems(ctx context.Context, withSecrets bool, where string, args ...any) ([]AccessSystem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, last_seen, created_at, kind, address, username, password_enc,
-		client_id, tls_fingerprint, disabled FROM access_systems `+where, args...)
+		client_id, tls_fingerprint, disabled, event_cursor, silent_minutes FROM access_systems `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +302,15 @@ func (s *Store) readAccessSystems(ctx context.Context, withSecrets bool, where s
 	out := []AccessSystem{}
 	for rows.Next() {
 		var a AccessSystem
-		var seen sql.NullInt64
+		var seen, cursor sql.NullInt64
 		var created int64
 		var pass string
 		if err := rows.Scan(&a.ID, &a.Name, &seen, &created, &a.Kind, &a.Address, &a.Username, &pass,
-			&a.ClientID, &a.Fingerprint, &a.Disabled); err != nil {
+			&a.ClientID, &a.Fingerprint, &a.Disabled, &cursor, &a.SilentMinutes); err != nil {
 			return nil, err
+		}
+		if cursor.Valid {
+			a.EventCursor = time.UnixMilli(cursor.Int64).UTC()
 		}
 		if seen.Valid {
 			t := time.UnixMilli(seen.Int64).UTC()
@@ -450,12 +522,9 @@ func (s *Store) AddDoorEvent(ctx context.Context, e *DoorEvent) error {
 		return badDoor("person and credential must be at most 200 characters")
 	}
 	e.At = e.At.UTC().Truncate(time.Millisecond)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO door_events (door_id, kind, person, credential, at) VALUES (?, ?, ?, ?, ?)`,
-		e.DoorID, e.Kind, e.Person, e.Credential, e.At.UnixMilli())
-	if err != nil {
-		return err
-	}
-	e.ID, err = res.LastInsertId()
+	err := s.db.QueryRowContext(ctx, `INSERT INTO door_events (door_id, door_name, kind, person, credential, at)
+		VALUES (?, COALESCE((SELECT name FROM doors WHERE id = ?), ''), ?, ?, ?, ?) RETURNING id, door_name`,
+		e.DoorID, e.DoorID, e.Kind, e.Person, e.Credential, e.At.UnixMilli()).Scan(&e.ID, &e.DoorName)
 	return err
 }
 
@@ -484,7 +553,7 @@ func (s *Store) DoorEvents(ctx context.Context, f DoorEventFilter) ([]DoorEvent,
 	restrict, only := f.Doors.sqlArgs()
 	kinds, _ := json.Marshal(f.Kinds)
 	like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.ToLower(f.Person)) + "%"
-	rows, err := s.db.QueryContext(ctx, `SELECT id, door_id, kind, person, credential, at FROM door_events
+	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(door_id, 0), door_name, kind, person, credential, at FROM door_events
 		WHERE (? = 0 OR door_id IN (SELECT value FROM json_each(?)))
 		AND (? = 0 OR kind IN (SELECT value FROM json_each(?)))
 		AND (? = '' OR lower(person) LIKE ? ESCAPE '\' OR lower(credential) LIKE ? ESCAPE '\')
@@ -498,7 +567,7 @@ func (s *Store) DoorEvents(ctx context.Context, f DoorEventFilter) ([]DoorEvent,
 	for rows.Next() {
 		var e DoorEvent
 		var at int64
-		if err := rows.Scan(&e.ID, &e.DoorID, &e.Kind, &e.Person, &e.Credential, &at); err != nil {
+		if err := rows.Scan(&e.ID, &e.DoorID, &e.DoorName, &e.Kind, &e.Person, &e.Credential, &at); err != nil {
 			return nil, err
 		}
 		e.At = time.UnixMilli(at).UTC()

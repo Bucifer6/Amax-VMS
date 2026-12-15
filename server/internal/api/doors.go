@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/accessctl"
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -52,6 +53,8 @@ func (s *Server) visibleSet(ctx context.Context, p principal) (map[int64]bool, e
 	return m, nil
 }
 
+// listAccessSystems lists the access control systems, with how each is
+// doing.
 func (s *Server) listAccessSystems(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.AccessSystems(r.Context())
 	if err != nil {
@@ -65,6 +68,9 @@ func (s *Server) listAccessSystems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"systems": out})
 }
 
+// addAccessSystem adds an access control system. Without a kind it is one
+// that sends its events with a token; with one, the server connects to it
+// (addConnectedSystem).
 func (s *Server) addAccessSystem(w http.ResponseWriter, r *http.Request) {
 	var req accessRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
@@ -75,14 +81,20 @@ func (s *Server) addAccessSystem(w http.ResponseWriter, r *http.Request) {
 		s.addConnectedSystem(w, r, req)
 		return
 	}
-	sys, err := s.Store.AddAccessSystem(r.Context(), deref(req.Name))
+	silent := 0
+	if req.SilentMinutes != nil {
+		silent = *req.SilentMinutes
+	}
+	sys, err := s.Store.AddAccessSystem(r.Context(), deref(req.Name), silent)
 	if s.doorError(w, "add access system", err) {
 		return
 	}
-	s.audit(r, "", "access.system.add", fmt.Sprintf("system %d %q", sys.ID, sys.Name))
+	s.audit(r, "", "access.system.add", fmt.Sprintf("system %d %q silent_minutes=%d", sys.ID, sys.Name, sys.SilentMinutes))
 	writeJSON(w, http.StatusCreated, sys)
 }
 
+// newAccessSystemToken gives a system that sends its events a new token. The
+// old one stops working at once.
 func (s *Server) newAccessSystemToken(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -100,6 +112,7 @@ func (s *Server) newAccessSystemToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sys)
 }
 
+// deleteAccessSystem removes an access control system and its doors.
 func (s *Server) deleteAccessSystem(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -156,6 +169,8 @@ func (s *Server) door(w http.ResponseWriter, r *http.Request) (store.Door, bool)
 	return d, true
 }
 
+// updateDoor changes a door's name, the cameras that show it or the address
+// that unlocks it. Fields left out are kept.
 func (s *Server) updateDoor(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -195,6 +210,8 @@ func (s *Server) updateDoor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// deleteDoor removes a door. It comes back if its system sends an event for
+// it again.
 func (s *Server) deleteDoor(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -236,7 +253,7 @@ func (s *Server) unlockDoor(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("User-Agent", "amaxvms/"+Version)
 	client := s.DoorClient
 	if client == nil {
-		client = http.DefaultClient
+		client = outbound.DeviceClient(10 * time.Second)
 	}
 	user := who(r).Name
 	resp, err := client.Do(req)
@@ -244,7 +261,7 @@ func (s *Server) unlockDoor(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		if resp.StatusCode/100 != 2 {
-			err = fmt.Errorf("the access control system answered %s", resp.Status)
+			err = fmt.Errorf("the access control system answered %s", outbound.Status(resp))
 		}
 	}
 	if err != nil {
@@ -357,7 +374,7 @@ func (s *Server) inboundDoorEvent(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	now := time.Now()
 	if s.limiter.blocked(ip, now) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts; try again later"})
+		s.tooManyAttempts(w, ip, "too many failed attempts; try again later")
 		return
 	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -383,9 +400,17 @@ func (s *Server) inboundDoorEvent(w http.ResponseWriter, r *http.Request) {
 		Person     string     `json:"person"`
 		Credential string     `json:"credential"`
 		At         *time.Time `json:"at"`
+		// Heartbeat says the system is there, with no event: one with
+		// silent minutes sends it when it has had nothing else to send.
+		Heartbeat bool `json:"heartbeat"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if req.Heartbeat && req.Event == "" && req.Door == "" {
+		// Its token was checked, which noted the contact.
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	at := now
@@ -432,21 +457,27 @@ func (s *Server) recordDoorEvent(ctx context.Context, d store.Door, e *store.Doo
 	if kind == "" {
 		return nil
 	}
-	// A door event is a moment, so its alarm starts and ends at once.
-	for _, cam := range d.Cameras {
+	// A door event is a moment, so its alarm starts and ends at once. A
+	// door with no camera still raises its alarm, with no camera, as a
+	// point does: a forced fire exit must reach the operators.
+	cams := d.Cameras
+	if len(cams) == 0 {
+		cams = []int64{0}
+	}
+	for _, cam := range cams {
 		a, isNew, err := s.Store.StartAlarm(ctx, cam, kind, d.Name, e.At)
 		if err != nil {
 			return err
 		}
 		if isNew {
-			s.publishAt(alarmStarted, cam, e.At, map[string]any{"alarm_id": a.ID, "kind": kind, "source": d.Name, "door_id": d.ID})
+			s.publishAt(alarmStarted, cam, e.At, alarmData(a, map[string]any{"source": d.Name, "door_id": d.ID}))
 		}
 		a, ended, err := s.Store.EndAlarm(ctx, cam, kind, d.Name, e.At)
 		if err != nil {
 			return err
 		}
 		if ended {
-			s.publishAt(alarmEnded, cam, e.At, map[string]any{"alarm_id": a.ID, "kind": kind, "source": d.Name, "door_id": d.ID, "started_at": a.Started})
+			s.publishAt(alarmEnded, cam, e.At, alarmData(a, map[string]any{"source": d.Name, "door_id": d.ID, "started_at": a.Started}))
 		}
 	}
 	return nil

@@ -53,3 +53,30 @@ func TestRecordMode(t *testing.T) {
 		t.Fatalf("spans %v %v", spans, err)
 	}
 }
+
+func TestRecordingWindows(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Millisecond)
+	s.AddRecordingWindow(ctx, 1, now.Add(-2*time.Hour), now.Add(-time.Hour))
+	s.AddRecordingWindow(ctx, 1, now, now.Add(10*time.Minute))
+	s.AddRecordingWindow(ctx, 2, now, now.Add(time.Hour))
+	got, err := s.RecordingWindows(ctx, now.Add(-90*time.Minute))
+	if err != nil || len(got[1]) != 2 || len(got[2]) != 1 || !got[2][0][1].Equal(now.Add(time.Hour)) {
+		t.Fatalf("windows = %v, %v", got, err)
+	}
+	// Stopped early: the window ends then; finished ones stay as they were.
+	if err := s.EndRecordingWindows(ctx, 1, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.RecordingWindows(ctx, time.Time{})
+	if !got[1][0][1].Equal(now.Add(-time.Hour)) || !got[1][1][1].Equal(now.Add(time.Minute)) || !got[2][0][1].Equal(now.Add(time.Hour)) {
+		t.Errorf("after stopping camera 1: %v", got)
+	}
+	if n, err := s.PruneRecordingWindows(ctx, now.Add(-30*time.Minute)); err != nil || n != 1 {
+		t.Errorf("pruned %d, %v", n, err)
+	}
+	if got, _ = s.RecordingWindows(ctx, time.Time{}); len(got[1]) != 1 {
+		t.Errorf("after pruning: %v", got)
+	}
+}

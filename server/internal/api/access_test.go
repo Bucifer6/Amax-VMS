@@ -220,3 +220,50 @@ func TestEventStreamEndsWhenUserIsDisabled(t *testing.T) {
 		t.Errorf("a disabled user still gets events: %v", got)
 	}
 }
+
+// A user added with a bad camera access list must not be created at all:
+// before, the account was saved with access to every camera and only
+// then was the list refused, so a 400 left behind an account that could
+// sign in and watch everything, with nothing in the audit log.
+func TestAddUserWithBadAccessCreatesNoAccount(t *testing.T) {
+	s := newCameraAPI(t)
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	c := store.Camera{Name: "Gate", DeviceURL: "http://10.0.0.1/onvif/device_service"}
+	if err := s.Store.AddCamera(ctx, &c); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		access map[string]any
+	}{
+		{"empty group", map[string]any{"groups": []string{""}}},
+		{"camera id 0", map[string]any{"cameras": []int64{0}}},
+		{"group with an empty part", map[string]any{"groups": []string{"a//b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, body := doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "guard", "password": "viewer password 1", "role": "viewer", "camera_access": tc.access})
+			if res.StatusCode != http.StatusBadRequest {
+				t.Fatalf("bad access: %d %s, want 400", res.StatusCode, body)
+			}
+			if _, err := s.Store.UserByName(ctx, "guard"); err == nil {
+				t.Fatal("the refused user was created anyway")
+			}
+			res, body = doAs(t, ts, "", "POST", "/api/v1/auth/login", map[string]string{"username": "guard", "password": "viewer password 1"})
+			if res.StatusCode != http.StatusUnauthorized {
+				t.Errorf("the refused user can sign in: %d %s", res.StatusCode, body)
+			}
+		})
+	}
+	// With a good list the account is saved with it, in one step.
+	res, body := doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "guard", "password": "viewer password 1", "role": "viewer", "camera_access": map[string]any{"cameras": []int64{c.ID + 100}}})
+	if res.StatusCode != http.StatusCreated || !strings.Contains(string(body), fmt.Sprintf(`"cameras":[%d]`, c.ID+100)) {
+		t.Fatalf("good access: %d %s", res.StatusCode, body)
+	}
+	guard := loginAs(t, ts, "guard", "viewer password 1")
+	_, body = doAs(t, ts, guard, "GET", "/api/v1/cameras", nil)
+	if strings.Contains(string(body), "Gate") {
+		t.Errorf("a limited user sees a camera outside their list: %s", body)
+	}
+}

@@ -2,7 +2,9 @@ package onvif
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,10 +20,14 @@ import (
 // fakeCamera is a minimal ONVIF device and media service. Its clock runs one
 // hour ahead to check that the client corrects for clock skew.
 type fakeCamera struct {
-	t          *testing.T
-	user       string
-	pass       string
-	skew       time.Duration
+	t    *testing.T
+	user string
+	pass string
+	skew time.Duration
+	// jump moves the camera's clock while it runs; anyCreated accepts a
+	// password whatever its timestamp, as some cameras do.
+	jump       atomic.Int64
+	anyCreated atomic.Bool
 	srv        *httptest.Server
 	authSeen   int
 	pulls      int
@@ -48,6 +55,11 @@ func newFakeCamera(t *testing.T) *fakeCamera {
 	return f
 }
 
+// now is the camera's clock.
+func (f *fakeCamera) now() time.Time {
+	return time.Now().UTC().Add(f.skew + time.Duration(f.jump.Load()))
+}
+
 func (f *fakeCamera) authorised(body string) bool {
 	u, p, n, c := reUser.FindStringSubmatch(body), rePass.FindStringSubmatch(body), reNonce.FindStringSubmatch(body), reCreated.FindStringSubmatch(body)
 	if u == nil || p == nil || n == nil || c == nil {
@@ -57,8 +69,7 @@ func (f *fakeCamera) authorised(body string) bool {
 	if err != nil {
 		return false
 	}
-	camNow := time.Now().UTC().Add(f.skew)
-	if d := created.Sub(camNow); d > 5*time.Second || d < -5*time.Second {
+	if d := created.Sub(f.now()); !f.anyCreated.Load() && (d > 5*time.Second || d < -5*time.Second) {
 		return false // real cameras reject tokens outside their clock window
 	}
 	nonce, _ := base64.StdEncoding.DecodeString(n[1])
@@ -85,7 +96,7 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<?xml version="1.0"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><env:Body>%s</env:Body></env:Envelope>`, inner)
 	}
 	if strings.Contains(body, "GetSystemDateAndTime") {
-		now := time.Now().UTC().Add(f.skew)
+		now := f.now()
 		reply(fmt.Sprintf(`<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`,
 			now.Hour(), now.Minute(), now.Second(), now.Year(), int(now.Month()), now.Day()))
 		return
@@ -140,7 +151,7 @@ func (f *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/onvif/pullpoint/7" || !strings.Contains(body, "/onvif/pullpoint/7</wsa:To>") || !strings.Contains(body, "<dom:SubscriptionId") {
 			f.t.Errorf("pull sent to %s without the subscription headers: %s", r.URL.Path, body)
 		}
-		at := time.Now().UTC().Add(f.skew).Format(time.RFC3339)
+		at := f.now().Format(time.RFC3339)
 		reply(`<tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"><wsnt:NotificationMessage><wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:VideoSource/MotionAlarm</wsnt:Topic><wsnt:Message><tt:Message UtcTime="` + at + `" PropertyOperation="Changed"><tt:Source><tt:SimpleItem Name="Source" Value="VideoSource_1"/></tt:Source><tt:Data><tt:SimpleItem Name="State" Value="true"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>` +
 			`<wsnt:NotificationMessage><wsnt:Topic>tns1:Device/Trigger/Relay</wsnt:Topic><wsnt:Message><tt:Message UtcTime="` + at + `" PropertyOperation="Changed"><tt:Data><tt:SimpleItem Name="LogicalState" Value="active"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage></tev:PullMessagesResponse>`)
 	case strings.Contains(body, "wsnt:Renew"), strings.Contains(body, "wsnt:Unsubscribe"):
@@ -258,5 +269,57 @@ func TestDeviceURLForHost(t *testing.T) {
 		if got := DeviceURLForHost(in); got != want {
 			t.Errorf("DeviceURLForHost(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A camera set to take only HTTP digest for ONVIF (which every ONVIF
+// device must offer) answered the WS-Security token with a 401, and the
+// camera could not be added though its password was right. Now the
+// challenge is answered, and later calls use digest straight away.
+func TestSOAPAnswersADigestChallenge(t *testing.T) {
+	const realm, nonce, pass = "Login to camera", "abc123", "s3cret"
+	var challenges, calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		auth := r.Header.Get("Authorization")
+		if !strings.HasPrefix(auth, "Digest ") {
+			challenges.Add(1)
+			w.Header().Set("WWW-Authenticate", `Digest realm="`+realm+`", nonce="`+nonce+`", qop="auth", algorithm=MD5`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.Contains(string(body), "<Security") {
+			t.Error("the WS-Security token was sent with digest")
+		}
+		p := map[string]string{}
+		for _, part := range splitParams(auth[len("Digest "):]) {
+			k, v, _ := strings.Cut(part, "=")
+			p[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"`)
+		}
+		h := func(s string) string { sum := md5.Sum([]byte(s)); return hex.EncodeToString(sum[:]) }
+		want := h(h("admin:"+realm+":"+pass) + ":" + nonce + ":" + p["nc"] + ":" + p["cnonce"] + ":auth:" + h("POST:"+r.URL.RequestURI()))
+		if p["response"] != want {
+			w.Header().Set("WWW-Authenticate", `Digest realm="`+realm+`", nonce="`+nonce+`", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `<?xml version="1.0"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><env:Body><tds:GetDeviceInformationResponse><tds:Manufacturer>Acme</tds:Manufacturer></tds:GetDeviceInformationResponse></env:Body></env:Envelope>`)
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL+"/onvif/device_service", "admin", pass)
+	info, err := c.DeviceInformation(context.Background())
+	if err != nil || info.Manufacturer != "Acme" {
+		t.Fatalf("first call: %+v %v", info, err)
+	}
+	if _, err := c.DeviceInformation(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if challenges.Load() != 1 || calls.Load() != 3 {
+		t.Errorf("%d challenges in %d requests, want 1 in 3", challenges.Load(), calls.Load())
+	}
+	// A wrong password is still refused as one.
+	if _, err := NewClient(srv.URL+"/onvif/device_service", "admin", "wrong").DeviceInformation(context.Background()); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("wrong password: %v", err)
 	}
 }

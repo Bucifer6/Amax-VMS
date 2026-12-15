@@ -174,6 +174,8 @@ func (s *Server) ptzCamera(w http.ResponseWriter, r *http.Request) (store.Camera
 	return cam, true
 }
 
+// ptzError answers for a camera's PTZ failure: 409 when it can't move,
+// 502 when it refused the login or did not respond.
 func (s *Server) ptzError(w http.ResponseWriter, cam store.Camera, err error) {
 	switch {
 	case errors.Is(err, onvif.ErrNoPTZ):
@@ -212,6 +214,8 @@ func (s *Server) ptzInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"supported": true, "presets": presets})
 }
 
+// ptzMove starts a camera moving at the given pan, tilt and zoom speeds,
+// each from -1 to 1, until ptzStop.
 func (s *Server) ptzMove(w http.ResponseWriter, r *http.Request) {
 	cam, ok := s.ptzCamera(w, r)
 	if !ok {
@@ -242,6 +246,7 @@ func (s *Server) ptzMove(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ptzStop stops a camera's pan, tilt and zoom.
 func (s *Server) ptzStop(w http.ResponseWriter, r *http.Request) {
 	cam, ok := s.ptzCamera(w, r)
 	if !ok {
@@ -254,6 +259,7 @@ func (s *Server) ptzStop(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ptzPreset turns a camera to one of its saved positions (presets).
 func (s *Server) ptzPreset(w http.ResponseWriter, r *http.Request) {
 	cam, ok := s.ptzCamera(w, r)
 	if !ok {

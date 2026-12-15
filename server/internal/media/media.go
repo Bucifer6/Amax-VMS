@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -57,6 +58,10 @@ type Settings struct {
 	APIUser, APIPass string
 	// MaxReaders caps viewers of one stream path; 0 means no limit.
 	MaxReaders int
+
+	// noRecording renders every path with recording off, while the
+	// recordings disk is not connected.
+	noRecording bool
 }
 
 func (s *Settings) defaults() {
@@ -181,14 +186,30 @@ func Paths(cams []store.Camera) []StreamPath {
 	return out
 }
 
+// CheckStreamURL says whether MediaMTX can pull a camera stream from
+// this address: it must be an rtsp:// or rtsps:// URL with a host.
+func CheckStreamURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("the stream address %q is not a URL", raw)
+	}
+	if u.Scheme != "rtsp" && u.Scheme != "rtsps" {
+		return fmt.Errorf("the stream address starts %q, not rtsp:// or rtsps://", u.Scheme+"://")
+	}
+	if u.Host == "" {
+		return fmt.Errorf("the stream address has no host")
+	}
+	return nil
+}
+
 // sourceURL adds the camera's credentials to its RTSP URL.
 func sourceURL(c store.Camera, st store.Stream) (string, error) {
+	if err := CheckStreamURL(st.RTSPURL); err != nil {
+		return "", err
+	}
 	u, err := url.Parse(st.RTSPURL)
 	if err != nil {
 		return "", err
-	}
-	if u.Scheme != "rtsp" && u.Scheme != "rtsps" {
-		return "", fmt.Errorf("unsupported stream URL scheme %q", u.Scheme)
 	}
 	if c.Username != "" {
 		u.User = url.UserPassword(c.Username, c.Password)
@@ -203,8 +224,11 @@ func q(s string) string {
 }
 
 // RenderConfig returns the MediaMTX configuration for the cameras.
-// Every viewer is checked by the server at set.AuthURL.
-func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
+// Every viewer is checked by the server at set.AuthURL. A stream whose
+// address MediaMTX can't pull is left out, rather than failing the whole
+// file, so one bad camera doesn't stop every other camera's changes;
+// skipped says why, by camera ID.
+func RenderConfig(set Settings, cams []store.Camera) (cfg []byte, skipped map[int64]string) {
 	set.defaults()
 	rec := filepath.ToSlash(set.RecordingsDir) + "/%path/%Y-%m-%d_%H-%M-%S-%f%z"
 	cert, key := filepath.ToSlash(set.CertFile), filepath.ToSlash(set.KeyFile)
@@ -274,6 +298,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	w("")
 	w("paths:")
 	n := 0
+	skipped = map[int64]string{}
 	for _, c := range cams {
 		sel := SelectStreams(c)
 		for _, role := range Roles {
@@ -283,7 +308,10 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 			}
 			src, err := sourceURL(c, st)
 			if err != nil {
-				return nil, fmt.Errorf("camera %d: %w", c.ID, err)
+				if _, seen := skipped[c.ID]; !seen {
+					skipped[c.ID] = err.Error()
+				}
+				continue
 			}
 			w("  %s:", PathName(c.ID, role))
 			w("    source: %s", q(src))
@@ -296,7 +324,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 				w("    record: false")
 			} else {
 				w("    sourceOnDemand: false")
-				w("    record: %t", Recorded(c, role) && c.RecordingAt(clock()))
+				w("    record: %t", !set.noRecording && Recorded(c, role) && c.RecordingAt(clock()))
 				if c.OnEvents() {
 					// Short segments, so that the video kept around events
 					// is not much more than the events need.
@@ -309,7 +337,7 @@ func RenderConfig(set Settings, cams []store.Camera) ([]byte, error) {
 	if n == 0 {
 		w("  # no cameras yet")
 	}
-	return b.Bytes(), nil
+	return b.Bytes(), skipped
 }
 
 // EventSegment is the length of recording segments for cameras that
@@ -333,6 +361,129 @@ type Manager struct {
 	// is the last list Sync had, to apply such a change at once.
 	extra map[int64]time.Time
 	cams  []store.Camera
+	// log keeps on-demand recordings; nil keeps them only in memory.
+	recLog RecordLog
+	// skipped holds the cameras the last Sync left out, with why.
+	skipped map[int64]string
+	// proc is what Run knows of the MediaMTX process.
+	proc procState
+	// ownDir is true when the recordings folder is one of its own, which
+	// must hold RecordingsMarker; offlineSince is set while it doesn't.
+	ownDir       bool
+	offlineSince time.Time
+	// clock watches the wall clock between retention sweeps.
+	clock clockWatch
+	// early is, by camera, the end of the newest recording the storage
+	// guard deleted before its retention was up.
+	early map[int64]time.Time
+	// unreadableTo is how far the storage guard has checked recordings for
+	// files MediaMTX cannot read (see removeUnreadable). Only the guard's
+	// goroutine uses it.
+	unreadableTo time.Time
+	// diskSpace reads free space; nil uses DiskSpace. Tests replace it.
+	diskSpace func(dir string) (Disk, error)
+}
+
+// RecordLog keeps the stretches cameras record on demand (RecordFor), so
+// that the sweep keeps that video on cameras that record on motion, and
+// a restart carries an unfinished one on. *store.Store is one.
+type RecordLog interface {
+	AddRecordingWindow(ctx context.Context, cameraID int64, from, until time.Time) error
+	EndRecordingWindows(ctx context.Context, cameraID int64, at time.Time) error
+}
+
+// SetRecordLog has RecordFor and StopRecordingFor keep their stretches in l.
+func (m *Manager) SetRecordLog(l RecordLog) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recLog = l
+}
+
+// Resume carries on recordings RecordFor started before a restart: each
+// camera records until its time. Call it before the first Sync.
+func (m *Manager) Resume(until map[int64]time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.extra == nil {
+		m.extra = map[int64]time.Time{}
+	}
+	now := time.Now()
+	for id, t := range until {
+		if t.After(now) && t.After(m.extra[id]) {
+			m.extra[id] = t
+		}
+	}
+}
+
+// logTimeout bounds writing an on-demand recording to the database.
+const logTimeout = 5 * time.Second
+
+type procState struct {
+	running bool
+	since   time.Time
+	// exits are when it stopped, within RestartWindow; lastErr is why it
+	// last stopped.
+	exits   []time.Time
+	lastErr string
+}
+
+// RestartWindow is how far back Process counts the times MediaMTX stopped.
+const RestartWindow = 10 * time.Minute
+
+// Process is how the MediaMTX process is doing.
+type Process struct {
+	// Running is true while the process runs.
+	Running bool `json:"running"`
+	// Since is when it last started; zero before it has.
+	Since time.Time `json:"since,omitzero"`
+	// Restarts is how many times it stopped in the last RestartWindow.
+	Restarts int `json:"restarts"`
+	// LastExit is when it last stopped, and LastError why.
+	LastExit  time.Time `json:"last_exit,omitzero"`
+	LastError string    `json:"last_error,omitempty"`
+}
+
+// Process says how the MediaMTX process is doing.
+func (m *Manager) Process() Process {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := Process{Running: m.proc.running, Since: m.proc.since, LastError: m.proc.lastErr}
+	cut := time.Now().Add(-RestartWindow)
+	for _, t := range m.proc.exits {
+		if t.After(cut) {
+			p.Restarts++
+		}
+	}
+	if n := len(m.proc.exits); n > 0 {
+		p.LastExit = m.proc.exits[n-1]
+	}
+	return p
+}
+
+// started and exited keep Process up to date.
+func (m *Manager) started(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.proc.running, m.proc.since = true, now
+}
+
+func (m *Manager) exited(now time.Time, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.proc.running = false
+	if err != nil {
+		m.proc.lastErr = err.Error()
+	} else {
+		m.proc.lastErr = "it stopped by itself"
+	}
+	cut := now.Add(-RestartWindow)
+	kept := m.proc.exits[:0]
+	for _, t := range m.proc.exits {
+		if t.After(cut) {
+			kept = append(kept, t)
+		}
+	}
+	m.proc.exits = append(kept, now)
 }
 
 // RecordFor makes a camera record for d from now, whatever its switch and
@@ -343,12 +494,23 @@ func (m *Manager) RecordFor(cameraID int64, d time.Duration) error {
 	if m.extra == nil {
 		m.extra = map[int64]time.Time{}
 	}
-	until := time.Now().Add(d)
+	now := time.Now()
+	until := now.Add(d)
 	if until.After(m.extra[cameraID]) {
 		m.extra[cameraID] = until
 	}
-	cams := m.cams
+	cams, rl := m.cams, m.recLog
 	m.mu.Unlock()
+	if rl != nil {
+		// The recording starts whether or not it can be noted; the
+		// warning says the sweep may not keep it.
+		ctx, cancel := context.WithTimeout(context.Background(), logTimeout)
+		err := rl.AddRecordingWindow(ctx, cameraID, now, until)
+		cancel()
+		if err != nil {
+			m.log.Warn("cannot note an on-demand recording; it may not be kept on a camera that records on motion", "camera", cameraID, "err", err)
+		}
+	}
 	if cams == nil {
 		return nil // the first schedule check will start it
 	}
@@ -361,8 +523,16 @@ func (m *Manager) StopRecordingFor(cameraID int64) error {
 	m.mu.Lock()
 	_, had := m.extra[cameraID]
 	delete(m.extra, cameraID)
-	cams := m.cams
+	cams, rl := m.cams, m.recLog
 	m.mu.Unlock()
+	if had && rl != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), logTimeout)
+		err := rl.EndRecordingWindows(ctx, cameraID, time.Now())
+		cancel()
+		if err != nil {
+			m.log.Warn("cannot note the end of an on-demand recording", "camera", cameraID, "err", err)
+		}
+	}
 	if !had || cams == nil {
 		return nil
 	}
@@ -424,7 +594,7 @@ func NewManager(set Settings, log *slog.Logger) (*Manager, error) {
 	} else if err := os.MkdirAll(set.RecordingsDir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Manager{set: set, log: log}, nil
+	return &Manager{set: set, log: log, ownDir: own}, nil
 }
 
 // ConfigPath is where the MediaMTX configuration is written.
@@ -459,11 +629,21 @@ func (m *Manager) SetICEServers(urls []string) {
 func (m *Manager) Sync(cams []store.Camera) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.syncLocked(cams)
+}
+
+// syncLocked is Sync with m.mu held.
+func (m *Manager) syncLocked(cams []store.Camera) error {
 	m.cams = cams
-	cfg, err := RenderConfig(m.set, m.withExtra(cams))
-	if err != nil {
-		return err
+	set := m.set
+	set.noRecording = !m.offlineSince.IsZero()
+	cfg, skipped := RenderConfig(set, m.withExtra(cams))
+	for id, why := range skipped {
+		if m.skipped[id] != why {
+			m.log.Warn("camera left out of live video and recording: its stream address can't be used", "camera", id, "err", why)
+		}
 	}
+	m.skipped = skipped
 	if bytes.Equal(cfg, m.written) {
 		return nil
 	}
@@ -474,6 +654,59 @@ func (m *Manager) Sync(cams []store.Camera) error {
 	m.makeRecordingFolders(cams)
 	m.log.Info("media configuration updated", "streams", len(Paths(cams)))
 	return nil
+}
+
+// Skipped lists the cameras left out of live video and recording because
+// MediaMTX can't use their stream address, with why, by camera ID.
+func (m *Manager) Skipped() map[int64]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[int64]string, len(m.skipped))
+	for id, why := range m.skipped {
+		out[id] = why
+	}
+	return out
+}
+
+// CheckRecordingsDisk looks for RecordingsMarker in a recordings folder
+// of its own. A disk that drops out (a USB, iSCSI or network disk that
+// unmounts) leaves an empty folder where it was mounted; recording on
+// into it would fill the system disk and hide the video under the disk
+// once it is back. So while the marker is missing every camera's
+// recording is switched off, and switched on again when it is back. It
+// reports whether recordings can be written.
+func (m *Manager) CheckRecordingsDisk() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.ownDir {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(m.set.RecordingsDir, RecordingsMarker))
+	online := err == nil
+	if online == m.offlineSince.IsZero() {
+		return online
+	}
+	if online {
+		m.log.Info("the recordings disk is back; recording again", "dir", m.set.RecordingsDir)
+		m.offlineSince = time.Time{}
+	} else {
+		m.log.Error("the recordings disk is not connected; recording stopped until it is back", "dir", m.set.RecordingsDir, "err", err)
+		m.offlineSince = time.Now()
+	}
+	if m.cams != nil {
+		if err := m.syncLocked(m.cams); err != nil {
+			m.log.Error("cannot update the media configuration", "err", err)
+		}
+	}
+	return online
+}
+
+// RecordingsOffline reports since when the recordings disk has not been
+// connected; zero while it is (or the recordings are on the data disk).
+func (m *Manager) RecordingsOffline() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.offlineSince
 }
 
 // replaceFile moves tmp over path. On Windows the rename is refused
@@ -496,7 +729,7 @@ func replaceFile(tmp, path string) error {
 func (m *Manager) makeRecordingFolders(cams []store.Camera) {
 	set := m.set
 	set.defaults()
-	if _, err := os.Stat(set.RecordingsDir); err != nil {
+	if _, err := os.Stat(set.RecordingsDir); err != nil || !m.offlineSince.IsZero() {
 		return // a disk that is not connected: don't make folders where it mounts
 	}
 	for _, p := range Paths(cams) {
@@ -556,8 +789,12 @@ func (m *Manager) Run(ctx context.Context) error {
 		start := time.Now()
 		err := m.runOnce(ctx)
 		if ctx.Err() != nil {
+			m.mu.Lock()
+			m.proc.running = false
+			m.mu.Unlock()
 			return nil
 		}
+		m.exited(time.Now(), err)
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
@@ -584,12 +821,28 @@ func (m *Manager) runOnce(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	m.started(time.Now())
 	m.log.Info("media server started", "pid", cmd.Process.Pid)
-	sc := bufio.NewScanner(out)
-	for sc.Scan() {
-		m.log.Info("mediamtx", "msg", redact(sc.Text()))
-	}
+	logLines(out, func(line string) { m.log.Info("mediamtx", "msg", redact(line)) }, m.log)
 	return cmd.Wait()
+}
+
+// maxLogLine is the longest MediaMTX output line logged whole.
+const maxLogLine = 1 << 20
+
+// logLines passes each line of MediaMTX's output to line until it ends.
+// It reads to the end whatever comes: if nobody read the pipe, MediaMTX
+// would block once it filled, and live video and recording with it.
+func logLines(out io.Reader, line func(string), log *slog.Logger) {
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 64<<10), maxLogLine)
+	for sc.Scan() {
+		line(sc.Text())
+	}
+	if err := sc.Err(); err != nil {
+		log.Warn("cannot read the media server's output; the rest is not logged", "err", err)
+		_, _ = io.Copy(io.Discard, out)
+	}
 }
 
 // credsInURL matches the user:password@ part of an RTSP URL.

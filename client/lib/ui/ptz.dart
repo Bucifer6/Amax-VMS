@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import 'camera_caps.dart';
+import 'theme.dart';
 
 /// Pan, tilt and zoom controls for one camera. Shows nothing for a camera
 /// that can't move. Hold a button to keep moving; a tap, Enter or Space
@@ -202,7 +203,7 @@ class _PtzPanelState extends State<PtzPanel> {
                     padding: EdgeInsets.only(left: 4),
                     child: Icon(
                       Icons.error_outline,
-                      color: Color(0xFFFFB4AB),
+                      color: VideoColors.error,
                       size: 20,
                     ),
                   ),
@@ -213,7 +214,7 @@ class _PtzPanelState extends State<PtzPanel> {
       );
     }
     return Material(
-      color: const Color(0xFF242424),
+      color: VideoColors.panel,
       child: Theme(
         data: theme.copyWith(
           colorScheme: theme.colorScheme.copyWith(
@@ -281,12 +282,12 @@ class _PtzPanelState extends State<PtzPanel> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.error_outline, color: Color(0xFFFFB4AB)),
+                      const Icon(Icons.error_outline, color: VideoColors.error),
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
                           _error!,
-                          style: const TextStyle(color: Color(0xFFFFB4AB)),
+                          style: const TextStyle(color: VideoColors.error),
                         ),
                       ),
                     ],

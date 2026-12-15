@@ -42,6 +42,8 @@ func TestRuleValidate(t *testing.T) {
 		"long pop-up message": func(r *Rule) {
 			r.Actions[0] = RuleAction{Type: ActionAlarm, Popup: true, Message: strings.Repeat("x", MaxPopupMessage+1)}
 		},
+		"alarm priority 5":  func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionAlarm, Priority: 5} },
+		"alarm priority -1": func(r *Rule) { r.Actions[0] = RuleAction{Type: ActionAlarm, Priority: -1} },
 		"no cond point": func(r *Rule) {
 			r.When.Conditions = []RuleCondition{{Type: "point", State: PointActive}}
 		},
@@ -62,15 +64,18 @@ func TestNewRuleParts(t *testing.T) {
 		When: RuleTrigger{Event: RulePointActive, Kinds: []string{"smoke"}, Points: []int64{3, 2, 3},
 			Conditions: []RuleCondition{{Type: "point", PointID: 9, State: PointActive}}},
 		Actions: []RuleAction{
-			{Type: ActionAlarm, Note: " Evacuate ", URL: "dropped", Popup: true, Message: " Leave now "},
-			{Type: ActionPopup, CameraID: 4, Popup: true, Message: "dropped"},
+			{Type: ActionAlarm, Note: " Evacuate ", URL: "dropped", Popup: true, Message: " Leave now ", Priority: PriorityCritical},
+			{Type: ActionPopup, CameraID: 4, Popup: true, Message: "dropped", Priority: PriorityLow},
 			{Type: ActionChat, Chat: "teams", URL: " https://example.webhook.office.com/x "},
 		}}
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if a := r.Actions[1]; a.Popup || a.Message != "" {
-		t.Errorf("a camera pop-up kept an alarm's pop-up = %+v", a)
+	if a := r.Actions[1]; a.Popup || a.Message != "" || a.Priority != 0 {
+		t.Errorf("a camera pop-up kept an alarm's pop-up or priority = %+v", a)
+	}
+	if r.Actions[0].Priority != PriorityCritical {
+		t.Errorf("alarm priority = %d", r.Actions[0].Priority)
 	}
 	if len(r.When.Points) != 2 || r.Actions[0].Note != "Evacuate" || !r.Actions[0].Popup || r.Actions[0].Message != "Leave now" || r.Actions[0].URL != "" || r.Actions[2].URL != "https://example.webhook.office.com/x" {
 		t.Errorf("cleaned = %+v", r)
@@ -202,3 +207,37 @@ func TestRulesAndMailStore(t *testing.T) {
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+// TestBrokenRuleDoesNotStopOthers checks that a rule whose saved settings
+// cannot be read is listed as broken, and the others still load.
+func TestBrokenRuleDoesNotStopOthers(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	for _, name := range []string{"A", "B"} {
+		r := Rule{Name: name, Enabled: true, When: RuleTrigger{Event: RuleAlarmStarts}, Actions: []RuleAction{{Type: ActionBookmark}}}
+		if err := s.SaveRule(ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE rules SET body = '{"when": 5' WHERE name = 'A'`); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Rules(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("rules %+v %v", list, err)
+	}
+	if list[0].Broken == "" || list[0].When.Event != "" || list[1].Broken != "" || list[1].When.Event != RuleAlarmStarts {
+		t.Errorf("rules %+v", list)
+	}
+	if r, err := s.Rule(ctx, list[0].ID); err != nil || r.Broken == "" {
+		t.Errorf("rule %+v %v", r, err)
+	}
+	// Saved again with new settings, it works.
+	fixed := Rule{ID: list[0].ID, Name: "A", Enabled: true, When: RuleTrigger{Event: RuleAlarmEnds}, Actions: []RuleAction{{Type: ActionBookmark}}}
+	if err := s.SaveRule(ctx, &fixed); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.Rule(ctx, fixed.ID); r.Broken != "" || r.When.Event != RuleAlarmEnds {
+		t.Errorf("fixed rule %+v", r)
+	}
+}

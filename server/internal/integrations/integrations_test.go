@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -71,10 +72,31 @@ func TestStateFromText(t *testing.T) {
 	}
 }
 
-type fakeStore struct{ list []store.Integration }
+type fakeStore struct {
+	list []store.Integration
+	mu   sync.Mutex
+	// touched are the times saved by TouchIntegration, by id.
+	touched map[int64][]time.Time
+}
 
 func (f *fakeStore) Integrations(context.Context, bool) ([]store.Integration, error) {
 	return f.list, nil
+}
+
+func (f *fakeStore) TouchIntegration(_ context.Context, id int64, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.touched == nil {
+		f.touched = map[int64][]time.Time{}
+	}
+	f.touched[id] = append(f.touched[id], at)
+	return nil
+}
+
+func (f *fakeStore) touches(id int64) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.touched[id])
 }
 
 type collect struct {
@@ -127,11 +149,12 @@ func TestSerialPanelThroughConverter(t *testing.T) {
 		time.Sleep(time.Second)
 	}()
 	col := &collect{ch: make(chan struct{}, 16)}
+	fs := &fakeStore{list: []store.Integration{{ID: 1, Type: store.IntegrationSerial, Name: "Panel", Enabled: true,
+		Config: store.IntegrationConfig{Address: ln.Addr().String(), Patterns: FirePanelPatterns, Kind: "smoke"}}}}
 	m := &Manager{
-		Store: &fakeStore{[]store.Integration{{ID: 1, Type: store.IntegrationSerial, Name: "Panel", Enabled: true,
-			Config: store.IntegrationConfig{Address: ln.Addr().String(), Patterns: FirePanelPatterns, Kind: "smoke"}}}},
-		Sink: col.sink,
-		Log:  slog.New(slog.DiscardHandler),
+		Store: fs,
+		Sink:  col.sink,
+		Log:   slog.New(slog.DiscardHandler),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -144,11 +167,17 @@ func TestSerialPanelThroughConverter(t *testing.T) {
 	if !st.Connected || len(st.Lines) != 3 || st.Lines[0] != "PANEL START" {
 		t.Errorf("status %+v", st)
 	}
+	// Every line, matched or not, shows the panel is alive; the time is
+	// saved once for the three lines.
+	if time.Since(st.LastMessage) > time.Minute || fs.touches(1) != 1 {
+		t.Errorf("last message %v, saved %d times", st.LastMessage, fs.touches(1))
+	}
 }
 
 // fakeBroker accepts one client, checks its sign-in and subscription, then
-// sends a QoS 1 message and expects the acknowledgement.
-func fakeBroker(t *testing.T, ln net.Listener, done chan<- string) {
+// sends a QoS 1 message (retained, as on subscribing, when retain is set)
+// and expects the acknowledgement.
+func fakeBroker(t *testing.T, ln net.Listener, done chan<- string, retain bool) {
 	conn, err := ln.Accept()
 	if err != nil {
 		return
@@ -161,8 +190,9 @@ func fakeBroker(t *testing.T, ln net.Listener, done chan<- string) {
 		return
 	}
 	_, rest, _ := readString(body)
+	clean := rest[1]&0x02 != 0
 	rest = rest[4:] // level, flags, keep-alive
-	_, rest, _ = readString(rest)
+	id, rest, _ := readString(rest)
 	user, rest, _ := readString(rest)
 	pass, _, _ := readString(rest)
 	if user != "vms" || pass != "pw" {
@@ -178,16 +208,31 @@ func fakeBroker(t *testing.T, ln net.Listener, done chan<- string) {
 	}
 	topic, _, _ := readString(body[2:])
 	c.write(mqttSuback, 0, []byte{0, 1, 1})
+	// A retained camera snapshot too big to use is skipped, but still
+	// acknowledged, and the link stays up.
+	big := appendString(nil, "site/snapshot")
+	big = binary.BigEndian.AppendUint16(big, 6)
+	big = append(big, make([]byte, mqttMaxPacket+1000)...)
+	c.write(mqttPublish, 0x03, big)
+	typ, _, body, _ = c.read()
+	if typ != mqttPuback || binary.BigEndian.Uint16(body) != 6 {
+		done <- "no puback for the big message"
+		return
+	}
 	msg := appendString(nil, "site/door1")
 	msg = binary.BigEndian.AppendUint16(msg, 7)
 	msg = append(msg, "ON"...)
-	c.write(mqttPublish, 0x02, msg)
+	flags := byte(0x02)
+	if retain {
+		flags |= 0x01
+	}
+	c.write(mqttPublish, flags, msg)
 	typ, _, body, _ = c.read()
 	if typ != mqttPuback || binary.BigEndian.Uint16(body) != 7 {
 		done <- "no puback"
 		return
 	}
-	done <- "ok " + topic
+	done <- fmt.Sprintf("ok %s %s clean=%v", topic, id, clean)
 	time.Sleep(time.Second)
 }
 
@@ -198,13 +243,14 @@ func TestMQTTSubscribe(t *testing.T) {
 	}
 	defer ln.Close()
 	done := make(chan string, 1)
-	go fakeBroker(t, ln, done)
+	go fakeBroker(t, ln, done, false)
 	col := &collect{ch: make(chan struct{}, 16)}
+	fs := &fakeStore{list: []store.Integration{{ID: 2, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true, Created: time.UnixMilli(1700000000000),
+		Config: store.IntegrationConfig{Address: ln.Addr().String(), Username: "vms", Password: "pw", Topics: []string{"site/#"}}}}}
 	m := &Manager{
-		Store: &fakeStore{[]store.Integration{{ID: 2, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true,
-			Config: store.IntegrationConfig{Address: ln.Addr().String(), Username: "vms", Password: "pw", Topics: []string{"site/#"}}}}},
-		Sink: col.sink,
-		Log:  slog.New(slog.DiscardHandler),
+		Store: fs,
+		Sink:  col.sink,
+		Log:   slog.New(slog.DiscardHandler),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -213,12 +259,43 @@ func TestMQTTSubscribe(t *testing.T) {
 	if us[0].Key != "site/door1" || us[0].State != store.PointActive {
 		t.Fatalf("update %+v", us[0])
 	}
+	if st := m.Status()[2]; time.Since(st.LastMessage) > time.Minute || fs.touches(2) != 1 {
+		t.Errorf("last message %v, saved %d times", st.LastMessage, fs.touches(2))
+	}
 	select {
 	case r := <-done:
-		if r != "ok site/#" {
+		// The broker keeps the session for the same client id, so QoS 1
+		// messages sent while the server is away are not lost.
+		if r != "ok site/# amaxvms-2-892d75dd73 clean=false" {
 			t.Fatal(r)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("broker did not finish")
+	}
+}
+
+// A retained message, which the broker hands over on subscribing however
+// old it is, sets its point but doesn't count as the integration being
+// alive.
+func TestMQTTRetainedMessageIsNotHeard(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	done := make(chan string, 1)
+	go fakeBroker(t, ln, done, true)
+	col := &collect{ch: make(chan struct{}, 16)}
+	fs := &fakeStore{list: []store.Integration{{ID: 4, Type: store.IntegrationMQTT, Name: "BMS", Enabled: true,
+		Config: store.IntegrationConfig{Address: ln.Addr().String(), Username: "vms", Password: "pw", Topics: []string{"site/#"}}}}}
+	m := &Manager{Store: fs, Sink: col.sink, Log: slog.New(slog.DiscardHandler)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx)
+	if us := col.wait(t, 1); us[0].Key != "site/door1" {
+		t.Fatalf("update %+v", us[0])
+	}
+	if st := m.Status()[4]; !st.LastMessage.IsZero() || fs.touches(4) != 0 {
+		t.Errorf("a retained message counted: %+v, saved %d times", st, fs.touches(4))
 	}
 }

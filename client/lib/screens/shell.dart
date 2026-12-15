@@ -5,13 +5,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/event_prefs.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
-import '../ui/alarm_tile.dart';
+import '../ui/alarm_tile.dart' hide alarmTitle;
 import '../ui/brand.dart';
 import '../state/data_saver.dart';
+import '../state/health.dart';
 import '../state/overlays.dart';
+import '../ui/command_palette.dart';
+import '../ui/keyboard.dart';
+import '../ui/priority.dart';
 import '../ui/theme.dart';
 import '../ui/two_factor.dart';
 import '../ui/verify_export.dart';
@@ -22,8 +27,11 @@ import 'cameras.dart';
 import 'doors.dart';
 import 'event_prefs.dart';
 import 'focus.dart';
+import 'health.dart';
+import 'incidents.dart';
 import 'live.dart';
 import 'maps.dart';
+import 'reports.dart';
 import 'search.dart';
 import 'settings.dart';
 
@@ -43,9 +51,13 @@ class HomeShell extends StatefulWidget {
     this.objects,
     this.admin,
     this.onChangePassword,
+    this.onEndOtherSessions,
     this.twoFactor,
     this.doors,
     this.exports,
+    this.incidents,
+    this.reports,
+    this.health,
     this.onServers,
     this.onNewWindow,
     this.serverName,
@@ -72,12 +84,27 @@ class HomeShell extends StatefulWidget {
   /// Doors of access control systems; null hides the Doors page.
   final DoorSource? doors;
 
+  /// The home server's incidents; null hides the Incidents page.
+  final IncidentSource? incidents;
+
+  /// The home server's alarm reports, offered to operators and admins;
+  /// null hides them.
+  final ReportSource? reports;
+
+  /// The home server's system health, shown to operators and admins in
+  /// the top bar and on its own page; null hides it.
+  final HealthSource? health;
+
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
 
   /// Changes the user's own password: (current, new).
   final Future<void> Function(String current, String newPassword)?
   onChangePassword;
+
+  /// Signs the user out on every other device and returns how many
+  /// sessions ended; null hides it.
+  final Future<int> Function()? onEndOtherSessions;
 
   /// The user's own two-factor sign-in; null hides it.
   final TwoFactorSource? twoFactor;
@@ -106,6 +133,7 @@ enum _Page {
   live('Live', Icons.grid_view_outlined, Icons.grid_view),
   focus('Focus', Icons.radar_outlined, Icons.radar),
   alarms('Alarms', Icons.notifications_outlined, Icons.notifications),
+  incidents('Incidents', Icons.folder_shared_outlined, Icons.folder_shared),
   search('Search', Icons.manage_search_outlined, Icons.manage_search),
   doors('Doors', Icons.door_front_door_outlined, Icons.door_front_door),
   maps('Maps', Icons.map_outlined, Icons.map);
@@ -157,12 +185,438 @@ class _HomeShellState extends State<HomeShell> {
     _Page.live,
     _Page.focus,
     _Page.alarms,
+    if (widget.incidents != null) _Page.incidents,
     if (widget.bookmarks != null) _Page.search,
     if (widget.doors != null) _Page.doors,
     if (widget.maps != null) _Page.maps,
   ];
 
-  void _go(_Page p) => setState(() => _current = p);
+  void _go(_Page p) {
+    // The keyboard leaves whatever had it on the old page, such as the
+    // camera search, which stays in place hidden under other pages.
+    if (p != _current) _keys.requestFocus();
+    setState(() => _current = p);
+  }
+
+  /// The keyboard: the app's shortcuts work while the shell, or anything
+  /// in it, has it.
+  final _keys = KeyFocusNode(debugLabel: 'App keys', skipTraversal: true);
+  final _live = LiveCommands();
+  final _alarms = AlarmCommands();
+  final _incidents = IncidentCommands();
+
+  /// Whether the last layout had room for the Live page's view grid.
+  bool _wide = false;
+  ModalRoute<Object?>? _route;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  /// Takes the keyboard back when it falls out of the app, as when the
+  /// alarm card that had it leaves the queue, so the keys keep working.
+  /// Windows opened over the shell keep it.
+  void _keepKeys() {
+    if (!mounted || _keys.hasFocus) return;
+    final route = _route;
+    if (route != null && !route.isCurrent) return;
+    final f = FocusManager.instance.primaryFocus;
+    if (f == null || f is FocusScopeNode) _keys.requestFocus();
+  }
+
+  /// Whether the Live page's view grid shows, for the tile keys.
+  bool get _onGrid =>
+      _current == _Page.live &&
+      _wide &&
+      _review == null &&
+      !_chrome.loading &&
+      !_chrome.failed &&
+      !_chrome.empty;
+
+  /// The keys for the page that is open.
+  Map<ShortcutActivator, Intent> get _shortcuts => {
+    ...globalShortcuts,
+    if (_current == _Page.live) ...liveShortcuts,
+    if (_current == _Page.alarms) ...alarmShortcuts,
+  };
+
+  late final Map<Type, Action<Intent>> _keyActions = {
+    PaletteIntent: KeyAction<PaletteIntent>((_) => _openPalette()),
+    ShortcutsIntent: KeyAction<ShortcutsIntent>((_) => _showShortcuts()),
+    PageIntent: KeyAction<PageIntent>(
+      (i) => _go(_pages[i.index]),
+      enabled: (i) => i.index < _pages.length,
+    ),
+    LeaveFieldIntent: KeyAction<LeaveFieldIntent>(
+      (_) => _keys.requestFocus(),
+      enabled: (_) => isTyping(),
+    ),
+    MoveTileIntent: KeyAction<MoveTileIntent>((i) {
+      final views = widget.views;
+      views.selectCell(
+        nextTile(views.current.layout.tiles, views.selectedCell, i.direction),
+      );
+    }, enabled: (_) => _onGrid),
+    SelectTileIntent: KeyAction<SelectTileIntent>(
+      (i) => widget.views.selectCell(i.index),
+      enabled: (i) =>
+          _onGrid && i.index < widget.views.current.layout.tiles.length,
+    ),
+    OpenTileIntent: KeyAction<OpenTileIntent>(
+      (_) => _openTile(),
+      enabled: (_) => _onGrid,
+    ),
+    FullScreenIntent: KeyAction<FullScreenIntent>(
+      (_) => _live.fullScreen(),
+      enabled: (_) => _onGrid,
+    ),
+    LayoutIntent: KeyAction<LayoutIntent>(
+      (i) => widget.views.setColumns(i.side),
+      enabled: (_) => _onGrid,
+    ),
+    TileRecordingsIntent: KeyAction<TileRecordingsIntent>(
+      (_) => _tileRecordings(),
+      enabled: (_) => _onGrid,
+    ),
+    FindCameraIntent: KeyAction<FindCameraIntent>(
+      (_) => _live.findCamera(),
+      enabled: (_) => _current == _Page.live && !_chrome.empty,
+    ),
+    MoveAlarmIntent: KeyAction<MoveAlarmIntent>(
+      (i) => _alarms.move(i.step),
+      enabled: (_) => _current == _Page.alarms,
+    ),
+    AlarmIntent: KeyAction<AlarmIntent>(
+      (i) => pressAlarmKey(context, _alarms, i.command),
+      enabled: (_) => _current == _Page.alarms,
+    ),
+    TickAlarmIntent: KeyAction<TickAlarmIntent>(
+      (_) => _alarms.tick(),
+      enabled: (_) => _current == _Page.alarms && _alarms.canTick,
+    ),
+    OpenAlarmIntent: KeyAction<OpenAlarmIntent>(
+      (_) => _alarms.open(),
+      enabled: (_) => _current == _Page.alarms && _alarms.canOpen,
+    ),
+  };
+
+  /// Says something short, in place of what was said before.
+  void _say(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+
+  /// The camera the selected tile shows, if it has one this app knows.
+  int? get _tileCamera {
+    final view = widget.views.current;
+    final cell = widget.views.selectedCell;
+    final id = view.alarms[cell]?.cameraId ?? view.cells[cell];
+    return id != null && widget.board.tile(id) != null ? id : null;
+  }
+
+  String get _noCamera =>
+      'Tile ${widget.views.selectedCell + 1} has no camera. Pick one from '
+      'the camera list.';
+
+  void _openTile() {
+    final id = _tileCamera;
+    if (id == null) return _say(_noCamera);
+    openCamera(context, widget.board, widget.user, _desktopActions(), id);
+  }
+
+  void _tileRecordings() {
+    final id = _tileCamera;
+    if (id == null) return _say(_noCamera);
+    final tile = widget.board.tile(id)!;
+    final stream = widget.board.media.fullStream(id);
+    final recordings = _desktopActions().recordings;
+    if (stream == null || recordings == null) {
+      return _say('Recordings of ${tile.name} can\'t be played here.');
+    }
+    recordings(context, tile.camera, stream);
+  }
+
+  void _showShortcuts() =>
+      showShortcutsSheet(context, pages: [for (final p in _pages) p.title]);
+
+  void _openPalette() => showCommandPalette(
+    context,
+    _commands(context),
+    emptyNote: widget.board.loading
+        ? 'Cameras and alarms are still loading.'
+        : '',
+  );
+
+  /// Shows the view full screen, from any page.
+  void _openWall() {
+    if (_review != null) setState(() => _review = null);
+    _go(_Page.live);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _live.fullScreen();
+    });
+  }
+
+  /// Opens an alarm: beside the queue on the Alarms page, or on its own
+  /// page in a narrow window.
+  void _showAlarm(int id) {
+    _alarms.show(id);
+    _go(_Page.alarms);
+  }
+
+  /// Where operators add alarms, bookmarks and video to incidents; null
+  /// for viewers, who can't.
+  IncidentSource? get _addsToIncidents =>
+      widget.user.canAcknowledge ? widget.incidents : null;
+
+  /// Opens an incident: beside the list on the Incidents page, or on its
+  /// own page in a narrow window.
+  void _showIncident(int id) {
+    if (widget.incidents == null) return;
+    _incidents.show(id);
+    _go(_Page.incidents);
+  }
+
+  /// Back to the live view grid, for a command that changes it.
+  void _toGrid() {
+    if (_review != null) setState(() => _review = null);
+    _go(_Page.live);
+  }
+
+  /// Everything the command palette offers, by group, for this user and
+  /// what is on screen. Cameras and alarms are only those the board holds,
+  /// which are the ones the server lets this user see.
+  List<PaletteCommand> _commands(BuildContext context) {
+    final board = widget.board;
+    final views = widget.views;
+    final user = widget.user;
+    final grid = _wide && !_chrome.empty;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final alarm = _current == _Page.alarms ? _alarms.openAlarm : null;
+    final ticked = _current == _Page.alarms ? _alarms.ticked : 0;
+    return [
+      for (final (i, p) in _pages.indexed)
+        PaletteCommand(
+          group: 'Pages',
+          label: 'Go to ${p.title}',
+          icon: p.icon,
+          keys: i < pageKeyCount ? [pageKey, '${i + 1}'] : const [],
+          keywords: 'open page',
+          run: () => _go(p),
+        ),
+      if (ticked > 0)
+        PaletteCommand(
+          group: 'Actions',
+          label: ticked == 1
+              ? 'Acknowledge 1 ticked alarm'
+              : 'Acknowledge $ticked ticked alarms',
+          icon: Icons.done_all,
+          keys: const ['A'],
+          run: _alarms.acknowledgeTicked,
+        ),
+      if (alarm != null)
+        for (final c in AlarmCommand.values)
+          if (_alarms.title(c) case final title?)
+            PaletteCommand(
+              group: 'Actions',
+              label: title,
+              detail: alarmTitle(board, alarm),
+              icon: switch (c) {
+                AlarmCommand.acknowledge => Icons.done,
+                AlarmCommand.resolve => Icons.verified_outlined,
+                AlarmCommand.snooze => Icons.snooze,
+                AlarmCommand.claim => Icons.front_hand_outlined,
+                AlarmCommand.play => Icons.play_arrow,
+              },
+              keys: [c.key],
+              keywords: 'alarm',
+              run: () => pressAlarmKey(this.context, _alarms, c),
+            ),
+      if (grid)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Toggle full screen',
+          icon: Icons.fullscreen,
+          keys: const ['F11'],
+          keywords: 'video wall',
+          run: _openWall,
+        ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Switch theme',
+        detail: dark ? 'To the light theme' : 'To the dark theme',
+        icon: dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+        keywords: 'light dark colours colors',
+        run: () => widget.theme.set(dark ? ThemeLook.light : ThemeLook.dark),
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Use the control room theme',
+        detail: 'Dark greys for a dimmed room',
+        icon: Icons.nightlight_outlined,
+        keywords: 'theme dark night colours colors isa',
+        run: () => widget.theme.set(ThemeLook.controlRoom),
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Show keyboard shortcuts',
+        icon: Icons.keyboard_outlined,
+        keys: const ['?'],
+        keywords: 'keys help',
+        run: _showShortcuts,
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Refresh',
+        icon: Icons.refresh,
+        keywords: 'reload cameras alarms',
+        run: board.refresh,
+      ),
+      PaletteCommand(
+        group: 'Actions',
+        label: 'Choose the events I see',
+        icon: Icons.tune,
+        keywords: 'notifications priority sounds',
+        run: () => openEventPrefs(this.context, board),
+      ),
+      if (user.canAcknowledge && widget.exports != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Check an exported clip',
+          icon: Icons.verified_user_outlined,
+          keywords: 'export verify hash evidence',
+          run: () => showDialog<void>(
+            context: this.context,
+            builder: (_) => VerifyExportDialog(source: widget.exports!),
+          ),
+        ),
+      if (_addsToIncidents != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'New incident',
+          icon: Icons.create_new_folder_outlined,
+          keywords: 'incident case investigation open',
+          run: () {
+            _incidents.create();
+            _go(_Page.incidents);
+          },
+        ),
+      if (_canReport)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open reports',
+          icon: Icons.insights_outlined,
+          keywords: 'report kpi statistics false alarm rate response csv',
+          run: () => _openReports(this.context),
+        ),
+      if (_health != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open system health',
+          icon: Icons.monitor_heart_outlined,
+          keywords: 'status problems offline storage disk certificate backup',
+          run: () => _openHealth(this.context),
+        ),
+      if (_canAudit)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open audit log',
+          icon: Icons.receipt_long_outlined,
+          keywords: 'who signed in changed watched exported history security',
+          run: () => _openSettings(this.context, tab: SettingsTab.audit),
+        ),
+      if (user.isAdmin && widget.admin != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open server settings',
+          icon: Icons.settings_outlined,
+          keywords: 'admin users rules alarm handling audit',
+          run: () => _openSettings(this.context),
+        ),
+      if (user.isAdmin && widget.actions.addCamera != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Add camera',
+          icon: Icons.add,
+          keywords: 'new',
+          run: () => widget.actions.addCamera!(this.context),
+        ),
+      if (widget.onNewWindow != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open view in new window',
+          icon: Icons.open_in_new,
+          keywords: 'monitor screen',
+          run: widget.onNewWindow!,
+        ),
+      if (widget.onChangePassword != null)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Change my password',
+          icon: Icons.password,
+          keywords: 'account',
+          run: () => _changePassword(this.context),
+        ),
+      for (final a in board.alarms.take(8))
+        PaletteCommand(
+          group: 'Recent alarms',
+          label: alarmTitle(board, a),
+          detail:
+              '${priorityLabel(a.priority)} · ${a.state.label} · '
+              '${formatWhen(context, a.started)}',
+          icon: alarmKindIcon(a.kind),
+          keywords: 'alarm ${a.kind}',
+          run: () => _showAlarm(a.id),
+        ),
+      if (grid)
+        for (final (i, v) in views.views.indexed)
+          PaletteCommand(
+            group: 'Views',
+            label: 'Switch to view ${v.name}',
+            detail: i == views.selected
+                ? 'Open now'
+                : '${v.cells.length} ${v.cells.length == 1 ? 'tile' : 'tiles'}',
+            icon: Icons.dashboard_outlined,
+            keywords: 'layout wall',
+            run: () {
+              views.select(i);
+              _toGrid();
+            },
+          ),
+      for (final t in board.tiles) ...[
+        PaletteCommand(
+          group: 'Cameras',
+          label: 'Open camera ${t.name}',
+          detail: [
+            if (t.camera.group.isNotEmpty)
+              t.camera.group.split('/').join(' \u203A '),
+            if (t.online == false) 'Offline',
+          ].join(' · '),
+          icon: Icons.videocam_outlined,
+          keywords: '${t.camera.manufacturer} ${t.camera.model}',
+          run: () => openCamera(
+            this.context,
+            board,
+            user,
+            grid ? _desktopActions() : widget.actions,
+            t.camera.id,
+          ),
+        ),
+        if (grid)
+          PaletteCommand(
+            group: 'Cameras',
+            label: 'Show ${t.name} in selected tile',
+            detail: 'Tile ${views.selectedCell + 1} of ${views.current.name}',
+            icon: Icons.input,
+            keywords: 'place put',
+            run: () {
+              views.place(views.selectedCell, t.camera.id);
+              _toGrid();
+            },
+          ),
+      ],
+    ];
+  }
 
   int _popupSeen = 0;
   Route<void>? _popupRoute;
@@ -174,8 +628,35 @@ class _HomeShellState extends State<HomeShell> {
     _noticeSeen = widget.board.noticeVersion;
     _alertSeen = widget.board.alertVersion;
     _alarmPopupSeen = widget.board.alarmPopupVersion;
+    _forwardSeen = widget.board.forwardedVersion;
+    _incidentSeen = widget.board.incidentsVersion;
+    _chrome = _chromeOf(widget.board);
     widget.board.addListener(_onBoard);
+    FocusManager.instance.addListener(_keepKeys);
+    final health = widget.health;
+    if (health != null && widget.user.canAcknowledge) {
+      _health = HealthWatch(health, widget.board)..refresh();
+    }
   }
+
+  /// The home server's health, for operators and admins; null for viewers
+  /// and when it isn't offered.
+  HealthWatch? _health;
+
+  /// What the bars and page switch show from the board. The shell builds
+  /// again only when this changes, not with every live event: each page
+  /// follows the board itself.
+  late ({bool loading, bool failed, bool empty, int waiting, bool live})
+  _chrome;
+
+  static ({bool loading, bool failed, bool empty, int waiting, bool live})
+  _chromeOf(Board b) => (
+    loading: b.loading,
+    failed: b.error != null && b.tiles.isEmpty,
+    empty: b.tiles.isEmpty,
+    waiting: b.shownWaiting.length,
+    live: b.live,
+  );
 
   int _alarmPopupSeen = 0;
   Route<void>? _alarmPopupRoute;
@@ -245,9 +726,11 @@ class _HomeShellState extends State<HomeShell> {
     final where = a.cameraId == 0
         ? alarmSourceLabel(a.source)
         : board.tile(a.cameraId)?.name ?? 'Camera ${a.cameraId}';
+    final waited = a.waited;
     final text = [
       eventKindName(a.kind),
       if (where.isNotEmpty) where,
+      if (waited != null) 'not acknowledged after ${formatWait(waited)}',
     ].join(' · ');
     if (a.level == EventLevel.popup &&
         a.cameraId != 0 &&
@@ -272,6 +755,71 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
     );
+  }
+
+  int _forwardSeen = 0;
+
+  /// Tells the user when someone forwards an alarm to them, with a button
+  /// that opens it.
+  void _onForward() {
+    final board = widget.board;
+    if (board.forwardedVersion == _forwardSeen || !mounted) return;
+    _forwardSeen = board.forwardedVersion;
+    final f = board.forwarded;
+    if (f == null || !f.isFor(widget.user.username)) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          '${f.by.isEmpty ? 'Someone' : f.by} forwarded an alarm to you',
+        ),
+        duration: const Duration(seconds: 20),
+        showCloseIcon: true,
+        action: SnackBarAction(
+          label: 'Open',
+          onPressed: () => openAlarm(
+            context,
+            board: board,
+            user: widget.user,
+            actions: widget.actions,
+            alarmId: f.alarmId,
+            incidents: _addsToIncidents,
+            openIncident: _showIncident,
+          ),
+        ),
+      ),
+    );
+  }
+
+  int _incidentSeen = 0;
+
+  /// Tells the user when someone else makes them the owner of an
+  /// incident, with a button that opens it.
+  void _onIncident() {
+    final board = widget.board;
+    if (board.incidentsVersion == _incidentSeen || !mounted) return;
+    _incidentSeen = board.incidentsVersion;
+    final n = board.incident;
+    if (n == null || widget.incidents == null) return;
+    if (n.deleted || !n.madeOwner(widget.user.username)) return;
+    final by = n.by.isEmpty ? 'Someone' : n.by;
+    final title = n.title.isEmpty ? '' : ': ${n.title}';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            '$by made you the owner of incident #${n.incidentId}$title',
+          ),
+          duration: const Duration(seconds: 20),
+          showCloseIcon: true,
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => _showIncident(n.incidentId),
+          ),
+        ),
+      );
   }
 
   int _noticeSeen = 0;
@@ -317,21 +865,32 @@ class _HomeShellState extends State<HomeShell> {
       _noticeSeen = widget.board.noticeVersion;
       _alertSeen = widget.board.alertVersion;
       _alarmPopupSeen = widget.board.alarmPopupVersion;
+      _forwardSeen = widget.board.forwardedVersion;
+      _incidentSeen = widget.board.incidentsVersion;
+      _chrome = _chromeOf(widget.board);
     }
   }
 
   @override
   void dispose() {
     widget.board.removeListener(_onBoard);
+    FocusManager.instance.removeListener(_keepKeys);
+    _health?.dispose();
+    _keys.dispose();
+    _shortcutManager.dispose();
     super.dispose();
   }
 
   /// Opens the camera a rule asked to show, in place of the one a rule
   /// opened before, with the rule's message.
   void _onBoard() {
+    final chrome = _chromeOf(widget.board);
+    if (chrome != _chrome && mounted) setState(() => _chrome = chrome);
     _onNotice();
     _onAlert();
     _onAlarmPopup();
+    _onForward();
+    _onIncident();
     final board = widget.board;
     if (board.popupVersion == _popupSeen || !mounted) return;
     _popupSeen = board.popupVersion;
@@ -370,6 +929,50 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// The most places a phone's bottom bar has. With more pages, its last
+  /// place is a More button that lists the rest.
+  static const _barPlaces = 5;
+
+  /// The pages in a phone's bottom bar, and those under More. When they
+  /// don't all fit, Incidents goes after Search, so it is the one that
+  /// moves under More and Search keeps its place.
+  (List<_Page>, List<_Page>) _phoneBar(List<_Page> pages) {
+    if (pages.length <= _barPlaces) return (pages, const []);
+    final order = [
+      for (final p in pages)
+        if (p != _Page.incidents) p,
+    ];
+    if (pages.contains(_Page.incidents)) {
+      final search = order.indexOf(_Page.search);
+      final at = search < 0 ? order.indexOf(_Page.alarms) + 1 : search + 1;
+      order.insert(at, _Page.incidents);
+    }
+    return (order.sublist(0, _barPlaces - 1), order.sublist(_barPlaces - 1));
+  }
+
+  /// Lists the pages that don't fit in a phone's bottom bar.
+  Future<void> _openMore(BuildContext context, List<_Page> more) async {
+    final picked = await showModalBottomSheet<_Page>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final p in more)
+              ListTile(
+                leading: Icon(p == _current ? p.selectedIcon : p.icon),
+                title: Text(p.title),
+                selected: p == _current,
+                onTap: () => Navigator.pop(context, p),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) _go(picked);
+  }
+
   Widget _icon(_Page p, bool selected, String? badge) {
     final icon = Icon(selected ? p.selectedIcon : p.icon);
     if (p != _Page.alarms) return icon;
@@ -380,19 +983,37 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  /// Maps the keys to their intents, through the shell's own focus node.
+  final _shortcutManager = KeyMap();
+
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.board,
-      builder: (context, _) => LayoutBuilder(
+    _shortcutManager.shortcuts = _shortcuts;
+    return Actions(
+      actions: _keyActions,
+      // It only holds the keyboard for the shortcuts: screen readers see
+      // the pages, not it.
+      child: Focus(
+        focusNode: _keys,
+        autofocus: true,
+        includeSemantics: false,
+        onKeyEvent: _shortcutManager.onKeyEvent,
+        child: _layout(),
+      ),
+    );
+  }
+
+  Widget _layout() {
+    return Builder(
+      builder: (context) => LayoutBuilder(
         builder: (context, box) {
           final rail = box.maxWidth >= 600;
           final wide = box.maxWidth >= 900;
-          final waiting = widget.board.shownWaiting.length;
+          _wide = wide;
+          final waiting = _chrome.waiting;
           final badge = waiting == 0 ? null : '$waiting';
           final pages = _pages;
           if (!pages.contains(_current)) _current = _Page.live;
-          final index = pages.indexOf(_current);
           final body = _body(wide);
           final appBar = AppBar(
             toolbarHeight: 64,
@@ -468,18 +1089,27 @@ class _HomeShellState extends State<HomeShell> {
               floatingActionButton: fab,
             );
           }
+          final (bar, more) = _phoneBar(pages);
+          final inMore = more.contains(_current);
           return Scaffold(
             appBar: appBar,
             body: body,
             bottomNavigationBar: NavigationBar(
-              selectedIndex: index,
-              onDestinationSelected: (i) => _go(pages[i]),
+              selectedIndex: inMore ? bar.length : bar.indexOf(_current),
+              onDestinationSelected: (i) =>
+                  i < bar.length ? _go(bar[i]) : _openMore(context, more),
               destinations: [
-                for (final p in pages)
+                for (final p in bar)
                   NavigationDestination(
                     icon: _icon(p, false, badge),
                     selectedIcon: _icon(p, true, badge),
                     label: p.title,
+                  ),
+                if (more.isNotEmpty)
+                  NavigationDestination(
+                    icon: const Icon(Icons.more_horiz),
+                    label: 'More',
+                    tooltip: 'More pages',
                   ),
               ],
             ),
@@ -492,8 +1122,10 @@ class _HomeShellState extends State<HomeShell> {
 
   Widget _body(bool wide) {
     final board = widget.board;
-    if (board.loading) return const Center(child: CircularProgressIndicator());
-    if (board.error != null && board.tiles.isEmpty) {
+    if (_chrome.loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_chrome.failed) {
       return EmptyState(
         icon: Icons.cloud_off,
         title: 'Cannot load cameras',
@@ -504,8 +1136,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       );
     }
-    if ((_current == _Page.live || _current == _Page.focus) &&
-        board.tiles.isEmpty) {
+    if ((_current == _Page.live || _current == _Page.focus) && _chrome.empty) {
       return EmptyState(
         icon: Icons.videocam_outlined,
         title: 'No cameras yet',
@@ -524,20 +1155,55 @@ class _HomeShellState extends State<HomeShell> {
       );
     }
     final actions = wide ? _desktopActions() : widget.actions;
-    return switch (_current) {
-      _Page.live => LivePage(
-        review: wide ? _review : null,
-        openReview: _openReview,
-        openAlarms: () => _go(_Page.alarms),
-        returnLive: () => setState(() => _review = null),
-        onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
-        board: board,
-        views: widget.views,
-        user: widget.user,
-        actions: actions,
-        wide: wide,
-        maps: widget.maps,
+    final onLive = _current == _Page.live;
+    // The Live page stays in place while another page shows, so its
+    // camera list, scroll position and tours are still there on return.
+    // Hidden, its tickers stop, and live video pauses after a moment.
+    // Hidden, nothing in it can have the keyboard either, so its keys
+    // and search box can't take typing meant for the page in front.
+    final live = ExcludeFocus(
+      excluding: !onLive,
+      child: Offstage(
+        offstage: !onLive,
+        child: TickerMode(
+          enabled: onLive,
+          child: LivePage(
+            key: _livePage,
+            commands: _live,
+            review: wide ? _review : null,
+            openReview: _openReview,
+            openAlarms: () => _go(_Page.alarms),
+            returnLive: () => setState(() => _review = null),
+            onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
+            board: board,
+            views: widget.views,
+            user: widget.user,
+            actions: actions,
+            wide: wide,
+            maps: widget.maps,
+          ),
+        ),
       ),
+    );
+    if (onLive) return Stack(fit: StackFit.expand, children: [live]);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        live,
+        ListenableBuilder(
+          listenable: board,
+          builder: (context, _) => _page(board, wide, actions),
+        ),
+      ],
+    );
+  }
+
+  final _livePage = GlobalKey(debugLabel: 'Live page');
+
+  /// Pages other than Live, built again with each change on the board.
+  Widget _page(Board board, bool wide, VmsActions actions) {
+    return switch (_current) {
+      _Page.live => const SizedBox.shrink(),
       _Page.focus => FocusPage(
         board: board,
         user: widget.user,
@@ -548,6 +1214,18 @@ class _HomeShellState extends State<HomeShell> {
         board: board,
         user: widget.user,
         actions: actions,
+        commands: _alarms,
+        incidents: _addsToIncidents,
+        openIncident: _showIncident,
+        openReports: _canReport ? () => _openReports(context) : null,
+      ),
+      _Page.incidents => IncidentsPage(
+        board: board,
+        user: widget.user,
+        source: widget.incidents!,
+        actions: actions,
+        wide: wide,
+        commands: _incidents,
       ),
       _Page.search => SearchPage(
         board: board,
@@ -556,6 +1234,8 @@ class _HomeShellState extends State<HomeShell> {
         data: widget.actions.buttons,
         canTeach: widget.user.isAdmin,
         actions: widget.actions,
+        incidents: _addsToIncidents,
+        openIncident: _showIncident,
       ),
       _Page.doors => DoorsPage(
         board: board,
@@ -662,6 +1342,61 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// Signs the user out on every other device, after asking.
+  Future<void> _endOtherSessions(BuildContext context) async {
+    final where = widget.serverName == null ? '' : ' on ${widget.serverName}';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Sign out everywhere else?'),
+        content: Text(
+          'Every other app and device signed in as '
+          '${widget.user.username}$where is signed out and must sign in '
+          'again. This one stays signed in. Use it when you left the app '
+          'signed in somewhere.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Sign out others'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final n = await widget.onEndOtherSessions!();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            n == 0
+                ? 'No other device was signed in.'
+                : n == 1
+                ? 'Signed out 1 other session.'
+                : 'Signed out $n other sessions.',
+          ),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            olderServer(e)
+                ? 'This server is older than 0.19 and can’t sign out other '
+                      'devices. Change your password instead: that signs '
+                      'out everywhere else.'
+                : 'Other devices are still signed in: ${errorText(e)}',
+          ),
+        ),
+      );
+    }
+  }
+
   List<Widget> _barActions(BuildContext context, int waiting, bool roomy) {
     final colors = StateColors.read(context);
     final live = widget.board.live;
@@ -680,7 +1415,7 @@ class _HomeShellState extends State<HomeShell> {
           padding: const EdgeInsets.only(right: 8),
           child: FilledButton.tonalIcon(
             style: FilledButton.styleFrom(
-              backgroundColor: colors.alarm.withValues(alpha: 0.14),
+              backgroundColor: statusTint(colors.alarm),
               foregroundColor: colors.alarm,
             ),
             onPressed: () => _go(_Page.alarms),
@@ -691,6 +1426,12 @@ class _HomeShellState extends State<HomeShell> {
                   : '$waiting alarms to acknowledge',
             ),
           ),
+        ),
+      if (_health case final health?)
+        HealthIndicator(
+          watch: health,
+          compact: !roomy,
+          onTap: () => _openHealth(context),
         ),
       Tooltip(
         message: live ? 'Live updates on' : 'Reconnecting for live updates',
@@ -703,7 +1444,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
       ValueListenableBuilder(
         valueListenable: widget.theme,
-        builder: (context, mode, _) => PopupMenuButton<String>(
+        builder: (context, look, _) => PopupMenuButton<String>(
           tooltip: 'Account and settings',
           icon: _Avatar(name: widget.user.username),
           onSelected: (v) => switch (v) {
@@ -712,20 +1453,25 @@ class _HomeShellState extends State<HomeShell> {
             'new-window' => widget.onNewWindow?.call(),
             'password' => _changePassword(context),
             'two-factor' => _twoFactor(context),
+            'end-sessions' => _endOtherSessions(context),
             'verify' => showDialog<void>(
               context: context,
               builder: (_) => VerifyExportDialog(source: widget.exports!),
             ),
             'settings' => _openSettings(context),
+            'reports' => _openReports(context),
+            'health' => _openHealth(context),
             'events' => openEventPrefs(context, widget.board),
-            'system' => widget.theme.set(ThemeMode.system),
-            'light' => widget.theme.set(ThemeMode.light),
-            'dark' => widget.theme.set(ThemeMode.dark),
+            'theme:system' => widget.theme.set(ThemeLook.system),
+            'theme:light' => widget.theme.set(ThemeLook.light),
+            'theme:dark' => widget.theme.set(ThemeLook.dark),
+            'theme:controlRoom' => widget.theme.set(ThemeLook.controlRoom),
             'data-saver' => dataSaver.set(!dataSaver.value),
             'boxes' => OverlayPrefs.instance.setBoxes(
               !OverlayPrefs.instance.boxes,
             ),
             'live-engine' => _chooseLiveEngine(context),
+            'keys' => _showShortcuts(),
             _ => null,
           },
           itemBuilder: (_) => [
@@ -734,15 +1480,11 @@ class _HomeShellState extends State<HomeShell> {
               child: Text('${widget.user.username} (${widget.user.role})'),
             ),
             const PopupMenuDivider(),
-            for (final (value, label) in [
-              ('system', 'Match system theme'),
-              ('light', 'Light theme'),
-              ('dark', 'Dark theme'),
-            ])
+            for (final l in ThemeLook.values)
               CheckedPopupMenuItem(
-                value: value,
-                checked: mode.name == value,
-                child: Text(label),
+                value: 'theme:${l.name}',
+                checked: look == l,
+                child: Text(l.label),
               ),
             PopupMenuItem(
               value: 'live-engine',
@@ -774,6 +1516,22 @@ class _HomeShellState extends State<HomeShell> {
             ),
             const PopupMenuDivider(),
             const PopupMenuItem(value: 'events', child: Text('Events I see')),
+            PopupMenuItem(
+              value: 'keys',
+              child: Row(
+                children: [
+                  const Expanded(child: Text('Keyboard shortcuts')),
+                  KeyHint.of(const ['?']),
+                ],
+              ),
+            ),
+            if (_canReport)
+              const PopupMenuItem(value: 'reports', child: Text('Reports')),
+            if (_health != null)
+              const PopupMenuItem(
+                value: 'health',
+                child: Text('System health'),
+              ),
             if (widget.user.isAdmin && widget.admin != null)
               PopupMenuItem(
                 value: 'settings',
@@ -800,6 +1558,11 @@ class _HomeShellState extends State<HomeShell> {
                   'Two-factor sign-in: ${_twoFactorOn ? 'on' : 'off'}',
                 ),
               ),
+            if (widget.onEndOtherSessions != null)
+              const PopupMenuItem(
+                value: 'end-sessions',
+                child: Text('Sign out everywhere else'),
+              ),
             if (widget.onNewWindow != null)
               const PopupMenuItem(
                 value: 'new-window',
@@ -819,13 +1582,80 @@ class _HomeShellState extends State<HomeShell> {
     ];
   }
 
+  /// Whether the user may see alarm reports: operators and admins.
+  bool get _canReport => widget.user.canAcknowledge && widget.reports != null;
+
+  /// Whether the audit log can be opened: it is in Server settings, for
+  /// admins of a server that keeps one.
+  bool get _canAudit => widget.user.isAdmin && widget.admin is AuditSource;
+
+  /// Opens the alarm reports of the home server, over its cameras.
+  void _openReports(BuildContext context) {
+    if (!_canReport) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ReportsPage(
+          source: widget.reports!,
+          cameras: [
+            for (final c in widget.board.cameras)
+              if (isHomeId(c.id)) c,
+          ],
+          board: widget.board,
+        ),
+      ),
+    );
+  }
+
+  /// Opens System health: the home server's problems and parts, with ways
+  /// to cameras for everyone who may see it, and to integration, access
+  /// and backup settings for admins.
+  void _openHealth(BuildContext context) {
+    final health = _health;
+    if (health == null) return;
+    final admin = widget.user.isAdmin ? widget.admin : null;
+    final doors = widget.user.isAdmin ? widget.doors : null;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HealthPage(
+          watch: health,
+          serverName: widget.serverName,
+          openCamera: (context, id) => openCamera(
+            context,
+            widget.board,
+            widget.user,
+            _desktopActions(),
+            id,
+          ),
+          openIntegrations: admin == null
+              ? null
+              : (context) =>
+                    _openSettings(context, tab: SettingsTab.integrations),
+          openAccessSystems: doors == null
+              ? null
+              : (context) => showDialog<void>(
+                  context: context,
+                  builder: (_) => AccessSystemsDialog(source: doors),
+                ),
+          openBackup: admin is SetupSource
+              ? (context) => _openSettings(context, tab: SettingsTab.backup)
+              : null,
+        ),
+      ),
+    );
+  }
+
   /// Server settings at the foot of the side menu, for admins.
 
-  void _openSettings(BuildContext context) => Navigator.of(context).push(
+  void _openSettings(
+    BuildContext context, {
+    SettingsTab tab = SettingsTab.setup,
+  }) => Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => SettingsPage(
+        initialTab: tab,
         source: widget.admin!,
         me: widget.user,
+        board: widget.board,
         cameras: widget.board.cameras,
         ptz: widget.admin is PtzSource ? widget.admin! as PtzSource : null,
         setup: widget.admin is SetupSource
@@ -927,8 +1757,8 @@ class _LiveChip extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 6),
       padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
+        color: statusTint(color),
+        borderRadius: BorderRadius.circular(Corners.pill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

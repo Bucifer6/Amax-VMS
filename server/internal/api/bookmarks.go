@@ -61,6 +61,8 @@ type bookmarkRequest struct {
 	Note     string     `json:"note"`
 }
 
+// addBookmark marks a moment, or a stretch, of a camera's video with an
+// optional note, in the user's name. It can't start in the future.
 func (s *Server) addBookmark(w http.ResponseWriter, r *http.Request) {
 	var req bookmarkRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
@@ -117,7 +119,14 @@ func (s *Server) deleteBookmark(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only an admin can remove someone else's bookmark"})
 		return
 	}
-	if err := s.Store.DeleteBookmark(r.Context(), id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	err = s.Store.DeleteBookmark(r.Context(), id)
+	var held store.BookmarkInIncidentError
+	if errors.As(err, &held) {
+		// It keeps video for an incident.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": held.Error()})
+		return
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.internalError(w, "delete bookmark", err)
 		return
 	}

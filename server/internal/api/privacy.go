@@ -46,9 +46,11 @@ func (s *Server) putPrivacy(w http.ResponseWriter, r *http.Request) {
 	if len(p.Zones) > 0 || len(old) > 0 {
 		tokens, err := s.devices().SetPrivacyMasks(r.Context(), cam, old, p.Zones)
 		if err != nil {
+			// The camera still hides what it hid before (or nothing,
+			// if those masks could not be made again); the app covers
+			// the new zones.
 			p.Error = err.Error()
-			// Masks it made before may still be there.
-			p.Tokens = old
+			p.Tokens = tokens
 		} else {
 			p.Tokens, p.OnCamera = tokens, len(p.Zones) > 0
 		}

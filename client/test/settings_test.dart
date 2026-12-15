@@ -168,6 +168,7 @@ class FakeAdmin implements AdminSource {
       patterns: i.patterns,
       kind: i.kind,
       token: i.id == 0 && i.type == 'http' ? 'int_secret' : '',
+      silentMinutes: i.silentMinutes,
     );
     integrations_ = [
       for (final x in integrations_)
@@ -208,6 +209,15 @@ class FakeAdmin implements AdminSource {
   Future<void> deleteUser(int id) async =>
       users_.removeWhere((u) => u.id == id);
 
+  /// Sessions ended for each user, by id.
+  final ended = <int>[];
+
+  @override
+  Future<int> endUserSessions(int id) async {
+    ended.add(id);
+    return 2;
+  }
+
   @override
   Future<List<Webhook>> webhooks() async => List.of(hooks);
 
@@ -232,17 +242,6 @@ class FakeAdmin implements AdminSource {
 
   @override
   Future<String?> testWebhook(int id) async => 'connection refused';
-
-  @override
-  Future<List<AuditEntry>> auditLog({int limit = 200}) async => [
-    AuditEntry(
-      at: DateTime(2026, 12, 10, 9),
-      actor: 'john',
-      action: 'camera.add',
-      target: 'camera 1 Gate',
-    ),
-    AuditEntry(at: DateTime(2026, 12, 10, 8), actor: 'guard', action: 'login'),
-  ];
 }
 
 const me = User(id: 1, username: 'john', role: 'admin');
@@ -342,6 +341,34 @@ void main() {
     expect(find.textContaining('Two-factor sign-in'), findsNothing);
   });
 
+  testWidgets('admins sign a user out everywhere', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin();
+    await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Users'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Change guard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('End sessions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign guard out everywhere?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(a.ended, isEmpty);
+
+    await tester.tap(find.byTooltip('Change guard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('End sessions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'End sessions'));
+    await tester.pumpAndSettle();
+    expect(a.ended, [2]);
+    expect(find.text('Signed guard out of 2 sessions.'), findsOneWidget);
+  });
+
   testWidgets('webhooks show their secret once and report tests', (
     tester,
   ) async {
@@ -371,9 +398,17 @@ void main() {
       'https://hooks.example/vms',
     );
     await tester.tap(find.textContaining('Cameras:'));
+    // Incidents (from server 0.19) are a family of their own.
+    await tester.ensureVisible(
+      find.text('Incidents opened, changed or closed'),
+    );
+    await tester.tap(find.text('Incidents opened, changed or closed'));
     await tester.tap(find.widgetWithText(FilledButton, 'Add webhook').last);
     await tester.pumpAndSettle();
-    expect(a.calls.single, 'hook https://hooks.example/vms alarm.*,camera.*');
+    expect(
+      a.calls.single,
+      'hook https://hooks.example/vms alarm.*,camera.*,incident.*',
+    );
     expect(find.text('s3cret'), findsOneWidget);
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
@@ -385,18 +420,106 @@ void main() {
     expect(find.text('Not delivered: connection refused'), findsOneWidget);
   });
 
-  testWidgets('audit log filters', (tester) async {
-    await tester.pumpWidget(app(FakeAdmin()));
+  test('webhooks read how their deliveries go', () {
+    final h = Webhook.fromJson({
+      'id': 3,
+      'url': 'https://hooks.example/vms',
+      'events': ['alarm.*'],
+      'enabled': true,
+      'created_at': '2026-12-14T09:00:00Z',
+      'last_success_at': '2026-12-14T10:00:00Z',
+      'last_failure_at': '2026-12-14T10:05:00Z',
+      'last_error': 'the receiver answered 503',
+      'pending': 12,
+      'failed': 1,
+    });
+    expect(h.reportsDelivery, isTrue);
+    expect(h.failing, isTrue);
+    expect(h.pending, 12);
+    expect(h.failed, 1);
+    final now = DateTime.utc(2026, 12, 14, 10, 7);
+    expect(
+      webhookDelivery(h, now),
+      'Delivered 7 min ago · 12 events waiting · 1 event given up',
+    );
+    expect(
+      webhookFailure(h, now),
+      'Last failed 2 min ago: the receiver answered 503',
+    );
+    // Fresh, from 0.19: nothing sent yet, nothing waiting.
+    final fresh = Webhook.fromJson({
+      'id': 4,
+      'url': 'https://x',
+      'events': ['*'],
+      'enabled': true,
+      'pending': 0,
+      'failed': 0,
+    });
+    expect(fresh.failing, isFalse);
+    expect(webhookDelivery(fresh, now), 'Nothing delivered yet');
+    expect(webhookFailure(fresh, now), '');
+    // Older servers don't say.
+    final old = Webhook.fromJson({
+      'id': 5,
+      'url': 'https://x',
+      'events': ['*'],
+      'enabled': true,
+    });
+    expect(old.reportsDelivery, isFalse);
+    expect(webhookDelivery(old, now), '');
+  });
+
+  testWidgets('each webhook says how its deliveries go', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final now = DateTime.now();
+    final a = FakeAdmin()
+      ..hooks.addAll([
+        Webhook(
+          id: 1,
+          url: 'https://chat.example/hook',
+          events: const ['alarm.*'],
+          enabled: true,
+          lastSuccess: now.subtract(const Duration(minutes: 30)),
+          lastFailure: now.subtract(const Duration(minutes: 3)),
+          lastError: 'the receiver answered 503',
+          pending: 4,
+          failed: 2,
+        ),
+        Webhook(
+          id: 2,
+          url: 'https://psim.example/in',
+          events: const ['*'],
+          enabled: true,
+          lastSuccess: now.subtract(const Duration(minutes: 1)),
+          lastFailure: now.subtract(const Duration(hours: 5)),
+          lastError: 'connection refused',
+          pending: 0,
+          failed: 0,
+        ),
+      ]);
+    await tester.pumpWidget(app(a));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.widgetWithText(Tab, 'Audit log'));
+    await tester.ensureVisible(find.widgetWithText(Tab, 'Webhooks'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(Tab, 'Audit log'));
+    await tester.tap(find.widgetWithText(Tab, 'Webhooks'));
     await tester.pumpAndSettle();
-    expect(find.text('john: camera.add, camera 1 Gate'), findsOneWidget);
-    await tester.enterText(find.widgetWithText(TextField, 'Filter'), 'guard');
-    await tester.pump();
-    expect(find.text('john: camera.add, camera 1 Gate'), findsNothing);
-    expect(find.text('guard: login'), findsOneWidget);
+    expect(
+      find.text('Delivered 30 min ago · 4 events waiting · 2 events given up'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Last failed 3 min ago: the receiver answered 503'),
+      findsOneWidget,
+    );
+    expect(find.text('Delivered 1 min ago'), findsOneWidget);
+    expect(
+      find.text('Last failed 5 h ago: connection refused'),
+      findsOneWidget,
+    );
+    // Only the one failing now has the warning.
+    expect(find.byIcon(Icons.warning_amber), findsOneWidget);
   });
 
   testWidgets('change password checks the new one twice', (tester) async {
@@ -611,6 +734,124 @@ void main() {
     expect(a.points_.single.name, 'Kitchen smoke');
     expect(a.points_.single.cameras, [4]);
     expect(find.text('Kitchen smoke (Z3)'), findsOneWidget);
+  });
+
+  test('integrations read and send how often a message is expected', () {
+    final i = Integration.fromJson({
+      'id': 1,
+      'type': 'serial',
+      'name': 'Fire panel',
+      'enabled': true,
+      'config': {'address': '10.0.0.50:4001', 'silent_minutes': 60},
+      'last_message_at': '2026-12-13T09:00:00Z',
+      'status': {'connected': true, 'last_message_at': '2026-12-13T09:00:40Z'},
+    });
+    expect(i.silentMinutes, 60);
+    // The live time is the later one.
+    expect(i.lastMessageAt, DateTime.utc(2026, 12, 13, 9, 0, 40).toLocal());
+    expect(i.toJson()['config']['silent_minutes'], 60);
+    // An older server sends neither.
+    final old = Integration.fromJson({'id': 2, 'type': 'mqtt', 'name': 'x'});
+    expect(old.silentMinutes, 0);
+    expect(old.lastMessageAt, isNull);
+    expect(old.toJson()['config']['silent_minutes'], 0);
+    // Only the saved time, after a restart.
+    expect(
+      Integration.fromJson({'last_message_at': '2026-12-13T09:00:00Z'})
+          .lastMessageAt,
+      DateTime.utc(2026, 12, 13, 9).toLocal(),
+    );
+  });
+
+  testWidgets('admins set how often a panel must send, within a week', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = FakeAdmin()
+      ..integrations_ = [
+        Integration(
+          id: 1,
+          type: 'serial',
+          name: 'Fire panel',
+          address: '10.0.0.50:4001',
+          connected: true,
+          silentMinutes: 60,
+          lastMessageAt: DateTime.now().subtract(const Duration(minutes: 5)),
+        ),
+      ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: SettingsPage(
+          source: a,
+          me: const User(id: 1, username: 'john', role: 'admin'),
+          initialTab: SettingsTab.integrations,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining(
+        'Connected to 10.0.0.50:4001 · last message 5 min ago',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Change Fire panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('silent minutes'));
+    expect(
+      find.descendant(of: field, matching: find.text('60')),
+      findsOneWidget,
+    );
+    await tester.enterText(field, '20000');
+    await tester.pump();
+    expect(
+      find.text(
+        'Expect a message every 1 to 10080 minutes (a week), or leave it '
+        'empty for no check.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed,
+      isNull,
+    );
+    await tester.enterText(field, '1440');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(a.integrations_.single.silentMinutes, 1440);
+
+    // Renaming keeps it: the server replaces the whole config.
+    await tester.tap(find.byTooltip('Change Fire panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Name'),
+      'Main fire panel',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(a.integrations_.single.name, 'Main fire panel');
+    expect(a.integrations_.single.silentMinutes, 1440);
+
+    // Empty is no check.
+    await tester.tap(find.byTooltip('Change Main fire panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(a.integrations_.single.silentMinutes, 0);
+    await tester.pumpWidget(const SizedBox());
   });
 
   test('disk time is said in words, never "about 0 days"', () {

@@ -1,11 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/models.dart';
 import '../screens/live.dart';
+import '../state/board.dart';
 import '../state/sessions.dart';
+import '../state/views.dart';
 import '../ui/brand.dart';
 import '../ui/theme.dart';
+import '../ui/widgets.dart';
 import '../workspace.dart';
 import 'monitors.dart';
 
@@ -33,6 +39,7 @@ class _MonitorAppState extends State<MonitorApp> {
   Workspace? _ws;
   String? _error;
   bool _full = false;
+  final _ended = <StreamSubscription<void>>[];
 
   @override
   void initState() {
@@ -53,6 +60,11 @@ class _MonitorAppState extends State<MonitorApp> {
         return;
       }
       _full = await widget.window?.fullScreen ?? false;
+      // The main window closes this one when a sign-in ends; until it
+      // does, the cameras stop here rather than show errors.
+      for (final s in sessions) {
+        _ended.add(s.client.onSessionEnded.listen((_) => _signedOut()));
+      }
       setState(() => _ws = ws);
       await widget.window?.setTitle(_title(ws));
     } catch (e) {
@@ -60,10 +72,23 @@ class _MonitorAppState extends State<MonitorApp> {
     }
   }
 
+  void _signedOut() {
+    final ws = _ws;
+    if (ws == null || !mounted) return;
+    setState(() {
+      _ws = null;
+      _error = 'your sign-in has ended';
+    });
+    ws.dispose();
+  }
+
   String _title(Workspace ws) => 'Amax VMS · ${ws.views.current.name}';
 
   @override
   void dispose() {
+    for (final e in _ended) {
+      e.cancel();
+    }
     _ws?.dispose();
     super.dispose();
   }
@@ -84,12 +109,12 @@ class _MonitorAppState extends State<MonitorApp> {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: widget.theme,
-    builder: (context, mode, _) => MaterialApp(
+    builder: (context, look, _) => MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Amax VMS',
       theme: buildTheme(Brightness.light),
-      darkTheme: buildTheme(Brightness.dark),
-      themeMode: mode,
+      darkTheme: look.darkTheme(),
+      themeMode: look.mode,
       home: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.f11): _toggleFull,
@@ -127,14 +152,12 @@ class _MonitorAppState extends State<MonitorApp> {
         children: [
           if (!_full) _bar(context, ws),
           Expanded(
-            child: ListenableBuilder(
-              listenable: ws.views,
-              builder: (context, _) => ViewGrid(
-                board: ws.board,
-                views: ws.views,
-                user: ws.home.user,
-                actions: workspaceActions(ws),
-              ),
+            child: MonitorWall(
+              board: ws.board,
+              views: ws.views,
+              user: ws.home.user,
+              actions: workspaceActions(ws),
+              maps: ws.home.client,
             ),
           ),
         ],
@@ -197,6 +220,51 @@ class _MonitorAppState extends State<MonitorApp> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The open view's tiles in an extra window, with map panels and instant
+/// replay as in the main window. Replay opens the recording on its own
+/// page here.
+class MonitorWall extends StatelessWidget {
+  const MonitorWall({
+    super.key,
+    required this.board,
+    required this.views,
+    required this.user,
+    required this.actions,
+    this.maps,
+  });
+
+  final Board board;
+  final Views views;
+  final User user;
+  final VmsActions actions;
+  final MapSource? maps;
+
+  @override
+  Widget build(BuildContext context) {
+    final recordings = actions.recordings;
+    return ViewGrid(
+      board: board,
+      views: views,
+      user: user,
+      actions: actions,
+      maps: maps,
+      onReplay: recordings == null
+          ? null
+          : (id) {
+              final tile = board.tile(id);
+              final stream = board.media.fullStream(id);
+              if (tile == null || stream == null) return;
+              recordings(
+                context,
+                tile.camera,
+                stream,
+                at: DateTime.now().subtract(const Duration(seconds: 30)),
+              );
+            },
     );
   }
 }

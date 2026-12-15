@@ -2,6 +2,7 @@ import '../video/live_engine.dart';
 
 import 'dart:async';
 
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,6 +16,7 @@ import '../state/views.dart';
 import '../ui/theme.dart';
 import '../ui/action_buttons.dart';
 import '../ui/alarm_tile.dart';
+import '../ui/keyboard.dart';
 import '../ui/panel_tile.dart';
 import '../ui/tile_items.dart';
 import '../ui/live_controls.dart';
@@ -42,10 +44,14 @@ class LivePage extends StatefulWidget {
     this.openAlarms,
     this.returnLive,
     this.maps,
+    this.commands,
   });
 
   final Board board;
   final Views views;
+
+  /// The keyboard's and command palette's way in; null leaves them out.
+  final LiveCommands? commands;
 
   /// Site maps, for tiles that show one; null leaves maps out.
   final MapSource? maps;
@@ -66,6 +72,21 @@ class LivePage extends StatefulWidget {
   State<LivePage> createState() => _LivePageState();
 }
 
+/// What the shell's keys and command palette ask of the Live page: the
+/// full-screen wall and the camera search. The page answers while it is
+/// built; each returns false when it can't now.
+class LiveCommands {
+  _LivePageState? _page;
+
+  /// Shows the view full screen (F11); only with the view grid, not
+  /// while reviewing recordings.
+  bool fullScreen() => _page?._keyFullScreen() ?? false;
+
+  /// Puts the keyboard in the camera search (/), showing the camera list
+  /// first if it is hidden.
+  bool findCamera() => _page?._keyFindCamera() ?? false;
+}
+
 class _LivePageState extends State<LivePage> {
   bool _showCameras = true;
   bool? _showEvents;
@@ -73,17 +94,66 @@ class _LivePageState extends State<LivePage> {
   DateTime? _position;
 
   @override
+  void initState() {
+    super.initState();
+    widget.commands?._page = this;
+  }
+
+  @override
   void didUpdateWidget(LivePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.review != oldWidget.review) _position = widget.review?.at;
+    if (oldWidget.commands != widget.commands) {
+      if (oldWidget.commands?._page == this) oldWidget.commands!._page = null;
+      widget.commands?._page = this;
+    }
   }
 
   final _search = TextEditingController();
 
+  /// The camera search, for the / key.
+  final _find = FocusNode(debugLabel: 'Find a camera');
+
   @override
   void dispose() {
+    if (widget.commands?._page == this) widget.commands!._page = null;
     _search.dispose();
+    _find.dispose();
     super.dispose();
+  }
+
+  bool _keyFullScreen() {
+    if (!widget.wide || widget.review != null) return false;
+    _fullScreen(context);
+    return true;
+  }
+
+  bool _keyFindCamera() {
+    var hidden = false;
+    if (widget.wide) {
+      final width = MediaQuery.sizeOf(context).width;
+      final sideBySide = width >= 1320;
+      final events = _showEvents ?? width >= 1450;
+      hidden = !_showCameras || events && !sideBySide;
+      if (hidden) {
+        setState(() {
+          _showCameras = true;
+          if (!sideBySide) _showEvents = false;
+        });
+      }
+    } else if (_mobileEvents) {
+      hidden = true;
+      setState(() => _mobileEvents = false);
+    }
+    if (!hidden) {
+      _find.requestFocus();
+    } else {
+      // Once the search is laid out and showing.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _find.requestFocus();
+      });
+    }
+    return true;
   }
 
   @override
@@ -91,36 +161,49 @@ class _LivePageState extends State<LivePage> {
     final LivePage(:board, :views, :user, :actions, :wide, :onAddCamera) =
         widget;
     if (!wide) {
+      final title = Text(
+        'Monitoring desk',
+        style: Theme.of(context).textTheme.titleMedium,
+      );
+      final switcher = SegmentedButton<bool>(
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(value: false, label: Text('Cameras')),
+          ButtonSegment(value: true, label: Text('Events')),
+        ],
+        selected: {_mobileEvents},
+        onSelectionChanged: (s) => setState(() => _mobileEvents = s.first),
+      );
       return Column(
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Monitoring desk',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                SegmentedButton<bool>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Cameras')),
-                    ButtonSegment(value: true, label: Text('Events')),
-                  ],
-                  selected: {_mobileEvents},
-                  onSelectionChanged: (s) =>
-                      setState(() => _mobileEvents = s.first),
-                ),
-              ],
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.md,
+              vertical: Space.iconGap,
             ),
+            // With large text the switch goes under the title, full width.
+            child: largeText(context)
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      title,
+                      const SizedBox(height: Space.xs),
+                      switcher,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Expanded(child: title),
+                      switcher,
+                    ],
+                  ),
           ),
           if (!_mobileEvents)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
               child: TextField(
                 controller: _search,
+                focusNode: _find,
                 onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   labelText: 'Find a camera',
@@ -151,17 +234,7 @@ class _LivePageState extends State<LivePage> {
     final events = _showEvents ?? width >= 1450;
     final sideBySide = width >= 1320;
     final showExplorer = _showCameras && (!events || sideBySide);
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.f11): () {
-          if (review == null) _fullScreen(context);
-        },
-      },
-      child: Focus(
-        autofocus: true,
-        child: _wide(context, review, events, sideBySide, showExplorer),
-      ),
-    );
+    return _wide(context, review, events, sideBySide, showExplorer);
   }
 
   Widget _wide(
@@ -172,6 +245,8 @@ class _LivePageState extends State<LivePage> {
     bool showExplorer,
   ) {
     final LivePage(:board, :views, :user, :actions, :onAddCamera) = widget;
+    // Each column is its own group, so Tab finishes the camera list, then
+    // the view, then the events, rather than crossing them by height.
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -179,91 +254,87 @@ class _LivePageState extends State<LivePage> {
           offstage: !showExplorer,
           child: SizedBox(
             width: 256,
-            child: CameraList(
-              board: board,
-              reviewing: review != null,
-              onPick: (id) {
-                if (review == null) {
-                  views.place(views.selectedCell, id);
-                } else {
-                  widget.openReview?.call(id, _position ?? review.at);
-                }
-              },
-              onShowAll: review == null ? views.showAll : null,
-              onOpen: (id) => openCamera(context, board, user, actions, id),
-              onSettings: user.isAdmin && actions.editCamera != null
-                  ? (id) => openCameraSettings(
-                      context,
-                      board: board,
-                      actions: actions,
-                      cameraId: id,
-                    )
-                  : null,
-              footer: onAddCamera == null
-                  ? null
-                  : Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: OutlinedButton.icon(
-                        onPressed: () => onAddCamera(context),
-                        icon: const Icon(Icons.add),
-                        label: const Text('Add camera'),
+            child: FocusTraversalGroup(
+              child: CameraList(
+                board: board,
+                searchFocus: _find,
+                reviewing: review != null,
+                onPick: (id) {
+                  if (review == null) {
+                    views.place(views.selectedCell, id);
+                  } else {
+                    widget.openReview?.call(id, _position ?? review.at);
+                  }
+                },
+                onShowAll: review == null ? views.showAll : null,
+                onOpen: (id) => openCamera(context, board, user, actions, id),
+                onSettings: user.isAdmin && actions.editCamera != null
+                    ? (id) => openCameraSettings(
+                        context,
+                        board: board,
+                        actions: actions,
+                        cameraId: id,
+                      )
+                    : null,
+                footer: onAddCamera == null
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: OutlinedButton.icon(
+                          onPressed: () => onAddCamera(context),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Add camera'),
+                        ),
                       ),
-                    ),
+              ),
             ),
           ),
         ),
         if (showExplorer) const VerticalDivider(width: 1),
         Expanded(
-          child: ListenableBuilder(
-            listenable: views,
-            builder: (context, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (review != null)
-                  _reviewBar(review.id, showExplorer, events)
-                else
-                  _ViewBar(
-                    views: views,
-                    cameras: board.cameras,
-                    mode: _modeSwitch(false),
-                    showCameras: showExplorer,
-                    toggleCameras: () =>
-                        _toggleExplorer(showExplorer, sideBySide),
-                    onButtons: actions.buttons == null || !user.canAcknowledge
-                        ? null
-                        : () => showActionButtons(context, actions.buttons!),
-                  ),
-                const Divider(height: 1),
-                Expanded(
-                  child: review != null
-                      ? _reviewSurface(review)
-                      : ColoredBox(
-                          color: const Color(0xff091015),
-                          child: ViewGrid(
-                            board: board,
-                            views: views,
-                            user: user,
-                            actions: actions,
-                            maps: widget.maps,
-                            onReplay:
-                                widget.actions.reviewPlayer == null ||
-                                    widget.openReview == null
-                                ? null
-                                : (id) => widget.openReview!(
-                                    id,
-                                    DateTime.now().subtract(
-                                      const Duration(seconds: 30),
-                                    ),
-                                  ),
+          child: FocusTraversalGroup(
+            child: ListenableBuilder(
+              listenable: Listenable.merge([views, board]),
+              builder: (context, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (review != null)
+                    _reviewBar(review.id, showExplorer, events)
+                  else
+                    _ViewBar(
+                      views: views,
+                      cameras: board.cameras,
+                      mode: _modeSwitch(false),
+                      showCameras: showExplorer,
+                      toggleCameras: () =>
+                          _toggleExplorer(showExplorer, sideBySide),
+                      onButtons: actions.buttons == null || !user.canAcknowledge
+                          ? null
+                          : () => showActionButtons(context, actions.buttons!),
+                    ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: review != null
+                        ? _reviewSurface(review)
+                        : ColoredBox(
+                            color: VideoColors.backdrop,
+                            child: ViewGrid(
+                              board: board,
+                              views: views,
+                              user: user,
+                              actions: actions,
+                              maps: widget.maps,
+                              onReplay: _replay,
+                            ),
                           ),
-                        ),
-                ),
-                const Divider(height: 1),
-                if (review == null)
-                  _selectionBar(context, events)
-                else if (widget.actions.recordedSpans != null)
-                  _timeline(review.id),
-              ],
+                  ),
+                  const Divider(height: 1),
+                  if (review == null)
+                    _selectionBar(context, events)
+                  else if (widget.actions.recordedSpans != null)
+                    _timeline(review.id),
+                ],
+              ),
             ),
           ),
         ),
@@ -271,11 +342,13 @@ class _LivePageState extends State<LivePage> {
           const VerticalDivider(width: 1),
           SizedBox(
             width: sideBySide ? 240 : 220,
-            child: EventDock(
-              board: board,
-              actions: actions,
-              openAlarms: widget.openAlarms ?? () {},
-              close: () => setState(() => _showEvents = false),
+            child: FocusTraversalGroup(
+              child: EventDock(
+                board: board,
+                actions: actions,
+                openAlarms: widget.openAlarms ?? () {},
+                close: () => setState(() => _showEvents = false),
+              ),
             ),
           ),
         ],
@@ -350,7 +423,7 @@ class _LivePageState extends State<LivePage> {
         views.current.cells.whereType<int>().firstOrNull;
     return SegmentedButton<bool>(
       showSelectedIcon: false,
-      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+      style: ButtonStyle(visualDensity: compactDensity(context)),
       segments: [
         const ButtonSegment(
           value: false,
@@ -444,21 +517,43 @@ class _LivePageState extends State<LivePage> {
     _showEvents = show;
   });
 
+  /// Plays a camera's last 30 seconds in the page; null when recordings
+  /// can't be played here.
+  void Function(int cameraId)? get _replay =>
+      widget.actions.reviewPlayer == null || widget.openReview == null
+      ? null
+      : (id) => widget.openReview!(
+          id,
+          DateTime.now().subtract(const Duration(seconds: 30)),
+        );
+
   /// Shows only the view's tiles, on black, filling the window. Escape,
-  /// F11 or the close button go back.
-  Future<void> _fullScreen(BuildContext context) => Navigator.of(context).push(
-    PageRouteBuilder<void>(
-      opaque: true,
-      pageBuilder: (context, _, _) => _FullScreenWall(
-        child: ViewGrid(
-          board: widget.board,
-          views: widget.views,
-          user: widget.user,
-          actions: widget.actions,
+  /// F11 or the close button go back. It follows the open view, so an
+  /// alarm view that opens shows here too.
+  Future<void> _fullScreen(BuildContext context) {
+    final replay = _replay;
+    return Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: true,
+        pageBuilder: (context, _, _) => _FullScreenWall(
+          child: ViewGrid(
+            board: widget.board,
+            views: widget.views,
+            user: widget.user,
+            actions: widget.actions,
+            maps: widget.maps,
+            // Replay plays in the page, so full screen closes first.
+            onReplay: replay == null
+                ? null
+                : (id) {
+                    Navigator.of(context).pop();
+                    replay(id);
+                  },
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Every camera, searchable, with its state. Drag one onto a tile, or
@@ -473,10 +568,14 @@ class CameraList extends StatefulWidget {
     this.footer,
     this.onOpen,
     this.onSettings,
+    this.searchFocus,
   });
 
   final Board board;
   final ValueChanged<int> onPick;
+
+  /// The search box's focus, so the / key can put the keyboard there.
+  final FocusNode? searchFocus;
 
   /// Opens a camera full size, from its right-click menu.
   final ValueChanged<int>? onOpen;
@@ -532,8 +631,9 @@ class _CameraListState extends State<CameraList> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: TextField(
               controller: _search,
+              focusNode: widget.searchFocus,
               onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 16),
+              style: AmaxType.field,
               decoration: const InputDecoration(
                 labelText: 'Find a camera',
                 hintText: 'Name, model or group',
@@ -692,33 +792,35 @@ class _CameraRow extends StatelessWidget {
   final VoidCallback onPick;
   final VoidCallback? onOpen, onSettings;
 
+  /// What the right-click, long-press or menu-key menu offers.
+  List<(String, VoidCallback)> get _choices => [
+    ('Show in the view', onPick),
+    if (onOpen case final open?) ('Open full size', open),
+    if (onSettings case final settings?) ('Camera settings', settings),
+  ];
+
   Future<void> _menu(BuildContext context, Offset at) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    final v = await showMenu<String>(
+    final choices = _choices;
+    final v = await showMenu<int>(
       context: context,
       position: RelativeRect.fromRect(
         at & const Size(1, 1),
         Offset.zero & overlay.size,
       ),
       items: [
-        const PopupMenuItem(value: 'pick', child: Text('Show in the view')),
-        if (onOpen != null)
-          const PopupMenuItem(value: 'open', child: Text('Open full size')),
-        if (onSettings != null)
-          const PopupMenuItem(
-            value: 'settings',
-            child: Text('Camera settings'),
-          ),
+        for (final (i, (label, _)) in choices.indexed)
+          PopupMenuItem(value: i, child: Text(label)),
       ],
     );
-    switch (v) {
-      case 'pick':
-        onPick();
-      case 'open':
-        onOpen?.call();
-      case 'settings':
-        onSettings?.call();
-    }
+    if (v != null) choices[v].$2();
+  }
+
+  /// Opens the menu under the row, for the keyboard's menu key.
+  void _menuHere(BuildContext context) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    _menu(context, box.localToGlobal(box.size.bottomLeft(Offset.zero)));
   }
 
   @override
@@ -738,15 +840,41 @@ class _CameraRow extends StatelessWidget {
       ),
       onTap: onPick,
     );
+    // The menu is reached by right-click, long press, the menu key or
+    // Shift+F10, and screen readers offer its choices as actions.
     final menu = onOpen == null && onSettings == null
         ? row
-        : GestureDetector(
-            onSecondaryTapUp: (d) => _menu(context, d.globalPosition),
-            onLongPressStart: (d) => _menu(context, d.globalPosition),
-            child: row,
+        : Semantics(
+            customSemanticsActions: {
+              for (final (label, run) in _choices.skip(1))
+                CustomSemanticsAction(label: label): run,
+            },
+            child: CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.contextMenu): () =>
+                    _menuHere(context),
+                const SingleActivator(
+                  LogicalKeyboardKey.f10,
+                  shift: true,
+                ): () =>
+                    _menuHere(context),
+              },
+              child: GestureDetector(
+                excludeFromSemantics: true,
+                onSecondaryTapUp: (d) => _menu(context, d.globalPosition),
+                onLongPressStart: (d) => _menu(context, d.globalPosition),
+                child: row,
+              ),
+            ),
           );
     return Draggable<int>(
       data: tile.camera.id,
+      // On a touch screen a swipe up or down scrolls the list; a camera
+      // is dragged out sideways, towards the tiles.
+      affinity: switch (Theme.of(context).platform) {
+        TargetPlatform.android || TargetPlatform.iOS => Axis.horizontal,
+        _ => null,
+      },
       dragAnchorStrategy: pointerDragAnchorStrategy,
       feedback: Material(
         elevation: 4,
@@ -794,7 +922,7 @@ class _ViewBar extends StatelessWidget {
         content: TextField(
           controller: ctl,
           autofocus: true,
-          style: const TextStyle(fontSize: 16),
+          style: AmaxType.field,
           decoration: const InputDecoration(labelText: 'View name'),
           onSubmitted: (v) => Navigator.pop(context, v),
         ),
@@ -815,13 +943,53 @@ class _ViewBar extends StatelessWidget {
   }
 
   Future<void> _edit(BuildContext context) async {
-    final got = await editView(context, view: views.current, cameras: cameras);
+    // An alarm may open another view while the editor is open: the edit
+    // goes to the view it started from.
+    final editing = views.current;
+    final got = await editView(context, view: editing, cameras: cameras);
     if (got == null) return;
     if (got.asNew) {
       views.addView(got.view);
     } else {
-      views.replaceCurrent(got.view);
+      views.replaceView(editing, got.view);
     }
+  }
+
+  /// Asks, then deletes a view, with a moment to undo it.
+  Future<void> _delete(BuildContext context, int index) async {
+    final view = views.views[index];
+    final messenger = ScaffoldMessenger.of(context);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete view?'),
+        content: Text(
+          '“${view.name}” and its tiles are deleted from this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    final at = views.views.indexWhere((v) => identical(v, view));
+    if (at < 0 || views.remove(at) == null) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Deleted “${view.name}”.'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () => views.restore(at, view),
+        ),
+      ),
+    );
   }
 
   @override
@@ -906,7 +1074,7 @@ class _ViewBar extends StatelessWidget {
               'edit' => _edit(context),
               'copy' => views.duplicate('${current.name} copy'),
               'rename' => _rename(context, views.selected),
-              'remove' => views.remove(views.selected),
+              'remove' => _delete(context, views.selected),
               _ => null,
             },
             itemBuilder: (_) => [
@@ -917,7 +1085,10 @@ class _ViewBar extends StatelessWidget {
               ),
               const PopupMenuItem(value: 'rename', child: Text('Rename view')),
               if (views.views.length > 1)
-                const PopupMenuItem(value: 'remove', child: Text('Close view')),
+                const PopupMenuItem(
+                  value: 'remove',
+                  child: Text('Delete view…'),
+                ),
             ],
           ),
         ],
@@ -954,7 +1125,11 @@ class _LayoutPicker extends StatelessWidget {
                   ),
                 ),
                 if (l == layout)
-                  const Icon(Icons.check, size: 18, color: AmaxBrand.gold),
+                  Icon(
+                    Icons.check,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
               ],
             ),
           ),
@@ -1004,13 +1179,14 @@ class ViewGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final view = views.current;
+    // The open view can change under the grid (an alarm opens an alarm
+    // view), so the layout is read each time either changes.
     return ListenableBuilder(
-      listenable: board,
+      listenable: Listenable.merge([board, views]),
       builder: (context, _) => Padding(
         padding: const EdgeInsets.all(2),
         child: LayoutGrid(
-          layout: view.layout,
+          layout: views.current.layout,
           builder: (context, index) => Padding(
             padding: const EdgeInsets.all(2),
             child: _Cell(
@@ -1024,6 +1200,92 @@ class ViewGrid extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The keyboard on a video tile.
+class _TileNode extends KeyFocusNode {
+  _TileNode() : super(debugLabel: 'Video tile');
+}
+
+/// Lets the keyboard onto a tile: Tab reaches each tile in reading order,
+/// with a white ring round the one that has the keyboard, and that tile
+/// is the selected one. When the arrow or digit keys move the selection
+/// on from a tile with the keyboard, the keyboard follows.
+class _TileFocus extends StatefulWidget {
+  const _TileFocus({
+    required this.selected,
+    required this.onFocused,
+    required this.child,
+  });
+
+  final bool selected;
+  final VoidCallback onFocused;
+  final Widget child;
+
+  @override
+  State<_TileFocus> createState() => _TileFocusState();
+}
+
+class _TileFocusState extends State<_TileFocus> {
+  final _node = _TileNode();
+  bool _focused = false;
+
+  @override
+  void didUpdateWidget(_TileFocus old) {
+    super.didUpdateWidget(old);
+    if (widget.selected &&
+        !old.selected &&
+        !_node.hasFocus &&
+        FocusManager.instance.primaryFocus is _TileNode) {
+      _node.requestFocus();
+    }
+  }
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ring =
+        _focused &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    return Focus(
+      focusNode: _node,
+      onFocusChange: (on) {
+        setState(() => _focused = on);
+        if (on) widget.onFocused();
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          if (ring)
+            // White with a black edge, so it shows on any picture and
+            // apart from the gold of the selected tile.
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(width: 1),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(1),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(3),
+                      border: Border.all(color: Colors.white, width: 3),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1079,7 +1341,13 @@ class _Cell extends StatelessWidget {
   final MapSource? maps;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _TileFocus(
+    selected: views.selectedCell == index,
+    onFocused: () => views.selectCell(index),
+    child: _content(context),
+  );
+
+  Widget _content(BuildContext context) {
     // An alarm on the tile shows its camera until acknowledged.
     final alarm = views.current.alarms[index];
     if (alarm != null) return _build(context, alarm.cameraId);
@@ -1133,6 +1401,7 @@ class _Cell extends StatelessWidget {
         if (tile == null) {
           body = _EmptyCell(
             selected: selected || hovering,
+            missing: id != null,
             armed: armed,
             onArm: () => views.arm(index, !armed),
             onPanel: (kind) => _pickPanel(context, kind: kind),
@@ -1467,7 +1736,7 @@ class _TourStepperState extends State<_TourStepper> {
         mainAxisSize: MainAxisSize.min,
         children: [
           const SizedBox(width: 10),
-          const Icon(Icons.autorenew, size: 14, color: AmaxBrand.gold),
+          const Icon(Icons.autorenew, size: 14, color: VideoColors.on),
           const SizedBox(width: 6),
           Text(
             'Tour ${i + 1}/${cams.length}',
@@ -1475,7 +1744,7 @@ class _TourStepperState extends State<_TourStepper> {
           ),
           IconButton(
             tooltip: 'Previous camera',
-            visualDensity: VisualDensity.compact,
+            visualDensity: compactDensity(context),
             iconSize: 16,
             color: Colors.white,
             onPressed: () {
@@ -1486,7 +1755,7 @@ class _TourStepperState extends State<_TourStepper> {
           ),
           IconButton(
             tooltip: _paused ? 'Carry on touring' : 'Hold this camera',
-            visualDensity: VisualDensity.compact,
+            visualDensity: compactDensity(context),
             iconSize: 16,
             color: Colors.white,
             onPressed: () => setState(() {
@@ -1501,7 +1770,7 @@ class _TourStepperState extends State<_TourStepper> {
           ),
           IconButton(
             tooltip: 'Next camera',
-            visualDensity: VisualDensity.compact,
+            visualDensity: compactDensity(context),
             iconSize: 16,
             color: Colors.white,
             onPressed: () {
@@ -1661,6 +1930,7 @@ class _TourDialogState extends State<TourDialog> {
 class _EmptyCell extends StatelessWidget {
   const _EmptyCell({
     required this.selected,
+    this.missing = false,
     this.armed = false,
     this.onArm,
     this.onPanel,
@@ -1676,6 +1946,10 @@ class _EmptyCell extends StatelessWidget {
   final List<PanelKind> panelKinds;
 
   final bool selected;
+
+  /// True when the tile holds a camera the app can't find now, such as
+  /// one on a server that is not answering.
+  final bool missing;
 
   /// True when alarms come up on this tile; [onArm] switches it.
   final bool armed;
@@ -1707,7 +1981,9 @@ class _EmptyCell extends StatelessWidget {
                       child: ArmedBadge(),
                     ),
                   Text(
-                    armed
+                    missing
+                        ? 'Camera not available'
+                        : armed
                         ? 'Alarms come up here'
                         : selected
                         ? 'Pick a camera from the list, or drag one here'
@@ -1764,8 +2040,8 @@ class _EmptyCell extends StatelessWidget {
                         ? 'Disarm: alarms no longer come here'
                         : 'Arm for alarms',
                     iconSize: 18,
-                    visualDensity: VisualDensity.compact,
-                    color: armed ? AmaxBrand.gold : scheme.onSurfaceVariant,
+                    visualDensity: compactDensity(context),
+                    color: armed ? scheme.primary : scheme.onSurfaceVariant,
                     onPressed: onArm,
                     icon: Icon(
                       armed
@@ -2021,7 +2297,8 @@ class _FullScreenWall extends StatelessWidget {
   }
 }
 
-/// Faint until the pointer comes near, so it doesn't cover the wall.
+/// Faint until the pointer comes near or the keyboard reaches it, so it
+/// doesn't cover the wall.
 class _HoverReveal extends StatefulWidget {
   const _HoverReveal({required this.child});
 
@@ -2033,15 +2310,21 @@ class _HoverReveal extends StatefulWidget {
 
 class _HoverRevealState extends State<_HoverReveal> {
   bool _near = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) => MouseRegion(
     onEnter: (_) => setState(() => _near = true),
     onExit: (_) => setState(() => _near = false),
-    child: AnimatedOpacity(
-      opacity: _near ? 1 : 0.25,
-      duration: const Duration(milliseconds: 150),
-      child: widget.child,
+    child: Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (f) => setState(() => _focused = f),
+      child: AnimatedOpacity(
+        opacity: _near || _focused ? 1 : 0.25,
+        duration: const Duration(milliseconds: 150),
+        child: widget.child,
+      ),
     ),
   );
 }

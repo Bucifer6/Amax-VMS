@@ -36,15 +36,47 @@ const backupIterations = 600_000
 // MinBackupPassphrase is the shortest passphrase a backup takes.
 const MinBackupPassphrase = 8
 
-// MaxBackupSize bounds a backup file read for restoring.
+// MaxBackupSize bounds a backup file read for restoring. A backup that
+// would be bigger is refused when it is made, so every backup made can
+// be restored.
 const MaxBackupSize = 256 << 20
+
+// backupLimit is MaxBackupSize, which tests lower.
+var backupLimit = MaxBackupSize
+
+// maxRestoreFile bounds one file unpacked from a backup. Files go to
+// disk, not memory, so this only guards against a crafted file.
+const maxRestoreFile = 8 << 30
 
 // Backup errors.
 var (
 	ErrBadPassphrase = errors.New("the passphrase is wrong, or the file is not an Amax VMS backup")
 	ErrBadBackup     = errors.New("the file is not an Amax VMS backup")
 	ErrShortPhrase   = fmt.Errorf("a backup passphrase is at least %d characters", MinBackupPassphrase)
+	// ErrBackupTooBig means the settings are too big for a backup that
+	// could be restored; the error says by how much.
+	ErrBackupTooBig = errors.New("the settings are too big for a backup")
+	// ErrAuditNotKept means a restore was applied but the audit log
+	// from before it could not be carried over; the old database still
+	// has it, in the before-restore folder.
+	ErrAuditNotKept = errors.New("the restore was applied, but the audit log from before it could not be kept")
 )
+
+// RestoredBy says who restored a backup, for the audit log of the
+// restored database.
+type RestoredBy struct {
+	Actor string `json:"actor"`
+	IP    string `json:"ip"`
+}
+
+// restoreInfo is kept with a staged restore until it is applied.
+type restoreInfo struct {
+	By       RestoredBy     `json:"by"`
+	Manifest BackupManifest `json:"manifest"`
+}
+
+// restoreInfoFile holds restoreInfo in the restore folder.
+const restoreInfoFile = "restore.json"
 
 // backupFiles are the data directory files in a backup besides the
 // database. Missing ones are left out.
@@ -115,11 +147,7 @@ func backup(ctx context.Context, db *sql.DB, dir, passphrase, version string) ([
 	if err := add("manifest.json", mj); err != nil {
 		return nil, m, err
 	}
-	snapData, err := os.ReadFile(snap)
-	if err != nil {
-		return nil, m, err
-	}
-	if err := add("amaxvms.db", snapData); err != nil {
+	if err := addFile(tw, "amaxvms.db", snap, m.Created); err != nil {
 		return nil, m, err
 	}
 	for _, name := range backupFiles {
@@ -140,19 +168,45 @@ func backup(ctx context.Context, db *sql.DB, dir, passphrase, version string) ([
 	if err := gz.Close(); err != nil {
 		return nil, m, err
 	}
+	// Sealing adds 60 bytes; restore refuses anything over the limit.
+	if size := plain.Len() + len(backupMagic) + 16 + 12 + 16; size > backupLimit {
+		return nil, m, fmt.Errorf("%w: it would be %d MB, more than the %d MB a restore takes; remove training pictures or large site map plans you no longer need, and try again",
+			ErrBackupTooBig, (size+(1<<20)-1)>>20, backupLimit>>20)
+	}
 	out, err := seal(passphrase, plain.Bytes())
 	return out, m, err
 }
 
+// addFile streams a file into the backup, so a large database isn't held
+// in memory as well.
+func addFile(tw *tar.Writer, name, path string, mod time.Time) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: fi.Size(), ModTime: mod}); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, f)
+	return err
+}
+
 // trimSnapshot removes detection history from a database copy, which is
-// large and not a setting, and counts what is left for the manifest.
+// large and not a setting, and the health problems the server has raised
+// now, which a server restored from it must find again for itself, and
+// counts what is left for the manifest.
 func trimSnapshot(ctx context.Context, path string, m *BackupManifest) error {
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	for _, q := range []string{`DELETE FROM objects`, `VACUUM`} {
+	for _, q := range []string{`DELETE FROM objects`, `DELETE FROM settings WHERE key = '` + healthRaisedKey + `'`, `VACUUM`} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("trim backup: %w", err)
 		}
@@ -222,9 +276,9 @@ func open(passphrase string, data []byte) ([]byte, error) {
 const restoreDir = "restore-pending"
 
 // StageRestore checks a backup and keeps its files to replace the
-// server's at the next start (see ApplyRestore). It returns the backup's
-// manifest.
-func StageRestore(ctx context.Context, dataDir string, data []byte, passphrase string) (BackupManifest, error) {
+// server's at the next start (see ApplyRestore). by says who restored
+// it, for the restored audit log. It returns the backup's manifest.
+func StageRestore(ctx context.Context, dataDir string, data []byte, passphrase string, by RestoredBy) (BackupManifest, error) {
 	plain, err := open(passphrase, data)
 	if err != nil {
 		return BackupManifest{}, err
@@ -233,7 +287,20 @@ func StageRestore(ctx context.Context, dataDir string, data []byte, passphrase s
 	if err != nil {
 		return BackupManifest{}, ErrBadBackup
 	}
-	files := map[string][]byte{}
+	stage := filepath.Join(dataDir, restoreDir)
+	tmp := stage + ".tmp"
+	_ = os.RemoveAll(tmp)
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return BackupManifest{}, err
+	}
+	fail := func(err error) (BackupManifest, error) {
+		os.RemoveAll(tmp)
+		return BackupManifest{}, err
+	}
+	// Files go straight to disk, so a large database is never held in
+	// memory, and one bigger than it says is refused, not cut short.
+	var manifest []byte
+	sizes := map[string]int64{}
 	tr := tar.NewReader(gz)
 	for {
 		h, err := tr.Next()
@@ -241,37 +308,38 @@ func StageRestore(ctx context.Context, dataDir string, data []byte, passphrase s
 			break
 		}
 		if err != nil {
-			return BackupManifest{}, ErrBadBackup
+			return fail(ErrBadBackup)
 		}
 		switch h.Name {
-		case "manifest.json", "amaxvms.db", "secret.key", "server.crt", "server.key":
+		case "manifest.json":
+			if manifest, err = io.ReadAll(io.LimitReader(tr, 64<<10)); err != nil {
+				return fail(ErrBadBackup)
+			}
+			continue
+		case "amaxvms.db", "secret.key", "server.crt", "server.key":
 		default:
 			continue // a newer backup's extra file
 		}
-		b, err := io.ReadAll(io.LimitReader(tr, MaxBackupSize))
+		f, err := os.OpenFile(filepath.Join(tmp, h.Name), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
-			return BackupManifest{}, ErrBadBackup
+			return fail(err)
 		}
-		files[h.Name] = b
+		n, err := io.Copy(f, io.LimitReader(tr, maxRestoreFile+1))
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil || n > maxRestoreFile {
+			return fail(ErrBadBackup)
+		}
+		sizes[h.Name] = n
 	}
 	var m BackupManifest
-	if json.Unmarshal(files["manifest.json"], &m) != nil || len(files["amaxvms.db"]) == 0 || len(files["secret.key"]) != 32 {
-		return BackupManifest{}, ErrBadBackup
+	if json.Unmarshal(manifest, &m) != nil || sizes["amaxvms.db"] == 0 || sizes["secret.key"] != 32 {
+		return fail(ErrBadBackup)
 	}
-	stage := filepath.Join(dataDir, restoreDir)
-	tmp := stage + ".tmp"
-	_ = os.RemoveAll(tmp)
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return m, err
-	}
-	for name, b := range files {
-		if name == "manifest.json" {
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(tmp, name), b, 0o600); err != nil {
-			os.RemoveAll(tmp)
-			return m, err
-		}
+	info, _ := json.Marshal(restoreInfo{By: by, Manifest: m})
+	if err := os.WriteFile(filepath.Join(tmp, restoreInfoFile), info, 0o600); err != nil {
+		return fail(err)
 	}
 	// The database must open and hold an Amax VMS server's tables.
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(tmp, "amaxvms.db")+"?mode=ro")
@@ -306,8 +374,9 @@ func RestorePending(dataDir string) bool {
 
 // ApplyRestore puts a staged restore in place, before the database is
 // opened. The files it replaces move to a "before-restore-<time>" folder
-// in the data directory, so nothing is lost. It reports whether a
-// restore was applied.
+// in the data directory, so nothing is lost, and the audit log is
+// carried over (see keepAudit). It reports whether a restore was
+// applied; an ErrAuditNotKept error means it was, all but the log.
 func ApplyRestore(dataDir string) (bool, error) {
 	stage := filepath.Join(dataDir, restoreDir)
 	if !RestorePending(dataDir) {
@@ -332,14 +401,74 @@ func ApplyRestore(dataDir string) (bool, error) {
 			return false, err
 		}
 	}
+	var info restoreInfo
+	if b, err := os.ReadFile(filepath.Join(stage, restoreInfoFile)); err == nil {
+		_ = json.Unmarshal(b, &info)
+	}
 	entries, err := os.ReadDir(stage)
 	if err != nil {
 		return false, err
 	}
 	for _, e := range entries {
+		if e.Name() == restoreInfoFile {
+			continue
+		}
 		if err := os.Rename(filepath.Join(stage, e.Name()), filepath.Join(dataDir, e.Name())); err != nil {
 			return false, err
 		}
 	}
-	return true, os.RemoveAll(stage)
+	if err := os.RemoveAll(stage); err != nil {
+		return true, err
+	}
+	if err := keepAudit(filepath.Join(dataDir, "amaxvms.db"), filepath.Join(old, "amaxvms.db"), info); err != nil {
+		return true, fmt.Errorf("%w: %v", ErrAuditNotKept, err)
+	}
+	return true, nil
+}
+
+// keepAudit carries the audit log over a restore. The backup's database
+// has the log as it was when the backup was made; every entry the server
+// wrote that is not in it (since then, or on another server) is added
+// after it, and then the restore itself. So a restore can't wind the
+// log back and hide what was done before it.
+func keepAudit(restored, before string, info restoreInfo) error {
+	db, err := sql.Open("sqlite", "file:"+restored+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx := context.Background()
+	conn, err := db.Conn(ctx) // ATTACH holds for one connection only
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	kept := int64(0)
+	if _, err := os.Stat(before); err == nil {
+		if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS old`, "file:"+before); err != nil {
+			return fmt.Errorf("keep audit log: %w", err)
+		}
+		// An entry is in the backup when the same id has the same entry.
+		res, err := conn.ExecContext(ctx, `INSERT INTO main.audit (at, actor, action, target, ip)
+			SELECT o.at, o.actor, o.action, o.target, o.ip FROM old.audit o
+			LEFT JOIN main.audit m ON m.id = o.id AND m.at = o.at AND m.actor = o.actor AND m.action = o.action AND m.target = o.target AND m.ip = o.ip
+			WHERE m.id IS NULL ORDER BY o.id`)
+		if err != nil {
+			return fmt.Errorf("keep audit log: %w", err)
+		}
+		kept, _ = res.RowsAffected()
+		if _, err := conn.ExecContext(ctx, `DETACH DATABASE old`); err != nil {
+			return err
+		}
+	}
+	actor, ip := info.By.Actor, info.By.IP
+	if actor == "" {
+		actor = "server computer"
+	}
+	m := info.Manifest
+	target := fmt.Sprintf("backup of %s from %s (%s): %d cameras, %d users, %d rules; %d audit entries since kept",
+		m.Host, m.Created.Format(time.RFC3339), m.Version, m.Cameras, m.Users, m.Rules, kept)
+	_, err = conn.ExecContext(ctx, `INSERT INTO main.audit (at, actor, action, target, ip) VALUES (?, ?, ?, ?, ?)`,
+		time.Now().UTC().Unix(), actor, "settings.restored", target, ip)
+	return err
 }

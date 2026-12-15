@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 
 void _snack(BuildContext context, String text) =>
@@ -1063,7 +1064,18 @@ class _BackupTabState extends State<BackupTab> {
     if (phrase == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final Uint8List data = await widget.setup.backup(phrase);
+      // The backup holds every secret, so the server can ask for the
+      // password again.
+      final Uint8List? data = await withIdentity(
+        context,
+        (password, code) =>
+            widget.setup.backup(phrase, password: password, code: code),
+        action: 'Make the backup',
+      );
+      if (data == null) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       final day = DateTime.now().toIso8601String().substring(0, 10);
       final name = 'amax-vms-settings-$day.amaxbackup';
       String? path;

@@ -9,6 +9,7 @@ import '../state/overlays.dart';
 import 'camera_caps.dart';
 import 'ptz.dart';
 import 'ptz_point.dart';
+import 'theme.dart';
 import 'relays.dart';
 import 'widgets.dart';
 
@@ -250,7 +251,7 @@ class _BarButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = on ? const Color(0xFF9CC3EE) : Colors.white;
+    final color = on ? VideoColors.on : VideoColors.text;
     if (label != null && !compact) {
       return Semantics(
         toggled: on,
@@ -258,25 +259,24 @@ class _BarButton extends StatelessWidget {
           style: TextButton.styleFrom(
             foregroundColor: color,
             backgroundColor: on ? Colors.white12 : null,
-          ),
+            minimumSize: Size(0, onVideoButtonSize(context, compact: false)),
+          ).merge(onVideoButtonStyle),
           onPressed: onPressed,
           icon: Icon(icon, size: 20),
           label: Text(label!),
         ),
       );
     }
+    final side = onVideoButtonSize(context, compact: compact);
     return IconButton(
       tooltip: tooltip,
       isSelected: on,
       color: color,
       selectedIcon: Icon(icon, color: color),
-      visualDensity: compact ? VisualDensity.compact : null,
+      style: onVideoButtonStyle,
       padding: EdgeInsets.zero,
-      constraints: BoxConstraints.tightFor(
-        width: compact ? 30 : 40,
-        height: compact ? 30 : 40,
-      ),
-      iconSize: compact ? 18 : 22,
+      constraints: BoxConstraints.tightFor(width: side, height: side),
+      iconSize: compact ? 20 : 24,
       onPressed: onPressed,
       icon: Icon(icon),
     );
@@ -312,7 +312,7 @@ class _AudioButton extends StatelessWidget {
                 width: compact ? 80 : 120,
                 child: SliderTheme(
                   data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: const Color(0xFF9CC3EE),
+                    activeTrackColor: VideoColors.on,
                     inactiveTrackColor: Colors.white24,
                     thumbColor: Colors.white,
                     overlayShape: SliderComponentShape.noOverlay,
@@ -435,10 +435,10 @@ class BoxesPainter extends CustomPainter {
   final String? font;
 
   static Color colorOf(String kind) => switch (kind) {
-    'person' => const Color(0xFF4CC38A),
-    'vehicle' => const Color(0xFF5AB0FF),
-    'motion' => const Color(0xFFE5AD4A),
-    _ => const Color(0xFFD38CFF),
+    'person' => VideoColors.person,
+    'vehicle' => VideoColors.vehicle,
+    'motion' => VideoColors.motion,
+    _ => VideoColors.other,
   };
 
   /// The picture's rectangle in a space of [size].

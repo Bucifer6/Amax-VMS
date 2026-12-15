@@ -77,6 +77,36 @@ func TestApplyRetention(t *testing.T) {
 	}
 }
 
+// On a server whose time is UTC, MediaMTX names segments ...-000000Z.mp4.
+// Retention skipped those, so recordings were never deleted and filled
+// the disk.
+func TestApplyRetentionReadsUTCNames(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	var paths []string
+	for _, days := range []int{40, 35, 1} {
+		start := now.Add(-time.Duration(days) * 24 * time.Hour)
+		p := filepath.Join(dir, "cam1_hi", start.Format("2006-01-02_15-04-05")+"-000000Z.mp4")
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		end := start.Add(10 * time.Minute)
+		os.Chtimes(p, end, end)
+		paths = append(paths, p)
+	}
+	n, err := ApplyRetention(dir, Retention{DefaultDays: 30}, now)
+	if err != nil || n != 2 {
+		t.Fatalf("deleted %d (%v), want the 2 segments past 30 days", n, err)
+	}
+	if _, err := os.Stat(paths[2]); err != nil {
+		t.Error("yesterday's segment was deleted")
+	}
+	if u, _ := Usage(dir); u["cam1_hi"].Files != 1 {
+		t.Errorf("usage counts %d files, want 1", u["cam1_hi"].Files)
+	}
+}
+
 func TestPathCamera(t *testing.T) {
 	if pathCamera("cam12_hi") != 12 || pathCamera("cam3_lo") != 3 || pathCamera("x") != 0 {
 		t.Error("pathCamera")

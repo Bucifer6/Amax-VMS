@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -61,4 +63,49 @@ func TestSnapshotAndAnalyticsSettings(t *testing.T) {
 	if _, body := doAs(t, ts, token, "PATCH", p, map[string]any{"analytics": nil}); !strings.Contains(string(body), `"analytics":null`) {
 		t.Errorf("turn off: %s", body)
 	}
+}
+
+// TestSnapshotCoversPrivacyZones checks that a still from a camera with
+// privacy zones has them covered, as live view does, for stills shown in
+// the app and for training pictures.
+func TestSnapshotCoversPrivacyZones(t *testing.T) {
+	s := newCameraAPI(t)
+	s.Snapshot = func(context.Context, store.Camera) ([]byte, error) { return testJPEG(640, 360), nil }
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	c := store.Camera{Name: "Gate", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	if err := s.Store.AddCamera(ctx, &c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.SetPrivacy(ctx, c.ID, &store.Privacy{Zones: []store.Zone{{Name: "Window", Points: [][2]float64{{0.5, 0}, {1, 0}, {1, 1}, {0.5, 1}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, b []byte) {
+		t.Helper()
+		img, err := jpeg.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		left, _, _, _ := img.At(100, 180).RGBA()
+		right, _, _, _ := img.At(500, 180).RGBA()
+		if left>>8 < 150 || right>>8 > 30 {
+			t.Errorf("%s: outside the zone %d, inside %d; want the zone covered", what, left>>8, right>>8)
+		}
+	}
+	res, body := doAs(t, ts, token, "GET", fmt.Sprintf("/api/v1/cameras/%d/snapshot", c.ID), nil)
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("snapshot: %d %s", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	check("snapshot", body)
+
+	res, body = doAs(t, ts, token, "POST", "/api/v1/ai/training", map[string]any{"camera_id": c.ID})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("training picture: %d %s", res.StatusCode, body)
+	}
+	pics, err := s.Store.TrainingPictures(ctx, true)
+	if err != nil || len(pics) != 1 {
+		t.Fatalf("training pictures %d (%v)", len(pics), err)
+	}
+	check("training picture", pics[0].Picture)
 }

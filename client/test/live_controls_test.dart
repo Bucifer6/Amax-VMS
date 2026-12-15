@@ -170,4 +170,82 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
   });
+  testWidgets('tile buttons show for the keyboard and screen readers', (
+    tester,
+  ) async {
+    setSize(tester, const Size(1600, 1000));
+    await OverlayPrefs.instance.load();
+    final board = Board(OverlayFake());
+    await board.refresh();
+    final views = Views.starter([1]);
+    await tester.pumpWidget(
+      app(
+        board,
+        views,
+        admin,
+        actions: VmsActions(video: (c, s, f) => Text('tile:${s.path}')),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    final listen = find.byTooltip('Listen to the camera');
+    double shown() => tester
+        .widget<AnimatedOpacity>(
+          find.ancestor(of: listen, matching: find.byType(AnimatedOpacity)),
+        )
+        .opacity;
+    expect(shown(), 0, reason: 'hidden until wanted');
+
+    // Room for a finger on a phone or tablet (tests run as Android).
+    final size = tester.getSize(
+      find.ancestor(of: listen, matching: find.byType(IconButton)),
+    );
+    expect(size.shortestSide, greaterThanOrEqualTo(48));
+
+    // Hidden, a click goes through, but a screen reader can still use it.
+    await tester.tap(listen, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(LiveAudio.instance.listening(1), isFalse);
+    expect(shown(), 1, reason: 'a touch shows them for a while');
+    await tester.pump(const Duration(seconds: 6));
+    expect(shown(), 0);
+    final semantics = tester.ensureSemantics();
+    await tester.pump();
+    tester.semantics.tap(
+      find.semantics.byPredicate(
+        (n) => n.tooltip == 'Listen to the camera',
+        describeMatch: (_) => 'the listen button',
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(LiveAudio.instance.listening(1), isTrue);
+    LiveAudio.instance.stop();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // The keyboard on one of its buttons shows them.
+    final button = Focus.of(
+      tester.element(
+        find.descendant(
+          of: find.byTooltip('Listen to the camera'),
+          matching: find.byType(Icon),
+        ),
+      ),
+    );
+    button.requestFocus();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(shown(), 1);
+    button.unfocus();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(shown(), 0);
+
+    // While a screen reader runs, they always show.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(accessibleNavigation: true);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(shown(), 1);
+    tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    semantics.dispose();
+    board.dispose();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
 }

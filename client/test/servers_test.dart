@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:ui' show AppExitResponse;
+
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/servers.dart';
+import 'package:amax_vms/state/exit_sign_out.dart';
 import 'package:amax_vms/state/servers.dart';
 import 'package:amax_vms/state/sessions.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,8 +26,16 @@ class FakeClient extends ApiClient {
     return User(id: 1, username: username, role: 'admin');
   }
 
+  /// The servers signed out of, by address.
+  static final loggedOut = <String>[];
+
+  /// 10.0.0.3 never answers a sign-out.
   @override
-  Future<void> logout() async {}
+  Future<void> logout() {
+    loggedOut.add(base.host);
+    if (base.host == '10.0.0.3') return Completer<void>().future;
+    return Future.value();
+  }
 }
 
 Sessions sessions(List<ServerEntry> servers) => Sessions(
@@ -74,6 +86,58 @@ void main() {
     expect(failed[2], contains('on its own'));
     await s.signOut(0);
     expect(s.signedIn.map((x) => x.entry.slot), [1]);
+  });
+
+  test('a sign-in that ends signs out of that server only', () async {
+    final s = sessions(const [
+      ServerEntry(slot: 0, name: 'Head office', address: '10.0.0.1'),
+      ServerEntry(slot: 1, name: 'Depot', address: '10.0.0.2'),
+    ]);
+    await s.signInAll('john', 'right');
+    final depot = s.session(1)!.client;
+    var changes = 0;
+    s.addListener(() => changes++);
+    depot.markSessionEnded();
+    await Future<void>.delayed(Duration.zero);
+    expect(s.signedIn.map((x) => x.entry.slot), [0]);
+    expect(s.ended?.label, 'Depot');
+    expect(changes, greaterThan(0));
+  });
+
+  test(
+    'closing the app signs out of every server without waiting long',
+    () async {
+      FakeClient.loggedOut.clear();
+      final s = sessions(const [
+        ServerEntry(slot: 0, address: '10.0.0.1'),
+        ServerEntry(slot: 1, address: '10.0.0.3'),
+      ]);
+      await s.signInAll('john', 'right');
+      final took = Stopwatch()..start();
+      await s.endAllOnExit(timeout: const Duration(milliseconds: 50));
+      expect(took.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(FakeClient.loggedOut, unorderedEquals(['10.0.0.1', '10.0.0.3']));
+      // Nothing else changes: the app is going away.
+      expect(s.signedIn, hasLength(2));
+      FakeClient.loggedOut.clear();
+      await sessions(const []).endAllOnExit();
+      expect(FakeClient.loggedOut, isEmpty);
+    },
+  );
+
+  testWidgets('the app signs out when its window is closed', (tester) async {
+    FakeClient.loggedOut.clear();
+    final s = sessions(const [
+      ServerEntry(slot: 0, address: '10.0.0.1'),
+      ServerEntry(slot: 1, address: '10.0.0.2'),
+    ]);
+    await s.signInAll('john', 'right');
+    await tester.pumpWidget(
+      SignOutOnExit(sessions: s, child: const SizedBox()),
+    );
+    final answer = await tester.binding.handleRequestAppExit();
+    expect(answer, AppExitResponse.exit);
+    expect(FakeClient.loggedOut, unorderedEquals(['10.0.0.1', '10.0.0.2']));
   });
 
   testWidgets('the server list signs in to all and opens them together', (

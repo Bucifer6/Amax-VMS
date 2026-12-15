@@ -16,6 +16,7 @@ import (
 // Mailer sends an email; it is rules.SMTP in production.
 type Mailer func(ctx context.Context, m store.MailSettings, to []string, subject, body string) error
 
+// listRules lists the rules.
 func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.Rules(r.Context())
 	if err != nil {
@@ -25,6 +26,8 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"rules": list})
 }
 
+// saveRule adds a rule (POST) or replaces one (PUT /api/v1/rules/{id}),
+// after checking the cameras, doors and other things it names exist.
 func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 	var rule store.Rule
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&rule); err != nil {
@@ -60,6 +63,7 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, rule)
 }
 
+// deleteRule removes a rule.
 func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -81,6 +85,7 @@ func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// getMail returns the email server settings, without the password.
 func (s *Server) getMail(w http.ResponseWriter, r *http.Request) {
 	m, err := s.Store.Mail(r.Context())
 	if err != nil {
@@ -91,6 +96,8 @@ func (s *Server) getMail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+// putMail saves the email server settings. An empty password keeps the saved
+// one unless clear_password is set.
 func (s *Server) putMail(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		store.MailSettings

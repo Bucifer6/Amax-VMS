@@ -80,6 +80,8 @@ func (s *Server) moveOf(id int64) *networkMove {
 	return nil
 }
 
+// getCameraNetwork returns a camera's network settings as the camera reports
+// them, and how a move to a new address is going.
 func (s *Server) getCameraNetwork(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -101,6 +103,9 @@ func (s *Server) getCameraNetwork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// putCameraNetwork changes a camera's network settings. When that moves the
+// camera, the server follows it to its new address (status moving), as GET
+// .../network then shows.
 func (s *Server) putCameraNetwork(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -333,7 +338,11 @@ func (s *Server) repoint(ctx context.Context, cam store.Camera, deviceURL string
 	old := cam
 	cam.DeviceURL, cam.TLSFingerprint = reachedAt(deviceURL, info)
 	cam.Manufacturer, cam.Model, cam.Firmware, cam.Serial = info.Manufacturer, info.Model, info.FirmwareVersion, info.SerialNumber
-	cam.Streams = streamsFrom(profiles)
+	streams, err := streamsFrom(profiles)
+	if err != nil {
+		return cam, err
+	}
+	cam.Streams = streams
 	if err := s.Store.ReplaceCameraDevice(ctx, &cam); err != nil {
 		s.Log.Error("cannot save camera's new address", "camera", cam.ID, "err", err)
 		return cam, err

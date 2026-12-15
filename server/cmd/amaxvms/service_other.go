@@ -30,3 +30,6 @@ func (systemService) Apply(string, string, string, []string) error {
 }
 func (systemService) Logs(string, int) (string, error) { return "", errNoService }
 func (systemService) Own(string) error                 { return nil }
+
+// grantFolderHint has nothing to add where the server is not a service.
+func grantFolderHint(string) string { return "" }

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
 import 'playback.dart';
@@ -30,6 +31,17 @@ class _RecordingStripState extends State<RecordingStrip> {
   Future<List<RecordingSpan>> _load() {
     final (from, to) = dayBounds(day);
     return widget.load(widget.stream, from, to);
+  }
+
+  @override
+  void didUpdateWidget(RecordingStrip old) {
+    super.didUpdateWidget(old);
+    // Another camera: two servers can both have a "cam1_hi", so the path
+    // alone doesn't tell them apart.
+    if (old.stream.cameraId != widget.stream.cameraId ||
+        old.stream.path != widget.stream.path) {
+      spans = _load();
+    }
   }
 
   void _changeDay(DateTime date) => setState(() {
@@ -72,16 +84,23 @@ class _RecordingStripState extends State<RecordingStrip> {
                     const Icon(Icons.video_library_outlined, size: 15),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: Text(
-                        !ready
-                            ? 'Loading recordings…'
-                            : snapshot.hasError
-                            ? 'Recording history unavailable'
-                            : periods.isEmpty
-                            ? 'No recordings on this day'
-                            : 'Recorded footage',
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
+                      child: ready && snapshot.hasError
+                          // Why, for whoever points at it.
+                          ? Tooltip(
+                              message: errorText(snapshot.error!),
+                              child: Text(
+                                'Recording history unavailable',
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                            )
+                          : Text(
+                              !ready
+                                  ? 'Loading recordings…'
+                                  : periods.isEmpty
+                                  ? 'No recordings on this day'
+                                  : 'Recorded footage',
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
                     ),
                     TextButton.icon(
                       onPressed: _pickDay,

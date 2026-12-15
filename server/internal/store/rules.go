@@ -20,6 +20,9 @@ const (
 	RuleAlarmEnds     = "alarm.ended"
 	RuleCameraOffline = "camera.offline"
 	RuleCameraOnline  = "camera.online"
+	// RuleAlarmEscalated is an alarm nobody acknowledged in the time the
+	// alarm settings give its priority; Kinds picks alarm kinds.
+	RuleAlarmEscalated = "alarm.escalated"
 	// RuleDoor is any door event; Kinds picks granted, denied, forced...
 	RuleDoor = "door.event"
 	// RulePointActive, RulePointFault and RulePointNormal follow points
@@ -63,6 +66,13 @@ const (
 	// till receipt, sent by another system; Sources limits the HTTP
 	// integrations it comes from and Match the text it contains.
 	RuleData = "data.received"
+	// RuleHealthProblem is a problem the health check found and that
+	// lasted a minute, such as a camera offline, the media server
+	// stopped or a panel gone quiet; Kinds picks areas (HealthAreas).
+	RuleHealthProblem = "health.problem"
+	// RuleHealthResolved is such a problem clearing, for all-clear
+	// messages; Kinds picks areas as for RuleHealthProblem.
+	RuleHealthResolved = "health.resolved"
 )
 
 // UserActionKinds are the kinds of user action a rule can pick, for
@@ -107,11 +117,11 @@ func UserActionKind(action string) string {
 }
 
 // RuleEvents lists what can start a rule.
-var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleCameraOffline, RuleCameraOnline,
+var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleAlarmEscalated, RuleCameraOffline, RuleCameraOnline,
 	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass,
 	RuleCameraAdded, RuleCameraRemoved, RuleCameraChanged, RuleRecordingStarted, RuleRecordingStopped,
 	RuleServerStarted, RuleServerStopping, RuleMailFailed, RuleUserAction,
-	RuleButton, RuleTime, RuleData}
+	RuleButton, RuleTime, RuleData, RuleHealthProblem, RuleHealthResolved}
 
 // Rule actions.
 const (
@@ -120,8 +130,8 @@ const (
 	ActionEmail     = "email"
 	ActionHTTP      = "http"
 	ActionRelay     = "relay"
-	// ActionAlarm raises an alarm for operators to acknowledge, with Note;
-	// with Popup it also brings up a window showing Message.
+	// ActionAlarm raises an alarm for operators to acknowledge, with Note
+	// and Priority; with Popup it also brings up a window showing Message.
 	ActionAlarm = "alarm"
 	// ActionPopup shows a camera (CameraID, 0 for the event's) on every
 	// open app, with Note.
@@ -140,7 +150,9 @@ const (
 	ActionPTZHome = "ptz_home"
 	// ActionAckAlarm acknowledges the open alarms on a camera (CameraID,
 	// 0 for the event's), such as clearing a motion alarm a door opening
-	// explains.
+	// explains: those of the kinds in Kinds, or else of the alarm's kind
+	// that started the rule, or else of any kind. Critical alarms (fire,
+	// panic...) are never acknowledged by a rule: they need a person.
 	ActionAckAlarm = "ack_alarm"
 	// ActionMQTT publishes Body to Topic on the broker of MQTT
 	// integration IntegrationID.
@@ -185,6 +197,10 @@ type Rule struct {
 	// alarms the rule starts on or raises.
 	Plan    []string  `json:"plan,omitempty"`
 	Updated time.Time `json:"updated_at"`
+	// Broken says why the rule's saved settings could not be read, such
+	// as after a hand edit or a downgrade. A broken rule never runs; it
+	// works again once saved with new settings.
+	Broken string `json:"broken,omitempty"`
 }
 
 // Limits on a response plan.
@@ -280,6 +296,11 @@ type RuleAction struct {
 	// app, showing Message (or, when empty, what happened).
 	Popup   bool   `json:"popup,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Priority is the raised alarm's, 1 (low) to 4 (critical); 0 is the
+	// alarm settings' priority for kind rule.
+	Priority int `json:"priority,omitempty"`
+	// Kinds are the alarm kinds ack_alarm acknowledges.
+	Kinds []string `json:"kinds,omitempty"`
 }
 
 // MaxPopupMessage is the longest pop-up message an alarm can carry.
@@ -366,6 +387,13 @@ func (r *Rule) Validate() error {
 			}
 		}
 	}
+	if r.When.Event == RuleHealthProblem || r.When.Event == RuleHealthResolved {
+		for _, k := range r.When.Kinds {
+			if !slices.Contains(HealthAreas, k) {
+				return badRule("unknown health area %q; use %s", k, strings.Join(HealthAreas, ", "))
+			}
+		}
+	}
 	acc := CameraAccess{Cameras: r.When.Cameras, Groups: r.When.Groups}
 	if err := acc.clean(); err != nil {
 		return badRule("cameras are ids and groups")
@@ -444,11 +472,32 @@ func (a *RuleAction) validate() error {
 			return badRule("opening a saved view needs the view's name")
 		}
 		*a = RuleAction{Type: a.Type, View: a.View}
-	case ActionReboot, ActionPTZHome, ActionAckAlarm:
+	case ActionReboot, ActionPTZHome:
 		if a.CameraID < 0 {
 			return badRule("bad camera")
 		}
 		*a = RuleAction{Type: a.Type, CameraID: a.CameraID}
+	case ActionAckAlarm:
+		if a.CameraID < 0 {
+			return badRule("bad camera")
+		}
+		if len(a.Kinds) > 20 {
+			return badRule("acknowledging alarms takes at most 20 kinds")
+		}
+		kinds := []string{}
+		for _, k := range a.Kinds {
+			k = strings.ToLower(strings.TrimSpace(k))
+			if k == "" || len(k) > 50 {
+				return badRule("alarm kinds can't be empty")
+			}
+			kinds = append(kinds, k)
+		}
+		slices.Sort(kinds)
+		kinds = slices.Compact(kinds)
+		if len(kinds) == 0 {
+			kinds = nil
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Kinds: kinds}
 	case ActionHTTP:
 		a.Method = strings.ToUpper(strings.TrimSpace(a.Method))
 		if a.Method == "" {
@@ -538,7 +587,13 @@ func (a *RuleAction) validate() error {
 		if a.Type != ActionAlarm || !a.Popup {
 			a.Popup, a.Message = false, ""
 		}
-		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Note: a.Note, Popup: a.Popup, Message: a.Message}
+		if a.Priority < PriorityUnknown || a.Priority > PriorityCritical {
+			return badRule("an alarm's priority is 1 (low) to 4 (critical), or 0 for the usual")
+		}
+		if a.Type != ActionAlarm {
+			a.Priority = PriorityUnknown
+		}
+		*a = RuleAction{Type: a.Type, CameraID: a.CameraID, Note: a.Note, Popup: a.Popup, Message: a.Message, Priority: a.Priority}
 	case ActionChat:
 		if !slices.Contains(ChatServices, a.Chat) {
 			return badRule("chat is one of %s", strings.Join(ChatServices, ", "))
@@ -791,13 +846,17 @@ func scanRule(row scanner) (Rule, error) {
 	if err := row.Scan(&r.ID, &r.Name, &enabled, &body, &updated); err != nil {
 		return Rule{}, err
 	}
+	r.Updated = time.UnixMilli(updated).UTC()
 	var b ruleBody
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
-		return Rule{}, fmt.Errorf("rule %d: %w", r.ID, err)
+		// One unreadable rule must not stop the others, so it is listed
+		// as broken rather than failing the list.
+		r.Enabled, r.Actions = enabled != 0, []RuleAction{}
+		r.Broken = "the rule's saved settings cannot be read; set it up again and save it"
+		return r, nil
 	}
 	r.Enabled, r.When, r.Actions, r.Cooldown, r.Plan = enabled != 0, b.When, b.Actions, b.Cooldown, b.Plan
 	r.Description = b.Description
-	r.Updated = time.UnixMilli(updated).UTC()
 	return r, nil
 }
 

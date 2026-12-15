@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -83,6 +84,9 @@ var (
 	ErrTwoFactorRequired = errors.New("enter the code from your authenticator app")
 	ErrBadCode           = errors.New("that code is wrong or has expired")
 	ErrNoTwoFactorSetup  = errors.New("start setting up two-factor sign-in first")
+	// ErrBusy means so many passwords are being checked that this one
+	// could not be in time.
+	ErrBusy = errors.New("the server is busy checking other sign-ins; try again in a moment")
 )
 
 const usersSchema = `
@@ -109,10 +113,28 @@ CREATE TABLE IF NOT EXISTS audit (
 	ip     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor COLLATE NOCASE, id);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
 `
 
-// SessionLifetime is how long a login lasts.
+// SessionLifetime is the longest a login lasts.
 const SessionLifetime = 30 * 24 * time.Hour
+
+// SessionIdle ends a login that nothing has used for this long, such as
+// one on a laptop that was lost or a token copied from a log. An open app
+// uses its session every few seconds, so it never gets there.
+const SessionIdle = 12 * time.Hour
+
+// sessionTouch is how often a session in use has its last use saved.
+const sessionTouch = time.Minute
+
+// Session is one sign-in on one device.
+type Session struct {
+	Created  time.Time `json:"created_at"`
+	LastUsed time.Time `json:"last_used_at"`
+	Expires  time.Time `json:"expires_at"`
+}
 
 // bcryptCost is a variable so tests can make hashing fast.
 var bcryptCost = 12
@@ -129,25 +151,53 @@ func validUsername(u string) bool {
 	return true
 }
 
-// AddUser creates a user.
+// AddUser creates a user who sees every camera.
 func (s *Store) AddUser(ctx context.Context, username, password string, role Role) (User, error) {
+	return s.AddUserWithAccess(ctx, username, password, role, nil)
+}
+
+// CheckNewUser reports what is wrong with a new account's username and
+// password, before anything is done about it.
+func CheckNewUser(username, password string) error {
+	if !validUsername(strings.TrimSpace(username)) {
+		return ErrBadUsername
+	}
+	if len(password) < 10 {
+		return ErrWeakPassword
+	}
+	return nil
+}
+
+// AddUserWithAccess creates a user who sees only the cameras in access
+// (nil: all of them). The access list is checked first and saved with
+// the user, so a bad list never leaves behind an account that sees
+// every camera.
+func (s *Store) AddUserWithAccess(ctx context.Context, username, password string, role Role, access *CameraAccess) (User, error) {
 	username = strings.TrimSpace(username)
-	if !validUsername(username) {
-		return User{}, ErrBadUsername
+	if err := CheckNewUser(username, password); err != nil {
+		return User{}, err
 	}
 	if !role.Valid() {
 		return User{}, ErrBadRole
 	}
-	if len(password) < 10 {
-		return User{}, ErrWeakPassword
+	if access != nil {
+		c := CameraAccess{Cameras: slices.Clone(access.Cameras), Groups: slices.Clone(access.Groups)}
+		if err := c.clean(); err != nil {
+			return User{}, err
+		}
+		access = &c
+	}
+	enc, err := encodeAccess(access)
+	if err != nil {
+		return User{}, err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	if err != nil {
 		return User{}, err
 	}
-	u := User{Username: username, Role: role, CreatedAt: time.Now().UTC().Truncate(time.Second)}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)`,
-		username, string(hash), string(role), u.CreatedAt.Unix())
+	u := User{Username: username, Role: role, CreatedAt: time.Now().UTC().Truncate(time.Second), Access: access}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO users (username, password_hash, role, created_at, camera_access) VALUES (?, ?, ?, ?, ?)`,
+		username, string(hash), string(role), u.CreatedAt.Unix(), enc)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return User{}, ErrUsernameTaken
@@ -179,6 +229,15 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 // UserByID returns one user.
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
 	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '', camera_access FROM users WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
+// UserByName returns the user with this username, in any case.
+func (s *Store) UserByName(ctx context.Context, username string) (User, error) {
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT id, username, role, disabled, created_at, totp_secret != '', camera_access FROM users WHERE username = ?`, username))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -333,6 +392,30 @@ func ensureAnotherAdmin(ctx context.Context, tx *sql.Tx, exceptID int64) error {
 	return nil
 }
 
+// passwordChecks bounds how many passwords are checked at once. Each
+// check takes a processor core for about a quarter of a second, and
+// sign-ins from the network must not take every core from recording.
+var passwordChecks = make(chan struct{}, max(1, runtime.NumCPU()/2))
+
+// passwordCheckWait is how long a check waits for its turn.
+var passwordCheckWait = 5 * time.Second
+
+// comparePassword checks a password against its hash when there is room,
+// or returns ErrBusy.
+func comparePassword(ctx context.Context, hash []byte, password string) error {
+	timer := time.NewTimer(passwordCheckWait)
+	defer timer.Stop()
+	select {
+	case passwordChecks <- struct{}{}:
+	case <-timer.C:
+		return ErrBusy
+	case <-ctx.Done():
+		return ErrBusy
+	}
+	defer func() { <-passwordChecks }()
+	return bcrypt.CompareHashAndPassword(hash, []byte(password))
+}
+
 // CheckPassword returns the enabled user with this username and password.
 func (s *Store) CheckPassword(ctx context.Context, username, password string) (User, error) {
 	var hash string
@@ -341,13 +424,17 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 	err := s.db.QueryRowContext(ctx, `SELECT id, password_hash, disabled FROM users WHERE username = ?`, strings.TrimSpace(username)).Scan(&id, &hash, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Spend the same time as a real check so usernames can't be probed.
-		_ = bcrypt.CompareHashAndPassword(dummyHash(), []byte(password))
+		if err := comparePassword(ctx, dummyHash(), password); errors.Is(err, ErrBusy) {
+			return User{}, err
+		}
 		return User{}, ErrBadLogin
 	}
 	if err != nil {
 		return User{}, err
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || disabled != 0 {
+	if err := comparePassword(ctx, []byte(hash), password); errors.Is(err, ErrBusy) {
+		return User{}, err
+	} else if err != nil || disabled != 0 {
 		return User{}, ErrBadLogin
 	}
 	return s.UserByID(ctx, id)
@@ -381,8 +468,8 @@ func (s *Store) NewSession(ctx context.Context, userID int64) (string, User, tim
 	token := hex.EncodeToString(raw[:])
 	now := time.Now().UTC()
 	exp := now.Add(SessionLifetime).Truncate(time.Second)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
-		hashToken(token), userID, now.Unix(), exp.Unix()); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen) VALUES (?, ?, ?, ?, ?)`,
+		hashToken(token), userID, now.Unix(), exp.Unix(), now.Unix()); err != nil {
 		return "", User{}, time.Time{}, err
 	}
 	u, err := s.UserByID(ctx, userID)
@@ -391,36 +478,73 @@ func (s *Store) NewSession(ctx context.Context, userID int64) (string, User, tim
 
 // UserForToken returns the enabled user a session token belongs to, and when it expires.
 func (s *Store) UserForToken(ctx context.Context, token string) (User, time.Time, error) {
+	u, ses, err := s.UserForSession(ctx, token)
+	return u, ses.Expires, err
+}
+
+// UserForSession returns the enabled user a session token belongs to,
+// and the session. A session past its lifetime, or unused for
+// SessionIdle, has ended. Using it moves its last use on.
+func (s *Store) UserForSession(ctx context.Context, token string) (User, Session, error) {
 	if len(token) != 64 {
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
 	}
-	var id, exp int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id, expires_at FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &exp)
+	var id, created, exp, seen int64
+	err := s.db.QueryRowContext(ctx, `SELECT user_id, created_at, expires_at, last_seen FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &created, &exp, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
 	}
 	if err != nil {
-		return User{}, time.Time{}, err
+		return User{}, Session{}, err
 	}
-	expires := time.Unix(exp, 0).UTC()
-	if time.Now().After(expires) {
+	now := time.Now()
+	ses := Session{Created: time.Unix(created, 0).UTC(), Expires: time.Unix(exp, 0).UTC(), LastUsed: time.Unix(max(seen, created), 0).UTC()}
+	if now.After(ses.Expires) || now.Sub(ses.LastUsed) > SessionIdle {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
+	}
+	if now.Sub(ses.LastUsed) >= sessionTouch {
+		ses.LastUsed = now.UTC().Truncate(time.Second)
+		_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET last_seen = ? WHERE token_hash = ?`, ses.LastUsed.Unix(), hashToken(token))
 	}
 	u, err := s.UserByID(ctx, id)
 	if err != nil {
-		return User{}, time.Time{}, err
+		return User{}, Session{}, err
 	}
 	if u.Disabled {
-		return User{}, time.Time{}, ErrNotFound
+		return User{}, Session{}, ErrNotFound
 	}
-	return u, expires, nil
+	return u, ses, nil
 }
 
 // Logout ends a session.
 func (s *Store) Logout(ctx context.Context, token string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
 	return err
+}
+
+// EndSessions signs a user out everywhere but the session keep (empty:
+// everywhere), and returns how many sessions ended.
+func (s *Store) EndSessions(ctx context.Context, userID int64, keep string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`, userID, hashToken(keep))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// PruneSessions deletes the sessions that have ended, past their lifetime
+// or idle too long, which are otherwise only deleted when shown again.
+func (s *Store) PruneSessions(ctx context.Context) (int, error) {
+	now := time.Now()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR MAX(last_seen, created_at) < ?`,
+		now.Unix(), now.Add(-SessionIdle).Unix())
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // Audit records an action.
@@ -430,27 +554,11 @@ func (s *Store) Audit(ctx context.Context, actor, action, target, ip string) err
 	return err
 }
 
-// AuditLog returns the newest entries first, at most limit of them.
+// AuditLog returns the newest entries first, at most limit of them
+// (DefaultAuditPage when 0, at most MaxAuditPage).
 func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at, actor, action, target, ip FROM audit ORDER BY id DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []AuditEntry{}
-	for rows.Next() {
-		var e AuditEntry
-		var at int64
-		if err := rows.Scan(&e.ID, &at, &e.Actor, &e.Action, &e.Target, &e.IP); err != nil {
-			return nil, err
-		}
-		e.At = time.Unix(at, 0).UTC()
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	entries, _, err := s.AuditEntries(ctx, AuditFilter{Limit: limit})
+	return entries, err
 }
 
 var (
@@ -478,6 +586,23 @@ func boolInt(b bool) int {
 
 // SetBcryptCostForTests lowers the hashing cost so other packages' tests run quickly.
 func SetBcryptCostForTests(cost int) { bcryptCost = cost }
+
+// HoldPasswordChecksForTests takes every place for checking passwords
+// and makes a check give up at once, so other packages' tests can see a
+// busy server. The returned function puts things back.
+func HoldPasswordChecksForTests() (release func()) {
+	wait := passwordCheckWait
+	passwordCheckWait = 0
+	for range cap(passwordChecks) {
+		passwordChecks <- struct{}{}
+	}
+	return func() {
+		for range cap(passwordChecks) {
+			<-passwordChecks
+		}
+		passwordCheckWait = wait
+	}
+}
 
 // HasUsers reports whether any user account exists. A server without one
 // waits for its first-run setup.

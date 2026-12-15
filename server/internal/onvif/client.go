@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,6 +34,11 @@ type Client struct {
 	clockSkew  time.Duration // camera clock minus our clock
 	now        func() time.Time
 	pin        *pin
+
+	// mu guards digest: the camera's last HTTP digest challenge, once
+	// it asked for HTTP digest instead of the WS-Security token.
+	mu     sync.Mutex
+	digest string
 }
 
 // NewClient returns a client for the device service at deviceURL
@@ -90,34 +96,9 @@ type Profile struct {
 // Connect reads the camera's clock (to correct for skew in the password
 // digest) and finds its media service.
 func (c *Client) Connect(ctx context.Context) error {
-	var dt struct {
-		Body struct {
-			Resp struct {
-				Info struct {
-					UTC struct {
-						Time struct {
-							Hour   int `xml:"Hour"`
-							Minute int `xml:"Minute"`
-							Second int `xml:"Second"`
-						} `xml:"Time"`
-						Date struct {
-							Year  int `xml:"Year"`
-							Month int `xml:"Month"`
-							Day   int `xml:"Day"`
-						} `xml:"Date"`
-					} `xml:"UTCDateTime"`
-				} `xml:"SystemDateAndTime"`
-			} `xml:"GetSystemDateAndTimeResponse"`
-		} `xml:"Body"`
-	}
-	// GetSystemDateAndTime is allowed without credentials on ONVIF devices.
-	if err := c.call(ctx, c.DeviceURL, false, `<tds:GetSystemDateAndTime/>`, &dt); err == nil {
-		u := dt.Body.Resp.Info.UTC
-		if u.Date.Year > 2000 {
-			cam := time.Date(u.Date.Year, time.Month(u.Date.Month), u.Date.Day, u.Time.Hour, u.Time.Minute, u.Time.Second, 0, time.UTC)
-			c.clockSkew = cam.Sub(c.now().UTC())
-		}
-	}
+	// GetSystemDateAndTime is allowed without credentials on ONVIF
+	// devices. A camera that doesn't report its time is taken to be right.
+	_, _ = c.ReadClock(ctx)
 
 	var caps struct {
 		Body struct {
@@ -266,9 +247,58 @@ func (c *Client) call(ctx context.Context, endpoint string, auth bool, body stri
 
 // callWith sends a SOAP request with extra header elements (such as
 // WS-Addressing) using the given HTTP client.
+//
+// It signs in with a WS-Security token. A camera set to take only HTTP
+// digest (which every ONVIF device must offer) answers that with a 401
+// digest challenge: the request is sent again with digest, and the
+// client keeps using digest with the camera's latest challenge.
 func (c *Client) callWith(ctx context.Context, hc *http.Client, endpoint string, auth bool, extraHeader, body string, out any) error {
+	auth = auth && c.Username != ""
+	c.mu.Lock()
+	challenge := c.digest
+	c.mu.Unlock()
+	if !auth {
+		challenge = ""
+	}
+	res, data, err := c.post(ctx, hc, endpoint, auth && challenge == "", challenge, extraHeader, body)
+	if err != nil {
+		return err
+	}
+	if auth && res.StatusCode == http.StatusUnauthorized {
+		if fresh := digestChallenge(res.Header); fresh != "" {
+			c.mu.Lock()
+			c.digest = fresh
+			c.mu.Unlock()
+			if res, data, err = c.post(ctx, hc, endpoint, false, fresh, extraHeader, body); err != nil {
+				return err
+			}
+		}
+	}
+	if res.StatusCode == http.StatusUnauthorized || isAuthFault(data) {
+		return ErrUnauthorized
+	}
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("camera returned HTTP %d: %s", res.StatusCode, faultReason(data))
+	}
+	return xml.Unmarshal(data, out)
+}
+
+// digestChallenge returns a response's HTTP digest challenge, if any.
+func digestChallenge(h http.Header) string {
+	for _, ch := range h.Values("WWW-Authenticate") {
+		if strings.HasPrefix(strings.ToLower(ch), "digest ") {
+			return ch
+		}
+	}
+	return ""
+}
+
+// post sends one SOAP envelope, signed with a WS-Security token when
+// wsse is true and with HTTP digest when challenge is set, and reads the
+// answer.
+func (c *Client) post(ctx context.Context, hc *http.Client, endpoint string, wsse bool, challenge, extraHeader, body string) (*http.Response, []byte, error) {
 	header := extraHeader
-	if auth && c.Username != "" {
+	if wsse {
 		header = c.securityHeader() + header
 	}
 	env := `<?xml version="1.0" encoding="UTF-8"?>` +
@@ -286,25 +316,19 @@ func (c *Client) callWith(ctx context.Context, hc *http.Client, endpoint string,
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBufferString(env))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", `application/soap+xml; charset=utf-8`)
+	if challenge != "" {
+		req.Header.Set("Authorization", digestAuth(challenge, c.Username, c.Password, http.MethodPost, endpoint))
+	}
 	res, err := hc.Do(req)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	if res.StatusCode == http.StatusUnauthorized || isAuthFault(data) {
-		return ErrUnauthorized
-	}
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("camera returned HTTP %d: %s", res.StatusCode, faultReason(data))
-	}
-	return xml.Unmarshal(data, out)
+	return res, data, err
 }
 
 // securityHeader builds a WS-Security UsernameToken with a password digest:

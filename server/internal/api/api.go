@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -117,7 +118,8 @@ type Server struct {
 	// Access connects to access systems with an integration user; nil
 	// connects to none.
 	Access AccessRunner
-	// DoorClient calls door unlock addresses; nil uses http.DefaultClient.
+	// DoorClient calls door unlock addresses; nil uses an outbound client,
+	// which won't call the server's own addresses or cloud metadata services.
 	DoorClient *http.Client
 	// DataDir is the server's data directory, where a restored backup
 	// waits for a restart; empty turns restoring off.
@@ -130,6 +132,13 @@ type Server struct {
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
 	// from the disk size.
 	MinFree uint64
+	// CertExpires is when the server's TLS certificate expires, for the
+	// health page; zero when not known.
+	CertExpires time.Time
+	// ClockSynced says whether a time service keeps the server's own
+	// clock in step (known false when it can't be told); nil doesn't
+	// check.
+	ClockSynced func() (synced, known bool)
 
 	// MediaAPIUser and MediaAPIPass are the only credentials media-auth
 	// accepts for MediaMTX's local API.
@@ -137,11 +146,23 @@ type Server struct {
 
 	usage usageCache
 	admit admission
+	watch healthMonitor
+	// play is the client exports reach the recordings with.
+	play playbackClient
+	// focus stops focus moves the app didn't stop.
+	focus focusStops
 
-	setupMu    sync.Mutex
+	setupMu sync.Mutex
+	// pointsMu makes each point change, with the alarms it starts and
+	// ends, happen as one: two changes to a point at once could otherwise
+	// leave an alarm open on a point back to normal.
+	pointsMu   sync.Mutex
 	limiter    loginLimiter
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
-	moves      sync.Map // camera id -> networkMove after a network change
+	// videoAudited is when each user's live and recorded video was last
+	// audited, by camera.
+	videoAudited videoAudit
+	moves        sync.Map // camera id -> networkMove after a network change
 }
 
 // Handler returns the API's HTTP handler.
@@ -155,6 +176,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/auth/logout", s.require(viewer, s.logout))
 	mux.Handle("GET /api/v1/me", s.require(viewer, s.me))
 	mux.Handle("POST /api/v1/me/password", s.require(viewer, s.changePassword))
+	mux.Handle("DELETE /api/v1/me/sessions", s.require(viewer, s.endMySessions))
 	mux.Handle("POST /api/v1/me/two-factor/setup", s.require(viewer, s.setupTwoFactor))
 	mux.Handle("POST /api/v1/me/two-factor/enable", s.require(viewer, s.enableTwoFactor))
 	mux.Handle("POST /api/v1/me/two-factor/disable", s.require(viewer, s.disableTwoFactor))
@@ -201,6 +223,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/point", s.require(operator, s.ptzPoint))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
+	mux.Handle("GET /api/v1/health/overview", s.require(operator, s.healthOverview))
 	mux.Handle("GET /api/v1/analytics/live", s.require(viewer, s.liveBoxes))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))
@@ -212,10 +235,17 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/maps/{id}", s.require(admin, s.deleteMap))
 	mux.Handle("GET /api/v1/maps/{id}/image", s.require(viewer, s.getMapImage))
 	mux.Handle("PUT /api/v1/maps/{id}/image", s.require(admin, s.putMapImage))
+	mux.Handle("POST /api/v1/alarms/ack", s.require(operator, s.ackAlarms))
 	mux.Handle("POST /api/v1/alarms/{id}/ack", s.require(operator, s.ackAlarm))
 	mux.Handle("GET /api/v1/alarms/{id}", s.require(viewer, s.getAlarm))
 	mux.Handle("POST /api/v1/alarms/{id}/claim", s.require(operator, s.claimAlarm))
 	mux.Handle("POST /api/v1/alarms/{id}/notes", s.require(operator, s.addAlarmNote))
+	mux.Handle("POST /api/v1/alarms/{id}/resolve", s.require(operator, s.resolveAlarm))
+	mux.Handle("POST /api/v1/alarms/{id}/snooze", s.require(operator, s.snoozeAlarm))
+	mux.Handle("GET /api/v1/alarms/{id}/forward", s.require(operator, s.forwardTargets))
+	mux.Handle("POST /api/v1/alarms/{id}/forward", s.require(operator, s.forwardAlarm))
+	mux.Handle("GET /api/v1/alarm-settings", s.require(viewer, s.getAlarmSettings))
+	mux.Handle("PUT /api/v1/alarm-settings", s.require(admin, s.putAlarmSettings))
 	mux.Handle("GET /api/v1/objects", s.require(viewer, s.listObjects))
 	mux.Handle("GET /api/v1/objects/{id}/picture", s.require(viewer, s.objectPicture))
 	mux.Handle("GET /api/v1/ai/search-model", s.require(viewer, s.searchModelStatus))
@@ -236,6 +266,16 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/bookmarks", s.require(viewer, s.listBookmarks))
 	mux.Handle("POST /api/v1/bookmarks", s.require(operator, s.addBookmark))
 	mux.Handle("DELETE /api/v1/bookmarks/{id}", s.require(operator, s.deleteBookmark))
+	mux.Handle("GET /api/v1/incidents", s.require(viewer, s.listIncidents))
+	mux.Handle("POST /api/v1/incidents", s.require(operator, s.createIncident))
+	mux.Handle("GET /api/v1/incidents/{id}", s.require(viewer, s.getIncident))
+	mux.Handle("PATCH /api/v1/incidents/{id}", s.require(operator, s.updateIncident))
+	mux.Handle("DELETE /api/v1/incidents/{id}", s.require(admin, s.deleteIncident))
+	mux.Handle("POST /api/v1/incidents/{id}/items", s.require(operator, s.addIncidentItem))
+	mux.Handle("DELETE /api/v1/incidents/{id}/items/{item}", s.require(operator, s.deleteIncidentItem))
+	mux.Handle("GET /api/v1/incidents/{id}/report", s.require(operator, s.incidentReport))
+	mux.Handle("GET /api/v1/reports/alarms", s.require(operator, s.alarmReport))
+	mux.Handle("GET /api/v1/reports/alarms.csv", s.require(operator, s.alarmReportCSV))
 
 	mux.Handle("GET /api/v1/webhooks", s.require(admin, s.listWebhooks))
 	mux.Handle("POST /api/v1/webhooks", s.require(admin, s.addWebhook))
@@ -247,11 +287,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/users", s.require(admin, s.addUser))
 	mux.Handle("PATCH /api/v1/users/{id}", s.require(admin, s.updateUser))
 	mux.Handle("DELETE /api/v1/users/{id}", s.require(admin, s.deleteUser))
+	mux.Handle("DELETE /api/v1/users/{id}/sessions", s.require(admin, s.endUserSessions))
 	mux.Handle("GET /api/v1/audit", s.require(admin, s.auditLog))
+	mux.Handle("GET /api/v1/audit.csv", s.require(admin, s.auditCSV))
+	mux.Handle("GET /api/v1/audit/settings", s.require(admin, s.getAuditSettings))
+	mux.Handle("PUT /api/v1/audit/settings", s.require(admin, s.putAuditSettings))
+	mux.Handle("GET /api/v1/history/settings", s.require(admin, s.getHistorySettings))
+	mux.Handle("PUT /api/v1/history/settings", s.require(admin, s.putHistorySettings))
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
 	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
 	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))
 	mux.Handle("GET /api/v1/system/log", s.require(admin, s.serverLog))
+	mux.Handle("POST /api/v1/system/clock/accept", s.require(admin, s.acceptClock))
 	mux.Handle("GET /api/v1/rules", s.require(admin, s.listRules))
 	mux.Handle("POST /api/v1/rules", s.require(admin, s.saveRule))
 	mux.Handle("PUT /api/v1/rules/{id}", s.require(admin, s.saveRule))
@@ -305,13 +352,70 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/points/{id}", s.require(admin, s.deletePoint))
 	// Other systems send point changes here with an HTTP integration's token.
 	mux.HandleFunc("POST /api/v1/points/events", s.inboundPoint)
-	return securityHeaders(mux)
+	return securityHeaders(bodyDeadline(mux))
 }
 
+// A request body must keep arriving: bodyGrace to start, then at least
+// bodyMinRate on average. A big upload on a slow link (a backup, a site
+// map plan, a detector) has all the time it needs, but a client that
+// sends a byte a minute to hold a connection open is cut off. Once the
+// body is in, the deadline goes, so live event streams and long exports,
+// which send for hours, are not.
+var (
+	bodyGrace   = 60 * time.Second
+	bodyMinRate = 4 << 10 // bytes a second
+)
+
+func bodyDeadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		b := &deadlineBody{ReadCloser: r.Body, rc: http.NewResponseController(w), start: time.Now()}
+		b.extend()
+		r.Body = b
+		next.ServeHTTP(w, r)
+	})
+}
+
+// deadlineBody moves the connection's read deadline on as a body arrives,
+// and takes it away once the body has all come.
+type deadlineBody struct {
+	io.ReadCloser
+	rc    *http.ResponseController
+	start time.Time
+	n     int64
+	done  bool
+}
+
+func (b *deadlineBody) extend() {
+	allowed := bodyGrace + time.Duration(float64(b.n)/float64(bodyMinRate)*float64(time.Second))
+	_ = b.rc.SetReadDeadline(b.start.Add(allowed))
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	if err != nil {
+		if err == io.EOF && !b.done {
+			b.done = true
+			_ = b.rc.SetReadDeadline(time.Time{})
+		}
+		return n, err
+	}
+	b.extend()
+	return n, nil
+}
+
+// health answers GET /api/v1/health, without signing in, with the server's
+// version, so apps and the admin tool can tell it is up.
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": Version})
 }
 
+// discover looks for ONVIF cameras on the local network for 3 seconds and
+// lists the ones that answered.
 func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -364,6 +468,7 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// writeJSON answers with status and v as JSON.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

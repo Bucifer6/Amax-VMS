@@ -27,10 +27,13 @@ Duration clipLength(
   return Duration.zero;
 }
 
-/// The local day [day] falls in, as start and end instants.
+/// The local day [day] falls in, as start and end instants. A UTC time,
+/// such as a recorded span's start, counts in the local day it falls in,
+/// not in its UTC date.
 (DateTime, DateTime) dayBounds(DateTime day) {
-  final start = DateTime(day.year, day.month, day.day);
-  return (start, DateTime(day.year, day.month, day.day + 1));
+  final l = day.toLocal();
+  final start = DateTime(l.year, l.month, l.day);
+  return (start, DateTime(l.year, l.month, l.day + 1));
 }
 
 /// Position of [t] across the day starting at [dayStart], from 0 to 1.
@@ -82,7 +85,7 @@ enum TimelineZoom {
 
 /// The times to label between [from] and [to], every [step] from midnight.
 List<DateTime> timelineLabels(DateTime from, DateTime to, Duration step) {
-  final midnight = DateTime(from.year, from.month, from.day);
+  final (midnight, _) = dayBounds(from);
   final into = from.difference(midnight).inMinutes;
   final stepMin = step.inMinutes;
   var m = (into + stepMin - 1) ~/ stepMin * stepMin;

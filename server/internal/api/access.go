@@ -40,6 +40,28 @@ func (s *Server) restriction(ctx context.Context, p principal) (store.Restrictio
 	return ids, nil
 }
 
+// alarmRestriction is what restriction is for alarms: the alarms of the
+// cameras p may see, and alarms with no camera (a point or door with no
+// camera, a rule's own alarm), which everyone who gets alarms is sent
+// live. Nil means every alarm.
+func (s *Server) alarmRestriction(ctx context.Context, p principal) (store.Restriction, error) {
+	only, err := s.restriction(ctx, p)
+	if err != nil || only == nil {
+		return only, err
+	}
+	return append(only, 0), nil
+}
+
+// mayHandleAlarm checks p may see an alarm on camera id, as
+// alarmRestriction does, returning errNoCamera when not.
+func (s *Server) mayHandleAlarm(ctx context.Context, p principal, id int64) error {
+	if id == 0 || p.allowsAll() {
+		return nil
+	}
+	_, err := s.camera(ctx, p, id)
+	return err
+}
+
 // visibleCameras filters cams to the ones p may see.
 func visibleCameras(p principal, cams []store.Camera) []store.Camera {
 	out := make([]store.Camera, 0, len(cams))

@@ -2,25 +2,43 @@ package events
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/outbound"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
 func TestBus(t *testing.T) {
-	var b Bus
+	b := Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ch, stop := b.Subscribe(1)
 	b.Publish(New(CameraAdded, 1, nil))
 	b.Publish(New(CameraAdded, 2, nil)) // dropped: buffer full, Publish must not block
 	if e := <-ch; e.CameraID != 1 || e.Type != CameraAdded || len(e.ID) != 16 {
 		t.Fatalf("got %+v", e)
+	}
+	// Once there is room, the subscriber hears what it missed, then gets
+	// new events again.
+	b.Publish(New(CameraAdded, 3, nil))
+	if e := <-ch; e.Type != Resync || e.Data["missed"] != int64(1) {
+		t.Fatalf("got %+v, want a resync", e)
+	}
+	if e := <-ch; e.CameraID != 3 {
+		t.Fatalf("got %+v", e)
+	}
+	if n := b.Dropped(); n != 1 {
+		t.Errorf("dropped %d, want 1", n)
 	}
 	stop()
 	stop() // safe to call twice
@@ -28,6 +46,53 @@ func TestBus(t *testing.T) {
 		t.Fatal("channel open after stop")
 	}
 	b.Publish(New(CameraAdded, 3, nil)) // no subscribers left: no panic
+}
+
+// TestBusQueue checks that a queue subscriber gets every event of a burst,
+// in order, however slowly it reads, and that the publisher never waits.
+func TestBusQueue(t *testing.T) {
+	b := Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ch, stop := b.SubscribeQueue("test", 1000)
+	live, stopLive := b.Subscribe(4)
+	defer stopLive()
+	for i := range 500 {
+		b.Publish(New(CameraOffline, int64(i+1), nil))
+	}
+	for i := range 500 {
+		e := <-ch
+		if e.CameraID != int64(i+1) {
+			t.Fatalf("event %d is camera %d", i, e.CameraID)
+		}
+	}
+	if n := b.Dropped(); n != 496 {
+		t.Errorf("dropped %d, want 496, all for the live subscriber", n)
+	}
+	if len(live) != 4 {
+		t.Errorf("live subscriber holds %d", len(live))
+	}
+	// Past its limit, a queue misses events too.
+	small, stopSmall := b.SubscribeQueue("small", 2)
+	defer stopSmall()
+	for i := range 5 {
+		b.Publish(New(CameraOnline, int64(i+1), nil))
+	}
+	time.Sleep(20 * time.Millisecond)
+	got := 0
+	for done := false; !done; {
+		select {
+		case <-small:
+			got++
+		case <-time.After(50 * time.Millisecond):
+			done = true
+		}
+	}
+	if got < 2 || got > 3 {
+		t.Errorf("small queue got %d events", got)
+	}
+	stop()
+	if _, ok := <-ch; ok {
+		t.Fatal("queue open after stop")
+	}
 }
 
 func TestSignVerify(t *testing.T) {
@@ -48,14 +113,23 @@ func TestSignVerify(t *testing.T) {
 	}
 }
 
-type hooks []store.Webhook
-
-func (h hooks) Webhooks(context.Context, bool) ([]store.Webhook, error) { return h, nil }
+func openStore(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
 
 func TestDispatcherDeliversSignedAndRetries(t *testing.T) {
-	const secret = "abc123"
+	db := openStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var calls atomic.Int32
 	got := make(chan string, 4)
+	var secret string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		body, _ := io.ReadAll(r.Body)
@@ -70,19 +144,18 @@ func TestDispatcherDeliversSignedAndRetries(t *testing.T) {
 		got <- r.Header.Get("X-AmaxVMS-Event")
 	}))
 	defer srv.Close()
-
-	d := &Dispatcher{
-		Source: hooks{
-			{ID: 1, URL: srv.URL, Events: []string{"camera.*"}, Secret: secret, Enabled: true},
-			{ID: 2, URL: srv.URL, Events: []string{"*"}, Secret: secret, Enabled: false},
-			{ID: 3, URL: srv.URL, Events: []string{"security.*"}, Secret: secret, Enabled: true},
-		},
-		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Backoff: []time.Duration{10 * time.Millisecond, 10 * time.Millisecond},
+	hook, err := db.AddWebhook(ctx, srv.URL, []string{"camera.*"})
+	if err != nil {
+		t.Fatal(err)
 	}
+	secret = hook.Secret
+	off, _ := db.AddWebhook(ctx, srv.URL, []string{"*"})
+	db.SetWebhookEnabled(ctx, off.ID, false)
+	db.AddWebhook(ctx, srv.URL, []string{"security.*"})
+
+	d := &Dispatcher{Source: db, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Backoff: []time.Duration{10 * time.Millisecond}}
 	var bus Bus
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	go d.Run(ctx, &bus)
 	time.Sleep(20 * time.Millisecond) // let Run subscribe
 	bus.Publish(New(CameraOffline, 7, nil))
@@ -100,6 +173,190 @@ func TestDispatcherDeliversSignedAndRetries(t *testing.T) {
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("receiver called %d times, want 2", n)
 	}
+	h, _ := db.Webhook(ctx, hook.ID, false)
+	if h.LastSuccess == nil || h.LastFailure == nil || h.LastError != "receiver answered HTTP 500" || h.Pending != 0 || h.GaveUp != 0 {
+		t.Errorf("delivery state %+v", h)
+	}
+}
+
+// TestDispatcherKeepsDeliveriesThroughOutages checks that events wait,
+// in order, while the receiver is down and while the server is stopped,
+// and that a delivery is given up only after MaxAge.
+func TestDispatcherKeepsDeliveriesThroughOutages(t *testing.T) {
+	db := openStore(t)
+	var mu sync.Mutex
+	down := true
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var e Event
+		json.NewDecoder(r.Body).Decode(&e)
+		got = append(got, fmt.Sprint(e.CameraID))
+	}))
+	defer srv.Close()
+	hook, err := db.AddWebhook(context.Background(), srv.URL, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// While the receiver is down, a burst of events waits for it.
+	var bus Bus
+	ctx, stop := context.WithCancel(context.Background())
+	d := &Dispatcher{Source: db, Log: quiet, Backoff: []time.Duration{20 * time.Millisecond}}
+	done := make(chan struct{})
+	go func() { d.Run(ctx, &bus); close(done) }()
+	time.Sleep(20 * time.Millisecond)
+	for i := range 50 {
+		bus.Publish(New(CameraOffline, int64(i+1), nil))
+	}
+	var h store.Webhook
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if h, _ = db.Webhook(context.Background(), hook.ID, false); h.Pending == 50 && h.LastFailure != nil {
+			break
+		}
+	}
+	stop() // the server stops
+	<-done
+	if h.Pending != 50 || h.LastFailure == nil {
+		t.Fatalf("waiting %d, last failure %v", h.Pending, h.LastFailure)
+	}
+
+	// After a restart, with the receiver back, they arrive in order.
+	mu.Lock()
+	down = false
+	mu.Unlock()
+	ctx, stop = context.WithCancel(context.Background())
+	defer stop()
+	d = &Dispatcher{Source: db, Log: quiet, Backoff: []time.Duration{20 * time.Millisecond}}
+	go d.Run(ctx, &Bus{})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n == 50 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	for i, c := range got {
+		if c != fmt.Sprint(i+1) {
+			t.Fatalf("delivery %d was camera %s: %v", i, c, got)
+		}
+	}
+	if len(got) != 50 {
+		t.Fatalf("got %d deliveries", len(got))
+	}
+	down = true
+	mu.Unlock()
+
+	// A receiver that stays down past MaxAge loses the event, which is
+	// counted and explained.
+	var bus2 Bus
+	ctx2, stop2 := context.WithCancel(context.Background())
+	defer stop2()
+	d2 := &Dispatcher{Source: db, Log: quiet, Backoff: []time.Duration{10 * time.Millisecond}, MaxAge: 50 * time.Millisecond}
+	go d2.Run(ctx2, &bus2)
+	time.Sleep(20 * time.Millisecond)
+	bus2.Publish(New(CameraOnline, 99, nil))
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		h, _ = db.Webhook(context.Background(), hook.ID, false)
+		if h.GaveUp == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h.GaveUp != 1 || h.Pending != 0 || h.LastError != "receiver answered HTTP 503" {
+		t.Errorf("after giving up: %+v", h)
+	}
+}
+
+// A receiver that refuses one event for good (HTTP 400) gets it once, and
+// the events after it still arrive, in order; one that is busy (429) gets
+// it again (review R2).
+func TestDispatcherSkipsRefusedDeliveries(t *testing.T) {
+	db := openStore(t)
+	var mu sync.Mutex
+	var got []string
+	tries := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		typ := r.Header.Get("X-AmaxVMS-Event")
+		tries[typ]++
+		switch {
+		case typ == CameraOffline:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		case typ == RecordingStart && tries[typ] == 1:
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		got = append(got, typ)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hook, err := db.AddWebhook(ctx, srv.URL, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retries wait long enough that a refused event retried would show.
+	d := &Dispatcher{Source: db, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Backoff: []time.Duration{20 * time.Millisecond}}
+	var bus Bus
+	go d.Run(ctx, &bus)
+	time.Sleep(20 * time.Millisecond)
+	for _, typ := range []string{CameraOffline, RecordingStart, CameraOnline} {
+		bus.Publish(New(typ, 1, nil))
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n == 2 {
+			break
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, []string{RecordingStart, CameraOnline}) || tries[CameraOffline] != 1 || tries[RecordingStart] != 2 {
+		t.Fatalf("delivered %v, tries %v", got, tries)
+	}
+	if h, _ := db.Webhook(ctx, hook.ID, false); h.GaveUp != 1 || h.Pending != 0 || h.LastError != "receiver answered HTTP 429" {
+		t.Errorf("webhook: %+v", h)
+	}
+}
+
+func TestFinalDeliveryErrors(t *testing.T) {
+	for err, want := range map[error]bool{
+		statusError{code: 400}:                        true,
+		statusError{code: 404}:                        true,
+		statusError{code: 422}:                        true,
+		statusError{code: 301, location: "https://x"}: true,
+		statusError{code: 408}:                        false,
+		statusError{code: 425}:                        false,
+		statusError{code: 429}:                        false,
+		statusError{code: 500}:                        false,
+		statusError{code: 503}:                        false,
+		fmt.Errorf("dial: %w", outbound.ErrRefused):   true,
+		errors.New("connection refused"):              false,
+	} {
+		if final(err) != want {
+			t.Errorf("%v: final %v", err, !want)
+		}
+	}
+	if got := (statusError{code: 301, location: "https://hooks.example/x"}).Error(); got != "receiver answered HTTP 301, sending it to https://hooks.example/x; set the webhook to that address" {
+		t.Errorf("redirect: %s", got)
+	}
 }
 
 func TestDeliverNowReportsFailure(t *testing.T) {
@@ -111,5 +368,18 @@ func TestDeliverNowReportsFailure(t *testing.T) {
 	err := d.DeliverNow(context.Background(), store.Webhook{URL: srv.URL, Secret: "x"}, New(WebhookTest, 0, nil))
 	if err == nil {
 		t.Fatal("expected an error for HTTP 404")
+	}
+}
+
+func TestWebhookCannotReachThisComputer(t *testing.T) {
+	defer func(v bool) { outbound.AllowLoopback = v }(outbound.AllowLoopback)
+	outbound.AllowLoopback = false
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	defer srv.Close()
+	d := &Dispatcher{}
+	err := d.DeliverNow(context.Background(), store.Webhook{URL: srv.URL + "/hook", Secret: "s"}, Event{Type: "test", ID: "1"})
+	if !errors.Is(err, outbound.ErrRefused) || hit {
+		t.Fatalf("got %v, reached %v: a webhook must not call the server's own computer", err, hit)
 	}
 }
