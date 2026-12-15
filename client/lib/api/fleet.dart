@@ -18,6 +18,15 @@ const int siteStride = 1 << 36;
 /// others.
 bool isHomeId(int id) => id < siteStride;
 
+/// Whether an app-wide id is in the range of the server whose ids move
+/// up by [offset].
+bool onSiteOf(int id, int offset) => id ~/ siteStride == offset ~/ siteStride;
+
+/// Added by [FleetSource] to `media.down` and `media.up`, which name no
+/// camera: the id offset of the server whose media server stopped or came
+/// back, so only that server's streams change.
+const mediaSiteKey = 'fleet_offset';
+
 /// One server the app is signed in to, as part of a [FleetSource].
 class FleetSite {
   FleetSite({
@@ -56,7 +65,7 @@ class FleetSite {
   int local(int id) => id == 0 ? 0 : id - offset;
 
   /// Whether an app-wide id belongs to this server.
-  bool owns(int id) => id > 0 && id ~/ siteStride == offset ~/ siteStride;
+  bool owns(int id) => id > 0 && onSiteOf(id, offset);
 
   Camera camera(Camera c) => c.onSite(global(c.id), name);
   Alarm alarm(Alarm a) => a.withIds(global(a.id), global(a.cameraId));
@@ -246,15 +255,18 @@ class FleetSource
 
   /// The event as the app sees it, or null when it is left out.
   VmsEvent? event(FleetSite s, VmsEvent e) {
-    if (s.offset == 0) return e;
-    if (_homeOnlyEvents.contains(e.type)) return null;
+    // One server's media server stopping says nothing about the others'.
+    final media = e.type == 'media.down' || e.type == 'media.up';
+    if (s.offset == 0 && !media) return e;
+    if (s.offset != 0 && _homeOnlyEvents.contains(e.type)) return null;
     final data = Map<String, dynamic>.of(e.data);
+    if (media) data[mediaSiteKey] = s.offset;
     for (final k in const ['alarm_id', 'camera_id']) {
       final v = data[k];
       if (v is num) data[k] = s.global(v.toInt());
     }
     return VmsEvent(
-      id: e.id.isEmpty ? '' : '${s.slot}:${e.id}',
+      id: e.id.isEmpty || s.offset == 0 ? e.id : '${s.slot}:${e.id}',
       type: e.type,
       at: e.at,
       cameraId: s.global(e.cameraId),

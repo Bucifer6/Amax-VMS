@@ -295,6 +295,70 @@ void main() {
   );
 
   test(
+    'one server\'s media server stopping leaves the others\' video on',
+    () async {
+      Board.mediaSettle = const Duration(milliseconds: 40);
+      addTearDown(() => Board.mediaSettle = const Duration(seconds: 20));
+      const depot = 3 * siteStride;
+      StreamStatus stream(int id, bool on) => StreamStatus(
+        cameraId: id,
+        role: 'hi',
+        online: on,
+        recording: on,
+        viewers: 0,
+      );
+      a.st = ServerStatus(available: true, streams: [stream(1, true)]);
+      b.st = ServerStatus(available: true, streams: [stream(1, true)]);
+      final board = Board(fleet);
+      await board.start();
+      VmsEvent media(String type) =>
+          VmsEvent(id: type, type: type, at: DateTime.now(), data: const {});
+      expect(board.tile(1)!.online, isTrue);
+      expect(board.tile(depot + 1)!.online, isTrue);
+
+      // The depot's media server stops; as its server does, the depot then
+      // reports every stream off.
+      b.st = ServerStatus(available: true, streams: [stream(1, false)]);
+      b.feed.add(media('media.down'));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.tile(depot + 1)!.online, isFalse);
+      expect(board.tile(depot + 1)!.recording, isFalse);
+      expect(
+        board.tile(1)!.online,
+        isTrue,
+        reason: 'head office still streams',
+      );
+      expect(board.tile(1)!.recording, isTrue);
+
+      // Head office's own stops and comes back; the depot stopping again
+      // while head office's cameras reconnect doesn't lose their re-read.
+      a.feed.add(media('media.down'));
+      await Future<void>.delayed(Duration.zero);
+      expect(board.tile(1)!.online, isFalse);
+      a.feed.add(media('media.up'));
+      await Future<void>.delayed(Duration.zero);
+      b.feed.add(media('media.down'));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(board.tile(1)!.online, isTrue);
+      expect(board.tile(depot + 1)!.online, isFalse);
+      board.dispose();
+    },
+  );
+
+  test('media events say which server sent them', () {
+    final at = DateTime.now();
+    final down = VmsEvent(id: 'd', type: 'media.down', at: at);
+    expect(fleet.event(fleet.home, down)!.data[mediaSiteKey], 0);
+    final far = fleet.event(fleet.sites[1], down)!;
+    expect(far.data[mediaSiteKey], 3 * siteStride);
+    expect(far.cameraId, 0);
+    expect(far.id, '3:d');
+    // Other events from home pass through as they are.
+    final other = VmsEvent(id: 'o', type: 'camera.online', at: at);
+    expect(identical(fleet.event(fleet.home, other), other), isTrue);
+  });
+
+  test(
     'live events end while a server is down, so the board retries it',
     () async {
       b.down = true;

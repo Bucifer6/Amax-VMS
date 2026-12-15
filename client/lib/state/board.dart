@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/event_prefs.dart';
+import '../api/fleet.dart' show mediaSiteKey, onSiteOf;
 import '../api/models.dart';
 
 /// What most needs an operator's attention on a camera, most urgent first.
@@ -870,8 +871,11 @@ class Board extends ChangeNotifier {
       case 'media.down':
         // The media server stopped, so every stream did. The server sends
         // no camera.offline for each camera then, so tiles learn it here.
+        // With several servers, only the streams of the one that said so.
+        final site = e.data[mediaSiteKey];
         for (final k in _status.keys.toList()) {
           final s = _status[k]!;
+          if (site is num && !onSiteOf(s.cameraId, site.toInt())) continue;
           _status[k] = StreamStatus(
             cameraId: s.cameraId,
             role: s.role,
@@ -881,7 +885,9 @@ class Board extends ChangeNotifier {
             audio: s.audio,
           );
         }
-        _mediaBack?.cancel();
+        // A read due after another server came back reads every server,
+        // so it still has work to do.
+        if (site is! num) _mediaBack?.cancel();
         if (!quiet) healthVersion++;
       case 'media.up':
         // Nor does it send camera.online for those that come back with it.
