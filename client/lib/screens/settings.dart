@@ -906,13 +906,21 @@ class _WebhooksTabState extends _Loading<Webhook, WebhooksTab> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              onPressed: _add,
-              icon: const Icon(Icons.add_link),
-              label: const Text('Add webhook'),
-            ),
+          child: Row(
+            children: [
+              FilledButton.icon(
+                onPressed: _add,
+                icon: const Icon(Icons.add_link),
+                label: const Text('Add webhook'),
+              ),
+              const Spacer(),
+              // How deliveries go changes as events are sent.
+              IconButton(
+                tooltip: 'Check again',
+                onPressed: load,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
           ),
         ),
         Expanded(
@@ -936,12 +944,7 @@ class _WebhooksTabState extends _Loading<Webhook, WebhooksTab> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            subtitle: Text(
-                              [
-                                h.events.join(', '),
-                                if (!h.enabled) 'Paused',
-                              ].join(' · '),
-                            ),
+                            subtitle: _WebhookState(h),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -979,6 +982,71 @@ class _WebhooksTabState extends _Loading<Webhook, WebhooksTab> {
                       ],
                     )),
         ),
+      ],
+    );
+  }
+}
+
+/// How a webhook's deliveries go, in words: when one last got through,
+/// how many events wait and how many were given up. Empty for servers
+/// before 0.19, which don't say.
+String webhookDelivery(Webhook h, DateTime now) {
+  if (!h.reportsDelivery) return '';
+  String events(int n) => n == 1 ? '1 event' : '$n events';
+  final ok = h.lastSuccess;
+  final pending = h.pending ?? 0, failed = h.failed ?? 0;
+  return [
+    ok == null ? 'Nothing delivered yet' : 'Delivered ${formatAgo(ok, now)}',
+    if (pending > 0) '${events(pending)} waiting',
+    if (failed > 0) '${events(failed)} given up',
+  ].join(' · ');
+}
+
+/// When a webhook's delivery last failed and why, in words; empty when
+/// none has.
+String webhookFailure(Webhook h, DateTime now) {
+  final bad = h.lastFailure;
+  if (bad == null) return '';
+  return 'Last failed ${formatAgo(bad, now)}'
+      '${h.lastError.isEmpty ? '' : ': ${h.lastError}'}';
+}
+
+/// A webhook's events and how its deliveries go. A failure since the
+/// last delivery shows with a warning icon in the fault colour.
+class _WebhookState extends StatelessWidget {
+  const _WebhookState(this.hook);
+
+  final Webhook hook;
+
+  @override
+  Widget build(BuildContext context) {
+    final h = hook;
+    final now = DateTime.now();
+    final delivery = webhookDelivery(h, now);
+    final failure = webhookFailure(h, now);
+    final fault = StateColors.read(context).fault;
+    final small = Theme.of(context).textTheme.bodySmall;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text([h.events.join(', '), if (!h.enabled) 'Paused'].join(' · ')),
+        if (delivery.isNotEmpty) Text(delivery, style: small),
+        if (failure.isNotEmpty)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (h.failing) ...[
+                Icon(Icons.warning_amber, size: 16, color: fault),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: Text(
+                  failure,
+                  style: h.failing ? small?.copyWith(color: fault) : small,
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }

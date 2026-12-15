@@ -1782,6 +1782,11 @@ class Webhook {
     required this.events,
     required this.enabled,
     this.secret = '',
+    this.lastSuccess,
+    this.lastFailure,
+    this.lastError = '',
+    this.pending,
+    this.failed,
   });
 
   final int id;
@@ -1792,13 +1797,42 @@ class Webhook {
   /// The signing secret, only in the answer to creating the webhook.
   final String secret;
 
-  factory Webhook.fromJson(Map<String, dynamic> j) => Webhook(
-    id: (j['id'] as num).toInt(),
-    url: j['url'] as String? ?? '',
-    events: [for (final e in (j['events'] as List? ?? const [])) e as String],
-    enabled: j['enabled'] as bool? ?? true,
-    secret: j['secret'] as String? ?? '',
-  );
+  /// When an event last reached the receiver, and when a delivery last
+  /// failed and why; null and empty when none has.
+  final DateTime? lastSuccess, lastFailure;
+  final String lastError;
+
+  /// How many events wait to be sent, and how many were given up (after a
+  /// day of retries, or refused for good). Null from servers before 0.19,
+  /// which don't say how deliveries go.
+  final int? pending, failed;
+
+  /// Whether the server says how its deliveries go (0.19 and later).
+  bool get reportsDelivery => pending != null;
+
+  /// Whether the latest delivery failed, with none getting through since.
+  bool get failing {
+    final bad = lastFailure, ok = lastSuccess;
+    return bad != null && (ok == null || bad.isAfter(ok));
+  }
+
+  factory Webhook.fromJson(Map<String, dynamic> j) {
+    int? count(String key) => j[key] is num ? (j[key] as num).toInt() : null;
+    DateTime? time(String key) =>
+        DateTime.tryParse(j[key] as String? ?? '')?.toLocal();
+    return Webhook(
+      id: (j['id'] as num).toInt(),
+      url: j['url'] as String? ?? '',
+      events: [for (final e in (j['events'] as List? ?? const [])) e as String],
+      enabled: j['enabled'] as bool? ?? true,
+      secret: j['secret'] as String? ?? '',
+      lastSuccess: time('last_success_at'),
+      lastFailure: time('last_failure_at'),
+      lastError: j['last_error'] as String? ?? '',
+      pending: count('pending'),
+      failed: count('failed'),
+    );
+  }
 }
 
 /// One line of the audit log: who did what, when, from where.

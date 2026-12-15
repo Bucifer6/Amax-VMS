@@ -420,6 +420,108 @@ void main() {
     expect(find.text('Not delivered: connection refused'), findsOneWidget);
   });
 
+  test('webhooks read how their deliveries go', () {
+    final h = Webhook.fromJson({
+      'id': 3,
+      'url': 'https://hooks.example/vms',
+      'events': ['alarm.*'],
+      'enabled': true,
+      'created_at': '2026-12-14T09:00:00Z',
+      'last_success_at': '2026-12-14T10:00:00Z',
+      'last_failure_at': '2026-12-14T10:05:00Z',
+      'last_error': 'the receiver answered 503',
+      'pending': 12,
+      'failed': 1,
+    });
+    expect(h.reportsDelivery, isTrue);
+    expect(h.failing, isTrue);
+    expect(h.pending, 12);
+    expect(h.failed, 1);
+    final now = DateTime.utc(2026, 12, 14, 10, 7);
+    expect(
+      webhookDelivery(h, now),
+      'Delivered 7 min ago · 12 events waiting · 1 event given up',
+    );
+    expect(
+      webhookFailure(h, now),
+      'Last failed 2 min ago: the receiver answered 503',
+    );
+    // Fresh, from 0.19: nothing sent yet, nothing waiting.
+    final fresh = Webhook.fromJson({
+      'id': 4,
+      'url': 'https://x',
+      'events': ['*'],
+      'enabled': true,
+      'pending': 0,
+      'failed': 0,
+    });
+    expect(fresh.failing, isFalse);
+    expect(webhookDelivery(fresh, now), 'Nothing delivered yet');
+    expect(webhookFailure(fresh, now), '');
+    // Older servers don't say.
+    final old = Webhook.fromJson({
+      'id': 5,
+      'url': 'https://x',
+      'events': ['*'],
+      'enabled': true,
+    });
+    expect(old.reportsDelivery, isFalse);
+    expect(webhookDelivery(old, now), '');
+  });
+
+  testWidgets('each webhook says how its deliveries go', (tester) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final now = DateTime.now();
+    final a = FakeAdmin()
+      ..hooks.addAll([
+        Webhook(
+          id: 1,
+          url: 'https://chat.example/hook',
+          events: const ['alarm.*'],
+          enabled: true,
+          lastSuccess: now.subtract(const Duration(minutes: 30)),
+          lastFailure: now.subtract(const Duration(minutes: 3)),
+          lastError: 'the receiver answered 503',
+          pending: 4,
+          failed: 2,
+        ),
+        Webhook(
+          id: 2,
+          url: 'https://psim.example/in',
+          events: const ['*'],
+          enabled: true,
+          lastSuccess: now.subtract(const Duration(minutes: 1)),
+          lastFailure: now.subtract(const Duration(hours: 5)),
+          lastError: 'connection refused',
+          pending: 0,
+          failed: 0,
+        ),
+      ]);
+    await tester.pumpWidget(app(a));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(Tab, 'Webhooks'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Webhooks'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Delivered 30 min ago · 4 events waiting · 2 events given up'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Last failed 3 min ago: the receiver answered 503'),
+      findsOneWidget,
+    );
+    expect(find.text('Delivered 1 min ago'), findsOneWidget);
+    expect(
+      find.text('Last failed 5 h ago: connection refused'),
+      findsOneWidget,
+    );
+    // Only the one failing now has the warning.
+    expect(find.byIcon(Icons.warning_amber), findsOneWidget);
+  });
+
   testWidgets('change password checks the new one twice', (tester) async {
     (String, String)? got;
     await tester.pumpWidget(
