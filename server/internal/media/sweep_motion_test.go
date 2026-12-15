@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -164,29 +165,65 @@ func TestRetentionPausesWhenTheClockJumps(t *testing.T) {
 	policy := func(context.Context) (Retention, error) { return Retention{DefaultDays: 30}, nil }
 	kept := func() bool { _, err := os.Stat(p); return err == nil }
 
-	m.sweep(context.Background(), policy, now, 0)
+	// The server has been up past the first minutes, when a jump is the
+	// clock being set.
+	up := clockGrace
+	m.sweep(context.Background(), policy, now, up)
 	if !kept() || m.RetentionPaused().Paused {
 		t.Fatal("deleted, or paused, with the clock right")
 	}
 	// Five minutes later the clock says a year on.
-	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0), 5*time.Minute)
+	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0), up+5*time.Minute)
 	jump := m.RetentionPaused()
 	if !kept() || !jump.Paused || jump.By < 360*24*time.Hour || jump.Since.IsZero() {
 		t.Fatalf("after the clock jumped: kept %v, %+v", kept(), jump)
 	}
-	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0).Add(5*time.Minute), 10*time.Minute)
+	m.sweep(context.Background(), policy, now.AddDate(1, 0, 0).Add(5*time.Minute), up+10*time.Minute)
 	if !kept() || !m.RetentionPaused().Paused {
 		t.Fatal("deleting resumed while the clock is still wrong")
 	}
 	// Set right again: deleting resumes.
-	m.sweep(context.Background(), policy, now.Add(15*time.Minute), 15*time.Minute)
+	m.sweep(context.Background(), policy, now.Add(15*time.Minute), up+15*time.Minute)
 	if m.RetentionPaused().Paused {
 		t.Error("still paused once the clock is right")
 	}
 	// Small corrections are not jumps.
 	var c clockWatch
-	c.observe(now, 0)
-	if c.observe(now.Add(5*time.Minute+30*time.Second), 5*time.Minute) {
+	c.observe(now, up)
+	if c.observe(now.Add(5*time.Minute+30*time.Second), up+5*time.Minute) {
 		t.Error("a 30-second correction counted as a jump")
+	}
+}
+
+// A computer without a clock battery starts at the time it was shut
+// down, and a time server sets it right once the network is up, often
+// after the server has started. That is not a jump that pauses deleting
+// old recordings until a restart.
+func TestRetentionTakesTheClockBeingSetAtStart(t *testing.T) {
+	now := time.Now().Round(0)
+	var c clockWatch
+	c.observe(now.Add(-3*24*time.Hour), 0) // off for three days
+	c.observe(now.Add(5*time.Minute), 5*time.Minute)
+	if p, by := c.paused(); p {
+		t.Fatalf("paused by %v for the clock being set at start", by)
+	}
+	// Later on, the same jump pauses deleting.
+	c.observe(now.Add(clockGrace), clockGrace)
+	c.observe(now.Add(3*24*time.Hour+clockGrace+5*time.Minute), clockGrace+5*time.Minute)
+	if p, _ := c.paused(); !p {
+		t.Error("a three-day jump later on didn't pause deleting")
+	}
+}
+
+// The clock the jumps are measured against goes on while the computer
+// sleeps, as the wall clock does, so waking up is not a jump.
+func TestSinceStartCountsSleep(t *testing.T) {
+	if _, ok := sinceBoot(); !ok && (runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
+		t.Fatal("no clock that goes on while the computer sleeps")
+	}
+	since := sinceStart()
+	time.Sleep(20 * time.Millisecond)
+	if d := since(); d < 20*time.Millisecond || d > 5*time.Second {
+		t.Errorf("since start %v after 20ms", d)
 	}
 }

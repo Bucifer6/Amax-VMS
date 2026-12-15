@@ -105,8 +105,8 @@ func systemdUnit(exe, dataDir string, args []string, recDir ...string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Amax VMS server
 Documentation=https://github.com/Bucifer6/Amax-VMS
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
 
 [Service]
 Type=simple

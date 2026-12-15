@@ -201,16 +201,33 @@ func ApplyRetention(dir string, r Retention, now time.Time) (int, error) {
 func (m *Manager) RunRetention(ctx context.Context, interval time.Duration, policy func(context.Context) (Retention, error)) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
-	start := time.Now()
+	since := sinceStart()
 	for {
 		// Round(0) drops the monotonic reading: the wall clock is what
 		// retention goes by, and what may jump.
-		m.sweep(ctx, policy, time.Now().Round(0), time.Since(start))
+		m.sweep(ctx, policy, time.Now().Round(0), since())
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// sinceStart returns a function that tells the time since it was made,
+// on a clock that never jumps and, where the system has one, goes on
+// while the computer sleeps, as the wall clock does: so waking from sleep
+// is not taken for the clock jumping.
+func sinceStart() func() time.Duration {
+	start := time.Now()
+	boot, ok := sinceBoot()
+	return func() time.Duration {
+		if ok {
+			if now, ok := sinceBoot(); ok && now >= boot {
+				return now - boot
+			}
+		}
+		return time.Since(start)
 	}
 }
 
@@ -256,6 +273,13 @@ const ClockJumpLimit = 24 * time.Hour
 // servers correct clocks by fractions of a second at a time).
 const clockSlack = time.Minute
 
+// clockGrace is how long after the server starts a jump is taken as the
+// clock being set, as a time server does once the network is up on a
+// computer without a clock battery (a Raspberry Pi starts at the time it
+// was shut down). The server takes the clock as it is when it starts, so
+// this is no less safe.
+const clockGrace = 15 * time.Minute
+
 // clockWatch notices the wall clock jumping. Retention goes by the wall
 // clock, so a failed clock battery or a bad time server that sets the
 // date a year ahead would make every recording look a year old and
@@ -263,6 +287,8 @@ const clockSlack = time.Minute
 // a clock that never jumps; while it is more than ClockJumpLimit ahead
 // of where it should be, deleting is paused. It resumes when the clock
 // is set back, or at a restart (how an admin confirms the new time).
+// Jumps in the first minutes after starting (clockGrace) are the clock
+// being set, and not counted.
 type clockWatch struct {
 	wall time.Time
 	mono time.Duration
@@ -282,7 +308,7 @@ func (c *clockWatch) observe(wall time.Time, mono time.Duration) bool {
 		return false
 	}
 	jump := wall.Sub(prevWall) - (mono - prevMono)
-	if jump > -clockSlack && jump < clockSlack {
+	if jump > -clockSlack && jump < clockSlack || prevMono < clockGrace {
 		return false
 	}
 	was, _ := c.paused()
