@@ -68,10 +68,15 @@ type Bus struct {
 type subscriber struct {
 	missed int64 // since the last Resync it was sent
 	warned time.Time
+	retry  *time.Timer // while missed: tries to send the Resync
 }
 
 // warnEvery limits how often the bus logs one subscriber's missed events.
 const warnEvery = time.Minute
+
+// resyncRetry is how often the bus tries again to send a Resync to a
+// subscriber that missed events, until it has room.
+var resyncRetry = 500 * time.Millisecond
 
 func (b *Bus) log() *slog.Logger {
 	if b.Log != nil {
@@ -91,17 +96,18 @@ func (b *Bus) Publish(e Event) {
 		// kept for a Resync: a subscriber that missed events hears so
 		// first, once it has room for that and the new event.
 		room := len(ch) < cap(ch)-1
-		if s.missed > 0 {
-			if room {
-				ch <- New(Resync, 0, map[string]any{"missed": s.missed})
-				s.missed = 0
-			}
-		}
 		if room {
+			b.resync(ch, s)
 			ch <- e
 		} else {
 			s.missed++
 			b.dropped++
+			// Tell it as soon as it has room, without waiting for
+			// another event, which on a quiet site may not come for a
+			// long time.
+			if s.retry == nil {
+				s.retry = time.AfterFunc(resyncRetry, func() { b.retryResync(ch) })
+			}
 			if now.Sub(s.warned) >= warnEvery {
 				s.warned = now
 				b.log().Warn("events: a live subscriber fell behind and missed events; it will be told to read them again",
@@ -121,6 +127,32 @@ func (b *Bus) Publish(e Event) {
 	}
 }
 
+// resync sends s a Resync if it missed events. The caller holds the lock
+// and has checked ch has room.
+func (b *Bus) resync(ch chan Event, s *subscriber) {
+	if s.missed > 0 {
+		ch <- New(Resync, 0, map[string]any{"missed": s.missed})
+		s.missed = 0
+	}
+}
+
+// retryResync sends a subscriber that missed events its Resync once it
+// has room for that and an event, trying again until it does.
+func (b *Bus) retryResync(ch chan Event) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.subs[ch]
+	if s == nil {
+		return // it stopped
+	}
+	if s.missed > 0 && len(ch) >= cap(ch)-1 {
+		s.retry.Reset(resyncRetry)
+		return
+	}
+	b.resync(ch, s)
+	s.retry = nil
+}
+
 // Dropped reports how many deliveries to subscribers were missed since
 // the bus started.
 func (b *Bus) Dropped() int64 {
@@ -131,7 +163,8 @@ func (b *Bus) Dropped() int64 {
 
 // Subscribe returns a channel of events and a function that ends the
 // subscription. When the subscriber falls more than buffer events behind,
-// it misses events and is sent a Resync event once it has room.
+// it misses events and is sent a Resync event once it has room, within
+// resyncRetry.
 func (b *Bus) Subscribe(buffer int) (<-chan Event, func()) {
 	// Room for a Resync event next to a full buffer.
 	ch := make(chan Event, max(buffer, 1)+1)
@@ -145,6 +178,9 @@ func (b *Bus) Subscribe(buffer int) (<-chan Event, func()) {
 	return ch, func() {
 		once.Do(func() {
 			b.mu.Lock()
+			if s := b.subs[ch]; s != nil && s.retry != nil {
+				s.retry.Stop()
+			}
 			delete(b.subs, ch)
 			b.mu.Unlock()
 			close(ch)

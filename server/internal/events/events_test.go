@@ -48,6 +48,56 @@ func TestBus(t *testing.T) {
 	b.Publish(New(CameraAdded, 3, nil)) // no subscribers left: no panic
 }
 
+// TestBusResyncWithoutLaterEvent checks that a live subscriber that
+// missed events in a burst is told so once it has room, even when nothing
+// happens after the burst (finding QUAL-2). It used to hear only with
+// the next event, whenever that came.
+func TestBusResyncWithoutLaterEvent(t *testing.T) {
+	b := Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ch, stop := b.Subscribe(64)
+	defer stop()
+	for i := range 100 {
+		b.Publish(New("alarm.started", int64(i+1), nil))
+	}
+	got := 0
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case e := <-ch:
+			if e.Type != Resync {
+				got++
+				continue
+			}
+			if got != 64 || e.Data["missed"] != int64(36) {
+				t.Fatalf("resync after %d events, %v", got, e.Data)
+			}
+			// Nothing more is sent, and it is told only once.
+			select {
+			case e := <-ch:
+				t.Fatalf("then got %+v", e)
+			case <-time.After(3 * resyncRetry):
+			}
+			return
+		case <-deadline:
+			t.Fatalf("got %d of 100 events and no resync", got)
+		}
+	}
+}
+
+// TestBusResyncAfterStop checks that a subscriber that missed events and
+// then stopped isn't sent anything after its channel is closed.
+func TestBusResyncAfterStop(t *testing.T) {
+	b := Bus{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ch, stop := b.Subscribe(1)
+	for i := range 5 {
+		b.Publish(New(CameraAdded, int64(i+1), nil))
+	}
+	stop()
+	time.Sleep(3 * resyncRetry) // a retry sending on the closed channel would panic
+	for range ch {
+	}
+}
+
 // TestBusQueue checks that a queue subscriber gets every event of a burst,
 // in order, however slowly it reads, and that the publisher never waits.
 func TestBusQueue(t *testing.T) {
