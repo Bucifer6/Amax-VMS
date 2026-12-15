@@ -8,7 +8,7 @@ import 'package:amax_vms/state/views.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'board_test.dart' show FakeSource;
+import 'board_test.dart' show FakeSource, alarmEv;
 import 'shell_test.dart' show app, setSize, videoActions;
 
 class _Response extends FakeSource implements AlarmResponseSource {
@@ -85,6 +85,24 @@ class _Response extends FakeSource implements AlarmResponseSource {
   Future<Alarm> acknowledgeWithNote(int id, String note) async {
     ackNote = note;
     return acknowledge(id);
+  }
+}
+
+/// Holds each read of an alarm's detail, once [hold] is set, until its
+/// gate is opened; the detail is as it was when asked for.
+class _HeldDetail extends _Response {
+  bool hold = false;
+  final gates = <Completer<void>>[];
+
+  @override
+  Future<Alarm> alarm(int id) async {
+    final a = await super.alarm(id);
+    if (hold) {
+      final gate = Completer<void>();
+      gates.add(gate);
+      await gate.future;
+    }
+    return a;
   }
 }
 
@@ -179,6 +197,31 @@ void main() {
       started: DateTime.now().subtract(const Duration(minutes: 2)),
     ),
   ];
+
+  testWidgets('a detail read that comes back late doesn\'t undo a newer one', (
+    tester,
+  ) async {
+    final board = Board(_HeldDetail()..alarmList = oneAlarm());
+    final src = await pumpAlarms(tester, board) as _HeldDetail;
+    src.hold = true;
+    // Two steps in quick succession: each reads the history again.
+    src.notes.add('Fence knocked');
+    board.apply(alarmEv('alarm.note', 1, 7, 'tamper'));
+    await tester.pump();
+    src.notes.add('Police called');
+    board.apply(alarmEv('alarm.note', 1, 7, 'tamper'));
+    await tester.pump();
+    expect(src.gates, hasLength(2));
+    // The later read answers first, then the earlier one.
+    src.gates[1].complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Police called'), findsOneWidget);
+    src.gates[0].complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Police called'), findsOneWidget);
+    expect(find.text('Fence knocked'), findsOneWidget);
+    board.dispose();
+  });
 
   testWidgets('leaving while older alarms load does not break the app', (
     tester,

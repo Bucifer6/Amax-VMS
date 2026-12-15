@@ -1572,6 +1572,10 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
   String? _loadError;
   int _historySeen = -1;
   bool _busy = false;
+
+  /// Counts reads of the detail, so a read that comes back after a later
+  /// one is dropped rather than show an older history.
+  int _loads = 0;
   final _note = TextEditingController();
 
   /// The alarm settings of the alarm's own server, loaded when first
@@ -1755,9 +1759,10 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
     _historySeen = widget.board.historyVersion(widget.alarmId);
     final r = widget.board.response;
     if (r == null) return;
+    final load = ++_loads;
     try {
       final a = await r.alarm(widget.alarmId);
-      if (!mounted) return;
+      if (!mounted || load != _loads) return;
       setState(() {
         _detail = a;
         _loadError = null;
@@ -1769,7 +1774,7 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
       }
     } catch (e) {
       // An older server, or the alarm was pruned: the board's copy shows.
-      if (mounted) setState(() => _loadError = errorText(e));
+      if (mounted && load == _loads) setState(() => _loadError = errorText(e));
     }
   }
 
