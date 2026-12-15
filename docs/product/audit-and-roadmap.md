@@ -212,11 +212,80 @@ Long entries are cut short here. The full notes are in the commit messages and i
 
 ## 6. Pre-release review
 
-Three reviewers read the finished change set for defects it introduced: 20 findings on the server and 7 in the app, three of them high severity. They are being confirmed and fixed now, and this section will list each with its outcome.
+Three reviewers read the finished change set for defects it introduced, above all on upgrade from v0.18.4: 20 findings on the server and 7 in the app, four of them high severity. Each was confirmed before it was fixed, and each fix has a regression test that fails without it. All 27 are fixed.
+
+### Server
+
+| ID | Severity | What went wrong | What was done |
+| --- | --- | --- | --- |
+| F1 | High | A rule that raises an alarm on `alarm.escalated` fed on its own alarms and flooded the queue. | Escalation events of rule alarms carry the rule, and a rule never fires on its own alarms. |
+| R1 | High | When more than one camera kept all its video for some days, only one of them kept its event video. | Retention passes every such camera to the event query. |
+| R2 | High | A webhook the receiver refused for good was retried for 24 hours and held up every later event. | A refusal that can't succeed (most 3xx and 4xx answers, or an address the server may not call) gives the delivery up and moves on. |
+| F2 | Medium | The first start of v0.19.0 deleted audit entries older than 365 days, which v0.18.4 kept. | An upgraded server keeps its audit log for good until an admin sets a retention. |
+| F3 | Medium | Alarms closed when the server started did not extend their incidents' bookmarks, so the end of the video could be lost. | Closing alarms at start keeps incident video the same way ending them does. |
+| F4 | Medium | A slow CSV download held a database read open, so the write-ahead log grew. | Report and audit CSVs read 500 rows at a time with no read held between pages. |
+| F5 | Medium | On upgrade, every waiting alarm from the last 24 hours escalated at once. | Escalation counts only from the upgrade onwards. |
+| R3 | Medium | Upgrading signed out every session idle for more than 12 hours, which was all of them. | Sessions count as last seen at the upgrade. |
+| R4 | Medium | An MQTT integration kept its old subscriptions, so topics it no longer used still made points and alarms. | Each integration only takes its own topics, and drops the old broker session when its topics change. |
+| R5 | Medium | `install -allow-local-calls`, the documented fix for local devices, reset the service's other settings. | Running `install` again keeps every setting not given on the command line. |
+| R6 | Medium | On Windows, saving in the Admin Tool moved the service back to the built-in account, over one the admin chose. | Only a service on LocalSystem is moved. |
+| R7 | Medium | An access system's event cursor in the future dropped every live door event, across restarts. | The server never catches up from a time after now. |
+| F6 | Low | Users limited to some cameras could not be forwarded alarms with no camera, or add them to incidents. | Alarms with no camera are allowed for them, as on the alarm list. |
+| F7 | Low | Incident events showed limited users the ids of cameras they can't see. | Incident events are cut down to each user's cameras. |
+| F8 | Low | Lists of snoozed, in-hand, acknowledged and resolved alarms read the whole table (about 0.4 s with a million alarms). | Partial indexes for each list. |
+| R8 | Low | A door unlock answered with a redirect was reported as failed, though the door opened. | Device calls follow redirects on the same device. |
+| R9 | Low | Devices on link-local addresses (169.254.x.x, fe80::) could no longer be reached. | They are allowed again. Cloud metadata and credential addresses stay refused. |
+| R10 | Low | A clock set forward after start, or a computer waking from sleep, paused deleting old recordings until a restart. | Jumps in the first 15 minutes, and sleep, no longer count. |
+| R11 | Low | On a Mac upgraded with the .pkg, restoring a backup failed because the service account didn't exist yet. | Restore uses the account the service actually runs as. |
+| R12 | Low | Moving a Windows service off LocalSystem didn't give it a recordings folder chosen in the app. | The chosen folder is granted too. |
+
+### App
+
+| ID | Severity | What went wrong | What was done |
+| --- | --- | --- | --- |
+| C1 | High | In a fleet, one server's media server stopping showed every server's cameras as offline and not recording. | Media events say which server sent them, and only that server's cameras change. |
+| C2 | Medium | "Load older" alarms started from the oldest waiting alarm, so it skipped every handled alarm in between. | Older alarms follow on from the newest page. |
+| C3 | Low | "Acknowledge selected" always failed on servers before 0.19. | On an older server the app acknowledges the alarms one at a time. |
+| C4 | Low | Alarm history could show an old read when two reads finished out of order. | A read that was overtaken is dropped. |
+| C5 | Low | Open, on the "Added to incident" message, did nothing after leaving a narrow alarm page. | It opens the incident from anywhere. |
+| C6 | Low | On Android, CSVs and incident reports were saved where the user couldn't open them, and a second save replaced the first. | Android's own Save dialog. Elsewhere a second save gets a new name. |
+| C7 | Low | An alarm ending that the app didn't hold came back as waiting, even if it had been acknowledged. | The app reads the alarm from the server instead of guessing. |
 
 ## 7. Follow-ups closed before release
 
-The follow-ups from integration (22 items: app changes the new server contracts need, fleet fixes, installer upgrades and documentation) are being closed now, and this section will list each with its outcome.
+Integration left 22 follow-ups: app changes the new server contracts needed, fleet fixes, installer upgrades and documentation. All are done.
+
+### App
+
+| ID | What was done |
+| --- | --- |
+| A1 | One "Confirm it's you" step for changes that need the password again (a backup, shorter retention), with the authenticator code when two-factor is on. |
+| A2 | Renaming a recording schedule keeps its cameras. Removing one in use asks where its cameras go. |
+| A3 | Clip exports check the SHA-256 and length the server sends after the clip, and say when an export is incomplete. |
+| A4 | Holding a focus button keeps focusing past the server's 5-second stop. |
+| A5 | Changing an access system's address asks for the integration user's password again. Each system shows its last door event. |
+| A6 | Search for people, vehicles and external data covers every server in a fleet. |
+| A7 | Closing the app signs out (on Windows, macOS and Linux). Users can sign out everywhere else, and admins can end a user's sessions. This completes core-9. |
+| B1 | When the server says live events were dropped, and on every reconnect, the app reads everything again. |
+| B2 | Settings, Webhooks shows when each hook last delivered, what is waiting, and what was given up. |
+| B3 | A rule the server can't read shows as broken, with Set up again. A rule that acknowledges alarms can pick which kinds. |
+| B4 | Another admin's change to event history retention shows straight away. |
+| B5 | An alarm that escalates sounds and pops up again, unless the operator has it open. |
+| B6 | A snoozed alarm leaves its tile and comes back when it waits again. |
+| B7 | Live tiles say when the video server has stopped. |
+| B8 | System health, Reports and the Audit log are tested at 200% text on desktop, laptop and phone, and their layouts were fixed to fit. |
+
+### Server and packaging
+
+| ID | What was done |
+| --- | --- |
+| S1 | Installers on all three systems upgrade through `amaxvms install`, which keeps the service's settings and moves it to its own account. This completes core-14. |
+| S2 | Source formatting checked clean. |
+| S3 | Pull request previews include the Control room screenshot. |
+| S4 | Raised health problems are remembered across a restart. A new rule trigger fires when something works again. |
+| S5 | An access system that sends its events can be expected to send something every so often. If it goes quiet, System health says so. |
+| S6 | Every API handler says what it does. |
+| S7 | The README matches this release: installer accounts, roles, events and endpoints. |
 
 ## 8. What is left, and where it is planned
 
