@@ -21,6 +21,8 @@ import 'package:amax_vms/state/servers.dart';
 import 'package:amax_vms/state/sessions.dart';
 import 'package:amax_vms/screens/first_run.dart';
 import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/api/health.dart';
+import 'package:amax_vms/api/reports.dart';
 import 'package:amax_vms/screens/camera_device.dart';
 import 'package:amax_vms/screens/camera_settings.dart';
 import 'package:amax_vms/screens/cameras.dart';
@@ -993,6 +995,290 @@ Future<void> _shot(WidgetTester tester, String name) async {
   );
 }
 
+String _ago(Duration d) => _now.subtract(d).toUtc().toIso8601String();
+
+/// A week of alarm handling across the sample cameras, as a server from
+/// 0.19 reports it: busiest on weekday mornings, with one burst.
+class _Reports implements ReportSource {
+  @override
+  Future<AlarmReport> alarmReport(ReportQuery query) async {
+    final before = query.before ?? _now;
+    final after = query.after ?? before.subtract(const Duration(days: 7));
+    final days = [
+      for (
+        var d = DateTime(after.year, after.month, after.day);
+        d.isBefore(before);
+        d = DateTime(d.year, d.month, d.day + 1)
+      )
+        d,
+    ];
+    const perDay = [
+      (2, 5, 14, 9),
+      (1, 3, 11, 6),
+      (0, 4, 18, 12),
+      (3, 6, 22, 15),
+      (1, 2, 9, 7),
+      (0, 1, 4, 3),
+      (0, 2, 6, 2),
+      (1, 4, 12, 8),
+    ];
+    final byDay = [
+      for (final (i, d) in days.indexed)
+        () {
+          final (c, h, n, l) = perDay[i % perDay.length];
+          return {
+            'day':
+                '${d.year}-${'${d.month}'.padLeft(2, '0')}-'
+                '${'${d.day}'.padLeft(2, '0')}',
+            'count': c + h + n + l,
+            'by_priority': {'4': c, '3': h, '2': n, '1': l},
+          };
+        }(),
+    ];
+    int sum(String p) =>
+        byDay.fold(0, (t, d) => t + ((d['by_priority'] as Map)[p] as int));
+    final total = byDay.fold(0, (t, d) => t + (d['count'] as int));
+    Map<String, dynamic> times(int m, int p90, int n) => {
+      'median_seconds': m,
+      'p90_seconds': p90,
+      'count': n,
+    };
+    return AlarmReport.fromJson({
+      'after': after.toUtc().toIso8601String(),
+      'before': before.toUtc().toIso8601String(),
+      'time_zone': 'GMT',
+      'totals': {
+        'alarms': total,
+        'acknowledged': total - 6,
+        'resolved': total - 11,
+        'escalated': 7,
+        'waiting': 6,
+        'false_alarms': 38,
+      },
+      'by_priority': {
+        for (final p in ['1', '2', '3', '4']) p: sum(p),
+      },
+      'by_kind': [
+        {'kind': 'motion', 'count': 61},
+        {'kind': 'intrusion', 'count': 34},
+        {'kind': 'tamper', 'count': 18},
+        {'kind': 'door_forced', 'count': 12},
+        {'kind': 'input', 'count': 9},
+        {'kind': 'rule', 'count': total - 134},
+      ],
+      'by_disposition': [
+        {
+          'code': 'genuine',
+          'label': 'Genuine: police or keyholder called',
+          'count': 9,
+        },
+        {
+          'code': 'false_environment',
+          'label': 'False alarm: weather, animals or light',
+          'count': 27,
+        },
+        {
+          'code': 'false_equipment',
+          'label': 'False alarm: equipment fault',
+          'count': 11,
+        },
+        {'code': 'test', 'label': 'Test or maintenance', 'count': 6},
+        {'code': '', 'label': 'No outcome given', 'count': total - 64},
+      ],
+      'false_alarm_rate': 38 / (total - 11),
+      'by_day': byDay,
+      'by_hour': const [
+        1, 0, 1, 0, 0, 2, 4, 9, 16, 14, 11, 8, //
+        7, 9, 10, 8, 12, 15, 9, 5, 4, 3, 2, 1,
+      ],
+      'top_cameras': [
+        {
+          'camera_id': 6,
+          'name': 'Perimeter east',
+          'count': 41,
+          'false_alarms': 17,
+        },
+        {'camera_id': 1, 'name': 'Main gate', 'count': 29, 'false_alarms': 6},
+        {'camera_id': 5, 'name': 'Loading bay', 'count': 22, 'false_alarms': 8},
+        {
+          'camera_id': 2,
+          'name': 'Car park north',
+          'count': 18,
+          'false_alarms': 4,
+        },
+        {'camera_id': 8, 'name': 'Stores', 'count': 11, 'false_alarms': 1},
+        {'camera_id': 3, 'name': 'Reception', 'count': 9, 'false_alarms': 2},
+      ],
+      'time_to_ack': {
+        ...times(52, 340, total - 6),
+        'by_priority': {
+          '4': times(18, 41, 8),
+          '3': times(35, 120, 27),
+          '2': times(64, 410, 95),
+          '1': times(140, 900, 60),
+        },
+      },
+      'time_to_resolve': {
+        ...times(420, 1860, total - 11),
+        'by_priority': {
+          '4': times(600, 1500, 8),
+          '3': times(480, 1700, 26),
+          '2': times(390, 1900, 92),
+          '1': times(300, 2100, 59),
+        },
+      },
+      'operators': [
+        {
+          'username': 'john',
+          'acknowledged': 88,
+          'resolved': 81,
+          'median_ack_seconds': 41,
+        },
+        {
+          'username': 'priya',
+          'acknowledged': 72,
+          'resolved': 70,
+          'median_ack_seconds': 58,
+        },
+        {
+          'username': 'sam',
+          'acknowledged': 30,
+          'resolved': 26,
+          'median_ack_seconds': 95,
+        },
+      ],
+      'alarm_rate': {
+        'average_per_10_minutes': total / (7 * 144),
+        'peak_per_10_minutes': 12,
+        'peak_at': _ago(const Duration(days: 3, hours: 4)),
+      },
+      'truncated': false,
+      'generated_at': _now.toUtc().toIso8601String(),
+    });
+  }
+
+  @override
+  Future<CsvFile> alarmReportCsv(ReportQuery query) async =>
+      throw UnimplementedError();
+}
+
+/// The server's health: a camera offline, a quiet fire panel and an
+/// old backup, with the media server running.
+class _Health implements HealthSource {
+  @override
+  Future<HealthOverview> healthOverview() async => HealthOverview.fromJson({
+    'status': 'critical',
+    'checked_at': _ago(Duration.zero),
+    'problems': [
+      {
+        'key': 'camera.offline:6',
+        'severity': 'critical',
+        'area': 'cameras',
+        'title': 'Perimeter east is offline',
+        'detail':
+            'Its video isn\'t arriving. Check its power and network '
+            'cable.',
+        'camera_id': 6,
+        'since': _ago(const Duration(minutes: 18)),
+      },
+      {
+        'key': 'integration.silent:1',
+        'severity': 'warning',
+        'area': 'integrations',
+        'title': 'Fire panel is silent',
+        'detail':
+            'Nothing came for over 60 minutes. Check the panel\'s '
+            'printer port.',
+        'integration_id': 1,
+        'since': _ago(const Duration(hours: 2)),
+      },
+      {
+        'key': 'backup.old',
+        'severity': 'warning',
+        'area': 'backup',
+        'title': 'The settings were last backed up 41 days ago',
+        'detail':
+            'Make a backup in Server settings and keep it somewhere '
+            'safe.',
+        'since': _ago(const Duration(days: 11)),
+      },
+    ],
+    'cameras': {
+      'total': 8,
+      'online': 7,
+      'offline': 1,
+      'recording': 7,
+      'not_recording': 0,
+      'recording_off': 0,
+    },
+    'storage': {
+      'available': true,
+      'total': 8000000000000,
+      'free': 2600000000000,
+      'min_free': 100000000000,
+      'recordings_bytes': 5200000000000,
+      'per_day': 160000000000,
+      'days_held_estimate': 49,
+      'retention_target_days': 30,
+      'retention_met': true,
+    },
+    'integrations': [
+      {
+        'id': 1,
+        'name': 'Fire panel',
+        'kind': 'serial',
+        'point_kind': 'smoke',
+        'state': 'silent',
+        'last_message_at': _ago(const Duration(hours: 2)),
+        'silent_minutes': 60,
+      },
+      {
+        'id': 2,
+        'name': 'Intruder alarm',
+        'kind': 'mqtt',
+        'point_kind': 'pir',
+        'state': 'connected',
+        'last_message_at': _ago(const Duration(minutes: 3)),
+        'silent_minutes': 0,
+      },
+    ],
+    'access_systems': [
+      {
+        'id': 1,
+        'name': 'Head office doors',
+        'kind': '2n',
+        'state': 'connected',
+        'last_event_at': _ago(const Duration(minutes: 7)),
+        'last_contact_at': _ago(Duration.zero),
+        'error': '',
+      },
+    ],
+    'media_server': {
+      'installed': true,
+      'running': true,
+      'checked_at': _ago(Duration.zero),
+      'down_since': null,
+      'restarts': 0,
+    },
+    'certificate': {
+      'expires_at': _now
+          .add(const Duration(days: 300))
+          .toUtc()
+          .toIso8601String(),
+    },
+    'last_backup_at': _ago(const Duration(days: 41)),
+    'ai': {
+      'runtime': 'onnxruntime 1.23.2',
+      'device': 'cuda',
+      'accelerated': true,
+    },
+    'server': {
+      'version': '0.19.0',
+      'started_at': _ago(const Duration(days: 12, hours: 5)),
+    },
+  });
+}
+
 /// The sample cameras without the site name their groups start with, as
 /// one of several servers.
 class _OneSite extends _Source {
@@ -1215,12 +1501,30 @@ void main() {
           objects: _Objects(),
           admin: _Admin(),
           doors: _Doors(),
+          reports: _Reports(),
+          health: _Health(),
           onChangePassword: (_, _) async {},
         ),
       ),
     );
     await _precache(tester);
     return board;
+  }
+
+  /// Opens Reports or System health from the account menu, shoots it as
+  /// [name], and goes back.
+  Future<void> menuPage(WidgetTester tester, String page, String name) async {
+    await tester.tap(find.byTooltip('Account and settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(page).last);
+    await tester.pumpAndSettle();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, name);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
   }
 
   Views nine() => Views([
@@ -1253,7 +1557,22 @@ void main() {
       await tester.pumpAndSettle();
       await _shot(tester, 'desktop-${page.toLowerCase()}-control-room');
     }
+    await menuPage(tester, 'Reports', 'desktop-reports-control-room');
+    await menuPage(tester, 'System health', 'desktop-health-control-room');
   });
+
+  for (final b in Brightness.values) {
+    testWidgets('reports and health ${b.name}', (tester) async {
+      await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        views: nine(),
+      );
+      await menuPage(tester, 'Reports', 'desktop-reports-${b.name}');
+      await menuPage(tester, 'System health', 'desktop-health-${b.name}');
+    });
+  }
 
   for (final b in Brightness.values) {
     testWidgets('panels ${b.name}', (tester) async {
