@@ -3,10 +3,10 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/audit.dart';
-import '../api/client.dart'
-    show AuditSource, PasswordRequired, errorText, olderServer;
+import '../api/client.dart' show AuditSource, errorText, olderServer;
 import '../api/models.dart';
 import '../state/board.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/csv_files.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -684,19 +684,12 @@ class _RetentionDialogState extends State<RetentionDialog> {
     text:
         '${widget.settings.forever ? widget.settings.defaultRetentionDays : widget.settings.retentionDays}',
   );
-  final _password = TextEditingController();
-  final _code = TextEditingController();
   String? _daysError, _error;
-
-  /// The server asked for the password, and the code with [_twoFactor].
-  bool _needPassword = false, _twoFactor = false;
   bool _busy = false;
 
   @override
   void dispose() {
     _days.dispose();
-    _password.dispose();
-    _code.dispose();
     super.dispose();
   }
 
@@ -710,33 +703,31 @@ class _RetentionDialogState extends State<RetentionDialog> {
         : s.problem(days);
     setState(() => _daysError = problem);
     if (problem != null || days == null) return;
-    if (_needPassword && _password.text.isEmpty) {
-      setState(() => _error = 'Enter your password.');
-      return;
-    }
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final saved = await widget.source.setAuditSettings(
-        days,
-        password: _password.text,
-        code: _code.text,
+      // Keeping it for less time can need the password again.
+      final saved = await withIdentity(
+        context,
+        (password, code) => widget.source.setAuditSettings(
+          days,
+          password: password,
+          code: code,
+        ),
+        action: 'Save',
       );
-      if (mounted) Navigator.pop(context, saved);
-    } on PasswordRequired catch (e) {
       if (!mounted) return;
-      setState(() {
-        _needPassword = true;
-        _twoFactor = e.twoFactor;
-        _error = _sentence(e.message);
-        _busy = false;
-      });
+      if (saved != null) {
+        Navigator.pop(context, saved);
+      } else {
+        setState(() => _busy = false);
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = _sentence(errorText(e));
+        _error = sentence(errorText(e));
         _busy = false;
       });
     }
@@ -788,25 +779,6 @@ class _RetentionDialogState extends State<RetentionDialog> {
                     errorText: _daysError,
                   ),
                 ),
-              if (_needPassword) ...[
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _password,
-                  obscureText: true,
-                  autofocus: true,
-                  autofillHints: const [AutofillHints.password],
-                  decoration: const InputDecoration(labelText: 'Your password'),
-                ),
-                if (_twoFactor)
-                  TextField(
-                    controller: _code,
-                    keyboardType: TextInputType.number,
-                    autofillHints: const [AutofillHints.oneTimeCode],
-                    decoration: const InputDecoration(
-                      labelText: 'Code from your authenticator app',
-                    ),
-                  ),
-              ],
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 Text(
@@ -830,12 +802,4 @@ class _RetentionDialogState extends State<RetentionDialog> {
       ],
     );
   }
-}
-
-/// A server message as a sentence: a capital first, a full stop last.
-String _sentence(String s) {
-  final t = s.trim();
-  if (t.isEmpty) return t;
-  final c = t[0].toUpperCase() + t.substring(1);
-  return RegExp(r'[.!?]$').hasMatch(c) ? c : '$c.';
 }

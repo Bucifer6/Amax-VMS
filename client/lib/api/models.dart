@@ -3653,6 +3653,52 @@ class EmailGroup {
   Map<String, dynamic> toJson() => {'name': name, 'to': to};
 }
 
+/// How long event history is kept: alarms with their notes, door events,
+/// external data and the footage search index. Servers before 0.19 have
+/// no such setting.
+class HistorySettings {
+  const HistorySettings({
+    this.retentionDays = 0,
+    this.keptDays = 365,
+    this.defaultRetentionDays = 365,
+    this.minRetentionDays = 7,
+    this.maxRetentionDays = 3660,
+  });
+
+  /// Days history is kept; 0 keeps it as long as the video.
+  final int retentionDays;
+
+  /// Days it is kept now: a camera that keeps its events' video longer
+  /// keeps their alarms as long. 0 while such a camera keeps video until
+  /// the disk is full.
+  final int keptDays;
+
+  /// How long it is kept, following the video, while video is kept until
+  /// the disk needs the space.
+  final int defaultRetentionDays;
+  final int minRetentionDays, maxRetentionDays;
+
+  bool get followsVideo => retentionDays == 0;
+
+  /// What is wrong with keeping history [days] days, in words, or null.
+  String? problem(int days) =>
+      days == 0 || (days >= minRetentionDays && days <= maxRetentionDays)
+      ? null
+      : 'Keep it for $minRetentionDays to $maxRetentionDays days.';
+
+  factory HistorySettings.fromJson(Map<String, dynamic> j) {
+    int read(String key, int fallback) =>
+        j[key] is num ? (j[key] as num).toInt() : fallback;
+    return HistorySettings(
+      retentionDays: read('retention_days', 0),
+      keptDays: read('kept_days', 365),
+      defaultRetentionDays: read('default_retention_days', 365),
+      minRetentionDays: read('min_retention_days', 7),
+      maxRetentionDays: read('max_retention_days', 3660),
+    );
+  }
+}
+
 /// What a settings backup holds.
 class BackupManifest {
   const BackupManifest({

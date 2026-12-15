@@ -14,6 +14,7 @@ import 'alarm_settings.dart';
 import 'audit_log.dart';
 import 'camera_clocks.dart';
 import 'event_prefs.dart';
+import 'history_retention.dart';
 import 'integrations.dart';
 import 'rules.dart';
 import 'server_log.dart';
@@ -1288,6 +1289,8 @@ class _SystemTabState extends State<SystemTab> {
                   ),
                 ),
               ),
+            if (widget.source case final HistorySource history)
+              HistoryRetentionTile(source: history),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(

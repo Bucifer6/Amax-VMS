@@ -102,8 +102,27 @@ class FakeSetup implements SetupSource {
     return groups = g;
   }
 
+  /// Whether a backup needs the password again, as after a sign-in more
+  /// than ten minutes old.
+  bool stepUp = false;
+
   @override
-  Future<Uint8List> backup(String passphrase) async => Uint8List(4);
+  Future<Uint8List> backup(
+    String passphrase, {
+    String password = '',
+    String code = '',
+  }) async {
+    calls.add('backup ${password.isEmpty ? '-' : password}');
+    if (stepUp && password != 'right') {
+      throw PasswordRequired(
+        403,
+        password.isEmpty
+            ? 'enter your password to make a backup'
+            : 'your password or code is wrong',
+      );
+    }
+    return Uint8List(4);
+  }
 
   @override
   Future<({BackupManifest manifest, bool restarting})> restore(

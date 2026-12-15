@@ -329,4 +329,137 @@ void main() {
       expect(olderServer(error!), isTrue);
     });
   });
+
+  group('calls that can need the password again', () {
+    late HttpServer server;
+    late List<String> seen;
+    late ApiClient c;
+    var history = 0;
+
+    setUp(() async {
+      history = 0;
+      server = await secureServer();
+      seen = [];
+      server.listen((req) async {
+        final body = await utf8.decodeStream(req);
+        seen.add('${req.method} ${req.uri.path} $body');
+        final res = req.response;
+        res.headers.contentType = ContentType.json;
+        final j = body.isEmpty ? const {} : jsonDecode(body) as Map;
+        final asked = j['password'] == null;
+        final wrong = j['password'] != null && j['password'] != 'right';
+        void refuse(String what) {
+          res.statusCode = 403;
+          res.write(
+            jsonEncode({
+              'error': wrong
+                  ? 'your password or code is wrong'
+                  : 'enter your password to $what',
+              'password_required': true,
+              'two_factor_required': false,
+            }),
+          );
+        }
+
+        switch ('${req.method} ${req.uri.path}') {
+          case 'POST /api/v1/backup' when asked || wrong:
+            refuse('make a backup');
+          case 'POST /api/v1/backup':
+            res.headers.contentType = ContentType(
+              'application',
+              'octet-stream',
+            );
+            res.add([1, 2, 3]);
+          case 'GET /api/v1/history/settings':
+            res.write(
+              jsonEncode({
+                'retention_days': history,
+                'kept_days': 400,
+                'default_retention_days': 365,
+                'min_retention_days': 7,
+                'max_retention_days': 3660,
+              }),
+            );
+          case 'PUT /api/v1/history/settings'
+              when (j['retention_days'] as int) > 0 && (asked || wrong):
+            refuse('keep event history for less time');
+          case 'PUT /api/v1/history/settings':
+            history = j['retention_days'] as int;
+            res.write(
+              jsonEncode({'retention_days': history, 'kept_days': history}),
+            );
+          default:
+            res.statusCode = 404;
+            res.write(jsonEncode({'error': 'not found'}));
+        }
+        await res.close();
+      });
+      c = ApiClient(
+        Uri.parse('https://127.0.0.1:${server.port}'),
+        pinnedFingerprint: testFingerprint,
+      )..token = 't0k';
+    });
+
+    tearDown(() async {
+      c.close();
+      await server.close(force: true);
+    });
+
+    test('a backup asks for the password, then comes', () async {
+      await expectLater(
+        c.backup('long passphrase'),
+        throwsA(
+          isA<PasswordRequired>()
+              .having((e) => e.statusCode, 'status', 403)
+              .having(
+                (e) => e.message,
+                'message',
+                'enter your password to '
+                    'make a backup',
+              ),
+        ),
+      );
+      expect(seen.last, 'POST /api/v1/backup {"passphrase":"long passphrase"}');
+      await expectLater(
+        c.backup('long passphrase', password: 'nope'),
+        throwsA(
+          isA<PasswordRequired>().having(
+            (e) => e.message,
+            'message',
+            'your password or code is wrong',
+          ),
+        ),
+      );
+      expect(
+        await c.backup('long passphrase', password: 'right', code: ' 1 '),
+        [1, 2, 3],
+      );
+      expect(
+        seen.last,
+        'POST /api/v1/backup '
+        '{"passphrase":"long passphrase","password":"right","code":"1"}',
+      );
+      // A refused backup is not a session that ended.
+      expect(c.sessionEnded, isFalse);
+    });
+
+    test('event history settings read and save', () async {
+      final s = await c.historySettings();
+      expect(s.followsVideo, isTrue);
+      expect(s.keptDays, 400);
+      expect(s.minRetentionDays, 7);
+      await expectLater(
+        c.setHistorySettings(30),
+        throwsA(isA<PasswordRequired>()),
+      );
+      final saved = await c.setHistorySettings(30, password: 'right');
+      expect(saved.retentionDays, 30);
+      expect(
+        seen.last,
+        'PUT /api/v1/history/settings '
+        '{"retention_days":30,"password":"right"}',
+      );
+      expect((await c.setHistorySettings(0)).followsVideo, isTrue);
+    });
+  });
 }

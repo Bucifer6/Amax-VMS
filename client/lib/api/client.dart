@@ -81,6 +81,28 @@ class NotOnServer extends ApiException {
   const NotOnServer(super.statusCode, super.message);
 }
 
+/// The error for a failed answer with [status] and decoded body [json]:
+/// the server's own message, and what it asks for when that is the
+/// user's password or code.
+ApiException apiError(int status, Object? json) {
+  final msg = json is Map && json['error'] is String
+      ? json['error'] as String
+      : 'The server answered $status.';
+  if (json is Map && json['password_required'] == true) {
+    return PasswordRequired(
+      status,
+      msg,
+      twoFactor: json['two_factor_required'] == true,
+    );
+  }
+  if (json is Map && json['two_factor_required'] == true) {
+    return TwoFactorRequired(status, msg);
+  }
+  // An older server's "404 page not found" isn't JSON.
+  if (status == 404 && json is! Map) return NotOnServer(status, msg);
+  return ApiException(status, msg);
+}
+
 /// Whether [e] says the server is too old for what was asked: it has no
 /// such endpoint, or none for that method.
 bool olderServer(Object e) =>
@@ -487,6 +509,21 @@ abstract interface class AuditSource {
   Future<List<UserAccount>> users();
 }
 
+/// How long event history is kept (admins). Servers before 0.19 have no
+/// such setting (see [olderServer]).
+abstract interface class HistorySource {
+  Future<HistorySettings> historySettings();
+
+  /// Keeps history [retentionDays] days (0: as long as the video).
+  /// Keeping it for less time can need the user's [password], and [code]
+  /// with two-factor sign-in: [PasswordRequired] says so.
+  Future<HistorySettings> setHistorySettings(
+    int retentionDays, {
+    String password,
+    String code,
+  });
+}
+
 /// Incidents: investigations that gather alarms, clips, bookmarks, exports
 /// and notes under one title. Everyone can read those about their cameras;
 /// operators open, change and close them; admins delete them. Servers
@@ -661,8 +698,14 @@ abstract interface class SetupSource {
   /// detection on. Returns the cameras changed.
   Future<List<int>> applyRecordingDefaults([List<int> cameras = const []]);
 
-  /// An encrypted settings backup file.
-  Future<Uint8List> backup(String passphrase);
+  /// An encrypted settings backup file. Unless the user signed in
+  /// moments ago, it needs their [password], and [code] with two-factor
+  /// sign-in: [PasswordRequired] says so.
+  Future<Uint8List> backup(
+    String passphrase, {
+    String password = '',
+    String code = '',
+  });
 
   /// Checks a backup and has the server use it from its next start;
   /// [restart] restarts the server at once.
@@ -805,6 +848,7 @@ class ApiClient
         ReportSource,
         HealthSource,
         AuditSource,
+        HistorySource,
         AdminSource,
         TwoFactorSource,
         AlarmResponseSource,
@@ -900,25 +944,13 @@ class ApiClient
         if (res.statusCode < 400) rethrow;
       }
       if (res.statusCode >= 400) {
-        final msg = json is Map && json['error'] is String
-            ? json['error'] as String
-            : 'The server answered ${res.statusCode}.';
-        if (json is Map && json['password_required'] == true) {
-          throw PasswordRequired(
-            res.statusCode,
-            msg,
-            twoFactor: json['two_factor_required'] == true,
-          );
+        final err = apiError(res.statusCode, json);
+        if (res.statusCode == 401 &&
+            err is! PasswordRequired &&
+            err is! TwoFactorRequired) {
+          _refused(path);
         }
-        if (json is Map && json['two_factor_required'] == true) {
-          throw TwoFactorRequired(res.statusCode, msg);
-        }
-        if (res.statusCode == 401) _refused(path);
-        // An older server's "404 page not found" isn't JSON.
-        if (res.statusCode == 404 && json is! Map) {
-          throw NotOnServer(res.statusCode, msg);
-        }
-        throw ApiException(res.statusCode, msg);
+        throw err;
       }
       return json;
     } on HandshakeException {
@@ -1562,6 +1594,34 @@ class ApiClient
       },
     );
     return AuditSettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
+  }
+
+  @override
+  Future<HistorySettings> historySettings() async {
+    final j = await _request('GET', '/api/v1/history/settings');
+    return HistorySettings.fromJson(
+      j is Map ? j.cast<String, dynamic>() : const {},
+    );
+  }
+
+  @override
+  Future<HistorySettings> setHistorySettings(
+    int retentionDays, {
+    String password = '',
+    String code = '',
+  }) async {
+    final j = await _request(
+      'PUT',
+      '/api/v1/history/settings',
+      body: {
+        'retention_days': retentionDays,
+        if (password.isNotEmpty) 'password': password,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      },
+    );
+    return HistorySettings.fromJson(
       j is Map ? j.cast<String, dynamic>() : const {},
     );
   }
@@ -2661,20 +2721,30 @@ class ApiClient
   }
 
   @override
-  Future<Uint8List> backup(String passphrase) async {
+  Future<Uint8List> backup(
+    String passphrase, {
+    String password = '',
+    String code = '',
+  }) async {
     final req = await _http.openUrl('POST', base.resolve('/api/v1/backup'));
     req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     req.headers.contentType = ContentType.json;
-    req.write(jsonEncode({'passphrase': passphrase}));
+    req.write(
+      jsonEncode({
+        'passphrase': passphrase,
+        if (password.isNotEmpty) 'password': password,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      }),
+    );
     final res = await req.close().timeout(const Duration(seconds: 120));
     final bytes = await consolidateBytes(res);
     if (res.statusCode != HttpStatus.ok) {
-      String msg = 'The server answered ${res.statusCode}.';
+      Object? j;
       try {
-        final j = jsonDecode(utf8.decode(bytes));
-        if (j is Map && j['error'] is String) msg = j['error'] as String;
+        j = jsonDecode(utf8.decode(bytes));
       } catch (_) {}
-      throw ApiException(res.statusCode, msg);
+      if (res.statusCode == 401) _refused('/api/v1/backup');
+      throw apiError(res.statusCode, j);
     }
     return bytes;
   }

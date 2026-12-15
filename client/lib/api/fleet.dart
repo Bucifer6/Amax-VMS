@@ -874,8 +874,12 @@ class FleetSource
   }
 
   @override
-  Future<Uint8List> backup(String passphrase) =>
-      _as<SetupSource>(home).backup(passphrase);
+  Future<Uint8List> backup(
+    String passphrase, {
+    String password = '',
+    String code = '',
+  }) =>
+      _as<SetupSource>(home).backup(passphrase, password: password, code: code);
 
   @override
   Future<({BackupManifest manifest, bool restarting})> restore(

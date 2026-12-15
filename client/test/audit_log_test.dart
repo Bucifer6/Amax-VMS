@@ -469,14 +469,18 @@ void main() {
         find.widgetWithText(TextField, 'Code from your authenticator app'),
         '123456',
       );
-      await tester.tap(find.text('Save'));
+      await tester.tap(find.byKey(const ValueKey('identity-confirm')));
       await tester.pumpAndSettle();
       expect(find.text('Your password or code is wrong.'), findsOneWidget);
       await tester.enterText(
         find.widgetWithText(TextField, 'Your password'),
         'right',
       );
-      await tester.tap(find.text('Save'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Code from your authenticator app'),
+        '123456',
+      );
+      await tester.tap(find.byKey(const ValueKey('identity-confirm')));
       await tester.pumpAndSettle();
       expect(src.settings.retentionDays, 90);
       expect(
