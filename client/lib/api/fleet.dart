@@ -328,10 +328,13 @@ class FleetSource
     );
   }
 
-  /// Live events from every server that answered at the last refresh.
-  /// The stream fails when any of them drops, so the board catches up on
-  /// all of them; while a server is unreachable it ends after
-  /// [retryAfter], so the board tries that server again.
+  /// Live events from every server. The stream fails when one that
+  /// answered at the last refresh drops, so the board catches up on all
+  /// of them. One that did not answer then is tried too, as it may be
+  /// back: the board opens live events before it catches up, so it can't
+  /// wait for that to tell. While such a server doesn't answer it is left
+  /// out, and the stream ends after [retryAfter], so the board tries it
+  /// again and catches up.
   @override
   Stream<VmsEvent> events() {
     final subs = <StreamSubscription<VmsEvent>>[];
@@ -345,36 +348,36 @@ class FleetSource
       subs.clear();
     }
 
+    void end([Object? error]) {
+      if (out.isClosed) return;
+      stop();
+      if (error != null) out.addError(error);
+      out.close();
+    }
+
     out = StreamController<VmsEvent>(
       onListen: () {
-        final live = sites.where((s) => s.error == null).toList();
-        if (live.length < sites.length) {
-          retry = Timer(retryAfter, () {
-            stop();
-            out.close();
-          });
-        }
-        for (final s in live) {
-          subs.add(
-            s.source.events().listen(
-              (e) {
-                final mapped = event(s, e);
-                if (mapped != null) out.add(mapped);
-              },
-              onError: (Object e) {
-                stop();
-                out.addError(e);
-                out.close();
-              },
-              onDone: () {
-                stop();
-                out.close();
-              },
-              cancelOnError: true,
-            ),
+        if (sites.any((s) => s.error != null)) retry = Timer(retryAfter, end);
+        for (final s in sites) {
+          final away = s.error != null;
+          late final StreamSubscription<VmsEvent> sub;
+          // A server still away is left out; the others go on.
+          void leave() {
+            subs.remove(sub);
+            if (subs.isEmpty) end();
+          }
+
+          sub = s.source.events().listen(
+            (e) {
+              final mapped = event(s, e);
+              if (mapped != null) out.add(mapped);
+            },
+            onError: (Object e) => away ? leave() : end(e),
+            onDone: away ? leave : end,
+            cancelOnError: true,
           );
+          subs.add(sub);
         }
-        if (live.isEmpty) out.close();
       },
       onCancel: stop,
     );
