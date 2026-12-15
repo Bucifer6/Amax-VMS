@@ -118,3 +118,70 @@ func TestLastDoorEvents(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 }
+
+// The health monitor's raised problems are kept across a restart, but
+// not in a settings backup: a server restored from one finds its own.
+func TestRaisedHealthProblemsKeptButNotBackedUp(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.RaisedHealthProblems(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("new server: %+v %v", got, err)
+	}
+	since := time.Now().UTC().Truncate(time.Millisecond)
+	want := []RaisedHealthProblem{
+		{Key: "camera.offline:3", Severity: "critical", Area: HealthCameras, Title: "Gate is offline", Since: since, CameraID: 3},
+		{Key: "access.silent:2", Severity: "warning", Area: HealthAccess, Title: "Reception has gone quiet", Since: since, AccessSystemID: 2, Cameras: []int64{3, 4}},
+	}
+	if err := s.SetRaisedHealthProblems(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddCamera(ctx, &Camera{Name: "Gate", DeviceURL: "http://192.0.2.1/onvif/device_service"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := s.Backup(ctx, "correct horse", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RaisedHealthProblems(ctx)
+	if err != nil || len(got) != 2 || got[0].Key != want[0].Key || !got[0].Since.Equal(since) || got[0].CameraID != 3 ||
+		got[1].AccessSystemID != 2 || len(got[1].Cameras) != 2 || got[1].Title != want[1].Title {
+		t.Fatalf("after a restart: %+v %v", got, err)
+	}
+	// All cleared: nothing kept.
+	if err := s.SetRaisedHealthProblems(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.RaisedHealthProblems(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("cleared: %+v %v", got, err)
+	}
+	s.Close()
+
+	other := t.TempDir()
+	if _, err := StageRestore(ctx, other, data, "correct horse", RestoredBy{Actor: "jo"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ApplyRestore(other); !ok || err != nil {
+		t.Fatalf("apply %v %v", ok, err)
+	}
+	r, err := Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if got, err := r.RaisedHealthProblems(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("restored from a backup: %+v %v", got, err)
+	}
+	if cams, err := r.Cameras(ctx); err != nil || len(cams) != 1 {
+		t.Fatalf("the backup's cameras: %+v %v", cams, err)
+	}
+}

@@ -3,13 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
 )
 
 // Health areas: what a problem on the health page is about, and what a
-// "health.problem" rule can pick (RuleTrigger.Kinds).
+// "health.problem" or "health.resolved" rule can pick (RuleTrigger.Kinds).
 const (
 	HealthCameras      = "cameras"
 	HealthRecording    = "recording"
@@ -27,6 +28,58 @@ var HealthAreas = []string{HealthCameras, HealthRecording, HealthStorage, Health
 	HealthServer, HealthTime, HealthCertificate, HealthBackup}
 
 const lastBackupKey = "last_backup"
+
+// healthRaisedKey keeps the problems the health monitor raised. A
+// settings backup leaves it out: they are this server's problems at this
+// moment, not settings.
+const healthRaisedKey = "health_raised"
+
+// RaisedHealthProblem is a problem the health monitor raised and that had
+// not cleared, kept so a restart neither raises it again, with its
+// messages, nor forgets to say when it clears.
+type RaisedHealthProblem struct {
+	Key            string    `json:"key"`
+	Severity       string    `json:"severity"`
+	Area           string    `json:"area"`
+	Title          string    `json:"title"`
+	Since          time.Time `json:"since"`
+	CameraID       int64     `json:"camera_id,omitempty"`
+	IntegrationID  int64     `json:"integration_id,omitempty"`
+	AccessSystemID int64     `json:"access_system_id,omitempty"`
+	// Cameras are those linked to an integration or access system.
+	Cameras []int64 `json:"cameras,omitempty"`
+}
+
+// RaisedHealthProblems returns the problems the health monitor had
+// raised, in the order they were saved.
+func (s *Store) RaisedHealthProblems(ctx context.Context) ([]RaisedHealthProblem, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, healthRaisedKey).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []RaisedHealthProblem
+	err = json.Unmarshal([]byte(v), &out)
+	return out, err
+}
+
+// SetRaisedHealthProblems replaces the problems the health monitor has
+// raised.
+func (s *Store) SetRaisedHealthProblems(ctx context.Context, list []RaisedHealthProblem) error {
+	if len(list) == 0 {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, healthRaisedKey)
+		return err
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, healthRaisedKey, string(b))
+	return err
+}
 
 // LastBackup returns when a settings backup was last made from the app;
 // zero for never. Backups made before the time was kept are found in the

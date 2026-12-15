@@ -490,6 +490,47 @@ func TestHealthProblemStartsRules(t *testing.T) {
 	}
 }
 
+// A problem clearing starts health.resolved rules for its area, so an
+// admin can send the all-clear; health.problem rules don't start on it.
+func TestHealthResolvedStartsRules(t *testing.T) {
+	st := &fakeStore{
+		cams: map[int64]store.Camera{1: {ID: 1, Name: "Gate", Group: "Site A"}},
+		rules: []store.Rule{
+			{ID: 1, Name: "Panel down", Enabled: true,
+				When:    store.RuleTrigger{Event: store.RuleHealthProblem, Kinds: []string{store.HealthIntegrations}},
+				Actions: []store.RuleAction{{Type: store.ActionBookmark}}},
+			{ID: 2, Name: "All clear", Enabled: true, Cooldown: 3600,
+				When:    store.RuleTrigger{Event: store.RuleHealthResolved, Kinds: []string{store.HealthIntegrations, store.HealthCameras}},
+				Actions: []store.RuleAction{{Type: store.ActionAlarm}}},
+		},
+	}
+	e := &Engine{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx := context.Background()
+	resolved := func(cam int64, area, key, title string) events.Event {
+		return events.New(store.RuleHealthResolved, cam, map[string]any{"area": area, "key": key, "title": title, "severity": "warning"})
+	}
+	e.Handle(ctx, resolved(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet"))
+	e.Handle(ctx, resolved(0, store.HealthIntegrations, "integration.silent:3", "Fire panel has gone quiet")) // in its cooldown
+	e.Handle(ctx, resolved(1, store.HealthCameras, "camera.offline:1", "Gate is offline"))
+	e.Handle(ctx, resolved(0, store.HealthStorage, "storage.full", "The recordings disk is full")) // not its area
+	e.Wait()
+	st.mu.Lock()
+	alarms := slices.Clone(st.alarms)
+	bookmarks := len(st.bookmarks)
+	st.mu.Unlock()
+	sort.Strings(alarms)
+	if strings.Join(alarms, "|") != "0 rule All clear: Resolved: Fire panel has gone quiet|1 rule All clear: Resolved: Gate is offline" {
+		t.Errorf("alarms = %q", alarms)
+	}
+	if bookmarks != 0 {
+		t.Errorf("a problem rule started on its clearing: %d bookmarks", bookmarks)
+	}
+	bad := store.Rule{Name: "x", When: store.RuleTrigger{Event: store.RuleHealthResolved, Kinds: []string{"panels"}}, Actions: []store.RuleAction{{Type: store.ActionBookmark}}}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), `unknown health area "panels"`) {
+		t.Fatalf("bad area: %v", err)
+	}
+}
+
 func TestMessage(t *testing.T) {
 	m := string(Message("VMS <vms@example.com>", []string{"a@example.com", "b@example.com"}, "Person on Gate\r\nBcc: x@evil", "Line 1\n.dot\n", time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)))
 	for _, want := range []string{

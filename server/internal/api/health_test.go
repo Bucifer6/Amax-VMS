@@ -467,6 +467,97 @@ func TestHealthMonitorRaisesAndResolves(t *testing.T) {
 	}
 }
 
+// Raised problems are kept across a restart: one still there is not
+// raised again, with its messages, and keeps when it began; one that
+// cleared while the server was off is resolved once the first minute's
+// checks have had the chance to see it. A quiet integration stays quiet
+// from when it went quiet, not from the new start.
+func TestHealthMonitorRemembersRaisedProblemsAcrossARestart(t *testing.T) {
+	ht := newHealthTest(t)
+	ctx := context.Background()
+	st := ht.api.Store
+	drain := func() map[string][]string {
+		got := map[string][]string{}
+		for {
+			select {
+			case e := <-ht.seen:
+				if e.Type == HealthProblemRaised || e.Type == HealthProblemResolved {
+					got[e.Type] = append(got[e.Type], e.Data["key"].(string))
+				}
+			default:
+				return got
+			}
+		}
+	}
+	t0 := time.Now().Add(-time.Hour)
+	ht.api.Started = t0.Add(-time.Hour)
+	plates, err := st.AddIntegration(ctx, store.Integration{Type: store.IntegrationHTTP, Name: "Plates", Enabled: true, Config: store.IntegrationConfig{SilentMinutes: 15}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := fmt.Sprintf("integration.silent:%d", plates.ID)
+	stopped, offline := fmt.Sprintf("recording.stopped:%d", ht.camA), fmt.Sprintf("camera.offline:%d", ht.camB)
+	ht.api.healthTick(ctx, t0)
+	ht.api.healthTick(ctx, t0.Add(time.Minute))
+	got := drain()[HealthProblemRaised]
+	slices.Sort(got)
+	if want := []string{"backup.none", offline, quiet, stopped}; !slices.Equal(got, want) {
+		t.Fatalf("raised %v, want %v", got, want)
+	}
+	saved, err := st.RaisedHealthProblems(ctx)
+	if err != nil || len(saved) != 4 {
+		t.Fatalf("saved %+v %v", saved, err)
+	}
+
+	// Camera B comes back while the server is off. The server starts
+	// again, with a media server that hasn't answered yet.
+	ht.online.Store(true)
+	ht.api.watch = healthMonitor{}
+	ht.api.Monitor = &media.Monitor{APIURL: ht.api.Monitor.APIURL}
+	t1 := t0.Add(30 * time.Minute)
+	ht.api.Started = t1
+	ht.api.healthTick(ctx, t1)
+	if got := drain(); len(got) != 0 {
+		t.Fatalf("events at the first check: %v", got)
+	}
+	ht.poll(t)
+	ht.api.healthTick(ctx, t1.Add(30*time.Second))
+	if got := drain(); len(got) != 0 {
+		t.Fatalf("events at the second check: %v", got)
+	}
+	ov := ht.overview(t, ht.op)
+	if want := fmt.Sprintf("critical %s, warning %s, warning backup.none", stopped, quiet); keys(ov.Problems) != want {
+		t.Fatalf("after the restart %q, want %q", keys(ov.Problems), want)
+	}
+	for _, p := range ov.Problems {
+		if p.Since == nil || p.Since.After(t0) {
+			t.Errorf("%s began %v, want before the restart", p.Key, p.Since)
+		}
+	}
+	// A minute after the start, what cleared is resolved, and nothing
+	// still wrong is raised again.
+	ht.api.healthTick(ctx, t1.Add(time.Minute))
+	if got := drain(); len(got) != 1 || !slices.Equal(got[HealthProblemResolved], []string{offline}) {
+		t.Fatalf("a minute after the start: %v", got)
+	}
+	// The plate reader sends something: no longer quiet.
+	if err := st.TouchIntegration(ctx, plates.ID, t1.Add(70*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ht.api.healthTick(ctx, t1.Add(90*time.Second))
+	if got := drain(); len(got) != 1 || !slices.Equal(got[HealthProblemResolved], []string{quiet}) {
+		t.Fatalf("after a message: %v", got)
+	}
+	saved, err = st.RaisedHealthProblems(ctx)
+	var left []string
+	for _, p := range saved {
+		left = append(left, p.Key)
+	}
+	if err != nil || !slices.Equal(left, []string{"backup.none", stopped}) {
+		t.Fatalf("saved %v %v", left, err)
+	}
+}
+
 // Health events go to operators and admins, not viewers; a user limited
 // to some cameras gets those of their cameras, of integrations and
 // access systems linked to them, and of the server as a whole.

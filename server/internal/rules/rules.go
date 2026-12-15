@@ -283,7 +283,7 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 	case store.RuleLoginFailed, store.RuleDiskFull, store.RuleObjectClass, store.RuleButton, store.RuleTime:
 	case store.RuleData:
 		cams = toInts(ev.Data["cameras"])
-	case store.RuleHealthProblem:
+	case store.RuleHealthProblem, store.RuleHealthResolved:
 		// Kinds pick the area; each problem has its own cooldown.
 		kind, _ = ev.Data["area"].(string)
 		key, _ := ev.Data["key"].(string)
@@ -541,6 +541,8 @@ func describe(ev events.Event, cam store.Camera, kind string) string {
 		return str("text")
 	case store.RuleHealthProblem:
 		return str("title")
+	case store.RuleHealthResolved:
+		return "Resolved: " + str("title")
 	case store.RuleObjectClass:
 		what := kind
 		if what != "" {

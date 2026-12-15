@@ -70,6 +70,9 @@ const (
 	// lasted a minute, such as a camera offline, the media server
 	// stopped or a panel gone quiet; Kinds picks areas (HealthAreas).
 	RuleHealthProblem = "health.problem"
+	// RuleHealthResolved is such a problem clearing, for all-clear
+	// messages; Kinds picks areas as for RuleHealthProblem.
+	RuleHealthResolved = "health.resolved"
 )
 
 // UserActionKinds are the kinds of user action a rule can pick, for
@@ -118,7 +121,7 @@ var RuleEvents = []string{RuleAlarmStarts, RuleAlarmEnds, RuleAlarmEscalated, Ru
 	RuleDoor, RulePointActive, RulePointFault, RulePointNormal, RuleLoginFailed, RuleDiskFull, RuleObjectClass,
 	RuleCameraAdded, RuleCameraRemoved, RuleCameraChanged, RuleRecordingStarted, RuleRecordingStopped,
 	RuleServerStarted, RuleServerStopping, RuleMailFailed, RuleUserAction,
-	RuleButton, RuleTime, RuleData, RuleHealthProblem}
+	RuleButton, RuleTime, RuleData, RuleHealthProblem, RuleHealthResolved}
 
 // Rule actions.
 const (
@@ -384,7 +387,7 @@ func (r *Rule) Validate() error {
 			}
 		}
 	}
-	if r.When.Event == RuleHealthProblem {
+	if r.When.Event == RuleHealthProblem || r.When.Event == RuleHealthResolved {
 		for _, k := range r.When.Kinds {
 			if !slices.Contains(HealthAreas, k) {
 				return badRule("unknown health area %q; use %s", k, strings.Join(HealthAreas, ", "))

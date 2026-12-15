@@ -26,10 +26,10 @@ import (
 // when one it raised clears.
 
 // Health events. Operators and admins get them live; rules can start on
-// HealthProblemRaised (store.RuleHealthProblem).
+// either (store.RuleHealthProblem, store.RuleHealthResolved).
 const (
-	HealthProblemRaised   = store.RuleHealthProblem // "health.problem"
-	HealthProblemResolved = "health.resolved"
+	HealthProblemRaised   = store.RuleHealthProblem  // "health.problem"
+	HealthProblemResolved = store.RuleHealthResolved // "health.resolved"
 )
 
 // Problem severities: critical when video or evidence is being lost now,
@@ -92,6 +92,9 @@ type HealthProblem struct {
 	// began is when the check knows the problem began; zero when only the
 	// monitor can tell.
 	began time.Time
+	// restored marks a problem raised before the server restarted and not
+	// seen since.
+	restored bool
 	// cameras are the cameras linked to an integration's points or an
 	// access system's doors: a user limited to some cameras sees the
 	// problem when one of them is theirs.
@@ -245,8 +248,14 @@ type healthMonitor struct {
 	ran bool
 	// pending is when each problem not yet raised was first seen.
 	pending map[string]time.Time
-	// raised are the problems raised, with when they began.
+	// raised are the problems raised, with when they began. They are
+	// saved, so a restart doesn't raise again what is still wrong.
 	raised map[string]HealthProblem
+	// settled is when a problem raised before the server restarted, and
+	// not seen since, is taken to have cleared. The first checks after a
+	// start can miss what is still wrong, such as a camera that isn't
+	// recording while it is still connecting.
+	settled time.Time
 }
 
 // healthOverview answers GET /api/v1/health/overview: the system's
@@ -359,6 +368,7 @@ func (s *Server) RunHealth(ctx context.Context) {
 // with a HealthProblemRaised event; a raised problem no longer seen is
 // resolved with a HealthProblemResolved event.
 func (s *Server) healthTick(ctx context.Context, now time.Time) {
+	s.restoreRaised(ctx, now)
 	ov, err := s.checkHealth(ctx, now)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -368,9 +378,6 @@ func (s *Server) healthTick(ctx context.Context, now time.Time) {
 	}
 	h := &s.watch
 	h.mu.Lock()
-	if h.pending == nil {
-		h.pending, h.raised = map[string]time.Time{}, map[string]HealthProblem{}
-	}
 	h.ran = true
 	var raise, resolve []HealthProblem
 	seen := map[string]bool{}
@@ -405,10 +412,15 @@ func (s *Server) healthTick(ctx context.Context, now time.Time) {
 		}
 	}
 	for key, p := range h.raised {
-		if !seen[key] {
+		if !seen[key] && (!p.restored || !now.Before(h.settled)) {
 			delete(h.raised, key)
 			resolve = append(resolve, p)
 		}
+	}
+	var keep []store.RaisedHealthProblem
+	changed := len(raise) > 0 || len(resolve) > 0
+	if changed {
+		keep = h.saved()
 	}
 	h.mu.Unlock()
 	sortProblems(resolve)
@@ -420,6 +432,73 @@ func (s *Server) healthTick(ctx context.Context, now time.Time) {
 	for _, p := range resolve {
 		s.publish(HealthProblemResolved, p.CameraID, p.eventData())
 	}
+	// Saved after the events: a crash in between sends them again, which
+	// is better than never.
+	if changed {
+		if err := s.Store.SetRaisedHealthProblems(ctx, keep); err != nil && ctx.Err() == nil {
+			s.Log.Warn("cannot save the raised health problems", "err", err)
+		}
+	}
+}
+
+// restoreRaised takes up, before the monitor's first check, the problems
+// it had raised before the server restarted. One still there stays raised
+// without a new event; one that has cleared is resolved, once the first
+// minute's checks have had the chance to see it.
+func (s *Server) restoreRaised(ctx context.Context, now time.Time) {
+	h := &s.watch
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.pending != nil {
+		return
+	}
+	h.pending, h.raised = map[string]time.Time{}, map[string]HealthProblem{}
+	h.settled = now.Add(healthDebounce)
+	list, err := s.Store.RaisedHealthProblems(ctx)
+	if err != nil {
+		s.Log.Warn("cannot read the health problems raised before the restart", "err", err)
+		return
+	}
+	for _, r := range list {
+		since := r.Since.UTC()
+		h.raised[r.Key] = HealthProblem{Key: r.Key, Severity: r.Severity, Area: r.Area, Title: r.Title,
+			CameraID: r.CameraID, IntegrationID: r.IntegrationID, AccessSystemID: r.AccessSystemID,
+			Since: &since, cameras: r.Cameras, restored: true}
+	}
+}
+
+// saved is what is kept of the raised problems, by key. h.mu is held.
+func (h *healthMonitor) saved() []store.RaisedHealthProblem {
+	out := make([]store.RaisedHealthProblem, 0, len(h.raised))
+	for _, p := range h.raised {
+		r := store.RaisedHealthProblem{Key: p.Key, Severity: p.Severity, Area: p.Area, Title: p.Title,
+			CameraID: p.CameraID, IntegrationID: p.IntegrationID, AccessSystemID: p.AccessSystemID, Cameras: p.cameras}
+		if p.Since != nil {
+			r.Since = *p.Since
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b store.RaisedHealthProblem) int { return strings.Compare(a.Key, b.Key) })
+	return out
+}
+
+// quietFrom is when a link that should send something every so often is
+// quiet from: its last message, or the server's start when that is later,
+// as the server heard nothing before it started. One raised as quiet,
+// before a restart too, stays quiet from when it went quiet, so the
+// restart neither clears it nor raises it again later.
+func (s *Server) quietFrom(key string, last time.Time) time.Time {
+	s.watch.mu.Lock()
+	p, raised := s.watch.raised[key]
+	s.watch.mu.Unlock()
+	from := s.Started
+	if raised && p.Since != nil {
+		from = *p.Since
+	}
+	if last.After(from) {
+		return last
+	}
+	return from
 }
 
 // eventData is what health events say about a problem. Problems of
@@ -749,16 +828,12 @@ func (s *Server) checkIntegrations(ctx context.Context, ov *HealthOverview, now 
 			add(HealthProblem{Key: fmt.Sprintf("integration.disconnected:%d", in.ID), Severity: SeverityWarning, Area: store.HealthIntegrations,
 				IntegrationID: in.ID, cameras: cams, Title: in.Name + " is not connected", Detail: detail})
 		case in.Config.SilentMinutes > 0:
-			// Quiet since its last message, or since the server started
-			// listening if that is later.
-			from := last
-			if s.Started.After(from) {
-				from = s.Started
-			}
+			key := fmt.Sprintf("integration.silent:%d", in.ID)
+			from := s.quietFrom(key, last)
 			window := time.Duration(in.Config.SilentMinutes) * time.Minute
 			if !from.IsZero() && now.Sub(from) > window {
 				h.State = LinkSilent
-				add(HealthProblem{Key: fmt.Sprintf("integration.silent:%d", in.ID), Severity: SeverityWarning, Area: store.HealthIntegrations,
+				add(HealthProblem{Key: key, Severity: SeverityWarning, Area: store.HealthIntegrations,
 					IntegrationID: in.ID, cameras: cams, began: from,
 					Title: in.Name + " has gone quiet",
 					Detail: fmt.Sprintf("Nothing has come from it for %s, and it should send something at least every %s. Check the panel or system and its link.",
