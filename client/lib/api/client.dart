@@ -989,8 +989,8 @@ class ApiClient
   late final HttpClient _http;
   String? _lastRejected;
 
-  /// How long a call to the API may take, from sending it to the last
-  /// byte of the answer.
+  /// How long an answer from the API may take to start, and then go
+  /// without a byte.
   Duration requestTimeout = const Duration(seconds: 45);
 
   /// How long live events may go without a byte before the connection is
@@ -1026,10 +1026,11 @@ class ApiClient
   }) async {
     HttpClientRequest? sent;
     try {
-      // The whole exchange has [requestTimeout], the answer's body too: an
-      // answer that stops part way would otherwise never end, and hold up
-      // whatever waits for it.
-      final (status, text) = await () async {
+      // The answer has [requestTimeout] to start, and fails once nothing
+      // more has come for as long: one that stops part way would otherwise
+      // never end, and hold up whatever waits for it. A large one over a
+      // slow link still arrives while it keeps coming.
+      final res = await () async {
         final req = sent = await _http.openUrl(method, base.resolve(path));
         req.headers.set(HttpHeaders.acceptHeader, 'application/json');
         if (token != null) {
@@ -1040,9 +1041,10 @@ class ApiClient
           req.headers.contentType = ContentType.json;
           req.write(jsonEncode(body));
         }
-        final res = await req.close();
-        return (res.statusCode, await res.transform(utf8.decoder).join());
+        return req.close();
       }().timeout(requestTimeout);
+      final status = res.statusCode;
+      final text = utf8.decode(await _body(res));
       dynamic json;
       try {
         json = text.isEmpty ? null : jsonDecode(text);

@@ -39,6 +39,10 @@ class _Server {
   /// Whether the alarm list sends its headers and part of its body, then
   /// nothing more.
   bool stallAlarms = false;
+
+  /// Whether the camera list comes slowly but steadily, as a large one
+  /// does over a slow link: a piece every 100 ms for 1.5 s.
+  bool slowCameras = false;
   final held = <HttpResponse>[];
 
   Future<Uri> start() async {
@@ -87,6 +91,16 @@ class _Server {
                 await res.flush();
               }
           }
+        case '/api/v1/cameras' when slowCameras:
+          res.bufferOutput = false;
+          res.headers.contentType = ContentType.json;
+          res.write('{"cameras": [');
+          for (var i = 0; i < 15; i++) {
+            await res.flush();
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            res.write(' ' * 1024);
+          }
+          res.write('{"id": 1, "name": "Gate", "streams": []}]}');
         case '/api/v1/cameras':
           res.write(
             jsonEncode({
@@ -271,6 +285,19 @@ void main() {
       await expectLater(c.alarms(), throwsA(isA<TimeoutException>()));
       expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
       // Other calls go on working.
+      expect(await c.cameras(), hasLength(1));
+    });
+
+    test('still arrives while it keeps coming, however long', () async {
+      // A large answer over a slow link, such as a relay on a mobile
+      // connection, takes longer than an answer may take to start.
+      final s = _Server()..slowCameras = true;
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't'
+        ..requestTimeout = const Duration(milliseconds: 500);
+      addTearDown(c.close);
       expect(await c.cameras(), hasLength(1));
     });
 
