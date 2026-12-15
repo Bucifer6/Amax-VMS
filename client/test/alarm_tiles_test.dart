@@ -141,6 +141,96 @@ void main() {
       },
     );
 
+    test('a snoozed alarm leaves its tile and comes back when it waits '
+        'again', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      final views = twoByTwo()..arm(1, true);
+      final tiles = AlarmTiles(board, views);
+      src.alarmList = [
+        Alarm(id: 5, cameraId: 2, kind: 'input', started: DateTime.now()),
+      ];
+      src.feed.add(alarmEv('alarm.started', 2, 5, 'input'));
+      await pumpEventQueue();
+      expect(views.current.alarms[1]!.alarmId, 5);
+
+      // Snoozed: it no longer waits, so the armed tile is free again.
+      final until = DateTime.now().add(const Duration(minutes: 15));
+      src.feed.add(
+        alarmEv(
+          'alarm.snoozed',
+          2,
+          5,
+          'input',
+          extra: {
+            'minutes': 15,
+            'until': until.toUtc().toIso8601String(),
+            'by': 'sam',
+          },
+        ),
+      );
+      await pumpEventQueue();
+      expect(board.alarmById(5)!.snoozed, isTrue);
+      expect(views.current.alarms, isEmpty);
+
+      // Brought back early: it waits, and comes up again.
+      src.feed.add(
+        alarmEv('alarm.snoozed', 2, 5, 'input', extra: {'minutes': 0}),
+      );
+      await pumpEventQueue();
+      expect(views.current.alarms[1]!.alarmId, 5);
+
+      // Snoozed again, then acknowledged while snoozed: it stays off.
+      src.feed.add(
+        alarmEv(
+          'alarm.snoozed',
+          2,
+          5,
+          'input',
+          extra: {'minutes': 15, 'until': until.toUtc().toIso8601String()},
+        ),
+      );
+      await pumpEventQueue();
+      expect(views.current.alarms, isEmpty);
+      src.feed.add(alarmEv('alarm.acknowledged', 2, 5, 'input'));
+      await pumpEventQueue();
+      src.feed.add(
+        alarmEv('alarm.snoozed', 2, 5, 'input', extra: {'minutes': 0}),
+      );
+      await pumpEventQueue();
+      expect(views.current.alarms, isEmpty);
+      tiles.dispose();
+      board.dispose();
+    });
+
+    test('a snoozed alarm comes back on its own when the time is up', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      final views = twoByTwo()..arm(1, true);
+      final tiles = AlarmTiles(board, views);
+      src.feed.add(alarmEv('alarm.started', 2, 5, 'input'));
+      await pumpEventQueue();
+      expect(views.current.alarms[1]!.alarmId, 5);
+      final until = DateTime.now().add(const Duration(milliseconds: 60));
+      src.feed.add(
+        alarmEv(
+          'alarm.snoozed',
+          2,
+          5,
+          'input',
+          extra: {'minutes': 1, 'until': until.toUtc().toIso8601String()},
+        ),
+      );
+      await pumpEventQueue();
+      expect(views.current.alarms, isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(views.current.alarms[1]!.alarmId, 5);
+      tiles.dispose();
+      board.dispose();
+    });
+
     test('a rule alarm with a pop-up carries its message', () async {
       final src = FakeSource();
       final board = Board(src);
