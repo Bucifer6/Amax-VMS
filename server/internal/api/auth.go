@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -399,6 +400,9 @@ func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.userError(w, err) {
 		return
 	}
+	if !s.confirmIdentity(w, r, "", "", "sign a user out everywhere") {
+		return
+	}
 	n, err := s.Store.EndSessions(r.Context(), id, "")
 	if err != nil {
 		s.internalError(w, "end sessions", err)
@@ -413,14 +417,24 @@ func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
 var stepUpWindow = 10 * time.Minute
 
 // confirmIdentity checks a user's password, and code with two-factor
-// sign-in, again before something that hands out every secret, so a
-// stolen session token alone can't do it. A session started within
-// stepUpWindow has just had them checked. It answers the request and
-// returns false when they are needed and missing or wrong.
+// sign-in, again before something that hands out every secret, weakens
+// what is kept, or changes who may do what, so a stolen session token
+// alone can't do it. A session started within stepUpWindow has just had
+// them checked. It answers the request and returns false when they are
+// needed and missing or wrong. password and code are what the request's
+// body gave; without them they are taken from its headers (see
+// confirmHeaders).
 func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, password, code, what string) bool {
 	p := who(r)
 	if p.UserID == 0 || time.Since(p.SignedIn) < stepUpWindow {
 		return true // the bootstrap token, or a sign-in moments ago
+	}
+	hp, hc := confirmHeaders(r)
+	if password == "" {
+		password = hp
+	}
+	if strings.TrimSpace(code) == "" {
+		code = hc
 	}
 	if password == "" || p.TwoFactor && strings.TrimSpace(code) == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "enter your password" + map[bool]string{true: " and the code from your authenticator app", false: ""}[p.TwoFactor] + " to " + what,
@@ -449,6 +463,21 @@ func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, passwor
 		s.internalError(w, "confirm identity", err)
 	}
 	return false
+}
+
+// confirmHeaders reads the password and code confirmIdentity asks for
+// from the X-Confirm-Password header (base64url, so any text fits) and
+// X-Confirm-Code. Requests whose body is something else, such as a
+// backup file or a new user's own password, send them there.
+func confirmHeaders(r *http.Request) (password, code string) {
+	if h := strings.TrimSpace(r.Header.Get("X-Confirm-Password")); h != "" {
+		if b, err := base64.URLEncoding.DecodeString(h); err == nil {
+			password = string(b)
+		} else if b, err := base64.RawURLEncoding.DecodeString(h); err == nil {
+			password = string(b)
+		}
+	}
+	return password, strings.TrimSpace(r.Header.Get("X-Confirm-Code"))
 }
 
 // me returns the signed-in user's name and role, and whether they have
@@ -522,7 +551,9 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 // addUser adds a user account with a role and, optionally, the cameras it
-// may see.
+// may see. Unless the admin signed in moments ago, it asks for their
+// password again (confirmIdentity): a new admin signs in afresh, so an
+// old token could otherwise get round every other step-up through one.
 func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string     `json:"username"`
@@ -537,6 +568,17 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 	}
 	_, access, err := decodeAccess(req.Access)
 	if !s.userError(w, err) {
+		return
+	}
+	// What would be refused anyway is, before the password is asked for.
+	if !s.userError(w, store.CheckNewUser(req.Username, req.Password)) {
+		return
+	}
+	if !req.Role.Valid() {
+		s.userError(w, store.ErrBadRole)
+		return
+	}
+	if !s.confirmIdentity(w, r, "", "", "add a user") {
 		return
 	}
 	// The access list is saved with the account, so a bad one can't leave
@@ -555,7 +597,10 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 
 // updateUser changes a user's role, password, cameras or whether the account
 // is disabled, or turns off their two-factor sign-in. Fields left out are
-// kept.
+// kept. Unless the admin signed in moments ago, it asks for their password
+// again (confirmIdentity). Admins change their own password and turn off
+// their own two-factor sign-in under /api/v1/me, which ask for the
+// current password or a code, not here.
 func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -581,6 +626,28 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	setAccess, access, err := decodeAccess(req.Access)
 	if !s.userError(w, err) {
+		return
+	}
+	if p := who(r); p.UserID != 0 && p.UserID == id {
+		if req.Password != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "change your own password with POST /api/v1/me/password, which asks for your current one"})
+			return
+		}
+		if req.TwoFactor != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "turn off your own two-factor sign-in with POST /api/v1/me/two-factor/disable, which asks for a code"})
+			return
+		}
+	}
+	// What would be refused anyway is, before the password is asked for.
+	if req.Password != nil && len(*req.Password) < 10 {
+		s.userError(w, store.ErrWeakPassword)
+		return
+	}
+	if req.Role != nil && !req.Role.Valid() {
+		s.userError(w, store.ErrBadRole)
+		return
+	}
+	if !s.confirmIdentity(w, r, "", "", "change this user") {
 		return
 	}
 	u, err := s.Store.UpdateUser(r.Context(), id, store.UserUpdate{Role: req.Role, Password: req.Password, Disabled: req.Disabled,
@@ -616,6 +683,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.Store.UserByID(r.Context(), id)
 	if !s.userError(w, err) {
+		return
+	}
+	if !s.confirmIdentity(w, r, "", "", "remove a user") {
 		return
 	}
 	if !s.userError(w, s.Store.DeleteUser(r.Context(), id)) {

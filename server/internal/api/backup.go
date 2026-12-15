@@ -66,7 +66,9 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 // restore checks an uploaded backup (the body) with the passphrase in the
 // X-Backup-Passphrase header (base64url), and keeps it to replace this server's
 // settings when the server restarts. With ?restart=1 the server then
-// restarts by itself, if it can.
+// restarts by itself, if it can. It replaces every user and setting, so
+// unless the admin signed in moments ago it asks for their password again,
+// in the X-Confirm-Password and X-Confirm-Code headers.
 func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	if s.DataDir == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "restoring is not available on this server"})
@@ -81,6 +83,9 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	phrase, err := base64.URLEncoding.DecodeString(r.Header.Get("X-Backup-Passphrase"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the passphrase header is not base64"})
+		return
+	}
+	if !s.confirmIdentity(w, r, "", "", "restore a backup") {
 		return
 	}
 	// Who restored it goes in the restored database's audit log.
