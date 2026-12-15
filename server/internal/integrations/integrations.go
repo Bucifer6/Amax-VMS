@@ -269,8 +269,14 @@ func (m *Manager) heard(ctx context.Context, id int64) {
 }
 
 // recordSave records whether the sink could save an integration's update, so
-// that its status says when the server can't.
+// that its status says when the server can't. An update that could never
+// be saved, such as one whose key is too long for a point, says nothing
+// of whether saving works: it is logged and skipped (an MQTT message is
+// acknowledged), so it neither sets nor clears the save error.
 func (m *Manager) recordSave(id int64, err error) {
+	if errors.Is(err, store.ErrBadIntegration) {
+		return
+	}
 	m.setStatus(id, func(s *Status) {
 		if err == nil {
 			s.SaveError, s.SaveFailingSince = "", time.Time{}

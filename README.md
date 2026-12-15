@@ -891,7 +891,9 @@ problem. The list of integrations gives `last_message_at`, when it last
 sent anything, kept across restarts (saved at most once a minute). When
 the server can't save what a serial panel or MQTT broker sent, its
 `status` gives `save_error` and `save_failing_since` until a save works
-again, and the health page raises a problem.
+again, and the health page raises a problem. A message that could never be
+saved, such as one whose topic is too long for a point, is only logged:
+it doesn't count as a failed save.
 
 ### External data
 
