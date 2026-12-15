@@ -266,7 +266,7 @@ func TestMQTTSubscribe(t *testing.T) {
 	case r := <-done:
 		// The broker keeps the session for the same client id, so QoS 1
 		// messages sent while the server is away are not lost.
-		if r != "ok site/# amaxvms-2-loyw3v28 clean=false" {
+		if r != "ok site/# amaxvms-2-892d75dd73 clean=false" {
 			t.Fatal(r)
 		}
 	case <-time.After(5 * time.Second):

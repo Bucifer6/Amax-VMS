@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -793,6 +794,32 @@ func loadOrCreateKey(path, dbPath string) ([]byte, error) {
 		return nil, err
 	}
 	return key, os.WriteFile(path, key, 0o600)
+}
+
+// installIDFile holds the server's install id, in the data directory.
+// It is not in a backup, so a server restored from one on another
+// computer gets its own.
+const installIDFile = "install.id"
+
+// InstallID returns the id that tells this server from others, made the
+// first time it is asked for. It names things the server keeps on other
+// systems, such as its sessions on MQTT brokers, so a replacement
+// server restored from a backup while the old one still runs doesn't
+// take them over.
+func InstallID(dataDir string) (string, error) {
+	path := filepath.Join(dataDir, installIDFile)
+	b, err := os.ReadFile(path)
+	if id := strings.TrimSpace(string(b)); err == nil && len(id) >= 8 {
+		return id, nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	id := make([]byte, 8)
+	if _, err := rand.Read(id); err != nil {
+		return "", err
+	}
+	s := hex.EncodeToString(id)
+	return s, os.WriteFile(path, []byte(s+"\n"), 0o600)
 }
 
 // databaseInUse reports whether the database at path holds cameras or

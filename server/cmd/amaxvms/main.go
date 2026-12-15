@@ -308,7 +308,11 @@ func serve(ctx context.Context, args []string) error {
 	go clocks.Run(ctx)
 	apiServer.Clocks = clocks
 	host, _ := os.Hostname()
-	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log}
+	install, err := store.InstallID(cfg.DataDir)
+	if err != nil {
+		log.Warn("cannot read or make the server's install id; MQTT sessions are told apart by the settings only", "err", err)
+	}
+	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log, InstallID: install}
 	links.Start(ctx)
 	apiServer.Integrations = links
 	access := &accessctl.Manager{Store: db, Sink: apiServer.AccessSink(), Log: log}

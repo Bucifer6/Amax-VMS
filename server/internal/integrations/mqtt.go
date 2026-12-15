@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
@@ -13,7 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -144,11 +145,13 @@ func readString(b []byte) (string, []byte, error) {
 	return string(b[2 : 2+n]), b[2+n:], nil
 }
 
-// mqttDial connects and signs in. With a client id, the broker keeps the
-// session while the server is away (clean session off), so the QoS 1
-// messages that came meanwhile are handed over on reconnecting; without
-// one, it is a fresh session with a random id.
-func mqttDial(ctx context.Context, cfg store.IntegrationConfig, clientID string) (*mqttConn, error) {
+// mqttDial connects and signs in. With keep, the broker keeps the
+// client id's session while the server is away (clean session off), so
+// the QoS 1 messages that came meanwhile are handed over on reconnecting.
+// Without it, the broker drops any session the id had and the new one
+// ends with the connection. Without a client id, it is a fresh session
+// with a random id.
+func mqttDial(ctx context.Context, cfg store.IntegrationConfig, clientID string, keep bool) (*mqttConn, error) {
 	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	var (
 		conn net.Conn
@@ -166,11 +169,13 @@ func mqttDial(ctx context.Context, cfg store.IntegrationConfig, clientID string)
 	}
 	c := &mqttConn{conn: conn, r: bufio.NewReader(conn)}
 	flags := byte(0) // the broker keeps the session
+	if clientID == "" || !keep {
+		flags = 0x02 // clean session
+	}
 	if clientID == "" {
 		var id [6]byte
 		_, _ = rand.Read(id[:])
 		clientID = "amaxvms-" + hex.EncodeToString(id[:])
-		flags = 0x02 // clean session
 	}
 	body := appendString(nil, "MQTT")
 	if cfg.Username != "" {
@@ -230,12 +235,60 @@ func (c *mqttConn) publish(topic string, payload []byte) error {
 
 // mqttClientID names the server's session for an integration on the
 // broker. It stays the same across reconnects and restarts, so the broker
-// keeps the session, and differs between servers and integrations.
-func mqttClientID(in store.Integration) string {
-	if in.Created.IsZero() {
-		return fmt.Sprintf("amaxvms-%d", in.ID)
+// keeps the session, and differs between servers (install is the
+// server's install id, which a backup doesn't carry to another computer)
+// and integrations. It changes with the topics: the broker's session
+// keeps its subscriptions, so a session for other topics would go on
+// sending them.
+func mqttClientID(in store.Integration, install string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%d\x00", install, in.Created.UnixMilli())
+	for _, t := range slices.Compact(slices.Sorted(slices.Values(in.Config.Topics))) {
+		fmt.Fprintf(h, "%s\x00", t)
 	}
-	return fmt.Sprintf("amaxvms-%d-%s", in.ID, strconv.FormatInt(in.Created.UnixMilli(), 36))
+	return fmt.Sprintf("amaxvms-%d-%x", in.ID, h.Sum(nil)[:5])
+}
+
+// mqttForget drops the broker's session for clientID: signing in with
+// clean session on ends it, with its subscriptions and the messages kept
+// for it.
+func mqttForget(ctx context.Context, cfg store.IntegrationConfig, clientID string) error {
+	c, err := mqttDial(ctx, cfg, clientID, false)
+	if err != nil {
+		return err
+	}
+	defer c.conn.Close()
+	return c.write(mqttDisconnect, 0, nil)
+}
+
+// mqttMatch reports whether topic is one of filter's topics: "+" stands
+// for one level and a last "#" for any number, none included. Topics
+// starting with "$" (the broker's own) only match filters that name them.
+func mqttMatch(filter, topic string) bool {
+	if strings.HasPrefix(topic, "$") && (strings.HasPrefix(filter, "+") || strings.HasPrefix(filter, "#")) {
+		return false
+	}
+	fs, ts := strings.Split(filter, "/"), strings.Split(topic, "/")
+	for i, f := range fs {
+		if f == "#" {
+			// "site/#" also matches "site" itself.
+			return i == len(fs)-1
+		}
+		if i == len(ts) || f != "+" && f != ts[i] {
+			return false
+		}
+	}
+	return len(fs) == len(ts)
+}
+
+// mqttWanted reports whether topic is on one of the filters.
+func mqttWanted(filters []string, topic string) bool {
+	for _, f := range filters {
+		if mqttMatch(f, topic) {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdateFromMessage reads an MQTT message as a point change: the topic is
@@ -264,8 +317,8 @@ func UpdateFromMessage(topic string, payload []byte) Update {
 // runMQTT subscribes to the integration's topics and, with a publish
 // prefix, sends the server's events. heard is called for each message
 // that comes in on the topics.
-func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-chan outMsg, emit func(Update), heard, up func(), log *slog.Logger) error {
-	c, err := mqttDial(ctx, in.Config, mqttClientID(in))
+func runMQTT(ctx context.Context, in store.Integration, install string, bus *events.Bus, out <-chan outMsg, emit func(Update), heard, up func(), log *slog.Logger) error {
+	c, err := mqttDial(ctx, in.Config, mqttClientID(in, install), true)
 	if err != nil {
 		return err
 	}
@@ -364,8 +417,11 @@ func runMQTT(ctx context.Context, in store.Integration, bus *events.Bus, out <-c
 					return err
 				}
 			}
-			// Leave out what this server published itself.
-			if prefix != "" && strings.HasPrefix(topic, prefix+"/") {
+			// Leave out what this server published itself, and topics
+			// that are no longer the integration's (a broker can still
+			// send them for a while, or on a subscription a client with
+			// the same id made).
+			if prefix != "" && strings.HasPrefix(topic, prefix+"/") || !mqttWanted(in.Config.Topics, topic) {
 				continue
 			}
 			// A retained message the broker hands over on subscribing may

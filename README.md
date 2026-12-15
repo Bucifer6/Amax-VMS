@@ -796,8 +796,13 @@ these alarms like any other. Points appear as `point.changed` events.
   `<prefix>/<event type>` as JSON. The server keeps one session on the
   broker for each integration (client id `amaxvms-<id>-...`, clean session
   off), so messages sent with QoS 1 while it was disconnected or restarting
-  are handed over when it is back. A message over 256 KB, such as a camera
-  snapshot on a wildcard topic, is skipped and logged once per topic.
+  are handed over when it is back. The client id changes with the topics,
+  and differs on a server restored from a backup onto another computer.
+  Changing the topics or the broker, turning the integration off or
+  deleting it drops the old session on the broker, and a message on a
+  topic the integration doesn't have sets no point. A message over 256 KB,
+  such as a camera snapshot on a wildcard topic, is skipped and logged once
+  per topic.
 - **HTTP**: other systems call `POST /api/v1/points/events` with
   `Authorization: Bearer int_...` and `{"point": "...", "state": "active"}`
   or `{"reset": true}`.

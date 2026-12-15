@@ -64,13 +64,19 @@ type Manager struct {
 	// Bus, if set, is what MQTT integrations with a publish prefix send.
 	Bus *events.Bus
 	Log *slog.Logger
+	// InstallID tells this server's MQTT sessions from those of another
+	// server with the same settings, such as one restored from a backup
+	// of it (see store.InstallID).
+	InstallID string
 
 	mu      sync.Mutex
 	ctx     context.Context
 	cancel  map[int64]context.CancelFunc
 	configs map[int64]store.Integration
-	status  map[int64]*Status
-	out     map[int64]chan outMsg
+	// done closes when an integration's run has ended.
+	done   map[int64]chan struct{}
+	status map[int64]*Status
+	out    map[int64]chan outMsg
 	// saved is when each integration's last message time was last saved.
 	saved map[int64]time.Time
 }
@@ -116,6 +122,7 @@ func (m *Manager) Start(ctx context.Context) {
 	m.ctx = ctx
 	m.cancel = map[int64]context.CancelFunc{}
 	m.configs = map[int64]store.Integration{}
+	m.done = map[int64]chan struct{}{}
 	m.status = map[int64]*Status{}
 	m.out = map[int64]chan outMsg{}
 	m.saved = map[int64]time.Time{}
@@ -144,8 +151,12 @@ func (m *Manager) Reload() {
 	for id, stop := range m.cancel {
 		if w, ok := want[id]; !ok || !sameConfig(w, m.configs[id]) {
 			stop()
+			if old := m.configs[id]; old.Type == store.IntegrationMQTT && !m.sameSession(old, w, ok) {
+				go m.forget(old, m.done[id])
+			}
 			delete(m.cancel, id)
 			delete(m.configs, id)
+			delete(m.done, id)
 			delete(m.status, id)
 			delete(m.out, id)
 		}
@@ -155,11 +166,44 @@ func (m *Manager) Reload() {
 			continue
 		}
 		ctx, cancel := context.WithCancel(m.ctx)
-		m.cancel[id], m.configs[id], m.status[id] = cancel, in, &Status{}
+		done := make(chan struct{})
+		m.cancel[id], m.configs[id], m.done[id], m.status[id] = cancel, in, done, &Status{}
 		out := make(chan outMsg)
 		m.out[id] = out
-		go m.run(ctx, in, out)
+		go func() {
+			defer close(done)
+			m.run(ctx, in, out)
+		}()
 	}
+}
+
+// sameSession reports whether the MQTT session the server kept for old
+// on the broker goes on being used: by now (if on) on the same broker
+// with the same client id, so the same topics.
+func (m *Manager) sameSession(old, now store.Integration, on bool) bool {
+	return on && now.Type == store.IntegrationMQTT && now.Config.Address == old.Config.Address &&
+		mqttClientID(now, m.InstallID) == mqttClientID(old, m.InstallID)
+}
+
+// forget drops the MQTT session the server kept for an integration that
+// was turned off, deleted, or changed to other topics or another broker,
+// once its run (done) has ended. Otherwise the broker would keep the
+// session's subscriptions and messages for good. It is done once: a
+// broker that cannot be reached keeps the session until it expires it.
+func (m *Manager) forget(in store.Integration, done <-chan struct{}) {
+	if done != nil {
+		<-done
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+	defer cancel()
+	log := m.Log.With("integration", in.ID, "name", in.Name)
+	if err := mqttForget(ctx, in.Config, mqttClientID(in, m.InstallID)); err != nil {
+		if m.ctx.Err() == nil {
+			log.Warn("integration: cannot drop the server's old session on the MQTT broker, so the broker keeps it until it expires it", "err", err)
+		}
+		return
+	}
+	log.Info("integration: dropped the server's old session on the MQTT broker")
 }
 
 func sameConfig(a, b store.Integration) bool {
@@ -247,7 +291,7 @@ func (m *Manager) run(ctx context.Context, in store.Integration, out chan outMsg
 				})
 			}, func() { m.connected(in.ID, nil) })
 		case store.IntegrationMQTT:
-			err = runMQTT(ctx, in, m.Bus, out, emit, func() { m.heard(ctx, in.ID) }, func() { m.connected(in.ID, nil) }, log)
+			err = runMQTT(ctx, in, m.InstallID, m.Bus, out, emit, func() { m.heard(ctx, in.ID) }, func() { m.connected(in.ID, nil) }, log)
 		default:
 			return
 		}
