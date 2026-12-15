@@ -726,9 +726,11 @@ class _HomeShellState extends State<HomeShell> {
     final where = a.cameraId == 0
         ? alarmSourceLabel(a.source)
         : board.tile(a.cameraId)?.name ?? 'Camera ${a.cameraId}';
+    final waited = a.waited;
     final text = [
       eventKindName(a.kind),
       if (where.isNotEmpty) where,
+      if (waited != null) 'not acknowledged after ${formatWait(waited)}',
     ].join(' · ');
     if (a.level == EventLevel.popup &&
         a.cameraId != 0 &&

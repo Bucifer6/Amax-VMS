@@ -359,6 +359,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Smoke in the kitchen: call 999'), findsOneWidget);
       expect(find.textContaining('Rule: Kitchen smoke'), findsOneWidget);
+      // Open, so its escalations don't bring it up again.
+      expect(board.isOpen(6), isTrue);
       final dialog = find.byType(AlertDialog);
       await tester.tap(
         find.descendant(of: dialog, matching: find.text('Acknowledge')),
@@ -366,6 +368,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(src.acked, [6]);
       expect(find.text('Smoke in the kitchen: call 999'), findsNothing);
+      expect(board.isOpen(6), isFalse);
       board.dispose();
     });
   });

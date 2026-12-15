@@ -190,6 +190,8 @@ class EventAlert {
     required this.level,
     required this.at,
     this.source = '',
+    this.alarmId = 0,
+    this.waited,
   });
 
   final String kind;
@@ -197,6 +199,13 @@ class EventAlert {
   final EventLevel level;
   final DateTime at;
   final String source;
+
+  /// The alarm it is about; 0 for an event that isn't one.
+  final int alarmId;
+
+  /// For an alarm that escalated, how long it has waited to be
+  /// acknowledged; null for something new.
+  final Duration? waited;
 }
 
 /// A camera going offline or coming back, as the Event monitor lists it.
@@ -401,6 +410,31 @@ class Board extends ChangeNotifier {
   /// who chose to see that alarm; the count goes up with each.
   AlarmPopup? alarmPopup;
   int alarmPopupVersion = 0;
+
+  /// The pop-up window a rule asked for with each alarm still waiting,
+  /// by alarm id, so it comes up again when the alarm escalates.
+  final Map<int, AlarmPopup> _popups = {};
+
+  /// Alarms open on screen now, in an alarm's panel or pop-up window,
+  /// with how many places show each.
+  final Map<int, int> _open = {};
+
+  /// Notes that the user has an alarm open, until [closedAlarm]. While it
+  /// is open, its escalations aren't announced again: the user is
+  /// already looking at it.
+  void openedAlarm(int id) => _open[id] = (_open[id] ?? 0) + 1;
+
+  void closedAlarm(int id) {
+    final n = (_open[id] ?? 0) - 1;
+    if (n > 0) {
+      _open[id] = n;
+    } else {
+      _open.remove(id);
+    }
+  }
+
+  /// Whether the user has the alarm open on screen.
+  bool isOpen(int id) => _open.containsKey(id);
 
   /// True once the alarms waiting for acknowledgement have been loaded.
   bool alarmsLoaded = false;
@@ -1036,6 +1070,8 @@ class Board extends ChangeNotifier {
               rule: e.data['rule'] as String? ?? '',
             );
             alarmPopupVersion++;
+            _popups[id] = alarmPopup!;
+            if (_popups.length > maxPopups) _popups.remove(_popups.keys.first);
           }
         }
         if (was == null) {
@@ -1046,6 +1082,7 @@ class Board extends ChangeNotifier {
               level: levelOf(a.kind, a.cameraId, priority: a.priority),
               at: a.started,
               source: a.source,
+              alarmId: a.id,
             ),
           );
         }
@@ -1136,7 +1173,14 @@ class Board extends ChangeNotifier {
             escalations:
                 (e.data['escalations'] as num?)?.toInt() ?? was.escalations + 1,
           );
+        } else if (!quiet) {
+          // Older than the board holds: read it, so it is queued.
+          _readAlarm(id);
         }
+        if (!quiet) _escalated(e, id, priority);
+    }
+    if (e.type == 'alarm.acknowledged' || e.type == 'alarm.resolved') {
+      _popups.remove(id);
     }
     // Keep memory bounded: drop the oldest acknowledged or motion alarms.
     if (_alarms.length > 1000) {
@@ -1152,6 +1196,60 @@ class Board extends ChangeNotifier {
           (from == null || !drop.last.started.isBefore(from))) {
         historyFrom = drop.last.started.add(const Duration(milliseconds: 1));
       }
+    }
+  }
+
+  /// At most this many alarms' pop-up windows are kept to bring up again.
+  static const maxPopups = 200;
+
+  /// Announces an alarm that escalated again, as when it started: the
+  /// alert sound (and the camera brought up, for those who chose that),
+  /// its tile and a rule's pop-up window. Only for users who hear alarms
+  /// like it, and not while they have it open.
+  void _escalated(VmsEvent e, int id, int priority) {
+    final a = _alarms[id];
+    if (isOpen(id) || (a != null && !a.waiting)) return;
+    String text(String key) =>
+        e.data[key] is String ? e.data[key] as String : '';
+    final kind = a?.kind ?? text('kind');
+    final cameraId = a?.cameraId ?? e.cameraId;
+    final level = levelOf(
+      kind,
+      cameraId,
+      priority: a?.priority ?? (priority > 0 ? priority : null),
+    );
+    if (!level.audible) return;
+    final started =
+        a?.started ?? DateTime.tryParse(text('started_at'))?.toLocal();
+    final seconds = e.data['waiting_seconds'];
+    _raise(
+      EventAlert(
+        kind: kind,
+        cameraId: cameraId,
+        level: level,
+        at: e.at.toLocal(),
+        source: a?.source ?? text('source'),
+        alarmId: id,
+        waited: seconds is num
+            ? Duration(seconds: seconds.toInt())
+            : started == null
+            ? Duration.zero
+            : e.at.difference(started),
+      ),
+    );
+    if (a == null) return;
+    if (a.cameraId != 0 && _byId.containsKey(a.cameraId)) {
+      tileAlarm = a;
+      tileAlarmVersion++;
+    }
+    final popup = _popups[id];
+    if (popup != null) {
+      alarmPopup = AlarmPopup(
+        alarm: a,
+        message: popup.message,
+        rule: popup.rule,
+      );
+      alarmPopupVersion++;
     }
   }
 

@@ -1602,6 +1602,7 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
   void initState() {
     super.initState();
     widget.board.addListener(_onBoard);
+    widget.board.openedAlarm(widget.alarmId);
     widget.commands?._panel = this;
     _load();
   }
@@ -1613,11 +1614,23 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
       if (old.commands?._panel == this) old.commands!._panel = null;
       widget.commands?._panel = this;
     }
+    if (old.board != widget.board || old.alarmId != widget.alarmId) {
+      old.board
+        ..removeListener(_onBoard)
+        ..closedAlarm(old.alarmId);
+      widget.board
+        ..addListener(_onBoard)
+        ..openedAlarm(widget.alarmId);
+      _detail = null;
+      _load();
+    }
   }
 
   @override
   void dispose() {
-    widget.board.removeListener(_onBoard);
+    widget.board
+      ..removeListener(_onBoard)
+      ..closedAlarm(widget.alarmId);
     if (widget.commands?._panel == this) widget.commands!._panel = null;
     _note.dispose();
     _firstSnooze.dispose();

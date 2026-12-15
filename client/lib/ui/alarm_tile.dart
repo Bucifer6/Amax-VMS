@@ -181,8 +181,9 @@ class TileAlarmOverlay extends StatelessWidget {
 }
 
 /// The window a rule's alarm brings up: its message, the camera live
-/// when [video] is given, and Acknowledge.
-class AlarmPopupDialog extends StatelessWidget {
+/// when [video] is given, and Acknowledge. While it shows, the board
+/// counts the alarm as open, so its escalations don't sound again.
+class AlarmPopupDialog extends StatefulWidget {
   const AlarmPopupDialog({
     super.key,
     required this.board,
@@ -203,7 +204,39 @@ class AlarmPopupDialog extends StatelessWidget {
   final VoidCallback? onView;
 
   @override
+  State<AlarmPopupDialog> createState() => _AlarmPopupDialogState();
+}
+
+class _AlarmPopupDialogState extends State<AlarmPopupDialog> {
+  @override
+  void initState() {
+    super.initState();
+    widget.board.openedAlarm(widget.popup.alarm.id);
+  }
+
+  @override
+  void didUpdateWidget(AlarmPopupDialog old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board ||
+        old.popup.alarm.id != widget.popup.alarm.id) {
+      old.board.closedAlarm(old.popup.alarm.id);
+      widget.board.openedAlarm(widget.popup.alarm.id);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.board.closedAlarm(widget.popup.alarm.id);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final board = widget.board;
+    final popup = widget.popup;
+    final canAcknowledge = widget.canAcknowledge;
+    final video = widget.video;
+    final onView = widget.onView;
     final red = StateColors.read(context).alarm;
     return ListenableBuilder(
       listenable: board,
@@ -277,7 +310,7 @@ class AlarmPopupDialog extends StatelessWidget {
               TextButton(
                 onPressed: () {
                   Navigator.pop(context);
-                  onView!();
+                  onView();
                 },
                 child: const Text('View camera'),
               ),

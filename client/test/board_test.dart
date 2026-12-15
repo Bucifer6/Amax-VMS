@@ -531,6 +531,201 @@ void main() {
     board.dispose();
   });
 
+  group('an escalated alarm', () {
+    VmsEvent escalated(int cam, int id, String kind, {int priority = 3}) =>
+        alarmEv(
+          'alarm.escalated',
+          cam,
+          id,
+          kind,
+          extra: {
+            'priority': priority,
+            'escalations': 1,
+            'waiting_seconds': 360,
+          },
+        );
+
+    test(
+      'sounds again and comes back to its tile, with how long it waited',
+      () async {
+        final src = FakeSource();
+        final board = Board(src);
+        await board.start();
+        src.feed.add(alarmEv('alarm.started', 1, 3, 'tamper'));
+        await pumpEventQueue();
+        expect(board.alertVersion, 1);
+        expect(board.tileAlarmVersion, 1);
+        expect(board.alert!.waited, isNull);
+
+        src.feed.add(escalated(1, 3, 'tamper'));
+        await pumpEventQueue();
+        expect(board.alertVersion, 2);
+        expect(board.alert!.alarmId, 3);
+        expect(board.alert!.level, EventLevel.sound);
+        expect(board.alert!.waited, const Duration(minutes: 6));
+        expect(board.tileAlarmVersion, 2);
+        expect(board.tileAlarm!.id, 3);
+        expect(board.alarm(3)!.escalations, 1);
+        board.dispose();
+      },
+    );
+
+    test('brings a rule\'s pop-up window up again', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      src.feed.add(
+        alarmEv(
+          'alarm.started',
+          1,
+          4,
+          'rule',
+          extra: {'popup': true, 'message': 'Call 999', 'rule': 'Smoke'},
+        ),
+      );
+      await pumpEventQueue();
+      expect(board.alarmPopupVersion, 1);
+      src.feed.add(escalated(1, 4, 'rule'));
+      await pumpEventQueue();
+      expect(board.alarmPopupVersion, 2);
+      expect(board.alarmPopup!.alarm.id, 4);
+      expect(board.alarmPopup!.message, 'Call 999');
+      expect(board.alarmPopup!.rule, 'Smoke');
+      board.dispose();
+    });
+
+    test('says nothing while the user has it open', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      src.feed.add(
+        alarmEv(
+          'alarm.started',
+          1,
+          4,
+          'rule',
+          extra: {'popup': true, 'message': 'Call 999'},
+        ),
+      );
+      await pumpEventQueue();
+      board
+        ..openedAlarm(4)
+        ..openedAlarm(4);
+      board.closedAlarm(4);
+      expect(board.isOpen(4), isTrue);
+      src.feed.add(escalated(1, 4, 'rule'));
+      await pumpEventQueue();
+      expect(board.alertVersion, 1);
+      expect(board.tileAlarmVersion, 1);
+      expect(board.alarmPopupVersion, 1);
+      expect(board.alarm(4)!.escalations, 1, reason: 'still counted');
+
+      // Closed everywhere, the next escalation sounds.
+      board.closedAlarm(4);
+      expect(board.isOpen(4), isFalse);
+      src.feed.add(escalated(1, 4, 'rule'));
+      await pumpEventQueue();
+      expect(board.alertVersion, 2);
+      expect(board.alarmPopupVersion, 2);
+      board.dispose();
+    });
+
+    test('says nothing to users who don\'t hear alarms like it', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      // A door held open is shown, not sounded, by default.
+      src.feed.add(alarmEv('alarm.started', 1, 5, 'door_held'));
+      await pumpEventQueue();
+      expect(board.shownWaiting.map((a) => a.id), [5]);
+      final tiles = board.tileAlarmVersion;
+      src.feed.add(escalated(1, 5, 'door_held', priority: 2));
+      await pumpEventQueue();
+      expect(board.alertVersion, 0);
+      expect(board.tileAlarmVersion, tiles);
+      board.dispose();
+    });
+
+    test('says nothing once acknowledged or snoozed', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      src.feed.add(alarmEv('alarm.started', 1, 6, 'tamper'));
+      src.feed.add(alarmEv('alarm.started', 2, 7, 'tamper'));
+      await pumpEventQueue();
+      expect(board.alertVersion, 2);
+      src.feed.add(alarmEv('alarm.acknowledged', 1, 6, 'tamper'));
+      src.feed.add(
+        alarmEv(
+          'alarm.snoozed',
+          2,
+          7,
+          'tamper',
+          extra: {
+            'minutes': 15,
+            'until': DateTime.now()
+                .add(const Duration(minutes: 15))
+                .toUtc()
+                .toIso8601String(),
+          },
+        ),
+      );
+      // Escalations sent just before, that arrive after.
+      src.feed.add(escalated(1, 6, 'tamper'));
+      src.feed.add(escalated(2, 7, 'tamper'));
+      await pumpEventQueue();
+      expect(board.alertVersion, 2);
+      board.dispose();
+    });
+
+    test('of an alarm the board doesn\'t hold still sounds', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      src.feed.add(
+        alarmEv(
+          'alarm.escalated',
+          2,
+          9,
+          'input',
+          extra: {
+            'priority': 3,
+            'escalations': 4,
+            'started_at': DateTime.now()
+                .subtract(const Duration(hours: 2))
+                .toUtc()
+                .toIso8601String(),
+          },
+        ),
+      );
+      await pumpEventQueue();
+      expect(board.alertVersion, 1);
+      expect(board.alert!.cameraId, 2);
+      expect(board.alert!.kind, 'input');
+      expect(
+        board.alert!.waited!.inMinutes,
+        inInclusiveRange(119, 120),
+        reason: 'from its start, as the event gives no wait',
+      );
+      board.dispose();
+    });
+
+    test('isn\'t announced again when caught up after a refresh', () async {
+      final src = FakeSource();
+      final board = Board(src);
+      await board.start();
+      src.feed.add(alarmEv('alarm.started', 1, 3, 'tamper'));
+      await pumpEventQueue();
+      final load = board.refresh();
+      board.apply(escalated(1, 3, 'tamper'));
+      expect(board.alertVersion, 2);
+      await load;
+      // Applied again over the reload, quietly.
+      expect(board.alertVersion, 2);
+      board.dispose();
+    });
+  });
+
   test('choices limit events to cameras, groups and priority', () {
     const p = EventPrefs(
       kinds: {'person': EventLevel.popup},

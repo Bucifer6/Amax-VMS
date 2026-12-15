@@ -244,6 +244,37 @@ void main() {
     board.dispose();
   });
 
+  testWidgets('an escalation sounds again unless the alarm is open', (
+    tester,
+  ) async {
+    final board = Board(_Response()..alarmList = oneAlarm());
+    await pumpAlarms(tester, board);
+    // The alarm is open in the panel: the operator is on it already.
+    expect(board.isOpen(7), isTrue);
+    VmsEvent escalated(int n) => alarmEv(
+      'alarm.escalated',
+      1,
+      7,
+      'tamper',
+      extra: {'priority': 3, 'escalations': n, 'waiting_seconds': 360 * n},
+    );
+    board.apply(escalated(1));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('not acknowledged after'), findsNothing);
+
+    // Back on Live, the next one is announced.
+    await tester.tap(find.text('Live').first);
+    await tester.pumpAndSettle();
+    expect(board.isOpen(7), isFalse);
+    board.apply(escalated(2));
+    await tester.pump();
+    expect(
+      find.text('Tampering · Front · not acknowledged after 12 min'),
+      findsOneWidget,
+    );
+    board.dispose();
+  });
+
   testWidgets('leaving while older alarms load does not break the app', (
     tester,
   ) async {
