@@ -151,7 +151,7 @@ These keep less video, and ask:
 - removing someone else's bookmark (`DELETE /api/v1/bookmarks/{id}`), as a bookmark keeps the video it marks past the camera's retention;
 - deleting an incident that holds alarms or clips, whose video it keeps (`DELETE /api/v1/incidents/{id}`), and taking out an alarm or clip someone else added (`DELETE /api/v1/incidents/{id}/items/{item}`).
 
-What keeps as much video or more doesn't ask: renaming or moving a camera, keeping video longer, recording more of the week, more streams or all the time, and everyday work such as removing your own bookmarks or the video you added to an incident. Nor do a camera's own picture, stream and privacy settings, its motion detection, or rules: they change what is recorded or when an event is raised, not what is kept.
+What keeps as much video or more doesn't ask: renaming or moving a camera, keeping video longer, recording more of the week, more streams or all the time, and everyday work such as removing your own bookmarks or the video you added to an incident. Nor do a camera's own picture, stream and privacy settings, how far its picture is turned, its motion detection, or rules: they change what is recorded or when an event is raised, not what is kept.
 
 Without the password the answer is 403 with `"password_required": true` (and `"two_factor_required": true` with two-factor sign-in), and the app asks for it. Send it as `"password"` and `"code"` in the request's JSON body where the endpoint above says so, or in the `X-Confirm-Password` (base64url, so any text fits) and `X-Confirm-Code` headers, which every one of them takes; the user, camera, recording schedule, bookmark and incident endpoints and restore take only the headers, as their bodies hold other things. A wrong password or code counts as a failed sign-in and is recorded as `password.confirm_failed`. A new admin, or a user whose password an admin set, signs in afresh, which is why adding and changing users is guarded too: otherwise an old token could make a fresh session that skips every other check. With an app from v0.19.0 or before, which doesn't ask, sign out and in again first, then make the change within 10 minutes. An app from v0.19.1 asks for all of these when the server wants it.
 
@@ -184,7 +184,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `GET /api/v1/me/event-prefs` | viewer | Which events this user sees: `prefs` (`kinds` map of kind to `log`/`show`/`sound`/`popup`, `other`, `cameras`, `groups`, `min_priority` 0-4), `source` (`mine`, `role` or `built-in`) and `role_default` |
 | `PUT /api/v1/me/event-prefs`, `DELETE /api/v1/me/event-prefs` | viewer | Save this user's own choices; `DELETE` forgets them and goes back to the role default |
 | `GET/PUT /api/v1/event-prefs/defaults` `{"roles":{"operator":{...}},"reset_users":false}` | admin | Defaults per role; `reset_users` also clears the choices users of those roles made |
-| `GET /api/v1/cameras` | viewer | Lists cameras and their streams. Below admin, each camera leaves out what would let someone reach it around the server: `username`, `device_url`, `tls_fingerprint`, `firmware`, `serial`, and each stream's `rtsp_url` and `tls_fingerprint`. Viewers and operators watch through the server's own streams. A camera whose stored password can't be read has `"password_unreadable": true` (enter its password again) |
+| `GET /api/v1/cameras` | viewer | Lists cameras and their streams. Below admin, each camera leaves out what would let someone reach it around the server: `username`, `device_url`, `tls_fingerprint`, `firmware`, `serial`, and each stream's `rtsp_url` and `tls_fingerprint`. Viewers and operators watch through the server's own streams. A camera whose stored password can't be read has `"password_unreadable": true` (enter its password again). Every camera has `turn`, how far apps turn its picture: 0, 90, 180 or 270 degrees clockwise, 0 until an admin sets it (see [Turning the picture](#turning-the-picture)) |
 | `GET /api/v1/cameras/{id}` | viewer | One camera, with the same fields as in the list |
 | `GET /api/v1/media` | viewer | Where to watch: ports and one path per stream |
 | `POST /api/v1/cameras/discover` | admin | Lists ONVIF cameras that answer on the local network |
@@ -194,11 +194,12 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `PATCH /api/v1/cameras/{id}` | admin | Renames a camera or moves it to a group: `{"name": "North gate"}`, `{"group": "Head office/Car park"}`, or `{"group": ""}` for none (a group is names separated by `/`); also `{"recording_off": true}`, `{"retention_days": 7}` `{"keep_all_days": 2}` (keep all video 2 days, then only the minutes around alarms, motion, detections and bookmarks) and `{"record_schedule": {"days": [1,2,3,4,5], "from": "18:00", "to": "07:00"}}` (record only then; `null` for always). A change that keeps less video asks for your password again, in the headers (see [Asking for the password again](#asking-for-the-password-again)) |
 | `DELETE /api/v1/cameras/{id}` | admin | Removes a camera. Its recordings stay for the server's retention. Asks for your password again, in the headers, when it was recording or kept its video longer than that |
 | `GET /api/v1/cameras/{id}/snapshot` | viewer | A still picture from the camera (JPEG), for drawing zones or saving a picture; 502 when the camera can't give one |
-| `GET /api/v1/cameras/{id}/settings` | admin | The camera's own settings, read over ONVIF: `picture` and `picture_options`, `streams` (each encoder with its options), `lens` for a motorised lens, and its `web_page`. A part the camera can't give has `picture_error` or `streams_error` instead |
+| `GET /api/v1/cameras/{id}/settings` | admin | The camera's own settings, read over ONVIF: `picture` and `picture_options`, `streams` (each encoder with its options), `lens` for a motorised lens, picture rotation and IR lamp (see [Turning the picture](#turning-the-picture)), and its `web_page`. A part the camera can't give has `picture_error` or `streams_error` instead |
 | `PUT /api/v1/cameras/{id}/settings/picture` | admin | Change picture settings (`brightness`, `contrast`, `saturation`, `sharpness`, `ir_cut`, `wdr`, `wdr_level`, `backlight`, `exposure`, `focus`, `white_balance`, `stabilization`, `defog`, `tone`, `noise_reduction`) within the options the camera gives; 400 for a value outside them |
 | `PUT /api/v1/cameras/{id}/settings/streams/{token}` `{"width", "height", "frame_rate", "bitrate_kbps", "gop", "quality"}` | admin | Change one of the camera's encoders within its options; 404 for a stream the camera doesn't have |
 | `POST /api/v1/cameras/{id}/settings/focus` `{"action": "near"}` | admin | Move a motorised lens' focus: `near` or `far` until `stop`, or `auto` to focus once. A move stops by itself after 5 seconds, so a lost `stop` can't leave the lens at its end; send `near` or `far` again to keep going |
-| `PUT /api/v1/cameras/{id}/settings/orientation` `{"rotate": "ON", "degree": 180}` | admin | Turn the camera's picture, with a mode and angle from the lens' `rotate_modes` and `degrees` |
+| `PUT /api/v1/cameras/{id}/settings/orientation` `{"rotate": "ON", "degree": 180}` | admin | Turn the picture on the camera itself, over ONVIF: `OFF`, `ON` with an angle from the lens' `degrees`, or `AUTO` when `rotate_modes` offers it. 400 for one the camera doesn't offer; 502 with the lens' `rotate_problem` when its rotation can't be read. See [Turning the picture](#turning-the-picture) |
+| `PUT /api/v1/cameras/{id}/turn` `{"turn": 90}` | admin | Turn the camera's picture in the apps instead, for a camera that can't turn it itself: 0, 90, 180 or 270 degrees clockwise (400 for any other). Answers with the camera. Recording and streams carry on untouched, so it doesn't ask for your password again. Recorded as `camera.turn` (`camera 3 0° to 90°`); open apps get `camera.changed` |
 | `PUT /api/v1/cameras/{id}/settings/ir-lamp` `{"state": "Auto"}` | admin | Switch the IR lamp `On`, `Off` or `Auto` |
 | `GET /api/v1/cameras/{id}/device` | admin | The device's `address`, whether the server reaches it over HTTPS (`secure`), and its network cards (`network`); `error` when it can't be asked |
 | `POST /api/v1/cameras/{id}/reboot` | admin | Restarts the camera: `{"status": "restarting"}` |
@@ -308,6 +309,22 @@ Camera passwords are stored encrypted (AES-GCM) in `data/amaxvms.db`, with the k
 - **Avigilon H3A:** ONVIF must be enabled with an ONVIF user created in the camera's web page. It supports ONVIF Profile S with H.264 and MJPEG.
 - **Axis:** add an ONVIF user under System > Accounts > ONVIF accounts. Profile T cameras such as the P3268-LVE also offer H.265.
 - Camera clocks are kept on the server's time automatically: see [Camera clocks](#camera-clocks).
+
+### Turning the picture
+
+A camera mounted on its side, or upside down, can turn its picture in two ways.
+
+**On the camera, over ONVIF** (`PUT .../settings/orientation`). The camera then streams and records the picture turned. The settings' `lens` says what it offers:
+
+- `rotate` (`OFF`, `ON` or `AUTO`) and `degree`, how far it is turned now; `rotate_modes` and `degrees`, what it offers. `degrees` is sorted, each 1 to 359. A camera that offers `ON` without a list of angles turns its picture half way round, as ONVIF says, so it offers `[180]`; one turned `ON` without an angle shows `degree` 180.
+- `rotate_reboot` is true when the camera restarts to turn its picture, so its video stops while it starts again.
+- `rotate_problem` is empty when rotation is offered. Otherwise it says why not in a sentence, such as "The camera does not offer rotation over ONVIF." or "Could not read the camera's rotation: the camera did not answer in time." The rest of the lens is still read.
+
+The server asks the camera's Media service first and, when that offers no rotation, its Media2 service, which some cameras use for it alone; it changes the rotation through the one that offered it. It reads a list of angles given either way cameras give it: one number to each `Items`, as ONVIF has it, or all in one. A camera with several video source configurations has the one its first video profile (normally the main stream) uses turned; the other sensors of a multi-sensor camera are left as they are. The rest of that configuration, such as its lens description and scene orientation, is sent back as the camera gave it. A turn by 90 or 270 degrees changes the shape of the picture, and nothing on the server needs restarting for it. A camera that restarts its stream to turn, as many do, is picked up again and starts a new recording file. One that changes the picture in its running stream carries on in the same recording file until the next one starts, at most 10 minutes later (1 minute for cameras that record on events).
+
+Some makes, such as Axis and i-PRO, keep the rotation set in the camera's own web page apart from the ONVIF one. The app shows and changes the ONVIF setting, so a picture turned in the web page may show here as not turned. Turn it in one place only.
+
+**In the apps** (`PUT /api/v1/cameras/{id}/turn`), for a camera that can't turn its picture itself. The camera's `turn` (0, 90, 180 or 270 degrees clockwise) tells every app how to show its video. Recordings and exports stay as the camera sends them.
 
 ### Camera clocks
 
@@ -467,7 +484,7 @@ Someone limited to some cameras sees the problems and counts of their cameras, t
 | Event | When |
 | --- | --- |
 | `camera.added`, `camera.removed` | A camera is added or removed |
-| `camera.changed` | An admin renamed a camera or moved it to another group |
+| `camera.changed` | An admin renamed a camera, moved it to another group or changed another of its settings. A change to one thing says what in `data.what`, such as `privacy`, `network` or `turn` (with `data.turn`, how far apps turn its picture) |
 | `camera.online`, `camera.offline` | A camera's stream starts or stops arriving (checked every 3 seconds). A camera back within 20 seconds (a network blip) raises neither |
 | `recording.started`, `recording.stopped` | Recording of a stream starts or stops |
 | `recording.manual` | Someone started a camera recording by hand, or stopped it: `data.by` and `data.until` (empty when it stopped). Everyone who can see the camera gets it |

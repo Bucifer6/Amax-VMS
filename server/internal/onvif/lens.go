@@ -2,7 +2,10 @@ package onvif
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,11 +23,17 @@ type Lens struct {
 
 	// Rotate is the picture rotation mode (OFF, ON or AUTO) and Degree
 	// how far it is turned when ON; RotateModes and Degrees what the
-	// camera offers. Empty RotateModes means it can't be turned.
-	Rotate      string   `json:"rotate,omitempty"`
-	Degree      int      `json:"degree"`
-	RotateModes []string `json:"rotate_modes,omitempty"`
-	Degrees     []int    `json:"degrees,omitempty"`
+	// camera offers (see Rotation). Empty RotateModes means it can't be
+	// turned, and RotateProblem then says why in one plain sentence.
+	// RotateReboot is true when the camera restarts to turn its picture.
+	Rotate        string   `json:"rotate,omitempty"`
+	Degree        int      `json:"degree"`
+	RotateModes   []string `json:"rotate_modes,omitempty"`
+	Degrees       []int    `json:"degrees,omitempty"`
+	RotateReboot  bool     `json:"rotate_reboot"`
+	RotateProblem string   `json:"rotate_problem"`
+	// rotateErr is why the rotation could not be read, for the log.
+	rotateErr error
 
 	// IRLamp lists the IR lamp states the camera can be set to: On, Off,
 	// Auto. The camera does not say which one it is in.
@@ -84,12 +93,19 @@ func (c *Client) Lens(ctx context.Context, source string) Lens {
 			}
 		}
 	}
-	if r, err := c.Orientation(ctx); err == nil {
+	if r, err := c.Orientation(ctx); err != nil {
+		l.RotateProblem, l.rotateErr = RotationUnreadable+shortReason(err)+".", err
+	} else {
 		l.Rotate, l.Degree, l.RotateModes, l.Degrees = r.Mode, r.Degree, r.Modes, r.Degrees
+		l.RotateReboot, l.RotateProblem, l.rotateErr = r.Reboot, r.Problem, r.readErr
 	}
 	l.IRLamp = irLampStates(c.AuxCommands(ctx))
 	return l
 }
+
+// RotateError is why the camera's rotation could not be read, with the
+// camera's own words, for the server's log; nil when it was read.
+func (l Lens) RotateError() error { return l.rotateErr }
 
 // FocusMove moves the focus nearer (dir < 0) or further (dir > 0) until
 // FocusStop, or by one step on cameras that only move in steps. Auto
@@ -168,16 +184,52 @@ func (c *Client) FocusOnce(ctx context.Context, source string, wait time.Duratio
 
 // Rotation is a video source configuration's rotation and what the camera
 // allows for it.
+//
+// It is read over Media 1 and, when that offers no rotation, over Media2,
+// which some cameras use for it alone; SetOrientation writes it back
+// through the same service. A camera with several video source
+// configurations has its rotation read and set on the one its first
+// video profile streams from (the main stream), or else on one with that
+// profile's video source; configurations for other video sources, such
+// as the other sensors of a multi-sensor camera, are left as they are.
 type Rotation struct {
-	Mode    string
-	Degree  int
+	// Mode is OFF, ON or AUTO, and Degree how far the picture is turned
+	// when ON: 180 when the camera gives no angle, as ONVIF says.
+	Mode   string
+	Degree int
+	// Modes and Degrees are what the camera offers, OFF, ON and AUTO in
+	// that order; empty Modes means it can't turn its picture. Degrees
+	// is sorted, each 1 to 359; a camera that offers ON without a list of
+	// angles offers 180, as ONVIF says.
 	Modes   []string
 	Degrees []int
+	// Reboot is true when the camera restarts to turn its picture.
+	Reboot bool
+	// Problem says, in one plain sentence, why the camera's rotation is
+	// not offered; it is empty when it is.
+	Problem string
+	// Media2 is true when the rotation came from the camera's Media2
+	// service.
+	Media2 bool
+
+	service string // the media service it came from
+	listed  bool   // the camera listed its angles
+	readErr error  // why the camera's rotation options could not be read
 	raw     videoSourceConfig
 }
 
+// RotationNotOffered and RotationUnreadable begin Lens.RotateProblem; the
+// second is followed by a short reason.
+const (
+	RotationNotOffered = "The camera does not offer rotation over ONVIF."
+	RotationUnreadable = "Could not read the camera's rotation: "
+)
+
+var errNoSourceConfig = errors.New("the camera has no video source configuration")
+
 type videoSourceConfig struct {
 	Token       string `xml:"token,attr"`
+	ViewMode    string `xml:"ViewMode,attr"`
 	Name        string `xml:"Name"`
 	UseCount    int    `xml:"UseCount"`
 	SourceToken string `xml:"SourceToken"`
@@ -192,14 +244,74 @@ type videoSourceConfig struct {
 			Mode   string `xml:"Mode"`
 			Degree *int   `xml:"Degree"`
 		} `xml:"Rotate"`
+		// Others are the extension's other parts, such as the lens
+		// description and scene orientation, sent back as they came.
+		Others []rawElement `xml:",any"`
 	} `xml:"Extension"`
 }
 
-// Orientation reads the rotation of the camera's first video source
-// configuration (Media 1).
+// rotateOptions is a camera's tt:RotateOptions.
+type rotateOptions struct {
+	Reboot  string   `xml:"Reboot,attr"`
+	Modes   []string `xml:"Mode"`
+	Degrees *struct {
+		// tt:IntList repeats Items, one number each; some cameras put
+		// them all in one, apart by spaces. Both are read.
+		Items []string `xml:"Items"`
+	} `xml:"DegreeList"`
+	Extension *struct {
+		Reboot string `xml:"Reboot,attr"`
+	} `xml:"Extension"`
+}
+
+// Orientation reads the rotation of the camera's video source
+// configuration (see Rotation). It fails only when no configuration can
+// be read at all; Problem says why rotation is not offered otherwise.
 func (c *Client) Orientation(ctx context.Context) (Rotation, error) {
 	if c.mediaURL == "" {
 		return Rotation{}, fmt.Errorf("call Connect first")
+	}
+	prefer := c.streamingSource(ctx)
+	r1, opt1, err1 := c.readRotation(ctx, c.mediaURL, false, prefer)
+	if err1 == nil && opt1 == nil && len(r1.Modes) > 0 {
+		return r1, nil
+	}
+	// Some cameras offer rotation over Media2 only.
+	var r2 Rotation
+	opt2, err2 := error(nil), error(ErrNoMasks)
+	if m2, err := c.media2URL(ctx); err == nil {
+		r2, opt2, err2 = c.readRotation(ctx, m2, true, prefer)
+		if err2 == nil && opt2 == nil && len(r2.Modes) > 0 {
+			return r2, nil
+		}
+	}
+	out := r1
+	switch {
+	case err1 == nil:
+	case err2 == nil:
+		out = r2
+	default:
+		return Rotation{}, err1
+	}
+	switch {
+	case err1 == nil && opt1 == nil, err2 == nil && opt2 == nil:
+		// A service answered, and offered no rotation.
+		out.Problem = RotationNotOffered
+	case opt1 != nil:
+		out.Problem, out.readErr = RotationUnreadable+shortReason(opt1)+".", opt1
+	default:
+		out.Problem, out.readErr = RotationUnreadable+shortReason(opt2)+".", opt2
+	}
+	return out, nil
+}
+
+// readRotation reads the rotation from one media service (Media 1, or
+// Media2 when media2). err is why no configuration could be read, optErr
+// why the options could not be, with what the configuration says.
+func (c *Client) readRotation(ctx context.Context, service string, media2 bool, prefer func() (string, string)) (rot Rotation, optErr, err error) {
+	p := "trt"
+	if media2 {
+		p = "tr2"
 	}
 	var r struct {
 		Body struct {
@@ -208,18 +320,22 @@ func (c *Client) Orientation(ctx context.Context) (Rotation, error) {
 			} `xml:"GetVideoSourceConfigurationsResponse"`
 		} `xml:"Body"`
 	}
-	if err := c.call(ctx, c.mediaURL, true, `<trt:GetVideoSourceConfigurations/>`, &r); err != nil {
-		return Rotation{}, err
+	if err := c.call(ctx, service, true, `<`+p+`:GetVideoSourceConfigurations/>`, &r); err != nil {
+		return Rotation{}, nil, err
 	}
 	if len(r.Body.Resp.Configs) == 0 {
-		return Rotation{}, fmt.Errorf("camera has no video source configuration")
+		return Rotation{}, nil, errNoSourceConfig
 	}
-	v := r.Body.Resp.Configs[0]
-	out := Rotation{raw: v, Mode: "OFF"}
+	v := pickSourceConfig(r.Body.Resp.Configs, prefer)
+	rot = Rotation{raw: v, service: service, Media2: media2, Mode: "OFF"}
 	if v.Extension != nil && v.Extension.Rotate != nil {
-		out.Mode = strings.TrimSpace(v.Extension.Rotate.Mode)
+		if m := strings.ToUpper(strings.TrimSpace(v.Extension.Rotate.Mode)); m != "" {
+			rot.Mode = m
+		}
 		if d := v.Extension.Rotate.Degree; d != nil {
-			out.Degree = *d
+			rot.Degree = *d
+		} else if rot.Mode == "ON" {
+			rot.Degree = 180 // ON without an angle is half a turn
 		}
 	}
 	var o struct {
@@ -227,36 +343,152 @@ func (c *Client) Orientation(ctx context.Context) (Rotation, error) {
 			Resp struct {
 				O struct {
 					Extension *struct {
-						Rotate *struct {
-							Mode    []string `xml:"Mode"`
-							Degrees *struct {
-								Items string `xml:"Items"`
-							} `xml:"DegreeList"`
-						} `xml:"Rotate"`
+						Rotate *rotateOptions `xml:"Rotate"`
 					} `xml:"Extension"`
 				} `xml:"Options"`
 			} `xml:"GetVideoSourceConfigurationOptionsResponse"`
 		} `xml:"Body"`
 	}
-	req := `<trt:GetVideoSourceConfigurationOptions><trt:ConfigurationToken>` + xmlEscape(v.Token) +
-		`</trt:ConfigurationToken></trt:GetVideoSourceConfigurationOptions>`
-	if err := c.call(ctx, c.mediaURL, true, req, &o); err != nil {
-		return out, nil
+	req := `<` + p + `:GetVideoSourceConfigurationOptions><` + p + `:ConfigurationToken>` + xmlEscape(strings.TrimSpace(v.Token)) +
+		`</` + p + `:ConfigurationToken></` + p + `:GetVideoSourceConfigurationOptions>`
+	if err := c.call(ctx, service, true, req, &o); err != nil {
+		return rot, err, nil
 	}
 	if e := o.Body.Resp.O.Extension; e != nil && e.Rotate != nil {
-		out.Modes = trimAll(e.Rotate.Mode)
-		if e.Rotate.Degrees != nil {
-			for _, f := range strings.Fields(e.Rotate.Degrees.Items) {
-				if d, err := strconv.Atoi(f); err == nil {
-					out.Degrees = append(out.Degrees, d)
+		rot.offers(*e.Rotate)
+	}
+	return rot, nil, nil
+}
+
+// offers fills in what the camera's rotate options offer, tidied: modes
+// in upper case, OFF, ON then AUTO; angles 1 to 359, sorted, each once;
+// 180 for ON without angles. A camera that offers only OFF offers nothing.
+func (r *Rotation) offers(o rotateOptions) {
+	r.Reboot = xmlTrue(o.Reboot) || o.Extension != nil && xmlTrue(o.Extension.Reboot)
+	r.Modes, r.Degrees, r.listed = nil, nil, false
+	for _, want := range []string{"OFF", "ON", "AUTO"} {
+		for _, m := range o.Modes {
+			if strings.EqualFold(strings.TrimSpace(m), want) {
+				r.Modes = append(r.Modes, want)
+				break
+			}
+		}
+	}
+	if !slices.Contains(r.Modes, "ON") && !slices.Contains(r.Modes, "AUTO") {
+		r.Modes = nil
+		return
+	}
+	if !slices.Contains(r.Modes, "ON") {
+		return
+	}
+	if o.Degrees != nil {
+		for _, item := range o.Degrees.Items {
+			for _, f := range strings.Fields(item) {
+				if d, err := strconv.Atoi(f); err == nil && d >= 1 && d <= 359 && !slices.Contains(r.Degrees, d) {
+					r.Degrees = append(r.Degrees, d)
 				}
 			}
 		}
 	}
-	return out, nil
+	slices.Sort(r.Degrees)
+	r.listed = len(r.Degrees) > 0
+	if !r.listed {
+		r.Degrees = []int{180}
+	}
 }
 
-// SetOrientation turns the picture: mode OFF, ON (by degree) or AUTO.
+func xmlTrue(s string) bool {
+	s = strings.TrimSpace(s)
+	return s == "true" || s == "1"
+}
+
+// streamingSource returns, when first called, the video source
+// configuration and video source tokens of the camera's first video
+// profile, the one cameras stream their main stream on; "" when the
+// camera doesn't say.
+func (c *Client) streamingSource(ctx context.Context) func() (config, source string) {
+	asked := false
+	var config, source string
+	return func() (string, string) {
+		if asked {
+			return config, source
+		}
+		asked = true
+		var r struct {
+			Body struct {
+				Resp struct {
+					Profiles []struct {
+						Source *struct {
+							Token       string `xml:"token,attr"`
+							SourceToken string `xml:"SourceToken"`
+						} `xml:"VideoSourceConfiguration"`
+						Video *struct{} `xml:"VideoEncoderConfiguration"`
+					} `xml:"Profiles"`
+				} `xml:"GetProfilesResponse"`
+			} `xml:"Body"`
+		}
+		if c.call(ctx, c.mediaURL, true, `<trt:GetProfiles/>`, &r) != nil {
+			return "", ""
+		}
+		for _, video := range []bool{true, false} {
+			for _, p := range r.Body.Resp.Profiles {
+				if p.Source != nil && (!video || p.Video != nil) {
+					config, source = strings.TrimSpace(p.Source.Token), strings.TrimSpace(p.Source.SourceToken)
+					return config, source
+				}
+			}
+		}
+		return "", ""
+	}
+}
+
+// pickSourceConfig picks the configuration the camera streams from (see
+// streamingSource), else one with its video source, else the first. The
+// profiles are only asked for when there is more than one.
+func pickSourceConfig(configs []videoSourceConfig, prefer func() (string, string)) videoSourceConfig {
+	if len(configs) == 1 {
+		return configs[0]
+	}
+	config, source := prefer()
+	for _, v := range configs {
+		if config != "" && strings.TrimSpace(v.Token) == config {
+			return v
+		}
+	}
+	for _, v := range configs {
+		if source != "" && strings.TrimSpace(v.SourceToken) == source {
+			return v
+		}
+	}
+	return configs[0]
+}
+
+// shortReason says in a few plain words why a camera call failed, for
+// people: no addresses, camera messages or XML.
+func shortReason(err error) string {
+	var fault *FaultError
+	var nerr net.Error
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		return "the camera refused the saved username or password"
+	case errors.Is(err, ErrCertificateChanged):
+		return "the camera's certificate has changed"
+	case errors.Is(err, errNoSourceConfig):
+		return "the camera has no video source configuration"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &nerr) && nerr.Timeout():
+		return "the camera did not answer in time"
+	case errors.As(err, &fault):
+		return "the camera answered with an error"
+	case errors.As(err, &nerr):
+		return "the camera could not be reached"
+	}
+	return "the camera's answer could not be read"
+}
+
+// SetOrientation turns the picture: mode OFF, ON (by degree, one of those
+// Orientation offers) or AUTO, through the media service the rotation was
+// read from. An angle is sent only to a camera that listed its angles:
+// ON alone is half a turn.
 func (c *Client) SetOrientation(ctx context.Context, mode string, degree int) error {
 	r, err := c.Orientation(ctx)
 	if err != nil {
@@ -265,20 +497,47 @@ func (c *Client) SetOrientation(ctx context.Context, mode string, degree int) er
 	if len(r.Modes) == 0 {
 		return fmt.Errorf("the camera can't turn its picture")
 	}
-	v := r.raw
-	el := func(name, val string) string { return `<tt:` + name + `>` + val + `</tt:` + name + `>` }
-	rot := el("Mode", xmlEscape(mode))
-	if strings.EqualFold(mode, "ON") {
-		rot += el("Degree", strconv.Itoa(degree))
+	mode = strings.ToUpper(strings.TrimSpace(mode))
+	if !slices.Contains(r.Modes, mode) {
+		return fmt.Errorf("the camera does not offer rotation %q", mode)
 	}
-	req := `<trt:SetVideoSourceConfiguration><trt:Configuration token="` + xmlEscape(v.Token) + `">` +
-		el("Name", xmlEscape(v.Name)) + el("UseCount", strconv.Itoa(v.UseCount)) +
+	el := func(name, val string) string { return `<tt:` + name + `>` + val + `</tt:` + name + `>` }
+	rot := el("Mode", mode)
+	if mode == "ON" {
+		if !slices.Contains(r.Degrees, degree) {
+			return fmt.Errorf("the camera can't turn its picture %d°", degree)
+		}
+		if r.listed {
+			rot += el("Degree", strconv.Itoa(degree))
+		}
+	}
+	v := r.raw
+	p := "trt"
+	if r.Media2 {
+		p = "tr2"
+	}
+	var b strings.Builder
+	b.WriteString(`<` + p + `:SetVideoSourceConfiguration><` + p + `:Configuration token="` + xmlEscape(strings.TrimSpace(v.Token)) + `"`)
+	if v.ViewMode != "" {
+		b.WriteString(` ViewMode="` + xmlEscape(v.ViewMode) + `"`)
+	}
+	b.WriteString(`>` + el("Name", xmlEscape(v.Name)) + el("UseCount", strconv.Itoa(v.UseCount)) +
 		el("SourceToken", xmlEscape(strings.TrimSpace(v.SourceToken))) +
 		fmt.Sprintf(`<tt:Bounds x="%d" y="%d" width="%d" height="%d"/>`, v.Bounds.X, v.Bounds.Y, v.Bounds.Width, v.Bounds.Height) +
-		`<tt:Extension><tt:Rotate>` + rot + `</tt:Rotate></tt:Extension>` +
-		`</trt:Configuration><trt:ForcePersistence>true</trt:ForcePersistence></trt:SetVideoSourceConfiguration>`
+		`<tt:Extension><tt:Rotate>` + rot + `</tt:Rotate>`)
+	if v.Extension != nil {
+		for _, e := range v.Extension.Others {
+			e.write(&b, "")
+		}
+	}
+	b.WriteString(`</tt:Extension></` + p + `:Configuration>`)
+	if !r.Media2 {
+		// Media2 configurations are always kept.
+		b.WriteString(`<trt:ForcePersistence>true</trt:ForcePersistence>`)
+	}
+	b.WriteString(`</` + p + `:SetVideoSourceConfiguration>`)
 	var out struct{}
-	return c.call(ctx, c.mediaURL, true, req, &out)
+	return c.call(ctx, r.service, true, b.String(), &out)
 }
 
 // AuxCommands lists the camera's auxiliary commands, such as

@@ -136,7 +136,11 @@ type Camera struct {
 	// Analytics are the server's own analytics; nil means off.
 	Analytics *Analytics `json:"analytics"`
 	// Privacy holds areas hidden from operators; nil means none.
-	Privacy   *Privacy  `json:"privacy"`
+	Privacy *Privacy `json:"privacy"`
+	// Turn is how far apps turn the camera's picture, clockwise: 0, 90,
+	// 180 or 270 degrees, for a camera that can't turn it itself. It
+	// changes only how the video is shown, not what is recorded.
+	Turn      int       `json:"turn"`
 	Streams   []Stream  `json:"streams"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -275,6 +279,8 @@ func Open(dataDir string) (*Store, error) {
 		{"integrations", "last_message", "INTEGER"},
 		// How often a system that sends events must send something.
 		{"access_systems", "silent_minutes", "INTEGER NOT NULL DEFAULT 0"},
+		// How far apps turn a camera's picture (Camera.Turn).
+		{"cameras", "turn", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()
@@ -672,7 +678,7 @@ func (s *Store) DeleteCamera(ctx context.Context, id int64) error {
 func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, name, device_url, username, password_enc, manufacturer, model, firmware, serial, grp, recording_off, record_streams, retention_days, keep_all_days, record_schedule, record_template, analytics, privacy, created_at, tls_fingerprint, plain_video, location,
-		   record_mode, pre_event_seconds, post_event_seconds, record_mode_since
+		   record_mode, pre_event_seconds, post_event_seconds, record_mode_since, turn
 		 FROM cameras `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -683,7 +689,7 @@ func (s *Store) query(ctx context.Context, where string, args ...any) ([]Camera,
 		var enc, schedule, analytics, privacy string
 		var created, modeSince int64
 		if err := rows.Scan(&c.ID, &c.Name, &c.DeviceURL, &c.Username, &enc, &c.Manufacturer, &c.Model, &c.Firmware, &c.Serial, &c.Group, &c.RecordingOff, &c.RecordStreams, &c.RetentionDays, &c.KeepAllDays, &schedule, &c.RecordTemplate, &analytics, &privacy, &created, &c.TLSFingerprint, &c.PlainVideo, &c.Location,
-			&c.RecordMode, &c.PreEventSeconds, &c.PostEventSeconds, &modeSince); err != nil {
+			&c.RecordMode, &c.PreEventSeconds, &c.PostEventSeconds, &modeSince, &c.Turn); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -910,6 +916,28 @@ func (s *Store) SetStreamFormat(ctx context.Context, cameraID int64, profileToke
 		 WHERE camera_id = ? AND profile_token = ?`,
 		width, width, height, height, frameRate, frameRate, bitrateKbps, bitrateKbps, cameraID, profileToken)
 	return err
+}
+
+// ErrBadTurn means a turn other than 0, 90, 180 or 270 degrees.
+var ErrBadTurn = errors.New("turn must be 0, 90, 180 or 270")
+
+// ValidTurn reports whether apps can turn a picture by t degrees.
+func ValidTurn(t int) bool { return t == 0 || t == 90 || t == 180 || t == 270 }
+
+// SetCameraTurn sets how far apps turn a camera's picture (Camera.Turn)
+// and returns the camera as saved.
+func (s *Store) SetCameraTurn(ctx context.Context, id int64, turn int) (Camera, error) {
+	if !ValidTurn(turn) {
+		return Camera{}, ErrBadTurn
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE cameras SET turn = ? WHERE id = ?`, turn, id)
+	if err != nil {
+		return Camera{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Camera{}, ErrNotFound
+	}
+	return s.Camera(ctx, id)
 }
 
 // ReplaceCameraDevice points a camera at another device (a replacement

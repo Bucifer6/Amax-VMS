@@ -216,6 +216,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
 	mux.Handle("POST /api/v1/cameras/{id}/settings/focus", s.require(admin, s.cameraFocus))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/orientation", s.require(admin, s.setCameraOrientation))
+	mux.Handle("PUT /api/v1/cameras/{id}/turn", s.require(admin, s.putCameraTurn))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/ir-lamp", s.require(admin, s.setCameraIRLamp))
 	mux.Handle("GET /api/v1/cameras/{id}/device", s.require(admin, s.getDevice))
 	mux.Handle("POST /api/v1/cameras/{id}/reboot", s.require(admin, s.rebootDevice))

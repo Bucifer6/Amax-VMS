@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -191,6 +192,9 @@ func (s *Server) getCameraSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if l, ok := s.Settings.(CameraLens); ok {
 		if lens, err := l.Lens(ctx, cam); err == nil {
+			if err := lens.RotateError(); err != nil {
+				s.Log.Info("cannot read rotation", "camera", id, "err", err)
+			}
 			out["lens"] = lens
 		}
 	}
@@ -320,6 +324,7 @@ func (s *Server) setCameraOrientation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
+	body.Mode = strings.ToUpper(strings.TrimSpace(body.Mode))
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	lens, err := l.Lens(ctx, cam)
@@ -327,6 +332,13 @@ func (s *Server) setCameraOrientation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": cameraError(err, "give its rotation")})
 		return
 	}
+	if len(lens.RotateModes) == 0 && strings.HasPrefix(lens.RotateProblem, onvif.RotationUnreadable) {
+		s.Log.Info("cannot read rotation", "camera", cam.ID, "err", lens.RotateError())
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": lens.RotateProblem})
+		return
+	}
+	// The lens offers what ONVIF means: ON without a list of angles is
+	// 180, and AUTO only when the camera offers it.
 	degreeOK := body.Mode != "ON"
 	for _, d := range lens.Degrees {
 		degreeOK = degreeOK || d == body.Degree
