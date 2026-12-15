@@ -1915,34 +1915,92 @@ class ApiClient
   /// [TimeoutException]: a link that broke without either end noticing
   /// (a pulled cable, a Wi-Fi, VPN or relay drop, a server that lost
   /// power) otherwise stays open and silent for good.
+  ///
+  /// When the reader stops, the connection closes, also while it is still
+  /// being made, and whatever happens to it afterwards is nobody's error.
   @override
-  Stream<VmsEvent> events() async* {
-    final req = await _http.openUrl('GET', base.resolve('/api/v1/events'));
-    req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    final HttpClientResponse res;
-    try {
-      res = await req.close().timeout(eventsIdle);
-    } on TimeoutException {
-      req.abort();
-      rethrow;
+  Stream<VmsEvent> events() {
+    // Not a generator: one that stops while it waits for the answer never
+    // reads it, so the connection would stay open with nobody reading it,
+    // and a failure after that would be reported as nobody's.
+    HttpClientRequest? req;
+    StreamSubscription<VmsEvent>? read;
+    var stopped = false;
+    late final StreamController<VmsEvent> out;
+    void fail(Object e, StackTrace s) {
+      if (stopped || out.isClosed) return;
+      out.addError(e, s);
+      out.close();
     }
-    if (res.statusCode != 200) {
-      await res.drain<void>();
-      if (res.statusCode == 401) _refused('/api/v1/events');
-      throw ApiException(res.statusCode, 'Live events are not available.');
-    }
-    // Every piece read counts, the pings too, before the comments are
-    // taken out. Failing, or the caller stopping, ends the read, which
-    // closes the connection.
-    yield* parseSse(res.timeout(eventsIdle)).expand((m) {
-      try {
-        return [VmsEvent.fromJson(jsonDecode(m.data) as Map<String, dynamic>)];
-      } on FormatException {
-        // Skip anything that isn't an event.
-        return const <VmsEvent>[];
+
+    Future<void> open() async {
+      final r = req = await _http.openUrl(
+        'GET',
+        base.resolve('/api/v1/events'),
+      );
+      if (stopped) {
+        r.abort();
+        return;
       }
-    });
+      r.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      r.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final HttpClientResponse res;
+      try {
+        res = await r.close().timeout(eventsIdle);
+      } on TimeoutException {
+        r.abort();
+        rethrow;
+      }
+      if (stopped) {
+        r.abort();
+        return;
+      }
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        if (res.statusCode == 401) _refused('/api/v1/events');
+        throw ApiException(res.statusCode, 'Live events are not available.');
+      }
+      // Every piece read counts, the pings too, before the comments are
+      // taken out. Failing ends the read, which closes the connection.
+      read = parseSse(res.timeout(eventsIdle))
+          .expand((m) {
+            try {
+              return [
+                VmsEvent.fromJson(jsonDecode(m.data) as Map<String, dynamic>),
+              ];
+            } on FormatException {
+              // Skip anything that isn't an event.
+              return const <VmsEvent>[];
+            }
+          })
+          .listen(
+            out.add,
+            onError: (Object e, StackTrace s) {
+              read?.cancel();
+              fail(e, s);
+            },
+            onDone: out.close,
+          );
+    }
+
+    out = StreamController<VmsEvent>(
+      onListen: () async {
+        try {
+          await open();
+        } catch (e, s) {
+          fail(e, s);
+        }
+      },
+      onPause: () => read?.pause(),
+      onResume: () => read?.resume(),
+      onCancel: () {
+        stopped = true;
+        // Closes the connection, made or still being made.
+        req?.abort();
+        return read?.cancel();
+      },
+    );
+    return out.stream;
   }
 
   @override

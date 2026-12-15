@@ -30,7 +30,8 @@ class _Server {
   /// What the event stream does after its first event: 'silent' sends
   /// nothing more, 'ping' sends a comment every [pingEvery] for
   /// [pingFor], then ends; 'end' ends at once; 'no-headers' never sends
-  /// its headers at all.
+  /// its headers at all; 'late' sends its headers after 300 ms, then
+  /// does as 'silent'.
   String events = 'silent';
   Duration pingEvery = const Duration(milliseconds: 200);
   Duration pingFor = const Duration(seconds: 2);
@@ -54,13 +55,16 @@ class _Server {
             held.add(res);
             return;
           }
+          if (events == 'late') {
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+          }
           res.bufferOutput = false;
           res.headers.contentType = ContentType('text', 'event-stream');
           res.write(': connected\n\n');
           res.write(_event);
           await res.flush();
           switch (events) {
-            case 'silent':
+            case 'silent' || 'late':
               held.add(res);
               // Long after the app should have given up, see whether it
               // closed the connection: writing then fails.
@@ -217,6 +221,40 @@ void main() {
       // Reconnecting once the stream went quiet, then live again on the
       // new stream.
       expect(shown.take(2), [false, true]);
+    });
+  });
+
+  group('a live event stream given up while it opens', () {
+    test('closes its connection once it opens', () async {
+      final s = _Server()..events = 'late';
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't';
+      addTearDown(c.close);
+      // As a board that closes, or a fleet whose other server failed,
+      // before the answer came.
+      final sub = c.events().listen((_) {});
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      unawaited(sub.cancel());
+      await _until(() => s.hungUp > 0);
+      expect(s.hungUp, 1, reason: 'not left open with nobody reading it');
+    });
+
+    test('tells nobody when it fails afterwards', () async {
+      final s = _Server()..events = 'no-headers';
+      final base = await s.start();
+      addTearDown(s.stop);
+      final c = ApiClient(base, pinnedFingerprint: testFingerprint)
+        ..token = 't'
+        ..eventsIdle = const Duration(milliseconds: 300);
+      addTearDown(c.close);
+      final sub = c.events().listen((_) {});
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      unawaited(sub.cancel());
+      // Its time runs out after it was given up: that is no error of the
+      // app's, so nothing may report one.
+      await Future<void>.delayed(const Duration(milliseconds: 600));
     });
   });
 
