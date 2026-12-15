@@ -264,6 +264,28 @@ void main() {
       );
       await tester.pump();
       expect(find.bySemanticsLabel('Warehouse PIR, active'), findsOneWidget);
+
+      // Live events missed its return to normal: the icon reads it again.
+      maps.points_ = [
+        const Point(
+          id: 7,
+          integrationId: 1,
+          key: 'zone7',
+          name: 'Warehouse PIR',
+          kind: 'pir',
+        ),
+      ];
+      board.apply(
+        VmsEvent(
+          id: 'r',
+          type: 'events.resync',
+          at: DateTime.now(),
+          data: const {'missed': 5},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Warehouse PIR, active'), findsNothing);
+      expect(find.bySemanticsLabel('Warehouse PIR'), findsOneWidget);
       board.dispose();
     });
 

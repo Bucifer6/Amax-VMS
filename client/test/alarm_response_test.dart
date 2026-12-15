@@ -223,6 +223,27 @@ void main() {
     board.dispose();
   });
 
+  testWidgets('an open alarm reads its history again after missed events', (
+    tester,
+  ) async {
+    final board = Board(_Response()..alarmList = oneAlarm());
+    final src = await pumpAlarms(tester, board);
+    expect(find.text('Fence knocked'), findsNothing);
+    // A note came while the app fell behind, so its event never did.
+    src.notes.add('Fence knocked');
+    board.apply(
+      VmsEvent(
+        id: 'r',
+        type: 'events.resync',
+        at: DateTime.now(),
+        data: const {'missed': 40},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Fence knocked'), findsOneWidget);
+    board.dispose();
+  });
+
   testWidgets('leaving while older alarms load does not break the app', (
     tester,
   ) async {

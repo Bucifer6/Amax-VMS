@@ -300,6 +300,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
   /// starts elsewhere (after a reload), they no longer follow on from it.
   final List<Alarm> _older = [];
   DateTime? _olderFrom;
+  int _olderResync = 0;
   bool _loadingOlder = false;
   bool _noMore = false;
   String? _olderError;
@@ -447,6 +448,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
   Future<void> _loadOlder() async {
     final board = widget.board;
     final from = board.historyFrom;
+    final resync = board.resyncVersion;
     DateTime? before;
     for (final a in _older.isEmpty && from == null ? board.alarms : _older) {
       if (before == null || a.started.isBefore(before)) before = a.started;
@@ -467,7 +469,10 @@ class _AlarmsPageState extends State<AlarmsPage> {
       // The operator may have left the page while the server answered.
       if (!mounted) return;
       setState(() {
-        if (_older.isEmpty) _olderFrom = from;
+        if (_older.isEmpty) {
+          _olderFrom = from;
+          _olderResync = resync;
+        }
         _older.addAll(more);
         _noMore = more.isEmpty;
       });
@@ -545,8 +550,11 @@ class _AlarmsPageState extends State<AlarmsPage> {
         );
         _hiddenWaiting =
             board.unacknowledged.length - board.shownWaiting.length;
-        if (_older.isNotEmpty && _olderFrom != board.historyFrom) {
-          // The board reloaded: there may be a gap before the older ones.
+        if (_older.isNotEmpty &&
+            (_olderFrom != board.historyFrom ||
+                _olderResync != board.resyncVersion)) {
+          // The board reloaded: there may be a gap before the older ones,
+          // and after missed events they may have changed.
           _older.clear();
           _noMore = false;
         }

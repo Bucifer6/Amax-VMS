@@ -74,10 +74,36 @@ class TileItemsLayer extends StatefulWidget {
 class _TileItemsLayerState extends State<TileItemsLayer> {
   List<ActionButton> _buttons = const [];
   List<Point> _points = const [];
+  late int _resync = widget.board.resyncVersion;
 
   @override
   void initState() {
     super.initState();
+    widget.board.addListener(_onBoard);
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(TileItemsLayer old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board) {
+      old.board.removeListener(_onBoard);
+      widget.board.addListener(_onBoard);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.board.removeListener(_onBoard);
+    super.dispose();
+  }
+
+  /// Reads points again after live events missed some, as their states
+  /// may have changed unseen.
+  void _onBoard() {
+    if (widget.board.resyncVersion == _resync) return;
+    _resync = widget.board.resyncVersion;
+    _Catalogue.reset();
     _load();
   }
 

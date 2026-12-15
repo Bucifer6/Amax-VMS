@@ -361,6 +361,101 @@ void main() {
     board.dispose();
   });
 
+  test('events.resync reads everything again and tells open pages', () async {
+    final src = FakeSource();
+    final board = Board(src);
+    await board.start();
+    expect(src.cameraLoads, 1);
+    expect(board.alarms, isEmpty);
+    board.pointUpdates[4] = const Point(
+      id: 4,
+      integrationId: 1,
+      key: 'gate',
+      name: 'Gate',
+      kind: 'input',
+      state: 'active',
+    );
+    final before = (
+      incidents: board.incidentsVersion,
+      health: board.healthVersion,
+      doors: board.doorsVersion,
+      maps: board.mapsVersion,
+      audit: board.auditSettingsVersion,
+      history: board.historySettingsVersion,
+      alarm: board.historyVersion(7),
+    );
+    // Events the app missed: an alarm started and a camera came online.
+    src.alarmList = [
+      Alarm(id: 7, cameraId: 2, kind: 'input', started: DateTime.now()),
+    ];
+    src.st = const ServerStatus(
+      available: true,
+      streams: [
+        StreamStatus(
+          cameraId: 1,
+          role: 'hi',
+          online: true,
+          recording: true,
+          viewers: 0,
+        ),
+        StreamStatus(
+          cameraId: 2,
+          role: 'hi',
+          online: true,
+          recording: true,
+          viewers: 0,
+        ),
+      ],
+    );
+    src.feed.add(
+      VmsEvent(
+        id: 'r',
+        type: 'events.resync',
+        at: DateTime.now(),
+        data: const {'missed': 12},
+      ),
+    );
+    await pumpEventQueue();
+    expect(src.cameraLoads, 2);
+    expect(board.alarms.map((a) => a.id), [7]);
+    expect(board.shownWaiting.map((a) => a.id), [7]);
+    expect(board.tiles.map((t) => t.online), [true, true]);
+    expect(board.incidentsVersion, greaterThan(before.incidents));
+    expect(board.healthVersion, greaterThan(before.health));
+    expect(board.doorsVersion, greaterThan(before.doors));
+    expect(board.mapsVersion, greaterThan(before.maps));
+    expect(board.auditSettingsVersion, greaterThan(before.audit));
+    expect(board.historySettingsVersion, greaterThan(before.history));
+    expect(board.historyVersion(7), greaterThan(before.alarm));
+    expect(board.pointUpdates, isEmpty);
+    // Nothing is announced: the alarm is read, not new.
+    expect(board.alertVersion, 0);
+    expect(board.tileAlarmVersion, 0);
+    board.dispose();
+  });
+
+  test('an events.resync caught up after a refresh is not acted on twice', () {
+    final src = FakeSource();
+    final board = Board(src);
+    final load = board.refresh();
+    board.apply(
+      VmsEvent(
+        id: 'r',
+        type: 'events.resync',
+        at: DateTime.now(),
+        data: const {'missed': 3},
+      ),
+    );
+    return load.then((_) async {
+      await pumpEventQueue();
+      // The one asked for by the event, after the one already running;
+      // catching up on the event after the first adds no third.
+      expect(src.cameraLoads, 2);
+      expect(board.resyncVersion, 1);
+      board.dispose();
+    });
+  });
+
   test(
     'alarms: motion lights a camera, tampering waits for acknowledgement',
     () async {

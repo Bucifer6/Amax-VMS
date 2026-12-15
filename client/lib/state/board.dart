@@ -271,6 +271,10 @@ class Board extends ChangeNotifier {
   int auditSettingsVersion = 0;
   int? auditRetentionDays;
 
+  /// Goes up when an admin changes how long event history is kept, so an
+  /// open System tab shows it. Only admins get the event.
+  int historySettingsVersion = 0;
+
   /// The latest state of each point that changed since the board started,
   /// by point id; maps lay these over the points they loaded.
   final Map<int, Point> pointUpdates = {};
@@ -442,7 +446,7 @@ class Board extends ChangeNotifier {
   /// Goes up each time something happens to an alarm (it is taken,
   /// noted, acknowledged, resolved, snoozed, forwarded or escalated), so
   /// a page showing it reads its history again.
-  int historyVersion(int alarmId) => _history[alarmId] ?? 0;
+  int historyVersion(int alarmId) => (_history[alarmId] ?? 0) + resyncVersion;
   final Map<int, int> _history = {};
 
   void _changed(int alarmId) =>
@@ -810,14 +814,35 @@ class Board extends ChangeNotifier {
     _sub = null;
     if (_disposed) return;
     _retry = Timer(reconnectDelay(_drops++), () async {
-      // Catch up on anything missed while disconnected; the refresh tells
-      // the Incidents page and system health to reload too.
-      incident = null;
-      incidentsVersion++;
-      healthVersion++;
-      await refresh();
+      // Catch up on anything missed while disconnected.
+      await _missed();
       _listen();
     });
+  }
+
+  /// Goes up each time live events missed some: they came back after a
+  /// break, or the server said this app fell behind (events.resync). The
+  /// board then reads everything again, and pages that keep their own
+  /// state read theirs.
+  int resyncVersion = 0;
+
+  /// Reads cameras, status, alarms and choices again, and tells open
+  /// pages to read theirs: incidents, system health, doors, maps and
+  /// points, the audit log's and event history's settings, and an open
+  /// alarm's history.
+  Future<void> _missed() {
+    resyncVersion++;
+    incident = null;
+    incidentsVersion++;
+    healthVersion++;
+    doorsVersion++;
+    mapsVersion++;
+    auditSettingsVersion++;
+    historySettingsVersion++;
+    // Points may have changed unseen: maps and tiles read them again.
+    pointUpdates.clear();
+    _notify();
+    return refresh();
   }
 
   /// Updates state from one event.
@@ -909,6 +934,9 @@ class Board extends ChangeNotifier {
       case _ when quiet:
         // The rest only announce something; nothing to catch up on.
         break;
+      case 'events.resync':
+        // The server dropped events this app was too slow to take.
+        _missed();
       case 'alarm_settings.changed':
         _loadAlarmSettings().then((_) => _notify());
       case 'audit_settings.changed':
