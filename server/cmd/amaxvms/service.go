@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,6 +193,44 @@ func isLocalSystem(account string) bool {
 		return true
 	}
 	return false
+}
+
+// serviceAccountFor returns the account the Windows service is to run
+// as when it is installed or started, cur being the one it has and own
+// its own. A service on LocalSystem, as a new one and those installed by
+// earlier releases are, moves to own once give has given that account
+// dirs, its folders. If that fails it stays on LocalSystem, which can use
+// them already, and warn says why, so an upgrade still starts the server.
+// A service on its own account is given only the folders it didn't have
+// (had), and fails if one can't be given. An account an administrator
+// chose keeps its rights as they are.
+func serviceAccountFor(cur, own string, had, dirs []string, give func(...string) error, warn io.Writer) (string, error) {
+	switch {
+	case isLocalSystem(cur):
+		if err := give(dirs...); err != nil {
+			fmt.Fprintf(warn, "The service runs as LocalSystem for now: its folders could not be given to %s: %v\n", own, err)
+			return cur, nil
+		}
+		return own, nil
+	case strings.EqualFold(cur, own):
+		return cur, give(newFolders(had, dirs...)...)
+	}
+	return cur, nil
+}
+
+// newFolders returns those of dirs that are not in had, leaving out "".
+// Windows paths are the same whatever their case.
+func newFolders(had []string, dirs ...string) []string {
+	var out []string
+	for _, d := range dirs {
+		if d == "" || slices.ContainsFunc(had, func(h string) bool {
+			return h != "" && strings.EqualFold(filepath.Clean(h), filepath.Clean(d))
+		}) {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 // given reports whether flag name was on the command line.

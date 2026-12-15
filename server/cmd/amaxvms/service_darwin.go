@@ -62,7 +62,7 @@ func installService(exe, dataDir, recDir string, args []string) error {
 		if err := os.Chmod(d, 0o700); err != nil {
 			return err
 		}
-		if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, d); err != nil {
+		if err := giveTree(d); err != nil {
 			return err
 		}
 	}
@@ -243,7 +243,8 @@ func (systemService) Logs(dataDir string, lines int) (string, error) {
 // runs as. A service installed by a release before the server had an
 // account of its own still runs as root, which owns the path already, and
 // the account may not exist yet: it is made when the service moves to it
-// (Save and restart in the Admin Tool, or install).
+// (Save and restart in the Admin Tool, or install, which the installer
+// runs on an upgrade).
 func (systemService) Own(path string) error {
 	b, err := os.ReadFile(plistPath)
 	if errors.Is(err, os.ErrNotExist) {

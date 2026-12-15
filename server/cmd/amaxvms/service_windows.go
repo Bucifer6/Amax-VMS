@@ -187,7 +187,9 @@ func folderGrants(dir string) []string {
 
 // giveFolders gives the data and recordings folders to the service's
 // account. The account exists once the service does, so this comes after
-// the service is created and before it is moved to that account.
+// the service is created and before it is moved to that account. Giving
+// a folder goes through every file in it, which takes a while on a large
+// recordings disk, so a folder is given once.
 func giveFolders(dirs ...string) error {
 	for _, d := range dirs {
 		if d == "" {
@@ -200,6 +202,10 @@ func giveFolders(dirs ...string) error {
 	return nil
 }
 
+// installService sets the service up, or updates the one there, and
+// starts it. Installers run it on an upgrade too, so it keeps an account
+// an administrator chose, such as one with rights to a NAS share for the
+// recordings, and moves only a service on LocalSystem to its own account.
 func installService(exe, dataDir, recDir string, args []string) error {
 	args = append(args, "-log", filepath.Join(dataDir, "amaxvms.log"))
 	m, err := mgr.Connect()
@@ -212,38 +218,39 @@ func installService(exe, dataDir, recDir string, args []string) error {
 		Description:      "Records and serves the cameras of Amax VMS.",
 		StartType:        mgr.StartAutomatic,
 		DelayedAutoStart: true,
-		ServiceStartName: serviceAccount,
 		SidType:          windows.SERVICE_SID_TYPE_UNRESTRICTED,
 	}
+	// A new service starts out on LocalSystem and moves to its own
+	// account below, as one from an earlier release does: that account
+	// comes with the service, and must be given its folders first.
 	s, err := m.OpenService(serviceName)
-	created := false
 	if err != nil {
 		if s, err = m.CreateService(serviceName, exe, cfg, args...); err != nil {
 			return err
 		}
-		created = true
 	}
 	defer s.Close()
-	if err := giveFolders(dataDir, recDir); err != nil {
+	cur, err := s.Config()
+	if err != nil {
 		return err
 	}
-	if !created {
-		// Already installed: update it in place.
-		cur, err := s.Config()
-		if err != nil {
-			return err
-		}
-		cur.DisplayName, cur.Description, cur.StartType, cur.DelayedAutoStart = cfg.DisplayName, cfg.Description, cfg.StartType, cfg.DelayedAutoStart
-		// A service an administrator moved to an account of their
-		// choosing, such as one with rights to a NAS share for the
-		// recordings, keeps it; only LocalSystem gives way.
-		if isLocalSystem(cur.ServiceStartName) {
-			cur.ServiceStartName, cur.SidType = cfg.ServiceStartName, cfg.SidType
-		}
-		cur.BinaryPathName = commandLine(exe, args)
-		if err := s.UpdateConfig(cur); err != nil {
-			return err
-		}
+	// The folders it had, which its account has been given already.
+	var had []string
+	if words, err := windows.DecomposeCommandLine(cur.BinaryPathName); err == nil && len(words) > 0 {
+		c := serviceSettings(words[0], words[1:])
+		had = []string{c.DataDir, c.RecordingsDir}
+	}
+	account, err := serviceAccountFor(cur.ServiceStartName, serviceAccount, had, []string{dataDir, recDir}, giveFolders, os.Stderr)
+	if err != nil {
+		return err
+	}
+	if account != cur.ServiceStartName {
+		cur.ServiceStartName, cur.SidType = account, windows.SERVICE_SID_TYPE_UNRESTRICTED
+	}
+	cur.DisplayName, cur.Description, cur.StartType, cur.DelayedAutoStart = cfg.DisplayName, cfg.Description, cfg.StartType, cfg.DelayedAutoStart
+	cur.BinaryPathName = commandLine(exe, args)
+	if err := s.UpdateConfig(cur); err != nil {
+		return err
 	}
 	// Start again after a failure: after 5 s, then 10 s and 60 s.
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{
@@ -263,11 +270,11 @@ func installService(exe, dataDir, recDir string, args []string) error {
 	return s.Start()
 }
 
-// leaveLocalSystem moves a service installed by an earlier release, which
-// ran as LocalSystem, to its own account, giving that account its folders
-// first. The installer starts the service this way on an upgrade. A
-// service an administrator moved to another account is left alone, and on
-// any failure the service keeps the account it had.
+// leaveLocalSystem moves a service still on LocalSystem to its own
+// account when it is started, giving that account its folders first, as
+// install does; it stays on LocalSystem when they can't be given. A
+// service an administrator moved to another account is left alone, and
+// on any failure the service keeps the account it had.
 func leaveLocalSystem(s *mgr.Service) error {
 	cur, err := s.Config()
 	if err != nil {
@@ -283,10 +290,11 @@ func leaveLocalSystem(s *mgr.Service) error {
 	// With the recordings folder picked at first-run setup, as the
 	// service's command line doesn't name it.
 	c := serviceSettings(words[0], words[1:])
-	if err := giveFolders(c.DataDir, c.RecordingsDir); err != nil {
+	account, err := serviceAccountFor(cur.ServiceStartName, serviceAccount, nil, []string{c.DataDir, c.RecordingsDir}, giveFolders, os.Stderr)
+	if err != nil || account == cur.ServiceStartName {
 		return err
 	}
-	cur.ServiceStartName, cur.SidType = serviceAccount, windows.SERVICE_SID_TYPE_UNRESTRICTED
+	cur.ServiceStartName, cur.SidType = account, windows.SERVICE_SID_TYPE_UNRESTRICTED
 	return s.UpdateConfig(cur)
 }
 

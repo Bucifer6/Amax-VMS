@@ -50,7 +50,7 @@ func installService(exe, dataDir, recDir string, args []string) error {
 		if d == "" {
 			continue
 		}
-		if err := runCmd("chown", "-R", serviceUser+":"+serviceUser, d); err != nil {
+		if err := giveTree(d); err != nil {
 			return err
 		}
 	}

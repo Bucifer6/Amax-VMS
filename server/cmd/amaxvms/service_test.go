@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,53 @@ func TestIsLocalSystem(t *testing.T) {
 		if got := isLocalSystem(account); got != want {
 			t.Errorf("isLocalSystem(%q) = %v", account, got)
 		}
+	}
+}
+
+// Installing, as every upgrade does, moves a Windows service on
+// LocalSystem to its own account once that has its folders, and leaves
+// it on LocalSystem, still able to start, when they can't be given. A
+// service on its own account is given only new folders; one an
+// administrator moved to an account of their own is left alone.
+func TestServiceAccountFor(t *testing.T) {
+	const own = `NT SERVICE\amaxvms`
+	data, rec := `C:\ProgramData\Amax VMS`, `D:\Recordings`
+	for _, c := range []struct {
+		name     string
+		cur      string
+		had      []string
+		fail     bool
+		want     string
+		wantErr  bool
+		given    []string
+		warnings bool
+	}{
+		{"new or from an earlier release", "LocalSystem", nil, false, own, false, []string{data, rec}, false},
+		{"no account named is LocalSystem", "", []string{data}, false, own, false, []string{data, rec}, false},
+		{"its folders can't be given", "LocalSystem", nil, true, "LocalSystem", false, []string{data, rec}, true},
+		{"upgraded again", own, []string{strings.ToLower(data), rec}, false, own, false, nil, false},
+		{"given a new recordings folder", own, []string{data, `E:\Old`}, false, own, false, []string{rec}, false},
+		{"a new folder can't be given", own, []string{data}, true, own, true, []string{rec}, false},
+		{"an account the administrator chose", `CORP\svc-vms`, nil, false, `CORP\svc-vms`, false, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var given []string
+			give := func(dirs ...string) error {
+				given = append(given, dirs...)
+				if c.fail && len(dirs) > 0 {
+					return errors.New("access is denied")
+				}
+				return nil
+			}
+			var warn strings.Builder
+			got, err := serviceAccountFor(c.cur, own, c.had, []string{data, rec}, give, &warn)
+			if got != c.want || (err != nil) != c.wantErr || !slices.Equal(given, c.given) || (warn.Len() > 0) != c.warnings {
+				t.Errorf("account %q, err %v, given %q, warning %q", got, err, given, warn.String())
+			}
+			if c.warnings && !strings.Contains(warn.String(), "LocalSystem for now") {
+				t.Errorf("warning %q", warn.String())
+			}
+		})
 	}
 }
 

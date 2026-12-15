@@ -58,3 +58,59 @@ func TestPlistString(t *testing.T) {
 		t.Errorf("a root service's account: %q, %v", got, err)
 	}
 }
+
+// The installer runs install on an upgrade. For a daemon an earlier
+// release ran as root, that keeps its settings, read from its plist, and
+// writes a plist that runs it as the server's own account.
+func TestUpgradeMovesARootDaemonAndKeepsItsSettings(t *testing.T) {
+	old := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amaxvms.server</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/amaxvms/amaxvms</string>
+		<string>serve</string>
+		<string>-data</string>
+		<string>/Volumes/Data/Amax VMS</string>
+		<string>-listen</string>
+		<string>:8443</string>
+		<string>-retention-days</string>
+		<string>90</string>
+		<string>-recordings</string>
+		<string>/Volumes/Video/amaxvms</string>
+		<string>-log</string>
+		<string>/Volumes/Data/Amax VMS/amaxvms.log</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+`)
+	if owner, err := plistString(old, "UserName"); err != nil || owner != "" {
+		t.Fatalf("the old daemon's account: %q %v", owner, err)
+	}
+	words, err := plistArgs(old)
+	if err != nil || len(words) < 2 || words[1] != "serve" {
+		t.Fatalf("old arguments %q %v", words, err)
+	}
+	prev := words[1:]
+	fs, _, _, _, _, _, _ := installFlags()
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	args := reinstallArgs(fs, prev, parseServiceArgs("", prev).DataDir, "")
+	c := parseServiceArgs(words[0], args)
+	if c.DataDir != "/Volumes/Data/Amax VMS" || c.RecordingsDir != "/Volumes/Video/amaxvms" || c.Listen != ":8443" || c.RetentionDays != 90 {
+		t.Fatalf("settings after the upgrade %+v", c)
+	}
+	p := []byte(launchdPlist(words[0], c.DataDir, append(args, "-log", c.DataDir+"/amaxvms.log")))
+	if owner, err := plistString(p, "UserName"); err != nil || owner != serviceUser {
+		t.Errorf("the upgraded daemon runs as %q, %v", owner, err)
+	}
+	got, err := plistArgs(p)
+	if err != nil || strings.Count(strings.Join(got, " "), "-log") != 1 {
+		t.Errorf("upgraded arguments %q %v", got, err)
+	}
+}
