@@ -2487,7 +2487,10 @@ void main() {
 
 class _TwoFactor implements TwoFactorSource {
   @override
-  Future<TwoFactorSetup> setupTwoFactor(String password) async => (
+  Future<TwoFactorSetup> setupTwoFactor(
+    String password, {
+    String code = '',
+  }) async => (
     secret: 'K5XG2ZLTMFWGKYLNMF4HMZLTOVZWK4TT',
     uri: 'otpauth://totp/Amax%20VMS:john?secret=K5XG2ZLTMFWGKYLNMF4HMZLTOVZWK4TT&issuer=Amax+VMS',
   );

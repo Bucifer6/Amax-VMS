@@ -132,8 +132,10 @@ typedef TwoFactorSetup = ({String secret, String uri});
 /// The signed-in user's own two-factor sign-in.
 abstract interface class TwoFactorSource {
   /// Starts setting up, after checking the password. Nothing changes
-  /// until [enableTwoFactor] confirms a code.
-  Future<TwoFactorSetup> setupTwoFactor(String password);
+  /// until [enableTwoFactor] confirms a code. When two-factor sign-in is
+  /// already on, servers after 0.19.0 also want a [code] from the app in
+  /// use, and throw [TwoFactorRequired] without it; older ones ignore it.
+  Future<TwoFactorSetup> setupTwoFactor(String password, {String code = ''});
   Future<void> enableTwoFactor(String code);
   Future<void> disableTwoFactor(String code);
 }
@@ -1651,11 +1653,14 @@ class ApiClient
   );
 
   @override
-  Future<TwoFactorSetup> setupTwoFactor(String password) async {
+  Future<TwoFactorSetup> setupTwoFactor(
+    String password, {
+    String code = '',
+  }) async {
     final j = await _request(
       'POST',
       '/api/v1/me/two-factor/setup',
-      body: {'password': password},
+      body: {'password': password, if (code.isNotEmpty) 'code': code},
     );
     return (secret: j['secret'] as String, uri: j['uri'] as String);
   }

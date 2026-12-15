@@ -25,14 +25,23 @@ class TwoFactorDialog extends StatefulWidget {
 class _TwoFactorDialogState extends State<TwoFactorDialog> {
   final _password = TextEditingController();
   final _code = TextEditingController();
+  final _currentCode = TextEditingController();
+  final _currentCodeFocus = FocusNode();
   TwoFactorSetup? _setup;
   bool _busy = false;
+
+  /// Whether the server says two-factor sign-in is already on, as when it
+  /// was turned on from another device since this app looked: setting up
+  /// another app then needs a code from the one in use.
+  bool _replacing = false;
   String? _error;
 
   @override
   void dispose() {
     _password.dispose();
     _code.dispose();
+    _currentCode.dispose();
+    _currentCodeFocus.dispose();
     super.dispose();
   }
 
@@ -54,8 +63,20 @@ class _TwoFactorDialogState extends State<TwoFactorDialog> {
   String get _codeText => _code.text.replaceAll(' ', '');
 
   Future<void> _start() => _run(() async {
-    _setup = await widget.source.setupTwoFactor(_password.text);
+    try {
+      _setup = await widget.source.setupTwoFactor(
+        _password.text,
+        code: _replacing ? _currentCode.text.replaceAll(' ', '') : '',
+      );
+    } on TwoFactorRequired {
+      // The first time, it only says a code is needed: ask for it.
+      if (_replacing) rethrow;
+      _replacing = true;
+      _currentCodeFocus.requestFocus();
+      return;
+    }
     _password.clear();
+    _currentCode.clear();
   });
 
   Future<void> _turnOn() => _run(() async {
@@ -113,6 +134,25 @@ class _TwoFactorDialogState extends State<TwoFactorDialog> {
             autofillHints: const [AutofillHints.password],
             onSubmitted: (_) => _busy ? null : _start(),
           ),
+          if (_replacing) ...[
+            const SizedBox(height: 16),
+            const Text(
+              'Two-factor sign-in is already on for your account. To use '
+              'another app, enter a code from the one you use now.',
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('2fa-current-code'),
+              controller: _currentCode,
+              focusNode: _currentCodeFocus,
+              decoration: const InputDecoration(
+                labelText: 'Code from the app you use now',
+              ),
+              keyboardType: TextInputType.number,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              onSubmitted: (_) => _busy ? null : _start(),
+            ),
+          ],
         ],
         'Continue',
         _start,
