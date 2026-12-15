@@ -2832,7 +2832,63 @@ class MailSettings {
     passwordSet: j['password_set'] as bool? ?? false,
     from: j['from'] as String? ?? '',
   );
+
+  /// The server the password goes to, written as servers after 0.19.0
+  /// compare it: they send a saved password only to the host, port and
+  /// security it was typed for.
+  String get serverKey =>
+      '${endpointKey(_joinHostPort(host.trim(), '$port'))} $security';
 }
+
+/// [address] written one way, as servers after 0.19.0 compare where a
+/// saved password or key would go: the host in small letters without a
+/// trailing dot, and [defaultPort] when no port is written. The same
+/// server typed differently then counts as the same; another port does
+/// not.
+String endpointKey(String address, [String defaultPort = '']) {
+  final a = address.trim();
+  var (host, port) =
+      _splitHostPort(a) ??
+      (a.replaceAll(RegExp(r'^[\[\]]+|[\[\]]+$'), ''), defaultPort);
+  host = host.toLowerCase();
+  if (host.endsWith('.')) host = host.substring(0, host.length - 1);
+  return _joinHostPort(host, port);
+}
+
+/// A relay's [address] as servers after 0.19.0 compare it: without
+/// https:// or a trailing slash, on port 443 unless another is written.
+String relayKey(String address) {
+  var a = address.trim();
+  if (a.startsWith('https://')) a = a.substring('https://'.length);
+  if (a.endsWith('/')) a = a.substring(0, a.length - 1);
+  return a.isEmpty ? '' : endpointKey(a, '443');
+}
+
+/// Splits host:port as Go's net.SplitHostPort does, or null where it
+/// fails, such as for a host without a port.
+(String, String)? _splitHostPort(String hostport) {
+  final i = hostport.lastIndexOf(':');
+  if (i < 0) return null;
+  String host;
+  var j = 0, k = 0;
+  if (hostport.startsWith('[')) {
+    final end = hostport.indexOf(']');
+    if (end < 0 || end + 1 != i) return null;
+    host = hostport.substring(1, end);
+    j = 1;
+    k = end + 1;
+  } else {
+    host = hostport.substring(0, i);
+    if (host.contains(':')) return null;
+  }
+  if (hostport.indexOf('[', j) >= 0 || hostport.indexOf(']', k) >= 0) {
+    return null;
+  }
+  return (host, hostport.substring(i + 1));
+}
+
+String _joinHostPort(String host, String port) =>
+    host.contains(':') ? '[$host]:$port' : '$host:$port';
 
 /// The kinds of access control system, as the app names them.
 const accessKindLabels = {

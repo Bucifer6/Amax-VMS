@@ -1973,20 +1973,41 @@ class _RemoteDialog extends StatefulWidget {
 class _RemoteDialogState extends State<_RemoteDialog> {
   late final _address = TextEditingController(text: widget.current.address);
   final _key = TextEditingController();
-  bool _saving = false;
+  final _keyFocus = FocusNode();
+  bool _saving = false, _keyMissing = false;
   String? _error;
+
+  static const _why = 'The relay has changed, so enter its join key again.';
 
   @override
   void dispose() {
     _address.dispose();
     _key.dispose();
+    _keyFocus.dispose();
     super.dispose();
+  }
+
+  /// Whether the saved join key would go to another relay, or another
+  /// port, than it was typed for: servers after 0.19.0 refuse that unless
+  /// it is typed again.
+  bool get _keyAgain {
+    final c = widget.current;
+    final address = _address.text.trim();
+    return c.joinKeySet &&
+        c.address.isNotEmpty &&
+        address.isNotEmpty &&
+        relayKey(address) != relayKey(c.address);
   }
 
   Future<void> _save({bool off = false}) async {
     final address = off ? '' : _address.text.trim();
     if (!off && address.isEmpty) {
       setState(() => _error = 'Enter the relay address');
+      return;
+    }
+    if (!off && _keyAgain && _key.text.trim().isEmpty) {
+      setState(() => _keyMissing = true);
+      _keyFocus.requestFocus();
       return;
     }
     setState(() {
@@ -2022,6 +2043,8 @@ class _RemoteDialogState extends State<_RemoteDialog> {
           TextField(
             controller: _address,
             autofocus: true,
+            // The join key says when another relay needs it.
+            onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
               labelText: 'Relay address',
               hintText: 'relay.example.com',
@@ -2030,13 +2053,23 @@ class _RemoteDialogState extends State<_RemoteDialog> {
           ),
           const SizedBox(height: 12),
           TextField(
+            key: const ValueKey('relay-join-key'),
             controller: _key,
+            focusNode: _keyFocus,
             obscureText: true,
+            onChanged: (_) {
+              if (_keyMissing) setState(() => _keyMissing = false);
+            },
             decoration: InputDecoration(
-              labelText: 'Join key',
-              helperText: widget.current.joinKeySet
+              labelText: _keyAgain ? 'Join key (required)' : 'Join key',
+              helperText: _keyAgain
+                  ? _why
+                  : widget.current.joinKeySet
                   ? 'Leave empty to keep the saved key'
                   : 'From the relay\'s owner; empty if the relay is open',
+              helperMaxLines: 2,
+              errorText: _keyAgain && _keyMissing ? _why : null,
+              errorMaxLines: 2,
             ),
           ),
           if (_error != null) ...[

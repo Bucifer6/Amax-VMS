@@ -410,6 +410,8 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
     text: widget.current?.username ?? '',
   );
   final _password = TextEditingController();
+  final _passwordFocus = FocusNode();
+  bool _passwordMissing = false;
   late final _topics = TextEditingController(
     text: widget.current?.topics.join('\n') ?? '',
   );
@@ -457,7 +459,27 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
     for (final p in _patterns) {
       p.match.dispose();
     }
+    _passwordFocus.dispose();
     super.dispose();
+  }
+
+  /// Why the broker's saved password is needed again, or null: servers
+  /// after 0.19.0 send it only to the broker it was typed for, and only
+  /// with TLS if it was typed with TLS.
+  String? get _passwordAgain {
+    final c = widget.current;
+    if (c == null ||
+        _type != 'mqtt' ||
+        !c.passwordSet ||
+        // No user name clears the password.
+        _username.text.trim().isEmpty) {
+      return null;
+    }
+    if (endpointKey(_address.text) != endpointKey(c.address)) {
+      return 'The broker has changed, so enter its password again.';
+    }
+    if (c.tls && !_tls) return 'TLS is off now, so enter the password again.';
+    return null;
   }
 
   Future<void> _loadPreset() async {
@@ -505,6 +527,11 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
     final silent = _silentMinutes;
     if (silent == null) {
       setState(() => _error = silentMinutesProblem);
+      return;
+    }
+    if (_passwordAgain != null && _password.text.isEmpty) {
+      setState(() => _passwordMissing = true);
+      _passwordFocus.requestFocus();
       return;
     }
     setState(() {
@@ -674,6 +701,8 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
   List<Widget> _mqttFields() => [
     TextField(
       controller: _address,
+      // The password says when another broker needs it.
+      onChanged: (_) => setState(() {}),
       decoration: const InputDecoration(
         labelText: 'Broker address',
         hintText: 'broker.local:1883',
@@ -688,17 +717,28 @@ class _IntegrationDialogState extends State<IntegrationDialog> {
     ),
     TextField(
       controller: _username,
+      onChanged: (_) => setState(() {}),
       decoration: const InputDecoration(labelText: 'User name (optional)'),
     ),
     const SizedBox(height: 12),
     TextField(
+      key: const ValueKey('broker-password'),
       controller: _password,
+      focusNode: _passwordFocus,
       obscureText: true,
+      onChanged: (_) {
+        if (_passwordMissing) setState(() => _passwordMissing = false);
+      },
       decoration: InputDecoration(
-        labelText: 'Password',
-        helperText: widget.current?.passwordSet == true
-            ? 'Leave empty to keep the saved password'
-            : null,
+        labelText: _passwordAgain != null ? 'Password (required)' : 'Password',
+        helperText:
+            _passwordAgain ??
+            (widget.current?.passwordSet == true
+                ? 'Leave empty to keep the saved password'
+                : null),
+        helperMaxLines: 2,
+        errorText: _passwordMissing ? _passwordAgain : null,
+        errorMaxLines: 2,
       ),
     ),
     const SizedBox(height: 12),
