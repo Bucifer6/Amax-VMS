@@ -27,6 +27,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -569,19 +570,8 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 		if len(r.KeepAllDays) > 0 {
 			// Events matter only for these cameras' video, which goes
 			// back at most their retention.
-			var cams []int64
-			since, days := time.Time{}, 0
-			for id := range r.KeepAllDays {
-				cams = append(cams, id)
-				d := r.CameraDays[id]
-				if d <= 0 {
-					d = defaultDays
-				}
-				if days = max(days, d); d <= 0 {
-					days = -1 // kept until the disk is full: every alarm
-					break
-				}
-			}
+			cams, days := eventCameras(r, defaultDays)
+			since := time.Time{}
 			if days > 0 {
 				since = time.Now().AddDate(0, 0, -days)
 			}
@@ -606,6 +596,31 @@ func retentionPolicy(db *store.Store, defaultDays int) func(context.Context) (me
 		}
 		return r, nil
 	}
+}
+
+// eventCameras lists the cameras that keep all of their video only some
+// days, whose events' video retention must know, and how many days back
+// their events matter: the longest any of them keeps video, or 0 when
+// one keeps it until the disk is full, so every alarm counts.
+func eventCameras(r media.Retention, defaultDays int) ([]int64, int) {
+	cams := make([]int64, 0, len(r.KeepAllDays))
+	days, forever := 0, false
+	for id := range r.KeepAllDays {
+		cams = append(cams, id)
+		d := r.CameraDays[id]
+		if d <= 0 {
+			d = defaultDays
+		}
+		if d <= 0 {
+			forever = true
+		}
+		days = max(days, d)
+	}
+	slices.Sort(cams)
+	if forever {
+		days = 0
+	}
+	return cams, days
 }
 
 // lastUntil gives, by camera, when the last of its recording windows
