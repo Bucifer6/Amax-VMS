@@ -79,6 +79,53 @@ class FleetSite {
     by: b.by,
   );
 
+  /// A person or vehicle seen, with app-wide ids for it, its camera and
+  /// the classes it matches.
+  SeenObject seen(SeenObject o) => SeenObject(
+    id: global(o.id),
+    cameraId: global(o.cameraId),
+    kind: o.kind,
+    started: o.started,
+    ended: o.ended,
+    objectClass: o.objectClass,
+    colour: o.colour,
+    upper: o.upper,
+    lower: o.lower,
+    carrying: o.carrying,
+    match: o.match,
+    labels: [for (final l in o.labels) global(l)],
+  );
+
+  /// A taught class with app-wide ids. Classes from servers other than
+  /// home carry the server's name, as each server learns its own.
+  TaughtClass taughtClass(TaughtClass c) => TaughtClass(
+    id: global(c.id),
+    name: offset == 0 ? c.name : '$name: ${c.name}',
+    kind: c.kind,
+    positives: [for (final p in c.positives) global(p)],
+    negatives: [for (final n in c.negatives) global(n)],
+    accuracy: c.accuracy,
+    matches: c.matches,
+    by: c.by,
+  );
+
+  /// A record of external data with app-wide ids. Data from servers other
+  /// than home carries the server's name with its source's.
+  DataRecord record(DataRecord r) => DataRecord(
+    id: global(r.id),
+    at: r.at,
+    text: r.text,
+    sourceId: global(r.sourceId),
+    source: offset == 0 || r.source.isEmpty ? r.source : '$name: ${r.source}',
+    fields: r.fields,
+    cameras: [for (final c in r.cameras) global(c)],
+  );
+
+  DataSource dataSource(DataSource d) => DataSource(
+    id: global(d.id),
+    name: offset == 0 ? d.name : '$name: ${d.name}',
+  );
+
   /// A button with app-wide ids. Buttons from servers other than home
   /// carry the server's name, as two servers may both have an "Open gate".
   ActionButton button(ActionButton b) => ActionButton(
@@ -141,7 +188,8 @@ class FleetSource
         CameraDeviceSource,
         CameraNetworkSource,
         SetupSource,
-        BookmarkSource {
+        BookmarkSource,
+        ObjectSource {
   FleetSource(this.sites, {this.retryAfter = const Duration(seconds: 30)})
     : assert(sites.isNotEmpty),
       assert(sites.first.offset == 0);
@@ -434,7 +482,10 @@ class FleetSource
     );
   }
 
-  /// External data comes from the home server.
+  /// External data from every server, newest first, each asked with its
+  /// own ids. A source, a camera or [beforeId] picks the server it
+  /// belongs to; a source and a camera on different servers match
+  /// nothing.
   @override
   Future<List<DataRecord>> data({
     String query = '',
@@ -444,19 +495,136 @@ class FleetSource
     DateTime? before,
     int? beforeId,
     int limit = 200,
-  }) => _as<ActionSource>(home).data(
-    query: query,
-    sourceId: sourceId,
-    cameraId: cameraId,
-    after: after,
-    before: before,
-    beforeId: beforeId,
-    limit: limit,
-  );
+  }) async {
+    final one = [sourceId, cameraId, beforeId].nonNulls.map(siteOf).toSet();
+    if (one.length > 1) return const [];
+    Future<List<DataRecord>> ask(FleetSite s) => _as<ActionSource>(s).data(
+      query: query,
+      sourceId: sourceId == null ? null : s.local(sourceId),
+      cameraId: cameraId == null ? null : s.local(cameraId),
+      after: after,
+      before: before,
+      beforeId: beforeId == null ? null : s.local(beforeId),
+      limit: limit,
+    );
+    if (one.isNotEmpty) {
+      final s = one.single;
+      return [for (final r in await ask(s)) s.record(r)];
+    }
+    final merged = [
+      for (final (s, list) in await _all(ask))
+        for (final r in list) s.record(r),
+    ]..sort((a, b) => b.at.compareTo(a.at));
+    return merged.take(limit).toList();
+  }
+
+  /// Every server's data sources, with app-wide ids.
+  @override
+  Future<List<DataSource>> dataSources() async => [
+    for (final (s, list) in await _all(
+      (s) => _as<ActionSource>(s).dataSources(),
+    ))
+      for (final d in list) s.dataSource(d),
+  ];
+
+  // ---- ObjectSource: each server sees its own cameras' people and
+  // vehicles, and learns its own classes ----
+
+  /// People and vehicles from every server, or from the server of
+  /// [cameraId] or of the picture [like] (look-alikes are found among
+  /// that server's pictures). Best match first when any server ranks
+  /// them, else newest first.
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  }) async {
+    final one = [cameraId, like].nonNulls.map(siteOf).toSet();
+    if (one.length > 1) return const ObjectResults();
+    Future<ObjectResults> ask(FleetSite s) => _as<ObjectSource>(s).objects(
+      query: query,
+      cameraId: cameraId == null ? null : s.local(cameraId),
+      after: after,
+      limit: limit,
+      like: like == null ? null : s.local(like),
+    );
+    final all = one.isEmpty
+        ? await _all(ask)
+        : [(one.single, await ask(one.single))];
+    final ranked = all.any((r) => r.$2.ranked);
+    final found = [
+      for (final (s, r) in all)
+        for (final o in r.objects) s.seen(o),
+    ];
+    found.sort((a, b) {
+      final m = ranked ? b.match.compareTo(a.match) : 0;
+      return m != 0 ? m : b.started.compareTo(a.started);
+    });
+    // A word is ignored when no server understood it.
+    final ignored = [
+      for (final w in all.first.$2.ignored)
+        if (all.every((r) => r.$2.ignored.contains(w))) w,
+    ];
+    return ObjectResults(
+      objects: found.take(limit).toList(),
+      understood: all
+          .map((r) => r.$2.understood)
+          .firstWhere((u) => u.isNotEmpty, orElse: () => ''),
+      ignored: ignored,
+      freeText: all.any((r) => r.$2.freeText),
+      ranked: ranked,
+    );
+  }
 
   @override
-  Future<List<DataSource>> dataSources() =>
-      _as<ActionSource>(home).dataSources();
+  Future<Uint8List> objectPicture(int id) {
+    final s = siteOf(id);
+    return _as<ObjectSource>(s).objectPicture(s.local(id));
+  }
+
+  /// Every server's taught classes, with app-wide ids.
+  @override
+  Future<List<TaughtClass>> classes() async => [
+    for (final (s, list) in await _all((s) => _as<ObjectSource>(s).classes()))
+      for (final c in list) s.taughtClass(c),
+  ];
+
+  /// Teaches the server whose pictures the examples are: each server
+  /// learns from its own.
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) async {
+    final from = [...positives, ...negatives].map(siteOf).toSet();
+    if (from.length > 1) {
+      throw const ApiException(
+        400,
+        'Pick examples from one server: each server learns from its own '
+        'cameras’ pictures.',
+      );
+    }
+    final s = from.isEmpty ? home : from.single;
+    return s.taughtClass(
+      await _as<ObjectSource>(s).teachClass(
+        name: name,
+        kind: kind,
+        positives: [for (final p in positives) s.local(p)],
+        negatives: [for (final n in negatives) s.local(n)],
+      ),
+    );
+  }
+
+  @override
+  Future<void> deleteClass(int id) {
+    final s = siteOf(id);
+    return _as<ObjectSource>(s).deleteClass(s.local(id));
+  }
 
   // ---- BookmarkSource: each server keeps its own cameras' bookmarks ----
 

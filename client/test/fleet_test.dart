@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/fleet.dart';
@@ -12,7 +13,12 @@ import 'board_test.dart' show FakeSource, alarmEv;
 /// A server with tile actions, PTZ, action buttons and bookmarks,
 /// recording which ids it was asked about.
 class SiteSource extends FakeSource
-    implements TileActionSource, PtzSource, ActionSource, BookmarkSource {
+    implements
+        TileActionSource,
+        PtzSource,
+        ActionSource,
+        BookmarkSource,
+        ObjectSource {
   SiteSource(String prefix) {
     cams = [
       Camera(
@@ -106,9 +112,97 @@ class SiteSource extends FakeSource
   @override
   Future<void> deleteBookmark(int id) async => asked.add('unmark $id');
 
+  /// External data kept on this server, in its own ids.
+  List<DataRecord> records = const [];
+
+  @override
+  Future<List<DataRecord>> data({
+    String query = '',
+    int? sourceId,
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+    int? beforeId,
+    int limit = 200,
+  }) async {
+    asked.add('data ${sourceId ?? '-'} ${cameraId ?? '-'}');
+    return [
+      for (final r in records)
+        if ((sourceId == null || r.sourceId == sourceId) &&
+            (cameraId == null || r.cameras.contains(cameraId)))
+          r,
+    ];
+  }
+
+  @override
+  Future<List<DataSource>> dataSources() async => const [
+    DataSource(id: 1, name: 'Tills'),
+  ];
+
+  /// People and vehicles seen on this server, in its own ids.
+  List<SeenObject> seen = const [];
+  bool ranks = false;
+
+  @override
+  Future<ObjectResults> objects({
+    String query = '',
+    int? cameraId,
+    DateTime? after,
+    int limit = 200,
+    int? like,
+  }) async {
+    asked.add('objects ${cameraId ?? '-'} ${like ?? '-'}');
+    return ObjectResults(
+      objects: [
+        for (final o in seen)
+          if (cameraId == null || o.cameraId == cameraId) o,
+      ],
+      understood: 'red cars',
+      ignored: ['shiny', if (!ranks) 'hi-vis'],
+      ranked: ranks,
+      freeText: ranks,
+    );
+  }
+
+  @override
+  Future<Uint8List> objectPicture(int id) async {
+    asked.add('picture $id');
+    return Uint8List(0);
+  }
+
+  @override
+  Future<List<TaughtClass>> classes() async => const [
+    TaughtClass(id: 1, name: 'forklift', positives: [4]),
+  ];
+
+  @override
+  Future<TaughtClass> teachClass({
+    required String name,
+    String kind = '',
+    required List<int> positives,
+    List<int> negatives = const [],
+  }) async {
+    asked.add('teach $name $positives $negatives');
+    return TaughtClass(id: 2, name: name, positives: positives);
+  }
+
+  @override
+  Future<void> deleteClass(int id) async => asked.add('forget $id');
+
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
+
+SeenObject seenAt(int id, int camera, int minute, {double match = 0}) =>
+    SeenObject(
+      id: id,
+      cameraId: camera,
+      kind: 'vehicle',
+      started: DateTime(2026, 12, 1, 9, minute),
+      ended: DateTime(2026, 12, 1, 9, minute + 1),
+      match: match,
+      labels: const [1],
+    );
 
 void main() {
   late SiteSource a;
@@ -267,6 +361,119 @@ void main() {
     await fleet.deleteBookmark(3 * siteStride + 1);
     expect(b.asked.last, 'unmark 1');
     expect(a.asked, isEmpty);
+  });
+
+  test('external data comes from every server with its label', () async {
+    a.records = [
+      DataRecord(
+        id: 5,
+        at: DateTime(2026, 12, 1, 9),
+        text: 'Till 1 opened',
+        sourceId: 1,
+        source: 'Tills',
+        cameras: const [2],
+      ),
+    ];
+    b.records = [
+      DataRecord(
+        id: 5,
+        at: DateTime(2026, 12, 1, 10),
+        text: 'Plate AB12 CDE',
+        sourceId: 1,
+        source: 'Tills',
+        cameras: const [1],
+      ),
+    ];
+    final all = await fleet.data();
+    expect([for (final r in all) r.id], [3 * siteStride + 5, 5]);
+    expect(all.first.source, 'Depot: Tills');
+    expect(all.first.sourceId, 3 * siteStride + 1);
+    expect(all.first.cameras, [3 * siteStride + 1]);
+    expect(all.last.source, 'Tills');
+    expect(all.last.cameras, [2]);
+    expect((await fleet.data(limit: 1)).single.text, 'Plate AB12 CDE');
+
+    // A camera's data comes from its own server, asked in its own ids.
+    a.asked.clear();
+    b.asked.clear();
+    final one = await fleet.data(cameraId: 3 * siteStride + 1);
+    expect(one.single.text, 'Plate AB12 CDE');
+    expect(b.asked, ['data - 1']);
+    expect(a.asked, isEmpty);
+    expect(
+      (await fleet.data(sourceId: 3 * siteStride + 1)).single.id,
+      3 * siteStride + 5,
+    );
+    expect(b.asked.last, 'data 1 -');
+    // A source and a camera on different servers match nothing.
+    expect(await fleet.data(sourceId: 1, cameraId: 3 * siteStride + 1), []);
+
+    final sources = await fleet.dataSources();
+    expect(
+      [for (final d in sources) (d.id, d.name)],
+      [(1, 'Tills'), (3 * siteStride + 1, 'Depot: Tills')],
+    );
+  });
+
+  test('people and vehicles come from every server', () async {
+    a.seen = [seenAt(1, 1, 5), seenAt(2, 2, 20)];
+    b.seen = [seenAt(1, 2, 10)];
+    final r = await fleet.objects(query: 'red car');
+    // Newest first, with app-wide ids for each, its camera and classes.
+    expect([for (final o in r.objects) o.id], [2, 3 * siteStride + 1, 1]);
+    expect(r.objects[1].cameraId, 3 * siteStride + 2);
+    expect(r.objects[1].labels, [3 * siteStride + 1]);
+    expect(r.understood, 'red cars');
+    expect(r.ignored, ['shiny', 'hi-vis']);
+    expect(r.ranked, isFalse);
+    expect((await fleet.objects(limit: 2)).objects, hasLength(2));
+
+    // With free text on one server, best matches come first.
+    b
+      ..ranks = true
+      ..seen = [seenAt(1, 2, 0, match: 0.9)];
+    a.seen = [seenAt(1, 1, 30, match: 0.2)];
+    final best = await fleet.objects(query: 'hi-vis');
+    expect([for (final o in best.objects) o.id], [3 * siteStride + 1, 1]);
+    expect(best.ranked, isTrue);
+    expect(best.freeText, isTrue);
+    // A word one server understood was searched for.
+    expect(best.ignored, ['shiny']);
+
+    // A camera, or a picture's look-alikes, ask only its server.
+    a.asked.clear();
+    b.asked.clear();
+    await fleet.objects(cameraId: 3 * siteStride + 2);
+    await fleet.objects(like: 3 * siteStride + 1);
+    expect(b.asked, ['objects 2 -', 'objects - 1']);
+    expect(a.asked, isEmpty);
+    await fleet.objectPicture(3 * siteStride + 1);
+    expect(b.asked.last, 'picture 1');
+    expect(a.asked, isEmpty);
+  });
+
+  test('classes are taught to and forgotten on their own server', () async {
+    final classes = await fleet.classes();
+    expect(
+      [for (final c in classes) (c.id, c.name)],
+      [(1, 'forklift'), (3 * siteStride + 1, 'Depot: forklift')],
+    );
+    expect(classes.last.positives, [3 * siteStride + 4]);
+    final taught = await fleet.teachClass(
+      name: 'cage',
+      positives: [3 * siteStride + 1, 3 * siteStride + 2, 3 * siteStride + 3],
+      negatives: [3 * siteStride + 4],
+    );
+    expect(b.asked.last, 'teach cage [1, 2, 3] [4]');
+    expect(taught.id, 3 * siteStride + 2);
+    expect(taught.name, 'Depot: cage');
+    await expectLater(
+      fleet.teachClass(name: 'mixed', positives: [1, 2, 3 * siteStride + 3]),
+      throwsA(isA<ApiException>()),
+    );
+    expect(a.asked.where((x) => x.startsWith('teach')), isEmpty);
+    await fleet.deleteClass(3 * siteStride + 1);
+    expect(b.asked.last, 'forget 1');
   });
 
   test(

@@ -4,7 +4,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
-import 'api/client.dart' show BookmarkSource;
+import 'api/client.dart' show BookmarkSource, ObjectSource;
 import 'api/finder.dart';
 import 'screens/connect.dart';
 import 'screens/servers.dart';
@@ -206,9 +206,10 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     void Function(BuildContext context)? onServers,
   }) {
     final client = ws.home.client;
-    // Search looks through every server's bookmarks, each asked about its
-    // own cameras.
+    // Search looks through every server's bookmarks, people and vehicles,
+    // each asked about its own cameras.
     final BookmarkSource bookmarks = ws.fleet ?? client;
+    final ObjectSource objects = ws.fleet ?? client;
     return Builder(
       builder: (context) => HomeShell(
         key: ObjectKey(ws),
@@ -226,7 +227,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         actions: workspaceActions(ws),
         maps: client,
         bookmarks: bookmarks,
-        objects: client,
+        objects: objects,
         admin: client,
         onChangePassword: client.changePassword,
         twoFactor: client,
