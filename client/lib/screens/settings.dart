@@ -1215,10 +1215,15 @@ class _WebhookDialogState extends State<_WebhookDialog> {
   );
 }
 
-/// Asks for the current password and a new one, twice. Returns
-/// (current, new).
+/// Asks for the current password and a new one, twice, and with
+/// [twoFactor] the code from the user's authenticator app. Returns
+/// (current, new, code); the code is empty without two-factor sign-in.
 class ChangePasswordDialog extends StatefulWidget {
-  const ChangePasswordDialog({super.key});
+  const ChangePasswordDialog({super.key, this.twoFactor = false});
+
+  /// The user signs in with an authenticator app too, so changing the
+  /// password takes a code from it.
+  final bool twoFactor;
 
   @override
   State<ChangePasswordDialog> createState() => _ChangePasswordDialogState();
@@ -1228,6 +1233,7 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
   final _current = TextEditingController();
   final _new = TextEditingController();
   final _again = TextEditingController();
+  final _code = TextEditingController();
   String? _error;
 
   @override
@@ -1235,6 +1241,7 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
     _current.dispose();
     _new.dispose();
     _again.dispose();
+    _code.dispose();
     super.dispose();
   }
 
@@ -1247,11 +1254,15 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
     } else if (_new.text != _again.text) {
       err = 'The new passwords are not the same.';
     }
+    final code = widget.twoFactor ? _code.text.replaceAll(' ', '') : '';
+    if (err == null && widget.twoFactor && code.isEmpty) {
+      err = 'Enter the code from your authenticator app.';
+    }
     if (err != null) {
       setState(() => _error = err);
       return;
     }
-    Navigator.pop(context, (_current.text, _new.text));
+    Navigator.pop(context, (_current.text, _new.text, code));
   }
 
   @override
@@ -1278,6 +1289,19 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
             field(_current, 'Current password', first: true),
             field(_new, 'New password (at least 10 characters)'),
             field(_again, 'New password again'),
+            if (widget.twoFactor)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: TextField(
+                  controller: _code,
+                  keyboardType: TextInputType.number,
+                  autofillHints: const [AutofillHints.oneTimeCode],
+                  style: AmaxType.field,
+                  decoration: const InputDecoration(
+                    labelText: 'Code from your authenticator app',
+                  ),
+                ),
+              ),
             const Text('Your other devices will be signed out.'),
             if (_error != null) ...[
               const SizedBox(height: 8),

@@ -1173,12 +1173,22 @@ class ApiClient
   }
 
   /// Changes the user's own password. Every other session of theirs ends;
-  /// this client gets a new token and stays signed in.
-  Future<void> changePassword(String current, String newPassword) async {
+  /// this client gets a new token and stays signed in. Servers after
+  /// 0.19.0 also want the [code] from the authenticator app of a user
+  /// with two-factor sign-in: [TwoFactorRequired] says so.
+  Future<void> changePassword(
+    String current,
+    String newPassword, {
+    String code = '',
+  }) async {
     final j = await _request(
       'POST',
       '/api/v1/me/password',
-      body: {'current': current, 'new': newPassword},
+      body: {
+        'current': current,
+        'new': newPassword,
+        if (code.trim().isNotEmpty) 'code': code.trim(),
+      },
     );
     token = j['token'] as String;
   }

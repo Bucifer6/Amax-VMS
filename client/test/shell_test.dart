@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
-import 'package:amax_vms/api/client.dart' show ApiException;
+import 'package:amax_vms/api/client.dart' show ApiException, TwoFactorRequired;
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/cameras.dart' show openCamera;
 import 'package:amax_vms/screens/shell.dart';
@@ -676,6 +676,103 @@ void main() {
       find.text('Other devices are still signed in: database is locked'),
       findsOneWidget,
     );
+  });
+
+  // Servers after 0.19.0 want the code from a two-factor user's
+  // authenticator app to change their password.
+  group('changing your password', () {
+    late List<String> sent;
+
+    Future<void> open(WidgetTester tester, User user) async {
+      SharedPreferences.setMockInitialValues({});
+      setSize(tester, const Size(1400, 900));
+      final (board, views, _) = await setUpBoard();
+      sent = [];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: HomeShell(
+            board: board,
+            views: views,
+            user: user,
+            theme: ThemeChoice(),
+            onLogout: () {},
+            onChangePassword: (current, next, {code = ''}) async {
+              sent.add('$current/$next/${code.isEmpty ? '-' : code}');
+              if (code.isEmpty && (user.twoFactor || sent.length == 1)) {
+                throw const TwoFactorRequired(
+                  403,
+                  'enter the code from your authenticator app too',
+                );
+              }
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> change(WidgetTester tester, {String? code}) async {
+      await tester.tap(find.byTooltip('Account and settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change my password'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Current password'),
+        'old password',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'New password (at least 10 characters)'),
+        'new password 1',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'New password again'),
+        'new password 1',
+      );
+      final field = find.widgetWithText(
+        TextField,
+        'Code from your authenticator app',
+      );
+      expect(field, code == null ? findsNothing : findsOneWidget);
+      if (code != null) await tester.enterText(field, code);
+      await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('with two-factor sign-in it takes the code too', (
+      tester,
+    ) async {
+      await open(
+        tester,
+        const User(id: 1, username: 'john', role: 'admin', twoFactor: true),
+      );
+      await change(tester, code: '123 456');
+      expect(sent, ['old password/new password 1/123456']);
+      expect(find.text('Password changed.'), findsOneWidget);
+    });
+
+    testWidgets('without it there is no code to give', (tester) async {
+      await open(tester, viewer);
+      // The first answer says two-factor sign-in was turned on elsewhere.
+      await change(tester);
+      expect(
+        find.text(
+          'Password not changed: enter the code from your authenticator '
+          'app too',
+        ),
+        findsOneWidget,
+      );
+      ScaffoldMessenger.of(tester.element(find.byType(HomeShell)))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      // So the next try asks for it.
+      await change(tester, code: '654321');
+      expect(sent, [
+        'old password/new password 1/-',
+        'old password/new password 1/654321',
+      ]);
+      expect(find.text('Password changed.'), findsOneWidget);
+    });
   });
 }
 

@@ -483,6 +483,8 @@ void main() {
                 'restarting': false,
               }),
             );
+          case 'POST /api/v1/me/password':
+            res.write(jsonEncode({'token': 'n3w'}));
           case 'POST /api/v1/backup' when asked || wrong:
             refuse('make a backup');
           case 'POST /api/v1/backup':
@@ -581,6 +583,22 @@ void main() {
         '{"retention_days":30,"password":"right"}',
       );
       expect((await c.setHistorySettings(0)).followsVideo, isTrue);
+    });
+
+    test('a password change sends the authenticator code when given', () async {
+      await c.changePassword('old password', 'new password 1');
+      expect(
+        seen.last,
+        'POST /api/v1/me/password '
+        '{"current":"old password","new":"new password 1"}',
+      );
+      expect(c.token, 'n3w');
+      await c.changePassword('new password 1', 'new password 2', code: ' 1 ');
+      expect(
+        seen.last,
+        'POST /api/v1/me/password '
+        '{"current":"new password 1","new":"new password 2","code":"1"}',
+      );
     });
 
     test('user changes and a restore send the password in headers', () async {

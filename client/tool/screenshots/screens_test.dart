@@ -1522,7 +1522,7 @@ void main() {
           doors: _Doors(),
           reports: _Reports(),
           health: _Health(),
-          onChangePassword: (_, _) async {},
+          onChangePassword: (_, _, {code = ''}) async {},
         ),
       ),
     );

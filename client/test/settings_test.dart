@@ -692,15 +692,16 @@ void main() {
   });
 
   testWidgets('change password checks the new one twice', (tester) async {
-    (String, String)? got;
+    (String, String, String)? got;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (context) => TextButton(
-            onPressed: () async => got = await showDialog<(String, String)>(
-              context: context,
-              builder: (_) => const ChangePasswordDialog(),
-            ),
+            onPressed: () async =>
+                got = await showDialog<(String, String, String)>(
+                  context: context,
+                  builder: (_) => const ChangePasswordDialog(),
+                ),
             child: const Text('open'),
           ),
         ),
@@ -718,7 +719,47 @@ void main() {
     await tester.enterText(fields.at(2), 'new password 1');
     await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
     await tester.pumpAndSettle();
-    expect(got, ('old password', 'new password 1'));
+    // No code without two-factor sign-in.
+    expect(got, ('old password', 'new password 1', ''));
+  });
+
+  testWidgets('change password asks for the code with two-factor sign-in', (
+    tester,
+  ) async {
+    (String, String, String)? got;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async =>
+                got = await showDialog<(String, String, String)>(
+                  context: context,
+                  builder: (_) => const ChangePasswordDialog(twoFactor: true),
+                ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'old password');
+    await tester.enterText(fields.at(1), 'new password 1');
+    await tester.enterText(fields.at(2), 'new password 1');
+    await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Enter the code from your authenticator app.'),
+      findsOneWidget,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Code from your authenticator app'),
+      ' 123 456 ',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
+    await tester.pumpAndSettle();
+    expect(got, ('old password', 'new password 1', '123456'));
   });
 
   testWidgets('admins choose the cameras a user sees', (tester) async {
