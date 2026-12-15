@@ -1537,6 +1537,10 @@ class _LensBar extends StatefulWidget {
   State<_LensBar> createState() => _LensBarState();
 }
 
+/// How often a continuous focus move is sent again while near or far is
+/// held: the server stops one 5 seconds after the last.
+const focusRenewEvery = Duration(seconds: 3);
+
 class _LensBarState extends State<_LensBar> {
   Timer? _repeat;
   String _moving = '';
@@ -1573,13 +1577,16 @@ class _LensBarState extends State<_LensBar> {
     final lens = widget.lens!;
     setState(() => _moving = action);
     _guard(() => lens.cameraFocus(widget.cameraId, action));
-    if (widget.info.focusMove == 'relative') {
-      // Cameras that move in steps get another step while held.
-      _repeat = Timer.periodic(
-        const Duration(milliseconds: 400),
-        (_) => _guard(() => lens.cameraFocus(widget.cameraId, action)),
-      );
-    }
+    // Cameras that move in steps get another step while held. A
+    // continuous move is stopped by the server 5 seconds after the last
+    // one (in case the stop is lost), so it is sent again while held.
+    final every = widget.info.focusMove == 'relative'
+        ? const Duration(milliseconds: 400)
+        : focusRenewEvery;
+    _repeat = Timer.periodic(
+      every,
+      (_) => _guard(() => lens.cameraFocus(widget.cameraId, action)),
+    );
   }
 
   void _stop() {
