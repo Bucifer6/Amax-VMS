@@ -225,7 +225,7 @@ func (m *Manager) RunStorageGuard(ctx context.Context, interval time.Duration, m
 	defer t.Stop()
 	for {
 		m.guard(ctx, minFree, policy, report)
-		m.removeUnreadable(time.Now())
+		m.removeUnreadable(ctx, time.Now(), policy)
 		select {
 		case <-ctx.Done():
 			return

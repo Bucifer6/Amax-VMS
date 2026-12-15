@@ -470,6 +470,40 @@ func TestHealthStorageAndStreamProblems(t *testing.T) {
 	}
 }
 
+// Recordings the storage guard could not read, and unplayable ones a
+// bookmark kept, are kept, and System health says so (QUAL-1, INPUT-5).
+func TestHealthReportsKeptUnreadableRecordings(t *testing.T) {
+	ht := newHealthTest(t)
+	rec := ht.api.Media.RecordingsDir()
+	if ov := ht.overview(t, ht.op); strings.Contains(keys(ov.Problems), "storage.unchecked") || strings.Contains(keys(ov.Problems), "storage.set_aside") {
+		t.Fatalf("problems before: %q", keys(ov.Problems))
+	}
+	seg := filepath.Join(rec, "cam1_hi", "2026-12-15_11-00-00-000000Z.mp4")
+	since := time.Now().Add(-time.Hour)
+	ht.api.Media.NoteUncheckedForTests(seg, os.ErrPermission, since)
+	aside := filepath.Join(rec, media.UnplayableFolder, "cam2_hi", "2026-12-15_11-00-00-000000Z.mp4")
+	os.MkdirAll(filepath.Dir(aside), 0o700)
+	os.WriteFile(aside, []byte("cut off"), 0o600)
+
+	ov := ht.overview(t, ht.op)
+	var unchecked, setAside *HealthProblem
+	for i, p := range ov.Problems {
+		switch p.Key {
+		case "storage.unchecked":
+			unchecked = &ov.Problems[i]
+		case "storage.set_aside":
+			setAside = &ov.Problems[i]
+		}
+	}
+	if unchecked == nil || unchecked.Severity != SeverityWarning || !strings.Contains(unchecked.Detail, seg) || !strings.Contains(unchecked.Detail, "kept") ||
+		unchecked.Since == nil || !unchecked.Since.Equal(since.Round(time.Second)) && unchecked.Since.Sub(since).Abs() > time.Second {
+		t.Errorf("unchecked %+v", unchecked)
+	}
+	if setAside == nil || !strings.Contains(setAside.Detail, filepath.Join(rec, media.UnplayableFolder)) || !strings.Contains(setAside.Title, "moved aside") {
+		t.Errorf("set aside %+v", setAside)
+	}
+}
+
 // A problem is raised once it has lasted a minute, with a health.problem
 // event, and resolved with health.resolved when it clears. From the
 // first check on, the overview lists only raised problems.

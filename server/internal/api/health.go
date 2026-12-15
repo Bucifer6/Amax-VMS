@@ -3,7 +3,9 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -718,6 +720,24 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 			Detail: fmt.Sprintf("It moved %s further than the time that passed, so recordings would look older than they are. "+
 				"Old recordings are not deleted for now. Set the clock right. If the new time is right, "+
 				`an admin can choose "The new time is right" in System health, or restart the server.`, plainDuration(jump.By))})
+	}
+	if u := s.Media.UncheckedRecordings(); u.Count > 0 {
+		why := u.Err
+		var pe *fs.PathError
+		if errors.As(why, &pe) {
+			why = pe.Err
+		}
+		add(HealthProblem{Key: "storage.unchecked", Severity: SeverityWarning, Area: store.HealthStorage, began: u.Since,
+			Title: "Some recordings can't be read",
+			Detail: fmt.Sprintf("The server can't read %s, such as %s (%v), so it can't check that they play. They are kept, and checked again every minute. "+
+				"Check the disk, and that the server's account may read them.", plural(u.Count, "recording"), u.First, u.Err)})
+	}
+	if n, aside := s.Media.SetAsideRecordings(); n > 0 {
+		add(HealthProblem{Key: "storage.set_aside", Severity: SeverityWarning, Area: store.HealthStorage,
+			Title: "Recordings that can't be played were moved aside",
+			Detail: fmt.Sprintf("%s in a bookmark or an incident could not be played, and hid the recordings around them. "+
+				"They were moved to %s instead of being deleted, and are kept there. Keep them with the case if they are needed, then delete them.",
+				plural(n, "recording"), aside)})
 	}
 	dir := s.Media.RecordingsDir()
 	d, err := media.DiskSpace(dir)
