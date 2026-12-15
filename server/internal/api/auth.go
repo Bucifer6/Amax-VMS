@@ -488,8 +488,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 }
 
 // changePassword lets any user change their own password. It checks the
-// current one, ends every session the user had (on all devices), and
-// returns a new session token so this device stays signed in.
+// current one, and with two-factor sign-in a code from the app as
+// signing in does, ends every session the user had (on all devices), and
+// returns a new session token so this device stays signed in. That
+// session counts as a fresh sign-in for confirmIdentity, which is why it
+// needs the code: without it a stolen session and the password alone
+// would get past every step-up.
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.Token == "" {
@@ -504,6 +508,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Current string `json:"current"`
 		New     string `json:"new"`
+		// Code is the authenticator app's code, for users with two-factor
+		// sign-in. Without it they get 403 with two_factor_required.
+		Code string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -526,6 +533,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.internalError(w, "change password", err)
+		return
+	}
+	if u.TwoFactor && !s.checkOwnCode(w, r, check, u.ID, req.Code, "password.change_failed", "enter the code from your authenticator app too") {
 		return
 	}
 	if _, err := s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{Password: &req.New}); !s.userError(w, err) {
@@ -816,6 +826,9 @@ func (s *Server) MediaAuthHandler() http.Handler {
 // setupTwoFactor starts setting up two-factor sign-in for the signed-in
 // user, after checking their password. It returns the secret and the
 // otpauth link for a QR code; sign-in is unchanged until it is confirmed.
+// A user who has it on already needs a code from the app they use now
+// too, as for turning it off, so a stolen session and the password can't
+// swap in another phone.
 func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 	p := who(r)
 	if p.UserID == 0 {
@@ -829,12 +842,16 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 	defer check.done()
 	var req struct {
 		Password string `json:"password"`
+		// Code is a code from the authenticator app in use, needed to
+		// replace it.
+		Code string `json:"code"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	if _, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password); errors.Is(err, store.ErrBusy) {
+	u, err := s.Store.CheckPassword(r.Context(), p.Name, req.Password)
+	if errors.Is(err, store.ErrBusy) {
 		serverBusy(w)
 		return
 	} else if errors.Is(err, store.ErrBadLogin) {
@@ -845,12 +862,38 @@ func (s *Server) setupTwoFactor(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "two-factor setup", err)
 		return
 	}
+	if u.TwoFactor && !s.checkOwnCode(w, r, check, u.ID, req.Code, "2fa.setup_failed", "enter the code from the authenticator app you use now to replace it") {
+		return
+	}
 	secret, err := s.Store.StartTwoFactor(r.Context(), p.UserID)
 	if err != nil {
 		s.internalError(w, "two-factor setup", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"secret": secret, "uri": totp.URI("Amax VMS", p.Name, secret)})
+}
+
+// checkOwnCode checks the code from the signed-in user's authenticator
+// app before a change to their own sign-in. Without a code it answers 403
+// with two_factor_required and missing; a wrong one counts as a failed
+// attempt and is audited as action. It returns whether the code was
+// right.
+func (s *Server) checkOwnCode(w http.ResponseWriter, r *http.Request, check *signInCheck, userID int64, code, action, missing string) bool {
+	if strings.TrimSpace(code) == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": missing, "two_factor_required": true})
+		return false
+	}
+	switch err := s.Store.CheckCode(r.Context(), userID, code); {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrBadCode):
+		check.failed()
+		s.audit(r, "", action, "two-factor code")
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "two_factor_required": true})
+	default:
+		s.internalError(w, action, err)
+	}
+	return false
 }
 
 // enableTwoFactor turns on two-factor sign-in once a code shows the app
