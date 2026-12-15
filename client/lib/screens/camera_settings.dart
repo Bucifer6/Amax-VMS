@@ -8,6 +8,7 @@ import '../api/clocks.dart';
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/groups.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 import '../ui/ptz.dart';
 import '../ui/widgets.dart';
@@ -163,7 +164,13 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
     setState(() => _saving = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await edit(cam, change);
+      // Keeping less video may need the password again; cancelling it
+      // saves nothing and leaves the changes to save.
+      final done = await withIdentity(context, (password, code) async {
+        await edit(cam, change, password: password, code: code);
+        return true;
+      }, action: 'Save');
+      if (done == null) return;
       draft.saved();
       messenger.showSnackBar(
         const SnackBar(content: Text('Camera settings saved.')),

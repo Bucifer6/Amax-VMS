@@ -79,9 +79,11 @@ class FakeSetup implements SetupSource {
   Future<List<RecordingTemplate>> recordingTemplates() async => templates;
 
   @override
-  Future<List<int>> applyRecordingDefaults([
+  Future<List<int>> applyRecordingDefaults({
     List<int> cameras = const [],
-  ]) async {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     calls.add('defaults ${cameras.join(',')}');
     return cameras.isEmpty ? [1, 2] : cameras;
   }
@@ -99,6 +101,8 @@ class FakeSetup implements SetupSource {
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> t, {
     Map<String, String> reassign = const {},
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async {
     saves.add(
       [

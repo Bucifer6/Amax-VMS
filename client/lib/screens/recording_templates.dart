@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
-import '../ui/confirm_identity.dart' show sentence;
+import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 
 const _dayLetters = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -54,17 +54,26 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   /// Saves the schedules; true when the server took them. A refusal shows
-  /// the server's message, unless [rethrowInUse] passes a 409 on.
+  /// the server's message, unless [rethrowInUse] passes a 409 on. A change
+  /// that keeps less video may need the password again; cancelling it
+  /// saves nothing.
   Future<bool> _save(
     List<RecordingTemplate> next, {
     Map<String, String> reassign = const {},
     bool rethrowInUse = false,
   }) async {
     try {
-      final saved = await widget.setup.setRecordingTemplates(
-        next,
-        reassign: reassign,
+      final saved = await withIdentity(
+        context,
+        (password, code) => widget.setup.setRecordingTemplates(
+          next,
+          reassign: reassign,
+          confirmPassword: password,
+          confirmCode: code,
+        ),
+        action: 'Save',
       );
+      if (saved == null) return false;
       if (!mounted) return true;
       setState(() {
         _items = saved.templates;
@@ -117,8 +126,9 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
       );
       if (ok != true || !mounted) return;
       try {
-        await _save(rest, rethrowInUse: true);
-        if (mounted) _snack('Removed “${t.name}”.');
+        if (await _save(rest, rethrowInUse: true) && mounted) {
+          _snack('Removed “${t.name}”.');
+        }
         return;
       } on ApiException catch (e) {
         // Cameras this page didn't know of use it: the server names them.
@@ -182,12 +192,18 @@ class _RecordingTemplatesTabState extends State<RecordingTemplatesTab> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     try {
-      final done = await widget.setup.applyRecordingDefaults([
-        for (final c in cams) c.id,
-      ]);
-      if (mounted) {
+      final done = await withIdentity(
+        context,
+        (password, code) => widget.setup.applyRecordingDefaults(
+          cameras: [for (final c in cams) c.id],
+          confirmPassword: password,
+          confirmCode: code,
+        ),
+        action: 'Record on motion',
+      );
+      if (done != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(

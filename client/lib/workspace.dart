@@ -234,12 +234,20 @@ VmsActions workspaceActions(Workspace ws) {
     );
   }
 
-  Future<void> update(int cameraId, CameraEdit e, {bool own = false}) {
+  Future<void> update(
+    int cameraId,
+    CameraEdit e, {
+    bool own = false,
+    String password = '',
+    String code = '',
+  }) {
     final r = ws.route(cameraId);
     final a = e.analytics;
     final other = board.cameras.where((c) => c.id == cameraId).firstOrNull;
     return r.client.updateCamera(
       r.id,
+      confirmPassword: password,
+      confirmCode: code,
       recordTemplate: e.recordTemplate,
       name: own ? e.name : null,
       group: own ? e.group : null,
@@ -294,9 +302,13 @@ VmsActions workspaceActions(Workspace ws) {
         if (empty != null) views.place(empty, added.id);
       }
     },
-    removeCamera: (camera) async {
+    removeCamera: (camera, {password = '', code = ''}) async {
       final r = ws.route(camera.id);
-      await r.client.deleteCamera(r.id);
+      await r.client.deleteCamera(
+        r.id,
+        confirmPassword: password,
+        confirmCode: code,
+      );
       await board.refresh();
     },
     ptz: ws.fleet ?? home,
@@ -308,8 +320,8 @@ VmsActions workspaceActions(Workspace ws) {
     recordTemplates: () async => [
       for (final t in await home.recordingTemplates()) t.name,
     ],
-    editCamera: (camera, e) async {
-      await update(camera.id, e, own: true);
+    editCamera: (camera, e, {password = '', code = ''}) async {
+      await update(camera.id, e, own: true, password: password, code: code);
       if (e.privacy case final zones?) {
         final r = ws.route(camera.id);
         await r.client.setPrivacy(r.id, zones);
@@ -321,7 +333,12 @@ VmsActions workspaceActions(Workspace ws) {
         final other = board.cameras.where((c) => c.id == id).firstOrNull;
         if (other == null) continue;
         try {
-          await update(id, e);
+          await update(id, e, password: password, code: code);
+        } on PasswordRequired {
+          // Keeping less video on another camera needs the password too:
+          // the save asks for it and runs again, which changes nothing
+          // already saved.
+          rethrow;
         } catch (_) {
           failed.add(other.name.isEmpty ? 'Camera $id' : other.name);
         }

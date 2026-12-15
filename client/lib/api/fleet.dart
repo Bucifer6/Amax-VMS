@@ -1027,17 +1027,27 @@ class FleetSource
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> templates, {
     Map<String, String> reassign = const {},
-  }) =>
-      _as<SetupSource>(home)
-          .setRecordingTemplates(templates, reassign: reassign);
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _as<SetupSource>(home).setRecordingTemplates(
+    templates,
+    reassign: reassign,
+    confirmPassword: confirmPassword,
+    confirmCode: confirmCode,
+  );
 
   @override
-  Future<List<int>> applyRecordingDefaults([
+  Future<List<int>> applyRecordingDefaults({
     List<int> cameras = const [],
-  ]) async {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     if (cameras.isEmpty) {
       final all = await _all(
-        (s) => _as<SetupSource>(s).applyRecordingDefaults(),
+        (s) => _as<SetupSource>(s).applyRecordingDefaults(
+          confirmPassword: confirmPassword,
+          confirmCode: confirmCode,
+        ),
       );
       return [
         for (final (s, ids) in all)
@@ -1051,7 +1061,12 @@ class FleetSource
           if (s.owns(id)) s.local(id),
       ];
       if (mine.isEmpty) continue;
-      for (final id in await _as<SetupSource>(s).applyRecordingDefaults(mine)) {
+      final done = await _as<SetupSource>(s).applyRecordingDefaults(
+        cameras: mine,
+        confirmPassword: confirmPassword,
+        confirmCode: confirmCode,
+      );
+      for (final id in done) {
         out.add(s.global(id));
       }
     }

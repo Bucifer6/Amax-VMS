@@ -68,7 +68,9 @@ void main() {
         home: CameraSettingsPage(
           board: b,
           cameraId: 1,
-          actions: VmsActions(editCamera: (c, e) async => saved = e),
+          actions: VmsActions(
+            editCamera: (c, e, {password = '', code = ''}) async => saved = e,
+          ),
         ),
       ),
     );
@@ -122,7 +124,9 @@ void main() {
           board: b,
           cameraId: 1,
           initialTab: CameraSettingsTab.network,
-          actions: VmsActions(editCamera: (c, e) async {}),
+          actions: VmsActions(
+            editCamera: (c, e, {password = '', code = ''}) async {},
+          ),
         ),
       ),
     );

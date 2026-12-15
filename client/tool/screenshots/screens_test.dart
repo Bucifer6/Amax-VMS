@@ -981,8 +981,8 @@ VmsActions _actions() => VmsActions(
   recordings: (context, camera, stream, {at}) {},
   ptz: FakePtz(),
   addCamera: (_) {},
-  removeCamera: (_) async {},
-  editCamera: (_, _) async {},
+  removeCamera: (_, {password = '', code = ''}) async {},
+  editCamera: (_, _, {password = '', code = ''}) async {},
 );
 
 Future<void> _precache(WidgetTester tester) async {
@@ -1464,7 +1464,7 @@ void main() {
               initialTab: tab,
               templates: const ['Office hours'],
               actions: VmsActions(
-                editCamera: (c, e) async {},
+                editCamera: (c, e, {password = '', code = ''}) async {},
                 video: _actions().video,
                 ptz: FakePtz(),
               ),

@@ -723,6 +723,12 @@ abstract interface class SetupSource {
   /// Named weekly recording plans cameras pick.
   Future<List<RecordingTemplate>> recordingTemplates();
 
+  // Recording schedules and camera changes can keep less video: servers
+  // after 0.19.0 may want the admin's password again for them, as
+  // [confirmPassword], and the code from their authenticator app as
+  // [confirmCode] with two-factor sign-in, unless they signed in moments
+  // ago. [PasswordRequired] says so; run them with withIdentity.
+
   /// Replaces them all. A schedule keeps its cameras when renamed, by its
   /// id. Removing one that cameras use is refused (409, naming them)
   /// unless [reassign] says where they go, by the removed schedule's
@@ -730,12 +736,18 @@ abstract interface class SetupSource {
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> templates, {
     Map<String, String> reassign = const {},
+    String confirmPassword = '',
+    String confirmCode = '',
   });
 
   /// Puts cameras (all when [cameras] is empty) on the recording
   /// defaults: record on motion, main stream only, the server's motion
   /// detection on. Returns the cameras changed.
-  Future<List<int>> applyRecordingDefaults([List<int> cameras = const []]);
+  Future<List<int>> applyRecordingDefaults({
+    List<int> cameras = const [],
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 
   /// An encrypted settings backup file. Unless the user signed in
   /// moments ago, it needs their [password], and [code] with two-factor
@@ -3025,13 +3037,16 @@ class ApiClient
   );
 
   @override
-  Future<List<int>> applyRecordingDefaults([
+  Future<List<int>> applyRecordingDefaults({
     List<int> cameras = const [],
-  ]) async {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
     final j = await _request(
       'POST',
       '/api/v1/cameras/recording-defaults',
       body: {'cameras': cameras},
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     );
     return [for (final id in (j['cameras'] as List? ?? const [])) id as int];
   }
@@ -3049,6 +3064,8 @@ class ApiClient
   Future<SavedTemplates> setRecordingTemplates(
     List<RecordingTemplate> templates, {
     Map<String, String> reassign = const {},
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async {
     final j = await _request(
       'PUT',
@@ -3057,6 +3074,7 @@ class ApiClient
         'templates': [for (final t in templates) t.toJson()],
         if (reassign.isNotEmpty) 'reassign': reassign,
       },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     );
     return (
       templates: [
@@ -3204,9 +3222,18 @@ class ApiClient
   Future<Uint8List> snapshot(int cameraId) =>
       _bytes('/api/v1/cameras/$cameraId/snapshot');
 
-  /// Removes a camera. Its recordings are kept until the retention period ends.
-  Future<void> deleteCamera(int id) =>
-      _request('DELETE', '/api/v1/cameras/$id');
+  /// Removes a camera. Its recordings are kept until the retention period
+  /// ends. Servers after 0.19.0 may want the admin's password again, as
+  /// [confirmPassword] and [confirmCode]: [PasswordRequired] says so.
+  Future<void> deleteCamera(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/cameras/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   /// Sets a camera's privacy zones (admins); the camera is asked to hide
   /// them itself.
@@ -3249,6 +3276,11 @@ class ApiClient
 
     /// A recording schedule by name; "" uses the camera's own.
     String? recordTemplate,
+
+    /// Servers after 0.19.0 may want the admin's password again for a
+    /// change that keeps less video: [PasswordRequired] says so.
+    String confirmPassword = '',
+    String confirmCode = '',
   }) async => Camera.fromJson(
     await _request(
       'PATCH',
@@ -3269,6 +3301,7 @@ class ApiClient
         if (setAnalytics) 'analytics': analytics?.toJson(),
         'record_template': ?recordTemplate,
       },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
     ) as Map<String, dynamic>,
   );
 
