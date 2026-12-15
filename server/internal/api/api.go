@@ -158,10 +158,12 @@ type Server struct {
 	// leave an alarm open on a point back to normal.
 	pointsMu sync.Mutex
 	limiter  loginLimiter
-	// prefixes limits failed sign-ins per IPv6 /64, and accounts per
-	// username (see beginCheck).
-	prefixes loginLimiter
-	accounts accountGuard
+	// prefixes limits failed sign-ins per IPv6 /64, accounts per
+	// username, and sessionChecks a signed-in user's own checks per
+	// session (see beginCheck).
+	prefixes      loginLimiter
+	accounts      accountGuard
+	sessionChecks accountGuard
 	// intake counts bad tokens sent to the endpoints other systems send
 	// to, apart from sign-ins (see badIntakeToken).
 	intake loginLimiter

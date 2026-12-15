@@ -923,8 +923,8 @@ func (s *Server) disableTwoFactor(w http.ResponseWriter, r *http.Request) {
 
 // twoFactorCode checks the signed-in user's authenticator code with
 // apply, which turns two-factor sign-in on or off, and audits it as action.
-// Wrong codes count towards the failed attempts from the address and as
-// the account.
+// Wrong codes count towards the failed attempts from the address and by
+// the session (see beginCheck).
 func (s *Server) twoFactorCode(w http.ResponseWriter, r *http.Request, action string, apply func(context.Context, int64, string) error) {
 	p := who(r)
 	if p.UserID == 0 {

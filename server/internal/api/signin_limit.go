@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -32,6 +34,13 @@ import (
 //     asks first, so while the guessing goes on a user at a new address
 //     may not get in. The username is counted whether or not it exists, so
 //     the answers don't tell which usernames are real.
+//
+//     A signed-in user's own checks (their password again for a step-up,
+//     a password change, two-factor sign-in) back off the same way by
+//     their session instead (s.sessionChecks). Guesses at their username
+//     at sign-in don't hold them up then, wherever they are now, and
+//     guessing the password with a stolen session is still slowed down
+//     from any number of addresses.
 
 // prefixMaxFails is how many failures block an IPv6 /64.
 const prefixMaxFails = 20
@@ -271,18 +280,28 @@ func (s *Server) loadPlaces(ctx context.Context) {
 type signInCheck struct {
 	s                     *Server
 	ip, addr, prefix, acc string
+	// guard limits acc: s.accounts, where acc is a username, or
+	// s.sessionChecks, where it is a session.
+	guard *accountGuard
 	// reserved is true when it holds a place in the account's limit.
 	reserved bool
 }
 
 // beginCheck reserves a check of account's password or code (empty for
-// the setup code, which is no account's) for the request. When a limit
-// refuses it, it answers 429 with Retry-After (msg says why for the
+// the setup code, which is no account's) for the request. A signed-in
+// user's request counts by its session rather than the account. When a
+// limit refuses it, it answers 429 with Retry-After (msg says why for the
 // address limits) and returns nil. Call done on what it returns once the
 // check is over.
 func (s *Server) beginCheck(w http.ResponseWriter, r *http.Request, account, msg string) *signInCheck {
 	ip := clientIP(r)
-	c := &signInCheck{s: s, ip: ip, addr: addressKey(ip), prefix: prefixKey(ip), acc: account}
+	c := &signInCheck{s: s, ip: ip, addr: addressKey(ip), prefix: prefixKey(ip), acc: account, guard: &s.accounts}
+	place, slowed := placeKey(ip), "too many failed sign-ins for this account; try again in a minute"
+	if tok := who(r).Token; tok != "" {
+		sum := sha256.Sum256([]byte(tok))
+		c.acc, c.guard = hex.EncodeToString(sum[:]), &s.sessionChecks
+		place, slowed = "", "too many wrong passwords or codes; try again in a minute"
+	}
 	if !s.limiter.begin(r.Context(), c.addr) {
 		tooMany(w, s.limiter.retryAfter(c.addr, time.Now()), msg)
 		return nil
@@ -292,13 +311,13 @@ func (s *Server) beginCheck(w http.ResponseWriter, r *http.Request, account, msg
 		tooMany(w, s.prefixes.retryAfter(c.prefix, time.Now()), msg)
 		return nil
 	}
-	if account != "" {
+	if c.guard == &s.accounts && account != "" {
 		s.loadPlaces(r.Context())
 	}
-	reserved, ok, wait := s.accounts.begin(account, placeKey(ip), time.Now())
+	reserved, ok, wait := c.guard.begin(c.acc, place, time.Now())
 	if !ok {
 		c.done()
-		tooMany(w, wait, "too many failed sign-ins for this account; try again in a minute")
+		tooMany(w, wait, slowed)
 		return nil
 	}
 	c.reserved = reserved
@@ -316,13 +335,13 @@ func (c *signInCheck) failed() (blocked string, accountSlowed bool) {
 	if c.prefix != "" && c.s.prefixes.failed(c.prefix, now) && blocked == "" {
 		blocked = c.prefix
 	}
-	return blocked, c.s.accounts.failed(c.acc, now)
+	return blocked, c.guard.failed(c.acc, now)
 }
 
 // succeeded remembers where the account signed in from, so a back-off
 // started by guesses from elsewhere doesn't hold the user up there.
 func (c *signInCheck) succeeded() {
-	c.s.accounts.succeeded(c.acc, placeKey(c.ip), time.Now())
+	c.guard.succeeded(c.acc, placeKey(c.ip), time.Now())
 }
 
 // done frees the places the check held.
@@ -332,7 +351,7 @@ func (c *signInCheck) done() {
 		c.s.prefixes.done(c.prefix)
 	}
 	if c.reserved {
-		c.s.accounts.done(c.acc)
+		c.guard.done(c.acc)
 		c.reserved = false
 	}
 }

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -198,5 +200,65 @@ func TestAccountBackOffRemembersPlacesAfterRestart(t *testing.T) {
 		if rec := signInFrom(h, addr, "Admin", "the real password"); rec.Code != http.StatusOK {
 			t.Errorf("sign-in from %s, known before the restart, during the guessing: %d %s", addr, rec.Code, rec.Body)
 		}
+	}
+}
+
+// A signed-in user's own checks (their password again for a step-up, a
+// password change, two-factor sign-in) back off by their session, not
+// with guesses at their username at sign-in. Before, someone guessing
+// at the account kept a signed-in user whose address had changed since
+// they signed in (from the office to home, say) from confirming their
+// password, changing it or turning on two-factor sign-in, for as long as
+// the guessing went on (LIM-2). Guessing the password with a stolen
+// session from many addresses is still slowed down.
+func TestSessionChecksBackOffBySession(t *testing.T) {
+	_, h := signInServer(t)
+	sessionAt := func(addr string) string {
+		rec := signInFrom(h, addr, "admin", "the real password")
+		var out struct{ Token string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); rec.Code != http.StatusOK || err != nil || out.Token == "" {
+			t.Fatalf("sign-in from %s: %d %s", addr, rec.Code, rec.Body)
+		}
+		return out.Token
+	}
+	mine, stolen := sessionAt("192.0.2.10:5000"), sessionAt("192.0.2.10:5001")
+	send := func(tok, addr, method, path, body, password string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.RemoteAddr = addr
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("X-Confirm-Password", base64.URLEncoding.EncodeToString([]byte(password)))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	defer func(d time.Duration) { stepUpWindow = d }(stepUpWindow)
+	stepUpWindow = 0 // signed in long ago
+
+	// Someone keeps guessing at the account at sign-in.
+	for i := 1; i <= 20; i++ {
+		signInFrom(h, fmt.Sprintf("198.51.100.%d:5000", i), "admin", "guess")
+	}
+	// Someone else guesses the password with a stolen session, from many
+	// addresses: slowed down as before.
+	checked := 0
+	for i := 1; i <= 100; i++ {
+		rec := send(stolen, fmt.Sprintf("203.0.113.%d:5000", 100+i), "POST", "/api/v1/users", `{"username":"mallory","password":"mallory password","role":"admin"}`, "guess")
+		switch rec.Code {
+		case http.StatusForbidden:
+			checked++
+		case http.StatusTooManyRequests:
+		default:
+			t.Fatalf("guess %d with a stolen session: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if checked > accountFreeFails+1 {
+		t.Errorf("%d of 100 guesses with a stolen session from 100 addresses were checked, want at most %d", checked, accountFreeFails+1)
+	}
+	// The user, at a new address, confirms their password and changes it.
+	if rec := send(mine, "203.0.113.7:5000", "POST", "/api/v1/users", `{"username":"jo","password":"jo's password 1","role":"viewer"}`, "the real password"); rec.Code != http.StatusCreated {
+		t.Errorf("step-up from a new address during the guessing: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send(mine, "203.0.113.7:5000", "POST", "/api/v1/me/password", `{"current":"the real password","new":"a new password 1"}`, ""); rec.Code != http.StatusOK {
+		t.Errorf("password change from a new address during the guessing: %d %s", rec.Code, rec.Body)
 	}
 }
