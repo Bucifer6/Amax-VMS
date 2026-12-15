@@ -2,14 +2,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart' show HistorySource, errorText, olderServer;
 import '../api/models.dart';
+import '../state/board.dart';
 import '../ui/confirm_identity.dart';
 
 /// How long event history is kept, on the System tab, with a button to
 /// change it. Left out for servers before 0.19, which have no setting.
 class HistoryRetentionTile extends StatefulWidget {
-  const HistoryRetentionTile({super.key, required this.source});
+  const HistoryRetentionTile({super.key, required this.source, this.board});
 
   final HistorySource source;
+
+  /// Live events, so a change another admin makes shows; null leaves
+  /// that out.
+  final Board? board;
 
   @override
   State<HistoryRetentionTile> createState() => _HistoryRetentionTileState();
@@ -19,19 +24,54 @@ class _HistoryRetentionTileState extends State<HistoryRetentionTile> {
   HistorySettings? _settings;
   bool _older = false;
   String? _error;
+  int _seen = 0;
+
+  /// Counts reads, so one that comes back after a later one is dropped.
+  int _run = 0;
 
   @override
   void initState() {
     super.initState();
+    _seen = widget.board?.historySettingsVersion ?? 0;
+    widget.board?.addListener(_onBoard);
     _load();
   }
 
+  @override
+  void didUpdateWidget(HistoryRetentionTile old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board) {
+      old.board?.removeListener(_onBoard);
+      widget.board?.addListener(_onBoard);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.board?.removeListener(_onBoard);
+    super.dispose();
+  }
+
+  /// Another admin changed the setting: read it again.
+  void _onBoard() {
+    final v = widget.board!.historySettingsVersion;
+    if (v == _seen) return;
+    _seen = v;
+    if (!_older) _load();
+  }
+
   Future<void> _load() async {
+    final run = ++_run;
     try {
       final s = await widget.source.historySettings();
-      if (mounted) setState(() => _settings = s);
+      if (mounted && run == _run) {
+        setState(() {
+          _settings = s;
+          _error = null;
+        });
+      }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || run != _run) return;
       setState(() {
         _older = olderServer(e);
         _error = errorText(e);
@@ -46,6 +86,7 @@ class _HistoryRetentionTileState extends State<HistoryRetentionTile> {
           HistoryRetentionDialog(source: widget.source, settings: s),
     );
     if (saved == null || !mounted) return;
+    _run++; // a read still on its way is older than this
     setState(() => _settings = saved);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(

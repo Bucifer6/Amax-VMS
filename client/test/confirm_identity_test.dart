@@ -2,12 +2,14 @@ import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/history_retention.dart';
 import 'package:amax_vms/screens/setup.dart';
+import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/ui/confirm_identity.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'board_test.dart' show FakeSource;
 import 'setup_test.dart' show FakeSetup;
 
 /// Event history settings that need the password, and the code with
@@ -308,6 +310,34 @@ void main() {
       await tester.pumpAndSettle();
       expect(src.asked.last, '0 - ');
       expect(src.settings.followsVideo, isTrue);
+    });
+
+    testWidgets('a change another admin makes shows at once', (tester) async {
+      final src = FakeHistory();
+      final board = Board(FakeSource());
+      addTearDown(board.dispose);
+      await tester.pumpWidget(
+        _app(HistoryRetentionTile(source: src, board: board)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('kept as long as the video'), findsOneWidget);
+      src.settings = const HistorySettings(retentionDays: 30, keptDays: 30);
+      board.apply(
+        VmsEvent(
+          id: 'h',
+          type: 'history_settings.changed',
+          at: DateTime.now(),
+          data: const {'retention_days': 30},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Alarms, door events, external data and the search index are '
+          'kept for 30 days, then deleted.',
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('older servers leave it out', (tester) async {

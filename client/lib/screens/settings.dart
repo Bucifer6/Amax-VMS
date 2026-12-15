@@ -89,7 +89,7 @@ class SettingsPage extends StatelessWidget {
     final system = add(
       Icons.monitor_heart_outlined,
       'System',
-      SystemTab(source: source, cameras: cameras),
+      SystemTab(source: source, cameras: cameras, board: board),
     );
     final devices = s == null
         ? null
@@ -1154,9 +1154,18 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
 
 /// Disk space, recordings by camera and how long the disk can keep them.
 class SystemTab extends StatefulWidget {
-  const SystemTab({super.key, required this.source, this.cameras = const []});
+  const SystemTab({
+    super.key,
+    required this.source,
+    this.cameras = const [],
+    this.board,
+  });
 
   final AdminSource source;
+
+  /// Live events, so settings other admins change show; null leaves that
+  /// out.
+  final Board? board;
 
   /// The cameras, to take training pictures from.
   final List<Camera> cameras;
@@ -1344,7 +1353,7 @@ class _SystemTabState extends State<SystemTab> {
                 ),
               ),
             if (widget.source case final HistorySource history)
-              HistoryRetentionTile(source: history),
+              HistoryRetentionTile(source: history, board: widget.board),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(

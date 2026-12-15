@@ -943,6 +943,8 @@ class Board extends ChangeNotifier {
         final days = e.data['retention_days'];
         auditRetentionDays = days is num ? days.toInt() : null;
         auditSettingsVersion++;
+      case 'history_settings.changed':
+        historySettingsVersion++;
       case 'map.changed':
         mapsVersion++;
       case 'door.event':
