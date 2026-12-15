@@ -846,7 +846,11 @@ class _Bookmarks implements BookmarkSource {
     DateTime? end,
   }) => throw UnimplementedError();
   @override
-  Future<void> deleteBookmark(int id) async {}
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {}
 }
 
 const _john = User(id: 1, username: 'john', role: 'admin');

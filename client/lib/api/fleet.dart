@@ -728,9 +728,17 @@ class FleetSource
   }
 
   @override
-  Future<void> deleteBookmark(int id) {
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) {
     final s = siteOf(id);
-    return _as<BookmarkSource>(s).deleteBookmark(s.local(id));
+    return _as<BookmarkSource>(s).deleteBookmark(
+      s.local(id),
+      confirmPassword: confirmPassword,
+      confirmCode: confirmCode,
+    );
   }
 
   // ---- LiveBoxSource ----

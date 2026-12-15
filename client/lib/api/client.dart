@@ -374,8 +374,14 @@ abstract interface class BookmarkSource {
     DateTime? end,
   });
 
-  /// Operators can remove their own bookmarks, admins anyone's.
-  Future<void> deleteBookmark(int id);
+  /// Operators can remove their own bookmarks, admins anyone's. Servers
+  /// after 0.19.0 ask for the password again for someone else's, as a
+  /// bookmark keeps the video it marks.
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  });
 }
 
 /// Site maps: what the Maps page reads and, for admins, changes.
@@ -2519,8 +2525,15 @@ class ApiClient
   );
 
   @override
-  Future<void> deleteBookmark(int id) =>
-      _request('DELETE', '/api/v1/bookmarks/$id');
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) => _request(
+    'DELETE',
+    '/api/v1/bookmarks/$id',
+    headers: _confirmHeaders(confirmPassword, confirmCode),
+  );
 
   @override
   Future<List<Incident>> incidents({

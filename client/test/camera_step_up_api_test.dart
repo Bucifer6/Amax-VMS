@@ -62,6 +62,8 @@ void main() {
             );
           case 'DELETE /api/v1/cameras/3':
             res.statusCode = 204;
+          case 'DELETE /api/v1/bookmarks/5':
+            res.statusCode = 204;
           case 'PUT /api/v1/recording-templates':
             res.write(
               jsonEncode({
@@ -111,6 +113,19 @@ void main() {
       expect(seen, [
         'PATCH /api/v1/cameras/3 - -',
         'PATCH /api/v1/cameras/3 rïght 123456',
+      ]);
+    });
+
+    test('removing someone else\'s bookmark too', () async {
+      await expectLater(c.deleteBookmark(5), throwsA(isA<PasswordRequired>()));
+      await c.deleteBookmark(
+        5,
+        confirmPassword: 'rïght',
+        confirmCode: '123456',
+      );
+      expect(seen, [
+        'DELETE /api/v1/bookmarks/5 - -',
+        'DELETE /api/v1/bookmarks/5 rïght 123456',
       ]);
     });
 

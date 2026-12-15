@@ -42,7 +42,11 @@ class FakeBookmarks implements BookmarkSource {
   }) => throw UnimplementedError();
 
   @override
-  Future<void> deleteBookmark(int id) async {}
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {}
 }
 
 /// A 1x1 transparent PNG.

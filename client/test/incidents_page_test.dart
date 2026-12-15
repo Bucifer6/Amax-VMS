@@ -389,7 +389,11 @@ class AppSource extends LifecycleSource implements BookmarkSource {
   }) async => Bookmark(id: 1, cameraId: cameraId, start: start, note: note);
 
   @override
-  Future<void> deleteBookmark(int id) async {}
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {}
 }
 
 /// The whole app with incidents, for the pages that add to them.

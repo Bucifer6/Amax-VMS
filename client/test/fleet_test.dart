@@ -110,7 +110,11 @@ class SiteSource extends FakeSource
   }
 
   @override
-  Future<void> deleteBookmark(int id) async => asked.add('unmark $id');
+  Future<void> deleteBookmark(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => asked.add('unmark $id');
 
   /// External data kept on this server, in its own ids.
   List<DataRecord> records = const [];

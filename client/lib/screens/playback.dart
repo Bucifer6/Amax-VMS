@@ -14,6 +14,7 @@ import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
 import '../ui/bookmarks.dart';
+import '../ui/confirm_identity.dart';
 import '../ui/incident_dialogs.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -567,8 +568,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
             canRemove: _canRemove,
             onRemove: (b) async {
               if (!await confirmRemoveBookmark(context, b)) return;
+              if (!context.mounted) return;
               try {
-                await widget.bookmarks!.deleteBookmark(b.id);
+                // Someone else's bookmark asks for the password again on
+                // servers after 0.19.0.
+                final done = await withIdentity(context, (
+                  password,
+                  code,
+                ) async {
+                  await widget.bookmarks!.deleteBookmark(
+                    b.id,
+                    confirmPassword: password,
+                    confirmCode: code,
+                  );
+                  return true;
+                }, action: 'Remove');
+                if (done == null) return;
               } catch (e) {
                 if (mounted) {
                   _snack('Could not remove the bookmark: ${errorText(e)}');
