@@ -23,6 +23,16 @@ func osSystemFolders() []string {
 	return out
 }
 
+// osHomeFolders hold people's homes (C:\Users): a home itself is never a
+// recording disk. A folder in a home may be.
+func osHomeFolders() []string {
+	drive := os.Getenv("SystemDrive")
+	if drive == "" {
+		drive = "C:"
+	}
+	return []string{drive + `\Users`}
+}
+
 // isMountRoot reports whether dir is a disk itself: a drive's root, a
 // share's root, or a folder another volume is mounted on.
 func isMountRoot(dir string) bool {

@@ -44,7 +44,7 @@ func newHealthTest(t *testing.T) *healthTest {
 			fmt.Fprint(w, `{"items":[]}`)
 			return
 		}
-		fmt.Fprintf(w, `{"items":[{"name":"cam%d_hi","online":true,"recording":false},{"name":"cam%d_hi","online":%t,"recording":%t}]}`,
+		fmt.Fprintf(w, `{"items":[{"name":"cam%d_hi","available":true,"recording":false},{"name":"cam%d_hi","available":%t,"recording":%t}]}`,
 			at.camA, at.camB, ht.online.Load(), ht.online.Load())
 	}))
 	t.Cleanup(fake.Close)

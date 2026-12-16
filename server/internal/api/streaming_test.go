@@ -28,8 +28,8 @@ func fakeMediaAPI(t *testing.T) *httptest.Server {
 		switch r.URL.Path {
 		case "/v3/paths/list":
 			fmt.Fprintf(w, `{"items":[
-				{"name":"cam1_hi","online":true,"readerCount":2,"inboundBytes":%d,"outboundBytes":%d},
-				{"name":"cam1_lo","online":true,"readerCount":0,"inboundBytes":%d,"outboundBytes":0}]}`,
+				{"name":"cam1_hi","available":true,"readerCount":2,"inboundBytes":%d,"outboundBytes":%d},
+				{"name":"cam1_lo","available":true,"readerCount":0,"inboundBytes":%d,"outboundBytes":0}]}`,
 				bytes(4), bytes(8), bytes(1))
 		case "/v3/webrtcsessions/list":
 			fmt.Fprint(w, `{"items":[{"state":"read","user":"guard","path":"cam1_hi"}]}`)

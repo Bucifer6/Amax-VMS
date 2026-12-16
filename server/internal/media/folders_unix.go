@@ -22,6 +22,10 @@ func osSystemFolders() []string {
 	}
 }
 
+// osHomeFolders hold people's homes: a home itself, and its Library, are
+// never a recording disk. A folder in a home may be.
+func osHomeFolders() []string { return []string{"/home", "/Users"} }
+
 // holderFolders hold disks or homes; they are not recording disks
 // themselves.
 var holderFolders = []string{"/", "/home", "/Users", "/mnt", "/media", "/Volumes", "/srv", "/data"}

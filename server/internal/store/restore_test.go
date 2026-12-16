@@ -536,3 +536,53 @@ func TestRestoreAcrossVersions(t *testing.T) {
 		t.Errorf("the backup's cameras: %+v %v", cams, err)
 	}
 }
+
+// The site log's system events are what happened, like the audit log: a
+// restore keeps the server's own, those since the backup included, and
+// a backup does not carry them (they are many, and not settings).
+func TestRestoreKeepsTheSiteLog(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	if _, err := s.AddSystemEvent(ctx, SystemEvent{At: t0, Type: "server", Severity: "info", Code: "before.backup"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := s.Backup(ctx, "correct horse", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSystemEvent(ctx, SystemEvent{At: t0.Add(time.Minute), Type: "device", Severity: "warning",
+		SourceKind: "camera", SourceID: 1, SourceName: "Gate", Code: "camera.offline"}); err != nil {
+		t.Fatal(err)
+	}
+	codes := func(s *Store) string {
+		t.Helper()
+		rows, err := s.db.Query(`SELECT code FROM system_events ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, c)
+		}
+		return strings.Join(out, " ")
+	}
+	r := restoreInto(t, s, dir, data)
+	if got := codes(r); got != "before.backup camera.offline" {
+		t.Errorf("site log after the restore: %q", got)
+	}
+	// A new server restored from the backup starts with no site log.
+	fresh := restoreInto(t, nil, t.TempDir(), data)
+	if got := codes(fresh); got != "" {
+		t.Errorf("the backup carried the site log: %q", got)
+	}
+}

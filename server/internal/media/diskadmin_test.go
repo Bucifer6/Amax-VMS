@@ -445,6 +445,82 @@ func TestAddDiskWaitsForAccess(t *testing.T) {
 	}
 }
 
+// A change that waits tellEvery keeps its kind when an "updated" of the
+// same disk comes after it: a waiting disk that comes online has its
+// space checked straight away, and the app must still hear "online".
+func TestTellKeepsHeldStateChange(t *testing.T) {
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	pt, c, _ := newAdminTest(t, a)
+	pt.d.tell(DiskChange{DiskID: 9, Change: ChangeAdded, State: DiskNoAccess, Reason: ReasonNoAccess})
+	pt.advance(time.Second)
+	pt.d.tell(DiskChange{DiskID: 9, Change: ChangeOnline, State: DiskOK})
+	pt.d.tell(DiskChange{DiskID: 9, Change: ChangeUpdated, State: DiskOK, Label: "Disk 9"})
+	pt.advance(tellEvery)
+	pt.d.flushTold()
+	got := c.of(ChangeOnline)
+	if len(got) != 1 || got[0].Label != "Disk 9" || len(c.of(ChangeUpdated)) != 0 {
+		t.Errorf("told %+v", c.list)
+	}
+
+	// An "updated" alone still waits, and is told as it is.
+	pt.d.tell(DiskChange{DiskID: 9, Change: ChangeUpdated, State: DiskOK})
+	pt.advance(tellEvery)
+	pt.d.flushTold()
+	if got := c.of(ChangeUpdated); len(got) != 1 {
+		t.Errorf("told %+v", c.list)
+	}
+}
+
+// A disk added in the app while the server can't write there has not had
+// its shared-space test: it takes no recordings until the server has
+// run it, once it may write there, as for a disk added with a tool.
+func TestAddDiskWaitingChecksSpaceLater(t *testing.T) {
+	checked := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	b := &store.RecordingDisk{Origin: store.DiskApp, SpaceChecked: &checked}
+	pt, _, root := newAdminTest(t, a, b)
+	ctx := context.Background()
+	pt.d.UseMedia(ctx, pt.media)
+	pt.d.fs = noAccessFS{pt.fs}
+
+	// A second mount of Disk 1's space (a NAS share, say): another
+	// volume id, the same free space.
+	dir := filepath.Join(root, "nas")
+	pt.fs.add(dir, nil).missing = true
+	pt.fs.set(dir, func(fd *fakeDisk) { fd.space = volumeSpace{Total: 1 << 40, Free: 800 << 30} })
+	writes := 0
+	spaceTestSeams(t, pt.fs, []string{dir, a.Path}, "")
+	write := spaceTestWrite
+	spaceTestWrite = func(name string, size int64) error { writes++; return write(name, size) }
+	got, err := pt.d.AddDisk(ctx, DiskAdd{Path: dir, Actor: "sam"})
+	if err != nil || !got.Waiting {
+		t.Fatalf("added %+v, %v", got, err)
+	}
+	if r, _ := pt.s.RecordingDisk(ctx, got.Disk.ID); r.SpaceChecked != nil {
+		t.Fatalf("space checked with no test: %+v", r)
+	}
+	// Access given: the server marks it, then tests its space, finds it
+	// shares Disk 1's, and plans the two as one.
+	pt.d.fs = pt.fs
+	pt.fs.set(dir, func(fd *fakeDisk) { fd.missing = false })
+	for range goodProbes {
+		pt.probe(10 * time.Second)
+	}
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		r, _ := pt.s.RecordingDisk(ctx, got.Disk.ID)
+		if r.SpaceChecked != nil {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("not checked: %+v", r)
+		}
+	}
+	r, _ := pt.s.RecordingDisk(ctx, got.Disk.ID)
+	if writes == 0 || r.SpaceGroup == nil || *r.SpaceGroup != a.ID {
+		t.Errorf("tested %d times, row %+v", writes, r)
+	}
+}
+
 // Stopping new recordings on the only disk that takes them, while cameras
 // record, is refused; a retired folder takes recordings again once an
 // admin lets it, after a check of its volume.
@@ -560,6 +636,94 @@ func TestRemoveDisk(t *testing.T) {
 	}
 }
 
+// Removing a disk counts it again first: video recorded since its last
+// count (up to 5 minutes old) is what the answer and the audit log say
+// is left, and CountDisk lets the API ask for the password for it.
+func TestRemoveDiskCountsAgain(t *testing.T) {
+	checked := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	b := &store.RecordingDisk{Origin: store.DiskApp, SpaceChecked: &checked}
+	pt, _, _ := newAdminTest(t, a, b)
+	ctx := context.Background()
+	pt.d.UseMedia(ctx, pt.media)
+	// Its last count found nothing; then a camera recorded there.
+	pt.d.noteScan(ctx, b.ID, b.Path, nil, pt.now())
+	writeSegments(t, b.Path, "cam1_hi", "2026-12-16_10-00-00", "2026-12-16_10-01-00")
+	if st := diskStatus(t, pt, b.ID); st.RecordingsBytes() != 0 {
+		t.Fatalf("before the count: %d bytes", st.RecordingsBytes())
+	}
+	if err := pt.d.CountDisk(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st := diskStatus(t, pt, b.ID); st.RecordingsBytes() != 200 {
+		t.Fatalf("after the count: %d bytes", st.RecordingsBytes())
+	}
+	writeSegments(t, b.Path, "cam1_hi", "2026-12-16_10-02-00")
+	gone, err := pt.d.RemoveDisk(ctx, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gone.Bytes != 300 || gone.Files != 3 || gone.Newest.IsZero() {
+		t.Errorf("removed %+v", gone)
+	}
+	if err := pt.d.CountDisk(ctx, b.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("count a removed disk: %v", err)
+	}
+}
+
+func diskStatus(t *testing.T, pt *planTest, id int64) DiskStatus {
+	t.Helper()
+	for _, d := range pt.d.DiskStatuses() {
+		if d.ID == id {
+			return d
+		}
+	}
+	t.Fatalf("no disk %d", id)
+	return DiskStatus{}
+}
+
+// A draining disk that still holds the cameras, because no other disk
+// can take them, is not removed: it would leave no camera recording.
+func TestRemoveDiskDrainStuck(t *testing.T) {
+	checked := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	b := &store.RecordingDisk{Origin: store.DiskApp, SpaceChecked: &checked}
+	pt, _, _ := newAdminTest(t, a, b)
+	ctx := context.Background()
+	pt.space(a, 100<<30, 6<<30) // full: the streams go to Disk 2
+	pt.probe(10 * time.Second)
+	pt.d.UseMedia(ctx, pt.media)
+	pt.homeIs("cam1_hi", b.ID, b.ID, MoveNew)
+	pt.space(a, 1<<40, 800<<30)
+	pt.probe(10 * time.Second)
+	drain := store.DiskDrain
+	if _, _, err := pt.d.UpdateDisk(ctx, b.ID, DiskUpdate{Mode: &drain}); err != nil {
+		t.Fatal(err)
+	}
+	// Disk 1 goes missing before the streams have moved.
+	pt.fs.set(a.Path, func(fd *fakeDisk) { fd.missing = true })
+	pt.probe(10 * time.Second)
+	pt.pass(0)
+	if st := pt.d.PlanStatus(); len(st.DrainStuck) != 1 || st.DrainStuck[0] != b.ID {
+		t.Fatalf("plan %+v", st)
+	}
+	if _, err := pt.d.RemoveDisk(ctx, b.ID); folderCode(err) != FolderLastDisk {
+		t.Fatalf("removed a draining disk the cameras still record onto: %v", err)
+	}
+	if _, err := pt.s.RecordingDisk(ctx, b.ID); err != nil {
+		t.Errorf("no longer listed: %v", err)
+	}
+	pt.pass(10 * time.Second)
+	for _, p := range []string{"cam1_hi", "cam1_lo", "cam2_hi"} {
+		if h := pt.homes()[p]; h.DiskID != b.ID {
+			t.Errorf("%s on %d", p, h.DiskID)
+		}
+	}
+	if st := pt.d.PlanStatus(); len(st.NoHome) != 0 {
+		t.Errorf("no home: %v", st.NoHome)
+	}
+}
+
 // The folder in use passes to another disk when it is removed, and the
 // recordings-folder file names that disk before the row goes.
 func TestRemoveDiskInUse(t *testing.T) {
@@ -641,6 +805,46 @@ func TestLookupNeverScannedPreferredDisk(t *testing.T) {
 	}
 }
 
+// A disk that drops out holds what the stream recorded there after its
+// last scan, up to the move: that is reported too, not only what the
+// scan saw, so playback shades it and an export skips it.
+func TestLookupScannedBeforeTheMove(t *testing.T) {
+	checked := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	b := &store.RecordingDisk{Origin: store.DiskApp, SpaceChecked: &checked}
+	pt, _, _ := newAdminTest(t, a, b)
+	ctx := context.Background()
+	pt.space(a, 100<<30, 6<<30) // full: the streams go to Disk 2
+	pt.probe(10 * time.Second)
+	pt.d.UseMedia(ctx, pt.media)
+	pt.d.SetCameras(cams())
+	pt.homeIs("cam1_hi", b.ID, b.ID, MoveNew)
+	// Disk 2's last scan saw 30 minutes of video; the camera then went
+	// on recording there for 20 minutes before the disk dropped out.
+	seen := pt.now()
+	pt.d.noteScan(ctx, b.ID, b.Path, []store.DiskPath{{Path: "cam1_hi", Files: 30, Bytes: 30 << 20,
+		Oldest: seen.Add(-30 * time.Minute), Newest: seen}}, seen)
+	pt.advance(20 * time.Minute)
+	pt.space(a, 1<<40, 800<<30)
+	pt.fs.set(b.Path, func(fd *fakeDisk) { fd.missing = true })
+	pt.probe(10 * time.Second)
+	pt.pass(0)
+	pt.homeIs("cam1_hi", a.ID, b.ID, MoveOffline)
+	movedAt := pt.homes()["cam1_hi"].Since
+
+	l, ok := pt.d.Lookup(ctx, "cam1_hi", time.Time{}, time.Time{})
+	if !ok || len(l.Unavailable) != 1 {
+		t.Fatalf("lookup %+v", l)
+	}
+	if u := l.Unavailable[0]; u.DiskID != b.ID || !u.From.Equal(seen.Add(-30*time.Minute)) || !u.To.Equal(movedAt) {
+		t.Errorf("unavailable %+v, want from %s to %s", u, seen.Add(-30*time.Minute), movedAt)
+	}
+	// Asked only for the time after the scan, before the move.
+	if l, _ := pt.d.Lookup(ctx, "cam1_hi", seen.Add(5*time.Minute), movedAt.Add(-time.Minute)); len(l.Unavailable) != 1 {
+		t.Errorf("after the scan: %+v", l)
+	}
+}
+
 // The volumes for the Add disk dialog: the disk on each, and a warning
 // for a disk that may be missing when the server starts.
 func TestDiskVolumes(t *testing.T) {
@@ -648,6 +852,7 @@ func TestDiskVolumes(t *testing.T) {
 	a := &store.RecordingDisk{Origin: store.DiskFirst}
 	b := &store.RecordingDisk{Origin: store.DiskApp, SpaceChecked: &checked}
 	pt, _, root := newAdminTest(t, a, b)
+	adminSeams(t, pt.fs, map[string]string{root: "vol:root", b.Path: "vol:b"})
 	old := listVolumes
 	t.Cleanup(func() { listVolumes = old })
 	listVolumes = func() []Volume {
@@ -659,6 +864,21 @@ func TestDiskVolumes(t *testing.T) {
 	}
 	if vols[0].DiskID != 0 || vols[1].DiskID != a.ID || vols[2].DiskID != b.ID || vols[1].FSType != "ext4" {
 		t.Errorf("volumes %+v", vols)
+	}
+	// Disks 1 and 2 are on volumes that are not listed (a separate
+	// /home partition, say): they are on none of those listed, not on
+	// the one whose path holds their folders.
+	listVolumes = func() []Volume { return []Volume{{Path: root, Total: 1 << 41, System: true}} }
+	oldVol := VolumeOf
+	t.Cleanup(func() { VolumeOf = oldVol })
+	VolumeOf = func(dir string) (VolumeInfo, error) {
+		if inside(dir, a.Path) || inside(dir, b.Path) {
+			return VolumeInfo{FSType: "ext4", IDs: []string{"dev:" + dir}}, nil
+		}
+		return VolumeInfo{FSType: "ext4", IDs: []string{"dev:root"}}, nil
+	}
+	if vols, err := pt.d.DiskVolumes(context.Background()); err != nil || len(vols) != 1 || vols[0].DiskID != 0 {
+		t.Errorf("unlisted volume: %+v, %v", vols, err)
 	}
 	// /run/mount/utab, where libmount notes the mounts udisks2 made.
 	utab := filepath.Join(t.TempDir(), "utab")

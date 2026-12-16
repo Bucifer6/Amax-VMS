@@ -282,6 +282,11 @@ type Disks struct {
 	// can't say of a disk that holds nothing (it keeps a row per stream),
 	// nor of the folder in use while it is no recording disk (id 0).
 	scanMem map[int64]time.Time
+	// scanGen numbers scans as they start, and scanKept is the number of
+	// the scan each disk's count is from: a scan that started before it
+	// is not kept.
+	scanGen  uint64
+	scanKept map[int64]uint64
 	// work is each disk's upkeep.
 	work map[int64]*diskWork
 	// paused counts, by disk, the shared-space tests that keep its guard
@@ -360,7 +365,7 @@ func NewDisks(ctx context.Context, c DisksConfig) (*Disks, error) {
 		changed: c.Changed, removing: map[int64]bool{}, toldAt: map[int64]time.Time{}, held: map[int64]DiskChange{},
 		spaceChecking: map[int64]bool{}, spaceTried: map[int64]time.Time{},
 		policy: c.Retention, pruned: c.Pruned,
-		watch: map[int64]*diskWatch{}, scanMem: map[int64]time.Time{}, work: map[int64]*diskWork{}, paused: map[int64]int{},
+		watch: map[int64]*diskWatch{}, scanMem: map[int64]time.Time{}, scanKept: map[int64]uint64{}, work: map[int64]*diskWork{}, paused: map[int64]int{},
 		plan: newPlanState()}
 	d.plan.cameras, d.plan.busy = c.Cameras, c.Busy
 	if c.DataDir != "" {
@@ -718,9 +723,6 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 	down, tell, watchers := d.recordingsDownLocked()
 	spaceDue := d.toolSpaceDueLocked(now)
 	d.mu.Unlock()
-	for _, id := range spaceDue {
-		go d.checkToolSpace(ctx, id)
-	}
 
 	for _, s := range saves {
 		if err := d.db.SetDiskOffline(ctx, s.id, s.since); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -745,6 +747,11 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 		d.tell(c)
 	}
 	d.flushTold()
+	// After the round's changes are told, so that a disk that has just
+	// come online is told so before its space check says it is updated.
+	for _, id := range spaceDue {
+		go d.checkToolSpace(ctx, id)
+	}
 	if tell {
 		for _, f := range watchers {
 			f(down)
@@ -1232,7 +1239,9 @@ func (w *diskWatch) forgetDrops(now time.Time) {
 //
 // A disk that can't be read now is reported unavailable when it may hold
 // some of the stream's recordings in the time asked, by the same rules,
-// with the time its last scan found there. A disk that has never been
+// with the time its last scan found there, or up to the stream's last
+// move when that scan was before it (the stream may have recorded there
+// until it moved away). A disk that has never been
 // scanned is not known to hold anything, and is left out (build step 7):
 // one that has not been readable since the scans began (build step 5)
 // may be gone for good, such as a folder used before -recordings changed,
@@ -1304,6 +1313,11 @@ func (d *Disks) Lookup(_ context.Context, path string, from, to time.Time) (reco
 			continue
 		case has:
 			u.From, u.To = p.Oldest, p.Newest
+			if stale && moved.Since.After(u.To) {
+				// Scanned before the stream last moved: it may have
+				// recorded here after the scan, up to the move.
+				u.To = moved.Since
+			}
 		}
 		l.Unavailable = append(l.Unavailable, u)
 	}

@@ -225,6 +225,7 @@ String diskRefusalText(
       'mount_root' => 'Pick a folder on that disk, not the disk itself.',
       'link' => 'Pick the real folder, not a link to it.',
       'hidden' => 'Pick a folder that isn’t hidden.',
+      'home' => 'That is a person’s home folder. Pick a folder in it.',
       'data_folder' => 'That is the server’s own folder. Pick another.',
       'relative' =>
         'Give the folder’s full path, such as /mnt/video2/amaxvms or '
@@ -1307,13 +1308,24 @@ class RemoveDiskDialog extends StatefulWidget {
   /// that have video on it.
   static String text(RecordingDisk d, {int bookmarks = 0, int incidents = 0}) {
     if (d.recordingsBytes <= 0) {
-      return 'It holds no recordings. Cameras recording on it move to other '
-          'disks.';
+      // The last count may be up to 5 minutes old, or the disk may not be
+      // counted yet: the server counts it again, and asks for the
+      // password if it finds recordings.
+      const counted =
+          'It held no recordings when last counted. The server counts it '
+          'again before it is removed.';
+      if (d.streams <= 0) return counted;
+      return '$counted The cameras recording on it move to another disk '
+          'first. If no other disk can take them, it is not removed.';
     }
     final from = d.oldest, to = d.newest;
-    final range = from != null && to != null
-        ? ', from ${diskDay(from)} to ${diskDay(to)},'
-        : '';
+    String range = '';
+    if (from != null && to != null) {
+      final a = from.toLocal(), b = to.toLocal();
+      range = a.year == b.year && a.month == b.month && a.day == b.day
+          ? ', from ${diskDay(from)},'
+          : ', from ${diskDay(from)} to ${diskDay(to)},';
+    }
     String count(int n, String one, String many) =>
         n == 1 ? '1 $one' : '$n $many';
     final held = [

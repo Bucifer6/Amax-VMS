@@ -174,13 +174,17 @@ func (m *Monitor) Run(ctx context.Context, interval time.Duration) {
 
 type apiPathList struct {
 	Items []struct {
-		InboundBytes  uint64     `json:"inboundBytes"`
-		OutboundBytes uint64     `json:"outboundBytes"`
-		BytesReceived uint64     `json:"bytesReceived"` // older MediaMTX versions
-		BytesSent     uint64     `json:"bytesSent"`
-		Name          string     `json:"name"`
-		Online        bool       `json:"online"`
-		OnlineTime    *time.Time `json:"onlineTime"`
+		InboundBytes  uint64 `json:"inboundBytes"`
+		OutboundBytes uint64 `json:"outboundBytes"`
+		BytesReceived uint64 `json:"bytesReceived"` // older MediaMTX versions
+		BytesSent     uint64 `json:"bytesSent"`
+		Name          string `json:"name"`
+		// Available says video is coming in (MediaMTX 1.13 and later).
+		// "online" is not read: it stays true for a configured source
+		// that can't connect, so a camera that stopped sending video
+		// would never read offline.
+		Available     *bool      `json:"available"`
+		AvailableTime *time.Time `json:"availableTime"`
 		Ready         bool       `json:"ready"` // older MediaMTX versions
 		ReadyTime     *time.Time `json:"readyTime"`
 		Recording     bool       `json:"recording"`
@@ -262,13 +266,19 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		if role == "web" {
 			continue // pulled only while watched, so its state says nothing
 		}
-		since := it.OnlineTime
-		if since == nil {
-			since = it.ReadyTime
+		online, since := it.Ready, it.ReadyTime
+		if it.Available != nil {
+			online, since = *it.Available, it.AvailableTime
+			if since == nil {
+				since = it.ReadyTime
+			}
+		}
+		if !online {
+			since = nil
 		}
 		next[it.Name] = PathStatus{
 			Path: it.Name, CameraID: id, Role: role,
-			Online: it.Online || it.Ready, Since: since,
+			Online: online, Since: since,
 			Recording: it.Recording, Viewers: it.ReaderCount,
 			Audio: audioTrack(it.Tracks),
 		}

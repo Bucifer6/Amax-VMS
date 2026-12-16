@@ -711,6 +711,7 @@ Server:
 - A subscriber on the event bus writes `camera.online`, `camera.offline`, `recording.started`, `recording.stopped`, `storage.pruned`, `health.problem` (warning or error), `health.resolved` (info), `server.started`, `server.stopping`, `mail.failed` and access system connect and disconnect.
 - Audit entries are included as type user by a joined query, not copied.
 - Pruned with event history.
+- Not in settings backups. A restore keeps the server's own events, as it keeps the audit log (pre-release review: a restore used to put back the backup's events and drop those since).
 - `GET /api/v1/logs?types=&severities=&sources=camera:3,access_system:2&from=&to=&q=&before_id=&limit=` and `GET /api/v1/logs.csv`. Admins see all. Operators see device events for their cameras.
 
 App, Settings > Logs (the Audit log moves under it):

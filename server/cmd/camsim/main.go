@@ -46,6 +46,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
@@ -84,7 +85,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
 	defer stop()
 
 	var cert tlsCert
@@ -98,7 +99,8 @@ func main() {
 	}
 	w, h := 960, 540
 	fmt.Sscanf(*size, "%dx%d", &w, &h)
-	if err := startVideo(ctx, dir, *mtx, *n, *rtspPort, cert, w, h, *rate); err != nil {
+	video, err := startVideo(ctx, dir, *mtx, *n, *rtspPort, cert, w, h, *rate)
+	if err != nil {
 		log.Fatal(err)
 	}
 	for i := 1; i <= *n; i++ {
@@ -122,6 +124,25 @@ func main() {
 		go http.Serve(ln, c)
 	}
 	<-ctx.Done()
+	stopVideo(stop, video)
+}
+
+// stopSignals stop camsim, and its MediaMTX with it: Ctrl+C, and the
+// SIGTERM of kill or a service manager. Without SIGTERM, kill left
+// MediaMTX running and still streaming, so an offline test saw its
+// cameras online.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
+
+// stopVideo waits, after a stop signal, for MediaMTX to end (the
+// context's end kills it), at most 5 seconds; stop lets a second signal
+// end camsim at once.
+func stopVideo(stop context.CancelFunc, video <-chan struct{}) {
+	stop()
+	select {
+	case <-video:
+	case <-time.After(5 * time.Second):
+		log.Print("MediaMTX did not stop within 5 seconds")
+	}
 }
 
 type tlsCert struct {
@@ -129,8 +150,9 @@ type tlsCert struct {
 	certFile, key string
 }
 
-// startVideo runs MediaMTX with one moving test picture per stream.
-func startVideo(ctx context.Context, dir, bin string, n, port int, cert tlsCert, w, h, fps int) error {
+// startVideo runs MediaMTX with one moving test picture per stream, until
+// ctx ends. The channel closes once MediaMTX has ended.
+func startVideo(ctx context.Context, dir, bin string, n, port int, cert tlsCert, w, h, fps int) (<-chan struct{}, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "logLevel: warn\nrtspAddress: 127.0.0.1:%d\nrtspTransports: [tcp]\nrtmp: false\nhls: false\nwebrtc: false\nsrt: false\nmoq: false\nplayback: false\napi: false\n", port)
 	if cert.certFile != "" {
@@ -147,15 +169,20 @@ func startVideo(ctx context.Context, dir, bin string, n, port int, cert tlsCert,
 	}
 	cfg := filepath.Join(dir, "mediamtx.yml")
 	if err := os.WriteFile(cfg, []byte(b.String()), 0o600); err != nil {
-		return err
+		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, bin, cfg)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	dieWithParent(cmd)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start mediamtx: %w", err)
+		return nil, fmt.Errorf("start mediamtx: %w", err)
 	}
-	go cmd.Wait()
-	return nil
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(done)
+	}()
+	return done, nil
 }
 
 type camera struct {

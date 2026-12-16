@@ -469,4 +469,70 @@ void main() {
     await tester.pump(const Duration(seconds: 31));
     expect(s.reads, 2);
   });
+
+  testWidgets('it stops reading in the background, and catches up', (
+    tester,
+  ) async {
+    final s = FakeSessions();
+    await pumpView(
+      tester,
+      SignedInView(
+        source: s,
+        now: () => now,
+        refreshEvery: const Duration(seconds: 30),
+      ),
+    );
+    expect(s.reads, 1);
+    // The platform passes through each state on the way.
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    for (final st in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(st);
+    }
+    await tester.pump(const Duration(minutes: 10));
+    expect(s.reads, 1);
+    for (final st in [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(st);
+    }
+    await tester.pumpAndSettle();
+    expect(s.reads, 2); // at once on coming back
+    await tester.pump(const Duration(seconds: 31));
+    expect(s.reads, 3);
+  });
+
+  testWidgets('it stops reading while another page covers it', (tester) async {
+    final s = FakeSessions();
+    await pumpView(
+      tester,
+      SignedInView(
+        source: s,
+        now: () => now,
+        refreshEvery: const Duration(seconds: 30),
+      ),
+    );
+    expect(s.reads, 1);
+    final nav = tester.state<NavigatorState>(find.byType(Navigator));
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('On top')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 10));
+    expect(s.reads, 1);
+    nav.pop();
+    await tester.pumpAndSettle();
+    expect(s.reads, 2);
+  });
 }

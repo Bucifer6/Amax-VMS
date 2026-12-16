@@ -345,10 +345,14 @@ func (t diskTool) add(ctx context.Context, a toolAdd) (toolAdded, error) {
 	// The tool runs as an administrator and gives the folder away, so
 	// the rules on the path always apply, even to a listed folder: the
 	// database, which the server's account can write, may name any
-	// folder. Only a listed folder, or one marked as this server's,
-	// may hold recordings already.
+	// folder. Only a folder marked as this server's (or as the listed
+	// disk's) may hold recordings already. A listed folder with no
+	// marker was never checked by an administrator: the server may not
+	// have been able to read it when the app added it, so what it holds
+	// is checked as for a new folder.
 	mode := media.CheckNew
-	if listed != nil || env.ModeFor(dir, look.marker) == media.CheckKnown {
+	marked := listed != nil && look.marker.Disk != "" && look.marker.Disk == listed.UID
+	if marked || env.ModeFor(dir, look.marker) == media.CheckKnown {
 		mode = media.CheckGive
 	}
 	if _, err := waitAtMost(ctx, t.wait, func() (struct{}, error) { return struct{}{}, media.CheckRecordingFolder(dir, env, mode) }); err != nil {

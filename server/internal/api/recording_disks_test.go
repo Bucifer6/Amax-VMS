@@ -31,6 +31,22 @@ type fakeAdmin struct {
 	removed []int64
 	found   []int64
 	vols    []media.DiskVolume
+	// fresh is what counting a disk again finds on it.
+	fresh map[int64][]store.DiskPath
+}
+
+func (f *fakeAdmin) CountDisk(_ context.Context, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, d := range f.list {
+		if d.ID == id {
+			if p, ok := f.fresh[id]; ok {
+				f.list[i].Paths = p
+			}
+			return nil
+		}
+	}
+	return store.ErrNotFound
 }
 
 func (f *fakeAdmin) PlanStatus() media.PlanStatus                        { return f.plan }
@@ -495,6 +511,30 @@ func TestDeleteRecordingDisk(t *testing.T) {
 	if res, _ := doAs(t, dt.ts, dt.admin, "DELETE", "/api/v1/recording-disks/9", nil); res.StatusCode != http.StatusNotFound {
 		t.Errorf("no such disk: %d", res.StatusCode)
 	}
+
+	// Its last count found nothing, but a camera recorded there since:
+	// it is counted again before the password is skipped.
+	dt.fd.list = append(dt.fd.list, media.DiskStatus{ID: 6, Label: "Disk C", Path: "/mnt/c", Mode: store.DiskDrain, State: media.DiskDraining, ScannedAt: diskT0})
+	dt.fd.fresh = map[int64][]store.DiskPath{6: recorded(6, dt.camA, 2)}
+	if res, body := doAs(t, dt.ts, dt.admin, "DELETE", "/api/v1/recording-disks/6", nil); res.StatusCode != http.StatusForbidden || slices.Contains(dt.fd.removed, 6) {
+		t.Errorf("recorded since its last count, no password: %d %s", res.StatusCode, body)
+	}
+	// One day's video is "from 1 Dec 2026", not "from 1 Dec 2026 to 1
+	// Dec 2026".
+	dt.fd.list = append(dt.fd.list, media.DiskStatus{ID: 8, Label: "Disk E", Path: "/mnt/e", Mode: store.DiskDrain, State: media.DiskDraining, ScannedAt: diskT0,
+		Paths: []store.DiskPath{{DiskID: 8, Path: fmt.Sprintf("cam%d_hi", dt.camA), Files: 2, Bytes: 2 << 20, Oldest: diskT0, Newest: diskT0.Add(time.Hour)}}})
+	if res, body := confirmAs(t, dt.ts, dt.admin, "DELETE", "/api/v1/recording-disks/8", nil, diskAdminPassword, ""); res.StatusCode != http.StatusOK {
+		t.Errorf("one day's video: %d %s", res.StatusCode, body)
+	}
+	if e := auditOf(t, dt.api, "recording_disk.remove"); e == nil || e.Target != "Disk E at /mnt/e: 2 MB of recordings from 1 Dec 2026 left in its folder" {
+		t.Errorf("audit %+v", e)
+	}
+	// A camera records onto it now: it will hold video by the time its
+	// streams have moved.
+	dt.fd.list = append(dt.fd.list, media.DiskStatus{ID: 7, Label: "Disk D", Path: "/mnt/d", Mode: store.DiskRecord, State: media.DiskOK, Takes: true, ScannedAt: diskT0, Streams: 1, Cameras: 1})
+	if res, body := doAs(t, dt.ts, dt.admin, "DELETE", "/api/v1/recording-disks/7", nil); res.StatusCode != http.StatusForbidden || slices.Contains(dt.fd.removed, 7) {
+		t.Errorf("recording onto it now, no password: %d %s", res.StatusCode, body)
+	}
 }
 
 // Disks that can only be looked at answer 503 to changes; with no disks
@@ -656,5 +696,26 @@ func TestExportJoinsAcrossUnavailableDisks(t *testing.T) {
 	onDisk2(t0.Add(50*time.Second), t0.Add(55*time.Second).Add(-10*time.Minute))
 	if res, _ := doAs(t, et.ts, et.op, "GET", asked, nil); res.StatusCode != http.StatusOK || res.Trailer.Get(ExportClipEndTrailer) != "2026-12-10T09:00:02.9Z" {
 		t.Errorf("not across: %d, trailers %v", res.StatusCode, res.Trailer)
+	}
+}
+
+// The health problem of a disk that is away says which days' video it
+// holds: one day reads "from 16 Dec", not "from 16 Dec to 16 Dec".
+func TestRecordedSpan(t *testing.T) {
+	at := func(d, h int) time.Time { return time.Date(2026, 12, d, h, 0, 0, 0, time.Local) }
+	span := func(from, to time.Time) media.DiskStatus {
+		return media.DiskStatus{Paths: []store.DiskPath{{Path: "cam1_hi", Files: 1, Oldest: from, Newest: to}}}
+	}
+	for _, c := range []struct {
+		d    media.DiskStatus
+		want string
+	}{
+		{media.DiskStatus{}, "Their video on it can't be played until it is back."},
+		{span(at(16, 9), at(16, 19)), "Their video on it, from 16 Dec, can't be played until it is back."},
+		{span(at(15, 9), at(16, 19)), "Their video on it, from 15 Dec to 16 Dec, can't be played until it is back."},
+	} {
+		if got := recordedSpan(c.d); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
 	}
 }

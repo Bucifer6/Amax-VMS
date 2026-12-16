@@ -567,8 +567,9 @@ func gbBytes(gb float64) (int64, bool) {
 
 // addRecordingDisk answers POST /api/v1/recording-disks: it adds a
 // folder as a recording disk, or moves a listed disk that is not
-// connected to the folder it is found at. It always needs the admin's
-// password again (step-up), as it changes where video is written.
+// connected to the folder it is found at. It asks for the admin's
+// password again (step-up, confirmIdentity: not within 10 minutes of
+// signing in), as it changes where video is written.
 func (s *Server) addRecordingDisk(w http.ResponseWriter, r *http.Request) {
 	a := s.diskAdmin(w)
 	if a == nil {
@@ -725,7 +726,10 @@ func (s *Server) patchRecordingDisk(w http.ResponseWriter, r *http.Request) {
 // deleteRecordingDisk answers DELETE /api/v1/recording-disks/{id}: the
 // disk leaves the list, after its streams moved to other disks; its files
 // stay in its folder. A disk that holds recordings needs the admin's
-// password again, as its video can no longer be played.
+// password again, as its video can no longer be played. It is counted
+// again first (its last count may be 5 minutes old), and one a camera
+// records onto now, or that has never been counted, is taken to hold
+// some.
 func (s *Server) deleteRecordingDisk(w http.ResponseWriter, r *http.Request) {
 	a := s.diskAdmin(w)
 	if a == nil {
@@ -735,12 +739,25 @@ func (s *Server) deleteRecordingDisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	counted := true
+	if c, ok := a.(interface {
+		CountDisk(ctx context.Context, id int64) error
+	}); ok {
+		if err := c.CountDisk(r.Context(), id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such recording disk"})
+				return
+			}
+			counted = false // it may hold recordings the last count missed
+		}
+	}
 	_, cur, ok := s.oneDisk(w, r, id)
 	if !ok {
 		return
 	}
-	if cur.RecordingsBytes() > 0 || len(cur.Paths) == 0 && cur.ScannedAt.IsZero() {
-		// It holds recordings, or has not been counted yet.
+	if cur.RecordingsBytes() > 0 || len(cur.Paths) == 0 && cur.ScannedAt.IsZero() || cur.Streams > 0 || !counted {
+		// It holds recordings, a camera records onto it, or it has not
+		// been counted.
 		if !s.confirmIdentity(w, r, "", "", "remove a recording disk; its recordings can't be played afterwards") {
 			return
 		}
@@ -752,9 +769,8 @@ func (s *Server) deleteRecordingDisk(w http.ResponseWriter, r *http.Request) {
 	}
 	target := fmt.Sprintf("%s at %s: no recordings left in its folder", gone.Disk.Label, gone.Disk.Path)
 	if gone.Bytes > 0 {
-		day := func(t time.Time) string { return t.UTC().Format("2 Jan 2006") }
-		target = fmt.Sprintf("%s at %s: %s of recordings from %s to %s left in its folder",
-			gone.Disk.Label, gone.Disk.Path, plainBytes(uint64(gone.Bytes)), day(gone.Oldest), day(gone.Newest))
+		target = fmt.Sprintf("%s at %s: %s of recordings %s left in its folder",
+			gone.Disk.Label, gone.Disk.Path, plainBytes(uint64(gone.Bytes)), daySpan(gone.Oldest.UTC(), gone.Newest.UTC(), "2 Jan 2006"))
 	}
 	s.audit(r, "", "recording_disk.remove", target)
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "label": gone.Disk.Label, "path": gone.Disk.Path,

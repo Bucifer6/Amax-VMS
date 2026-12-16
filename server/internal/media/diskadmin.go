@@ -84,8 +84,9 @@ func (d *Disks) changeLocked(row store.RecordingDisk, change string, now time.Ti
 
 // tell tells DisksConfig.Changed of c: at once, unless the disk's last
 // change was told less than tellEvery ago; then it waits for flushTold,
-// and a later change of the disk takes its place. ChangeMoved is told at
-// once.
+// and a later change of the disk takes its place, keeping the waiting
+// change's kind when the later one is only ChangeUpdated. ChangeMoved is
+// told at once.
 func (d *Disks) tell(c DiskChange) {
 	if d.changed == nil {
 		return
@@ -94,6 +95,12 @@ func (d *Disks) tell(c DiskChange) {
 	now := d.now()
 	if c.Change != ChangeMoved {
 		if at, ok := d.toldAt[c.DiskID]; ok && now.Sub(at) < tellEvery && !now.Before(at) {
+			if was, ok := d.held[c.DiskID]; ok && c.Change == ChangeUpdated {
+				// An "updated" (a new label, mode or space check) does
+				// not hide a change of state that waits: tell that
+				// change, with the disk as it is now.
+				c.Change = was.Change
+			}
 			d.held[c.DiskID] = c
 			d.mu.Unlock()
 			return
@@ -354,9 +361,16 @@ func (d *Disks) AddDisk(ctx context.Context, a DiskAdd) (DiskAdded, error) {
 		return DiskAdded{}, &FolderError{Code: FolderForeign, Server: look.marker.Server,
 			Msg: fmt.Sprintf("that folder holds recordings from another Amax VMS server (%s)", look.marker.Server)}
 	}
-	now := d.now()
+	// A folder the server can't write to yet has had no shared-space
+	// test: the server runs it once it may write there (checkToolSpace),
+	// and the disk takes no recordings until then.
+	var checked *time.Time
+	if !waiting {
+		now := d.now()
+		checked = &now
+	}
 	row := store.RecordingDisk{UID: uid, Path: dir, Label: strings.TrimSpace(a.Label), Mode: store.DiskRecord, Reserve: a.Reserve,
-		Origin: store.DiskApp, FSType: vol.FSType, Network: vol.Network, SpaceChecked: &now, AwaitAccess: waiting}
+		Origin: store.DiskApp, FSType: vol.FSType, Network: vol.Network, SpaceChecked: checked, AwaitAccess: waiting}
 	if err := d.db.AddAppDisk(ctx, &row, adopted, a.Actor, a.IP); err != nil {
 		return DiskAdded{}, err
 	}
@@ -682,6 +696,12 @@ func (d *Disks) spaceAlone(ctx context.Context, row store.RecordingDisk, rows []
 	return other, nil
 }
 
+// addedByAdmin reports whether an admin added the disk, in the app or
+// with a tool: one whose space is checked before it takes recordings.
+func addedByAdmin(r store.RecordingDisk) bool {
+	return r.Origin == store.DiskTool || r.Origin == store.DiskApp
+}
+
 // toolSpaceAgain is how long the server waits before it checks again the
 // space of a disk added with a tool, after a check that could not run.
 var toolSpaceAgain = 10 * time.Minute
@@ -690,7 +710,8 @@ var toolSpaceAgain = 10 * time.Minute
 // the Admin Tool added: those tools run in a process of their own, which
 // can't hold the other disks' storage guard and retention while the
 // write-and-delete test runs, so they leave the test to the server
-// (space_checked is null until then). The disk takes no recordings
+// (space_checked is null until then). So does the app's Add for a folder
+// the server could not write to yet (pre-release review). The disk takes no recordings
 // until it passes. One that shares its space with a listed disk is
 // grouped with it (section 4.5): the two are planned and cleaned as one
 // space, and System health says so. A disk that can't be checked now
@@ -710,12 +731,12 @@ func (d *Disks) checkToolSpace(ctx context.Context, id int64) {
 	in := d.inUseRowLocked()
 	inUse := in != nil && in.ID == id
 	d.mu.Unlock()
-	if !ok || row.SpaceChecked != nil || row.Origin != store.DiskTool || inUse || ctx.Err() != nil {
+	if !ok || row.SpaceChecked != nil || !addedByAdmin(row) || inUse || ctx.Err() != nil {
 		return
 	}
 	other, err := d.spaceAlone(ctx, row, rows)
 	if err != nil {
-		d.log.Info("the server can't check yet that a recording disk added with a tool is on a disk of its own; it tries again later", "disk", row.Label, "dir", row.Path, "err", err)
+		d.log.Info("the server can't check yet that a recording disk is on a disk of its own; it tries again later", "disk", row.Label, "dir", row.Path, "err", err)
 		d.mu.Lock()
 		d.spaceTried[id] = d.now()
 		d.mu.Unlock()
@@ -728,7 +749,7 @@ func (d *Disks) checkToolSpace(ctx context.Context, id int64) {
 				g = min(g, *r.SpaceGroup)
 			}
 		}
-		d.log.Warn("a recording disk added with a tool is on the same disk as another: the server treats the two as one", "disk", row.Label, "dir", row.Path, "other", other)
+		d.log.Warn("a recording disk is on the same disk as another: the server treats the two as one", "disk", row.Label, "dir", row.Path, "other", other)
 		for _, m := range []int64{id, other} {
 			if err := d.db.SetDiskSpaceGroup(ctx, m, &g); err != nil {
 				d.log.Warn("cannot note that recording disks share their space", "disk", m, "err", err)
@@ -745,7 +766,7 @@ func (d *Disks) checkToolSpace(ctx context.Context, id int64) {
 		return
 	}
 	if other == 0 {
-		d.log.Info("a recording disk added with a tool is on a disk of its own and takes recordings now", "disk", row.Label, "dir", row.Path)
+		d.log.Info("a recording disk is on a disk of its own and takes recordings now", "disk", row.Label, "dir", row.Path)
 	}
 	if err := d.reload(ctx); err != nil {
 		d.log.Warn("cannot read the recording disks", "err", err)
@@ -757,8 +778,9 @@ func (d *Disks) checkToolSpace(ctx context.Context, id int64) {
 	d.tell(c)
 }
 
-// toolSpaceDueLocked lists the disks added with a tool whose space the
-// server checks now: connected and writable, not checked yet, not the
+// toolSpaceDueLocked lists the disks added with a tool, or in the app
+// while the server could not write there, whose space the server checks
+// now: connected and writable, not checked yet, not the
 // folder in use, and not tried in the last toolSpaceAgain. It marks them
 // as being checked. Only the planner gives a disk recordings, so there is
 // nothing to check without it. Call with d.mu held.
@@ -770,7 +792,7 @@ func (d *Disks) toolSpaceDueLocked(now time.Time) []int64 {
 	var out []int64
 	for _, r := range d.rows {
 		w := d.watch[r.ID]
-		if r.Origin != store.DiskTool || r.SpaceChecked != nil || in != nil && in.ID == r.ID || w == nil || d.spaceChecking[r.ID] {
+		if !addedByAdmin(r) || r.SpaceChecked != nil || in != nil && in.ID == r.ID || w == nil || d.spaceChecking[r.ID] {
 			continue
 		}
 		if w.state != DiskOK && w.state != DiskFull && w.state != DiskDraining {
@@ -783,6 +805,91 @@ func (d *Disks) toolSpaceDueLocked(now time.Time) []int64 {
 		out = append(out, r.ID)
 	}
 	return out
+}
+
+// removedLocked is what row's last count found on it. Call with d.mu
+// held.
+func (d *Disks) removedLocked(row store.RecordingDisk) DiskRemoved {
+	out := DiskRemoved{Disk: row}
+	for _, p := range d.paths[row.ID] {
+		if p.Files == 0 {
+			continue
+		}
+		out.Bytes += p.Bytes
+		out.Files += p.Files
+		if out.Oldest.IsZero() || p.Oldest.Before(out.Oldest) {
+			out.Oldest = p.Oldest
+		}
+		if p.Newest.After(out.Newest) {
+			out.Newest = p.Newest
+		}
+	}
+	return out
+}
+
+// countWait is how long CountDisk waits for a disk's folder to be
+// counted.
+var countWait = 30 * time.Second
+
+// CountDisk counts the recordings on disk id now, rather than at its next
+// scan (up to 5 minutes away): before a disk is removed, what it holds
+// decides whether the admin's password is asked again, and what the
+// answer and the audit log say was left. A disk that can't be read keeps
+// its last count. A folder that is not counted within countWait gives
+// ErrNoAnswer.
+func (d *Disks) CountDisk(ctx context.Context, id int64) error {
+	d.mu.Lock()
+	row, ok := d.rowLocked(id)
+	w := d.watch[id]
+	d.mu.Unlock()
+	if !ok || id == 0 {
+		return store.ErrNotFound
+	}
+	if w == nil || !(DiskStatus{State: w.state, Reason: w.reason}).Readable() {
+		return nil
+	}
+	var keep *Retention
+	if d.policy != nil {
+		if r, err := d.policy(ctx); err == nil {
+			keep = &r
+		}
+	}
+	at := d.now()
+	gen := d.scanStart(id)
+	type result struct {
+		paths []store.DiskPath
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		p, err := scanFolder(row.Path, keep, at)
+		done <- result{p, err}
+	}()
+	t := time.NewTimer(countWait)
+	defer t.Stop()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return r.err
+		}
+		d.noteScanOf(ctx, id, row.Path, r.paths, at, gen)
+		return nil
+	case <-t.C:
+		return fmt.Errorf("%w within %s", errNoAnswer, countWait)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// homedOnLocked reports whether a stream records onto disk id now. Call
+// with d.mu held.
+func (d *Disks) homedOnLocked(id int64) bool {
+	for _, h := range d.homes {
+		if h.DiskID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // recordsLocked reports whether cameras record: a plan pass gave a stream
@@ -813,7 +920,8 @@ type DiskRemoved struct {
 // /api/v1/recording-disks/{id}). Its streams move to other disks first
 // (reason removed), then it is removed; its files stay in its folder. It
 // refuses the -recordings disk (fixed), and the only disk that takes
-// recordings while cameras record (last_disk). The folder in use passes
+// recordings while cameras record, or a disk cameras still record onto
+// that no other disk can take them from (a draining one, last_disk). The folder in use passes
 // to another disk that takes recordings, which the recordings-folder
 // file then names; without one, removing it is refused (last_disk).
 func (d *Disks) RemoveDisk(ctx context.Context, id int64) (DiskRemoved, error) {
@@ -834,6 +942,7 @@ func (d *Disks) RemoveDisk(ctx context.Context, id int64) (DiskRemoved, error) {
 	}
 	others := d.otherTakesLocked(id, now)
 	records := d.recordsLocked()
+	homed := d.homedOnLocked(id)
 	next := ""
 	if inUse {
 		for _, r := range d.rows {
@@ -844,25 +953,14 @@ func (d *Disks) RemoveDisk(ctx context.Context, id int64) (DiskRemoved, error) {
 			}
 		}
 	}
-	out := DiskRemoved{Disk: row}
-	for _, p := range d.paths[id] {
-		if p.Files == 0 {
-			continue
-		}
-		out.Bytes += p.Bytes
-		out.Files += p.Files
-		if out.Oldest.IsZero() || p.Oldest.Before(out.Oldest) {
-			out.Oldest = p.Oldest
-		}
-		if p.Newest.After(out.Newest) {
-			out.Newest = p.Newest
-		}
-	}
+	out := d.removedLocked(row)
 	d.mu.Unlock()
 	switch {
 	case inUse && d.fixed:
 		return out, folderErr(FolderFixed, "", id, "%s is the folder the service's -recordings argument names, so it can't be removed here", row.Label)
-	case takes && !others && records:
+	case (takes || homed) && !others && records:
+		// A draining or retired disk the cameras still record onto
+		// (no other disk can take them) counts as well.
 		return out, folderErr(FolderLastDisk, "", id, "%s is the only disk that can take recordings; add another disk first", row.Label)
 	case inUse && next == "":
 		return out, folderErr(FolderLastDisk, "", id, "%s is the recordings folder in use, and no other disk can take recordings; add another disk first", row.Label)
@@ -879,6 +977,22 @@ func (d *Disks) RemoveDisk(ctx context.Context, id int64) (DiskRemoved, error) {
 		d.mu.Unlock()
 	}()
 	d.planPass(ctx)
+	// A stream the pass found no other disk for stays here: removing the
+	// disk would leave it with none.
+	d.mu.Lock()
+	stuck := d.homedOnLocked(id) && d.recordsLocked()
+	d.mu.Unlock()
+	if stuck {
+		return out, folderErr(FolderLastDisk, "", id, "cameras still record onto %s and no other disk can take them; add another disk first", row.Label)
+	}
+	// What is left in its folder is counted now its streams have moved
+	// away: the last count may be up to 5 minutes old.
+	if err := d.CountDisk(ctx, id); err != nil {
+		d.log.Warn("cannot count the recordings on a recording disk before removing it; its last count is reported", "disk", row.Label, "err", err)
+	}
+	d.mu.Lock()
+	out = d.removedLocked(row)
+	d.mu.Unlock()
 	// The folder in use passes to the next disk before the row goes, so
 	// that a start after a crash in between never finds the
 	// recordings-folder file naming a folder that is no longer listed
@@ -949,12 +1063,38 @@ func (d *Disks) DiskVolumes(ctx context.Context) ([]DiskVolume, error) {
 	rows := slices.Clone(d.rows)
 	d.mu.Unlock()
 	out := make([]DiskVolume, len(vols))
+	// What each volume, and each disk's folder, is on. A disk whose
+	// folder can't be read is on none of them.
+	volInfo := make([]*VolumeInfo, len(vols))
+	diskInfo := make([]*VolumeInfo, len(rows))
 	var wg sync.WaitGroup
+	look := func(dir string, into **VolumeInfo) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if info, err := adminWait(ctx, func() (VolumeInfo, error) { return VolumeOf(dir) }); err == nil {
+				*into = &info
+			}
+		}()
+	}
 	for i, v := range vols {
 		out[i].Volume = v
-		// The disk on it: the volume with the longest path that holds it.
-		for _, r := range rows {
-			if !inside(r.Path, v.Path) {
+		look(v.Path, &volInfo[i])
+	}
+	for i, r := range rows {
+		look(r.Path, &diskInfo[i])
+	}
+	wg.Wait()
+	for i, v := range vols {
+		if info := volInfo[i]; info != nil {
+			out[i].FSType, out[i].Network = info.FSType, info.Network
+		}
+		// The disk on it: the volume with the longest path that holds
+		// it, and only when the disk's folder is on that volume. One on a
+		// volume that is not listed (a separate /home or /opt partition)
+		// is on none of them, not on the volume whose path holds it.
+		for j, r := range rows {
+			if !inside(r.Path, v.Path) || volInfo[i] == nil || diskInfo[j] == nil || !diskInfo[j].SharesWith(*volInfo[i]) {
 				continue
 			}
 			best := true
@@ -967,21 +1107,11 @@ func (d *Disks) DiskVolumes(ctx context.Context) ([]DiskVolume, error) {
 				out[i].DiskID = r.ID
 			}
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			info, err := adminWait(ctx, func() (VolumeInfo, error) { return VolumeOf(v.Path) })
-			if err != nil {
-				return
-			}
-			out[i].FSType, out[i].Network = info.FSType, info.Network
-		}()
 	}
 	hints, err := adminWait(ctx, func() (mountHints, error) { return readMountHints(runtime.GOOS), nil })
 	if err != nil {
 		hints = mountHints{} // the warnings by path alone
 	}
-	wg.Wait()
 	for i := range out {
 		out[i].MountWarning = mountWarning(runtime.GOOS, out[i].Path, out[i].Network, hints)
 	}

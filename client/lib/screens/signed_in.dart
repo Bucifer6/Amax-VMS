@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../api/sessions.dart';
+import '../state/poll.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/widgets.dart';
 
@@ -129,18 +130,27 @@ class _SignedInViewState extends State<SignedInView> {
   Object? _error;
   final _ticked = <String>{};
   bool _busy = false;
-  Timer? _timer;
+  late final PollWhileSeen _poll;
 
   @override
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(widget.refreshEvery, (_) => _load());
+    // Each read also asks the media server what everyone watches, so it
+    // stops while the app is in the background or another page covers
+    // this one, and reads at once when it shows again.
+    _poll = PollWhileSeen(widget.refreshEvery, _load);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _poll.onScreen(TickerMode.valuesOf(context).enabled);
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _poll.dispose();
     super.dispose();
   }
 

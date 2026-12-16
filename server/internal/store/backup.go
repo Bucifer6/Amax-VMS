@@ -192,8 +192,9 @@ func addFile(tw *tar.Writer, name, path string, mod time.Time) error {
 	return err
 }
 
-// trimSnapshot removes detection history and alarm pictures from a
-// database copy, which are large and not settings; the health problems
+// trimSnapshot removes detection history, alarm pictures and the site
+// log's system events from a database copy, which are large and not
+// settings; the health problems
 // the server has raised now, which a server restored from it must find
 // again for itself; and the recording disks, which describe this
 // computer's disks, as install.id does (a restore keeps the server's
@@ -217,6 +218,13 @@ func trimSnapshot(ctx context.Context, path string, m *BackupManifest) error {
 			return false, fmt.Errorf("trim backup: %w", err)
 		}
 		return n > 0, nil
+	}
+	// The site log's system events: up to 500,000 of them, what happened
+	// rather than settings. A restore keeps the server's own.
+	if ok, err := hasTable("system_events"); err != nil {
+		return err
+	} else if ok {
+		qs = append(qs, `DELETE FROM system_events`, `DELETE FROM sqlite_sequence WHERE name = 'system_events'`)
 	}
 	for _, table := range diskTables {
 		ok, err := hasTable(table)

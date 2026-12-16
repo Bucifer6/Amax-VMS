@@ -25,8 +25,19 @@ func TestCheckRecordingFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "files", "notes.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{RecordingsMarker, ".DS_Store", "lost+found"} {
+	for _, name := range []string{RecordingsMarker, ".DS_Store", "lost+found", ".Trash-1000", "._video.mp4"} {
 		if err := os.WriteFile(filepath.Join(root, "real", name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A typical server home: only dot files, which are a person's files
+	// all the same.
+	dots := filepath.Join(root, "dots")
+	if err := os.MkdirAll(filepath.Join(dots, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".bashrc", ".profile", filepath.Join(".ssh", "authorized_keys")} {
+		if err := os.WriteFile(filepath.Join(dots, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -36,8 +47,9 @@ func TestCheckRecordingFolder(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	oldSys, oldRoot := systemFolders, folderMountRoot
-	t.Cleanup(func() { systemFolders, folderMountRoot = oldSys, oldRoot })
+	oldSys, oldRoot, oldHomes := systemFolders, folderMountRoot, homeFolders
+	t.Cleanup(func() { systemFolders, folderMountRoot, homeFolders = oldSys, oldRoot, oldHomes })
+	homeFolders = func() []string { return []string{filepath.Join(root, "home")} }
 	systemFolders = func() []string { return []string{filepath.Join(root, "etc"), filepath.Join(root, "var")} }
 	folderMountRoot = func(dir string) bool { return dir == filepath.Join(root, "mnt") }
 
@@ -66,6 +78,13 @@ func TestCheckRecordingFolder(t *testing.T) {
 		{"data folder", data, CheckNew, nil, FolderBadPath, WhyDataFolder},
 		{"holds the program", filepath.Join(root, "prog"), CheckNew, nil, FolderBadPath, WhyDataFolder},
 		{"not empty", filepath.Join(root, "files"), CheckNew, nil, FolderNotEmpty, ""},
+		{"only dot files", dots, CheckNew, nil, FolderNotEmpty, ""},
+		{"a home", filepath.Join(root, "home", "bob"), CheckNew, nil, FolderBadPath, WhyHome},
+		{"a home's Library", filepath.Join(root, "home", "bob", "library"), CheckNew, nil, FolderBadPath, WhyHome},
+		{"in a home's Library", filepath.Join(root, "home", "bob", "Library", "video"), CheckNew, nil, FolderBadPath, WhyHome},
+		{"in a home", filepath.Join(root, "home", "bob", "video"), CheckNew, nil, "", ""},
+		{"give: a home", filepath.Join(root, "home", "bob"), CheckGive, nil, FolderBadPath, WhyHome},
+		{"give: a home's Library", filepath.Join(root, "home", "bob", "Library"), CheckGive, nil, FolderBadPath, WhyHome},
 		{"another server's", filepath.Join(root, "theirs"), CheckNew, nil, FolderForeign, ""},
 		{"another server's, taken over", filepath.Join(root, "theirs"), CheckNew, func(e FolderEnv) FolderEnv { e.Adopt = true; return e }, "", ""},
 		{"one it took over", filepath.Join(root, "theirs"), CheckNew,

@@ -61,6 +61,10 @@ const (
 	WhySystem     = "system"
 	WhyMountRoot  = "mount_root"
 	WhyDataFolder = "data_folder"
+	// WhyHome: a person's home folder itself (/home/<user>, /Users/<user>,
+	// C:\Users\<user>) or its Library. Root gives a recording disk's
+	// folder to the server's account, which must never own a home.
+	WhyHome = "home"
 	// WhyMappedDrive, with FolderNotConnected: a Windows drive letter
 	// mapped to a network share, which the service can't use.
 	WhyMappedDrive = "mapped_drive"
@@ -157,9 +161,11 @@ func (e FolderEnv) ModeFor(dir string, m Marker) CheckMode {
 }
 
 // Seams the tests replace: the folders the operating system keeps for
-// itself, and how a folder's marker is read.
+// itself, those that hold people's homes, and how a folder's marker is
+// read.
 var (
 	systemFolders     = osSystemFolders
+	homeFolders       = osHomeFolders
 	folderReadMarker  = ReadMarker
 	folderMountRoot   = isMountRoot
 	folderUnderLinkFn = underLink
@@ -176,10 +182,11 @@ var (
 // Known folders must have a full path without control characters, must
 // not be listed already (already_added) and must not be inside a listed
 // disk or hold one (nested). New folders must also not be reached through
-// a link, be hidden, be a system folder, be a drive's root or a mount
-// point itself, be or hold the data or program folder, belong to another
-// server (foreign, unless env.Adopt), or hold other files (not_empty).
-// Give folders must meet New's rules but the last two.
+// a link, be hidden, be a system folder, be a person's home or its
+// Library, be a drive's root or a mount point itself, be or hold the data
+// or program folder, belong to another server (foreign, unless
+// env.Adopt), or hold other files (not_empty). Give folders must meet
+// New's rules but the last two.
 func CheckRecordingFolder(dir string, env FolderEnv, mode CheckMode) error {
 	if err := checkPathText(dir); err != nil {
 		return err
@@ -215,6 +222,9 @@ func CheckRecordingFolder(dir string, env FolderEnv, mode CheckMode) error {
 			continue // the data folder may be in one (/var/lib, ProgramData)
 		}
 		return folderErr(FolderBadPath, WhySystem, 0, "%s is a system folder", dir)
+	}
+	if isHome(dir, data) {
+		return folderErr(FolderBadPath, WhyHome, 0, "%s is a person's home folder; pick a folder in it", dir)
 	}
 	if folderMountRoot(dir) {
 		return folderErr(FolderBadPath, WhyMountRoot, 0, "%s is a disk itself; pick a folder on it", dir)
@@ -253,15 +263,41 @@ func CheckRecordingFolder(dir string, env FolderEnv, mode CheckMode) error {
 	return nil
 }
 
+// isHome reports whether dir is a person's home, or is in a home's
+// Library (case ignored): root would give it to the server's account, keys and
+// all. The data folder, and what is in it, is the account's anyway.
+func isHome(dir, data string) bool {
+	if data != "" && inside(dir, data) {
+		return false
+	}
+	for _, h := range homeFolders() {
+		if h == "" || !inside(dir, h) || store.SameDiskPath(dir, h) {
+			continue
+		}
+		rel, err := filepath.Rel(filepath.Clean(h), filepath.Clean(dir))
+		if err != nil {
+			continue
+		}
+		rest := strings.Split(filepath.ToSlash(rel), "/")
+		if len(rest) < 2 || strings.EqualFold(rest[1], "Library") {
+			return true
+		}
+	}
+	return false
+}
+
 // ignorable reports whether a file may be in a folder that is to become a
 // recording disk: its marker, and what a file system or a desktop puts in
-// every folder.
+// every folder. Other dot files (.bashrc, .ssh) are a person's files.
 func ignorable(name string) bool {
 	switch name {
-	case RecordingsMarker, probeFile, spaceTestFile, "lost+found", "System Volume Information", "$RECYCLE.BIN", "desktop.ini", "Thumbs.db":
+	case RecordingsMarker, probeFile, spaceTestFile, "lost+found", "System Volume Information", "$RECYCLE.BIN", "desktop.ini", "Thumbs.db",
+		".DS_Store", ".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", ".DocumentRevisions-V100", ".apdisk", ".localized":
 		return true
 	}
-	return strings.HasPrefix(name, ".") // .DS_Store, .Trashes and the like
+	// A desktop's trash on a removable disk (.Trash-1000), and the
+	// AppleDouble files macOS leaves beside files on other disks.
+	return strings.HasPrefix(name, ".Trash-") || strings.HasPrefix(name, "._")
 }
 
 // checkPathText refuses a path that is not full, or holds a control

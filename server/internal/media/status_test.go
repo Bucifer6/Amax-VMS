@@ -24,9 +24,9 @@ func TestMonitorPublishesChanges(t *testing.T) {
 			return
 		}
 		fmt.Fprintf(w, `{"itemCount":3,"items":[
-			{"name":"cam1_hi","online":%t,"recording":%t,"readerCount":2},
-			{"name":"cam1_lo","online":true,"recording":true,"tracks":["H264","G711"]},
-			{"name":"other","online":true}]}`, online.Load(), online.Load())
+			{"name":"cam1_hi","available":%t,"recording":%t,"readerCount":2},
+			{"name":"cam1_lo","available":true,"recording":true,"tracks":["H264","G711"]},
+			{"name":"other","available":true}]}`, online.Load(), online.Load())
 	}))
 	defer api.Close()
 
@@ -92,7 +92,7 @@ func TestMonitorHoldsOfflineBriefly(t *testing.T) {
 			w.WriteHeader(404)
 			return
 		}
-		fmt.Fprintf(w, `{"items":[{"name":"cam1_hi","online":%t,"recording":%t}]}`, online.Load(), online.Load())
+		fmt.Fprintf(w, `{"items":[{"name":"cam1_hi","available":%t,"recording":%t}]}`, online.Load(), online.Load())
 	}))
 	defer api.Close()
 	bus := &events.Bus{}
@@ -155,7 +155,7 @@ func TestMonitorReadsEveryPage(t *testing.T) {
 		page := r.URL.Query().Get("page")
 		switch r.URL.Path {
 		case "/v3/paths/list":
-			fmt.Fprintf(w, `{"pageCount":3,"items":[{"name":"cam%s_hi","online":true,"recording":true}]}`, map[string]string{"0": "1", "1": "2", "2": "3"}[page])
+			fmt.Fprintf(w, `{"pageCount":3,"items":[{"name":"cam%s_hi","available":true,"recording":true}]}`, map[string]string{"0": "1", "1": "2", "2": "3"}[page])
 		case "/v3/webrtcsessions/list":
 			fmt.Fprintf(w, `{"pageCount":2,"items":[{"state":"read","user":"guard"}]}`)
 		default:
@@ -206,8 +206,8 @@ func TestMonitorNoticesMediaMTXStopping(t *testing.T) {
 			return
 		}
 		fmt.Fprintf(w, `{"items":[
-			{"name":"cam1_hi","online":true,"recording":true,"readerCount":1},
-			{"name":"cam2_hi","online":%t,"recording":%t}]}`, cam2.Load(), cam2.Load())
+			{"name":"cam1_hi","available":true,"recording":true,"readerCount":1},
+			{"name":"cam2_hi","available":%t,"recording":%t}]}`, cam2.Load(), cam2.Load())
 	}))
 	defer api.Close()
 	bus := &events.Bus{}
@@ -298,7 +298,7 @@ func TestMonitorWaitsForCamerasAfterMediaMTXIsBack(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		fmt.Fprintf(w, `{"items":[{"name":"cam1_hi","online":%t,"recording":%t}]}`, online.Load(), online.Load())
+		fmt.Fprintf(w, `{"items":[{"name":"cam1_hi","available":%t,"recording":%t}]}`, online.Load(), online.Load())
 	}))
 	defer api.Close()
 	bus := &events.Bus{}
@@ -357,4 +357,41 @@ func onlineCount(m *Monitor, want int) bool {
 		}
 	}
 	return n == want
+}
+
+// MediaMTX 1.13 and later keep "online" true for a configured static
+// source that can't connect (a camera that stopped sending video), so
+// only "available" (or "ready" on older versions) says whether video
+// is coming in. The JSON below is what v1.22.1 answers for such a path.
+func TestMonitorReadsAvailableNotOnline(t *testing.T) {
+	var up atomic.Bool
+	up.Store(true)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if up.Load() {
+			fmt.Fprint(w, `{"itemCount":1,"pageCount":1,"items":[{"name":"cam1_hi",
+				"source":{"type":"rtspSource","id":""},"available":true,"onlineTime":"2026-12-16T18:00:00Z",
+				"available":true,"availableTime":"2026-12-16T18:00:01Z",
+				"ready":true,"readyTime":"2026-12-16T18:00:01Z","recording":true}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"itemCount":1,"pageCount":1,"items":[{"name":"cam1_hi",
+			"source":{"type":"rtspSource","id":""},"available":true,"onlineTime":"0001-01-01T00:00:00Z",
+			"available":false,"availableTime":null,"ready":false,"readyTime":null,"recording":true}]}`)
+	}))
+	defer api.Close()
+	m := &Monitor{APIURL: api.URL, Bus: &events.Bus{}}
+	if err := m.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st := m.Status()[0]
+	if !st.Online || st.Since == nil || !st.Since.Equal(time.Date(2026, 12, 16, 18, 0, 1, 0, time.UTC)) {
+		t.Fatalf("available path: %+v", st)
+	}
+	up.Store(false)
+	if err := m.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Status()[0]; st.Online || st.Since != nil {
+		t.Fatalf("a path that is online but not available must read offline, got %+v", st)
+	}
 }

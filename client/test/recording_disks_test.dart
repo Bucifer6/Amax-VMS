@@ -618,6 +618,10 @@ void main() {
       'Pick a folder on that disk, not the disk itself.',
     );
     expect(
+      say(const DiskRefused(400, '', code: 'bad_path', why: 'home')),
+      'That is a person’s home folder. Pick a folder in it.',
+    );
+    expect(
       say(const DiskRefused(400, '', code: 'bad_path', why: 'system')),
       'That is a system folder. Pick a folder on another disk.',
     );
@@ -636,9 +640,31 @@ void main() {
   });
 
   test('the remove dialog says what stays, and what it holds', () {
+    // Its last count may be old: the server counts it again, and asks
+    // for the password if it finds recordings.
     expect(
       RemoveDiskDialog.text(disk(2)),
-      'It holds no recordings. Cameras recording on it move to other disks.',
+      'It held no recordings when last counted. The server counts it again '
+      'before it is removed.',
+    );
+    // Cameras move only if another disk can take them.
+    expect(
+      RemoveDiskDialog.text(disk(2, streams: 2, cameras: 1)),
+      'It held no recordings when last counted. The server counts it again '
+      'before it is removed. The cameras recording on it move to another '
+      'disk first. If no other disk can take them, it is not removed.',
+    );
+    // One day's video is not "from 16 Dec to 16 Dec".
+    expect(
+      RemoveDiskDialog.text(
+        disk(
+          2,
+          recordingsBytes: 2000000,
+          oldest: DateTime(2026, 12, 16, 9),
+          newest: DateTime(2026, 12, 16, 19),
+        ),
+      ),
+      startsWith('Its 2.0 MB of recordings, from 16 Dec, will no longer play,'),
     );
     final d = disk(
       2,

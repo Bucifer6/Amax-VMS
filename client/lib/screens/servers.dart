@@ -361,69 +361,87 @@ class _ServersScreenState extends State<ServersScreen> {
       SiteState.viewer => status.detail,
       _ => '',
     };
-    return ListTile(
-      key: ValueKey('server-${e.slot}'),
-      leading: const Icon(Icons.dns_outlined),
-      title: Text(e.label),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: 2),
-          KeyedSubtree(
-            key: ValueKey('server-status-${e.slot}'),
-            child: SiteStatusLabel(status: status),
-          ),
-          if (say.isNotEmpty) Text(say, style: muted),
-          if (e.label != e.address) Text(e.address),
-          if (facts.isNotEmpty) Text(facts),
-          if (s != null)
-            Text('Signed in as ${s.user.username} (${s.user.role})')
-          else if (failed != null)
-            Text(failed, style: TextStyle(color: theme.colorScheme.error)),
-        ],
-      ),
-      isThreeLine: true,
-      onTap: _busy
-          ? null
-          : s == null
-          ? () => _signIn(e)
-          : watch == null
-          ? null
-          : () => _openHealth(e, watch),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (s == null)
-            TextButton(
-              key: ValueKey('sign-in-${e.slot}'),
-              onPressed: _busy ? null : () => _signIn(e),
-              child: const Text('Sign in'),
-            ),
-          PopupMenuButton<String>(
-            key: ValueKey('menu-${e.slot}'),
-            tooltip: 'More',
-            onSelected: (v) => switch (v) {
-              'own' => widget.onOpenOne?.call(s!),
-              'rename' => _rename(e),
-              'sign-out' => _s.signOut(e.slot),
-              'remove' => _forget(e),
-              _ => null,
-            },
-            itemBuilder: (_) => [
-              if (s != null && widget.onOpenOne != null)
-                const PopupMenuItem(
-                  value: 'own',
-                  child: Text('Open on its own (settings, maps, doors)'),
-                ),
-              const PopupMenuItem(value: 'rename', child: Text('Rename')),
+    // On a narrow screen with large text, a Sign in button beside the
+    // menu would leave the row no room: it moves into the menu (a tap on
+    // the row signs in too).
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final signInMenu = s == null && box.maxWidth < 200 * scale;
+        return ListTile(
+          key: ValueKey('server-${e.slot}'),
+          leading: const Icon(Icons.dns_outlined),
+          title: Text(e.label),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 2),
+              KeyedSubtree(
+                key: ValueKey('server-status-${e.slot}'),
+                child: SiteStatusLabel(status: status),
+              ),
+              if (say.isNotEmpty) Text(say, style: muted),
+              if (e.label != e.address) Text(e.address),
+              if (facts.isNotEmpty) Text(facts),
               if (s != null)
-                const PopupMenuItem(value: 'sign-out', child: Text('Sign out')),
-              const PopupMenuItem(value: 'remove', child: Text('Remove')),
+                Text('Signed in as ${s.user.username} (${s.user.role})')
+              else if (failed != null)
+                Text(failed, style: TextStyle(color: theme.colorScheme.error)),
             ],
           ),
-        ],
-      ),
+          isThreeLine: true,
+          onTap: _busy
+              ? null
+              : s == null
+              ? () => _signIn(e)
+              : watch == null
+              ? null
+              : () => _openHealth(e, watch),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (s == null && !signInMenu)
+                TextButton(
+                  key: ValueKey('sign-in-${e.slot}'),
+                  onPressed: _busy ? null : () => _signIn(e),
+                  child: const Text('Sign in'),
+                ),
+              PopupMenuButton<String>(
+                key: ValueKey('menu-${e.slot}'),
+                tooltip: 'More',
+                onSelected: (v) => switch (v) {
+                  'sign-in' => _busy ? null : _signIn(e),
+                  'own' => widget.onOpenOne?.call(s!),
+                  'rename' => _rename(e),
+                  'sign-out' => _s.signOut(e.slot),
+                  'remove' => _forget(e),
+                  _ => null,
+                },
+                itemBuilder: (_) => [
+                  if (signInMenu)
+                    const PopupMenuItem(
+                      value: 'sign-in',
+                      child: Text('Sign in'),
+                    ),
+                  if (s != null && widget.onOpenOne != null)
+                    const PopupMenuItem(
+                      value: 'own',
+                      child: Text('Open on its own (settings, maps, doors)'),
+                    ),
+                  const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                  if (s != null)
+                    const PopupMenuItem(
+                      value: 'sign-out',
+                      child: Text('Sign out'),
+                    ),
+                  const PopupMenuItem(value: 'remove', child: Text('Remove')),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

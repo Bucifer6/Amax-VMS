@@ -241,6 +241,31 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(statusOf(1, '2 warnings'), findsOneWidget);
     });
+
+    // On a narrow phone at twice the text size, a signed-out server's
+    // Sign in moves into its menu, so the row still has room; tapping the
+    // row signs in too.
+    for (final width in [320.0, 360.0]) {
+      testWidgets('fits at twice the text size, ${width.toInt()} wide', (
+        tester,
+      ) async {
+        final s = await site();
+        await pumpList(tester, s, textScale: 2, size: Size(width, 4000));
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const ValueKey('server-6')), findsOneWidget);
+        await tester.ensureVisible(find.byKey(const ValueKey('menu-6')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('menu-6')));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(PopupMenuItem<String>),
+            matching: find.text('Sign in'),
+          ),
+          findsOneWidget,
+        );
+      });
+    }
   });
 
   group('all servers added up', () {

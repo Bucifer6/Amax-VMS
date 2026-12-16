@@ -338,8 +338,18 @@ func recordedSpan(d media.DiskStatus) string {
 	if oldest.IsZero() {
 		return "Their video on it can't be played until it is back."
 	}
-	day := func(t time.Time) string { return t.Local().Format("2 Jan") }
-	return fmt.Sprintf("Their video on it, from %s to %s, can't be played until it is back.", day(oldest), day(newest))
+	return fmt.Sprintf("Their video on it, %s, can't be played until it is back.", daySpan(oldest.Local(), newest.Local(), "2 Jan"))
+}
+
+// daySpan says which days from and to (in their own time zone) cover, in
+// layout: "from 15 Nov to 16 Dec", or "from 16 Dec" for one day.
+func daySpan(from, to time.Time, layout string) string {
+	fy, fm, fd := from.Date()
+	ty, tm, td := to.Date()
+	if fy == ty && fm == tm && fd == td {
+		return "from " + from.Format(layout)
+	}
+	return "from " + from.Format(layout) + " to " + to.Format(layout)
 }
 
 // diskReserve is the free space the server keeps on a disk: its own,

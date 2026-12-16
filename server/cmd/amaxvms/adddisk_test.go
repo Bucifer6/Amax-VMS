@@ -486,3 +486,61 @@ func TestAddDiskBeforeServer(t *testing.T) {
 		t.Errorf("admin: %d %s", w.Code, w.Body)
 	}
 }
+
+// A listed disk whose folder holds no marker was never checked by root:
+// the app's server may not have been able to read it. So the tool and
+// Give access check what it holds, as for a new folder, before they give
+// it to the server's account.
+func TestAddDiskListedUncheckedFolder(t *testing.T) {
+	ctx := context.Background()
+	ds := newDiskSetup(t)
+	dir := filepath.Join(t.TempDir(), "video")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tax-2025.pdf"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	row := store.RecordingDisk{UID: "00000000000000ab", Path: dir, Mode: store.DiskRecord, Origin: store.DiskApp, AwaitAccess: true}
+	if err := ds.db(t).AddAppDisk(ctx, &row, "", "admin", "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ds.tool.add(ctx, toolAdd{Path: dir}); refusal(err) != media.FolderNotEmpty {
+		t.Errorf("tool: %v", err)
+	}
+	ds.svc.exe, ds.svc.args = "/opt/amaxvms/amaxvms", []string{"serve", "-data", ds.data}
+	call := adminClient(t, newAdminTool(ds.svc, "127.0.0.1:5000"))
+	if w := call("POST", "/api/disks/"+strconv.FormatInt(row.ID, 10)+"/grant", map[string]any{"path": dir}); w.Code != 409 || !strings.Contains(w.Body.String(), `"not_empty"`) {
+		t.Errorf("grant: %d %s", w.Code, w.Body)
+	}
+	if len(ds.svc.given) != 0 {
+		t.Errorf("given %q", ds.svc.given)
+	}
+	if _, err := media.ReadMarker(dir); err == nil {
+		t.Error("marked")
+	}
+	// Once only what a file system leaves is there, it is given.
+	os.Remove(filepath.Join(dir, "tax-2025.pdf"))
+	if got, err := ds.tool.add(ctx, toolAdd{Path: dir}); err != nil || !got.Given || len(ds.svc.given) != 1 {
+		t.Errorf("empty: %+v %v given %q", got, err, ds.svc.given)
+	}
+}
+
+// A person's home is never given, even when it holds only dot files.
+func TestAddDiskHome(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("homes are in /home on Linux")
+	}
+	ds := newDiskSetup(t)
+	home := "/home/zz-amaxvms-test-home"
+	var fe *media.FolderError
+	if _, err := ds.tool.add(context.Background(), toolAdd{Path: home}); !errors.As(err, &fe) || fe.Code != media.FolderBadPath || fe.Why != media.WhyHome {
+		t.Errorf("home: %v", err)
+	}
+	if len(ds.svc.given) != 0 {
+		t.Errorf("given %q", ds.svc.given)
+	}
+	if _, err := os.Stat(home); err == nil {
+		t.Errorf("%s was made", home)
+	}
+}
