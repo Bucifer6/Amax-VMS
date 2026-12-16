@@ -174,10 +174,11 @@ void main() {
       expect(views.swap(0, 9), isNull);
       final s = views.swap(1, 3)!;
       expect(views.current.cells, [1, null, null, 2]);
-      // The layout changed since: Undo can't put it back.
+      // The layout changed since: Undo can't put it back. The cameras keep
+      // their order in the new layout, without the empty tiles between.
       views.setColumns(3);
       expect(views.undoSwap(s), isFalse);
-      expect(views.current.cells.take(4), [1, null, null, 2]);
+      expect(views.current.cells.take(4), [1, 2, null, null]);
     });
 
     test('an enlarged tile is not saved and goes back on changes', () {
@@ -303,10 +304,11 @@ void main() {
     ) async {
       final (_, views) = await pumpTiles(tester);
       final small = tester.getSize(tileOf(1));
-      expect(find.text('tile:cam1_lo'), findsOneWidget);
-      final video = tester.element(find.text('tile:cam1_lo'));
+      // Tiles show the whole picture unless set to fill.
+      expect(find.text('full:cam1_lo'), findsOneWidget);
+      final video = tester.element(find.text('full:cam1_lo'));
 
-      expect(covers(tester, 1), isTrue, reason: 'a tile fills its place');
+      expect(covers(tester, 1), isFalse, reason: 'the whole picture shows');
 
       await doubleTap(tester, tester.getCenter(tileOf(1)));
       expect(views.enlarged, 0);
@@ -325,10 +327,10 @@ void main() {
       await doubleTap(tester, tester.getCenter(tileOf(1)));
       expect(views.enlarged, isNull);
       expect(tester.getSize(tileOf(1)), small);
-      expect(covers(tester, 1), isTrue);
+      expect(covers(tester, 1), isFalse);
       await tester.pump(streamHandOver);
-      expect(find.text('tile:cam1_lo'), findsOneWidget);
-      expect(find.text('tile:cam1_hi'), findsNothing);
+      expect(find.text('full:cam1_lo'), findsOneWidget);
+      expect(find.text('full:cam1_hi'), findsNothing);
     });
 
     testWidgets('Enlarge and Restore buttons, Z and Esc', (tester) async {
@@ -447,18 +449,19 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: 'nothing overflows');
         }
-        // Front records: Rec, a short name and the menu fill its bar.
-        expect(enlargeOn(1), findsNothing);
+        // Front records: on a small tile its recording dot has no word,
+        // so a short name, the dot and the menu leave room for Enlarge.
+        expect(enlargeOn(1), findsOneWidget);
         expect(enlargeOn(2), cols == 5 ? findsOneWidget : findsNothing);
-        // Z still enlarges it, and the bar of a tile as big as the grid
-        // has room for Restore.
-        await key(tester, LogicalKeyboardKey.digit1);
+        // Z still enlarges a tile without the button, and the bar of a
+        // tile as big as the grid has room for Restore.
+        await key(tester, LogicalKeyboardKey.digit2);
         await key(tester, LogicalKeyboardKey.keyZ);
-        expect(views.enlarged, 0);
-        await hoverOver(tester, tileOf(1));
+        expect(views.enlarged, 1);
+        await hoverOver(tester, tileOf(2));
         expect(
           find.descendant(
-            of: tileOf(1),
+            of: tileOf(2),
             matching: find.byTooltip('Restore (Esc)'),
           ),
           findsOneWidget,

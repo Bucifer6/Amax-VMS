@@ -511,6 +511,10 @@ void main() {
     expect(card('Fire on Front'), findsNothing, reason: 'folded away');
     expect(find.bySemanticsLabel('Critical: 0 waiting'), findsOneWidget);
     expect(find.text('Snoozed (1)'), findsOneWidget);
+    // The message covers the foot of the queue until it goes.
+    ScaffoldMessenger.of(tester.element(find.text('Snoozed (1)')))
+        .hideCurrentSnackBar();
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Snoozed (1)'));
     await tester.pumpAndSettle();
     expect(
@@ -865,6 +869,7 @@ class _HeldPages extends PagedSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     final page = await super.alarms(
       cameraId: cameraId,

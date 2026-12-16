@@ -889,6 +889,7 @@ class _EventsOnly implements VmsSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async => const [];
 
   @override

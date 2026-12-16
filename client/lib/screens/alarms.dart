@@ -286,6 +286,11 @@ class _AlarmsPageState extends State<AlarmsPage> {
   final Set<String> _kinds = {...alarmKinds};
   int _minPriority = 0;
   AlarmState? _state;
+
+  /// Who has the alarms the queue lists (null lists them all), and
+  /// whether the history lists only the user's own.
+  AlarmClaim? _claim;
+  bool _historyMine = false;
   int? _selected;
 
   /// Alarms ticked in the queue, to acknowledge together.
@@ -421,11 +426,18 @@ class _AlarmsPageState extends State<AlarmsPage> {
       _minPriority > 0 || _state != null || _kinds.length != alarmKinds.length;
 
   /// Whether an alarm passes the filters. Kinds with no tick (points,
-  /// rules) always pass the kind filter.
+  /// rules) always pass the kind filter. The history's Mine keeps the
+  /// user's own; the queue's chips of who has an alarm come after these.
   bool _passes(Alarm a, {bool history = false}) =>
       a.priority >= _minPriority &&
       (_kinds.contains(a.kind) || !alarmKinds.contains(a.kind)) &&
-      (!history || _state == null || a.state == _state);
+      (!history || _state == null || a.state == _state) &&
+      (!history || !_historyMine || _claimOf(a) == AlarmClaim.mine);
+
+  AlarmClaim _claimOf(Alarm a) => AlarmClaim.of(a, widget.user.username);
+
+  /// Whether an alarm passes the queue's chip of who has it.
+  bool _claimPasses(Alarm a) => _claim == null || _claimOf(a) == _claim;
 
   /// Changes a filter; the older alarms loaded for the old one go, and so
   /// do those still on their way.
@@ -445,6 +457,8 @@ class _AlarmsPageState extends State<AlarmsPage> {
     _minPriority = 0;
     _state = null;
     _kinds.addAll(alarmKinds);
+    _claim = null;
+    _historyMine = false;
   });
 
   /// Loads the alarms before the ones the page has without a break,
@@ -474,6 +488,8 @@ class _AlarmsPageState extends State<AlarmsPage> {
         limit: 100,
         minPriority: _minPriority,
         state: _state?.wire ?? '',
+        // An older server sends everyone's: the page filters them too.
+        claimed: _historyMine ? AlarmClaim.mine.wire : '',
       );
       // The operator may have left the page while the server answered.
       if (!mounted) return;
@@ -557,10 +573,12 @@ class _AlarmsPageState extends State<AlarmsPage> {
       builder: (context, _) {
         final board = widget.board;
         final queue = _everything ? board.unacknowledged : board.shownWaiting;
-        final waiting = queueOrder(queue.where((a) => _passes(a)));
+        // The filters, then the chip of who has them.
+        final filtered = queue.where((a) => _passes(a)).toList();
+        final waiting = queueOrder(filtered.where(_claimPasses));
         final snoozed = queueOrder(
           (_everything ? board.snoozed : board.shownSnoozed).where(
-            (a) => _passes(a),
+            (a) => _passes(a) && _claimPasses(a),
           ),
         );
         _hiddenWaiting =
@@ -605,6 +623,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
               context,
               wide: wide,
               queue: queue,
+              filtered: filtered,
               waiting: waiting,
               snoozed: snoozed,
               history: all,
@@ -654,6 +673,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
     BuildContext context, {
     required bool wide,
     required List<Alarm> queue,
+    required List<Alarm> filtered,
     required List<Alarm> waiting,
     required List<Alarm> snoozed,
     required List<Alarm> history,
@@ -663,7 +683,10 @@ class _AlarmsPageState extends State<AlarmsPage> {
     final onQueue = _show == _Show.waiting;
     final canTick =
         onQueue && widget.user.canAcknowledge && board.lifecycle != null;
-    final hiddenByFilters = onQueue ? queue.length - waiting.length : 0;
+    // Who has an alarm only means something on servers where operators
+    // take them; the chips say how many each has, so they hide nothing.
+    final claims = board.response != null;
+    final hiddenByFilters = onQueue ? queue.length - filtered.length : 0;
     final muted = theme.textTheme.bodySmall?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
@@ -749,16 +772,37 @@ class _AlarmsPageState extends State<AlarmsPage> {
                   onChanged: (k, on) =>
                       _filter(() => on ? _kinds.add(k) : _kinds.remove(k)),
                 ),
+                if (!onQueue && claims)
+                  FilterChip(
+                    avatar: const Icon(Icons.person_outline, size: 18),
+                    label: const Text('Mine'),
+                    tooltip:
+                        'Only alarms you took or that were forwarded to you',
+                    selected: _historyMine,
+                    showCheckmark: false,
+                    onSelected: (on) => _filter(() => _historyMine = on),
+                  ),
               ],
             ),
           ),
+          if (onQueue && claims)
+            _ClaimChips(
+              value: _claim,
+              counts: {
+                null: filtered.length,
+                for (final c in AlarmClaim.values)
+                  c: filtered.where((a) => _claimOf(a) == c).length,
+              },
+              onChanged: (c) => setState(() => _claim = c),
+            ),
           if (onQueue && (_hiddenWaiting > 0 || _everything))
             note(
               _everything ? Icons.filter_alt_off_outlined : Icons.filter_alt,
               _everything
                   ? 'Showing every alarm, not just the ones you chose'
                   : '$_hiddenWaiting more hidden by the events you chose',
-              _everything ? 'Only mine' : 'Show all',
+              // This changes which events show, not who has them.
+              _everything ? 'Only events I chose' : 'Show all',
               () => setState(() => _everything = !_everything),
             ),
           if (hiddenByFilters > 0)
@@ -784,7 +828,14 @@ class _AlarmsPageState extends State<AlarmsPage> {
             child: board.loading && !board.alarmsLoaded
                 ? _loading()
                 : onQueue
-                ? _waitingList(context, wide, waiting, snoozed, canTick)
+                ? _waitingList(
+                    context,
+                    wide,
+                    waiting,
+                    snoozed,
+                    canTick,
+                    anyFiltered: filtered.isNotEmpty,
+                  )
                 : _historyList(context, wide, history),
           ),
         ],
@@ -823,10 +874,17 @@ class _AlarmsPageState extends State<AlarmsPage> {
     bool wide,
     List<Alarm> waiting,
     List<Alarm> snoozed,
-    bool canTick,
-  ) {
+    bool canTick, {
+    required bool anyFiltered,
+  }) {
     if (waiting.isEmpty && snoozed.isEmpty) {
       _order = const [];
+      final claim = _claim;
+      // Only when alarms wait that the chip hides; otherwise say there is
+      // nothing, or that the filters hide it.
+      if (claim != null && anyFiltered) {
+        return _noneClaimed(claim, () => setState(() => _claim = null));
+      }
       return _filtered
           ? _noMatch()
           : const EmptyState(
@@ -882,7 +940,13 @@ class _AlarmsPageState extends State<AlarmsPage> {
 
   Widget _historyList(BuildContext context, bool wide, List<Alarm> list) {
     _order = [for (final a in list) a.id];
-    if (list.isEmpty && (_noMore || !_filtered)) {
+    if (list.isEmpty && (_noMore || !(_filtered || _historyMine))) {
+      if (_historyMine && !_filtered) {
+        return _noneClaimed(
+          AlarmClaim.mine,
+          () => _filter(() => _historyMine = false),
+        );
+      }
       return _filtered
           ? _noMatch()
           : const EmptyState(
@@ -904,6 +968,34 @@ class _AlarmsPageState extends State<AlarmsPage> {
   Widget _loading() {
     _order = const [];
     return const Center(child: CircularProgressIndicator());
+  }
+
+  /// Says nobody, or nobody else, has an alarm, with a way back to all.
+  Widget _noneClaimed(AlarmClaim claim, VoidCallback all) {
+    final (icon, title, message) = switch (claim) {
+      AlarmClaim.mine => (
+        Icons.person_outline,
+        'None of yours',
+        'Alarms you take with “I\'m on it”, or that are forwarded to you, '
+            'appear here.',
+      ),
+      AlarmClaim.others => (
+        Icons.people_outline,
+        'Nobody else has an alarm',
+        null,
+      ),
+      AlarmClaim.nobody => (
+        Icons.task_alt,
+        'Every alarm is in hand',
+        'Someone has each alarm that waits.',
+      ),
+    };
+    return EmptyState(
+      icon: icon,
+      title: title,
+      message: message,
+      action: OutlinedButton(onPressed: all, child: const Text('Show all')),
+    );
   }
 
   Widget _noMatch() => EmptyState(
@@ -1132,6 +1224,58 @@ class _SelectionBar extends StatelessWidget {
               label: const Text('Acknowledge selected'),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// The queue's chips of who has an alarm: All, Mine (taken by or
+/// forwarded to the user), Others have and Nobody has, each with an
+/// icon, a word and how many wait.
+class _ClaimChips extends StatelessWidget {
+  const _ClaimChips({
+    required this.value,
+    required this.counts,
+    required this.onChanged,
+  });
+
+  final AlarmClaim? value;
+
+  /// How many wait for each choice; null for All.
+  final Map<AlarmClaim?, int> counts;
+  final ValueChanged<AlarmClaim?> onChanged;
+
+  static const _choices = <(AlarmClaim?, IconData, String)>[
+    (null, Icons.inbox_outlined, 'All'),
+    (AlarmClaim.mine, Icons.person_outline, 'Mine'),
+    (AlarmClaim.others, Icons.people_outline, 'Others have'),
+    (AlarmClaim.nobody, Icons.person_off_outlined, 'Nobody has'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Semantics(
+        container: true,
+        label: 'Who has them',
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (c, icon, word) in _choices)
+              ChoiceChip(
+                avatar: Icon(icon, size: 18),
+                label: Text(
+                  '$word (${counts[c] ?? 0})',
+                  semanticsLabel: '$word, ${alarmCount(counts[c] ?? 0)}',
+                ),
+                selected: value == c,
+                showCheckmark: false,
+                onSelected: (_) => onChanged(c),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1792,6 +1936,14 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
     );
   }
 
+  /// Open in tile: the alarm's camera in the selected Live tile, at the
+  /// moment the alarm started.
+  void _openInTile(Alarm a) {
+    final tile = widget.board.tile(a.cameraId);
+    if (tile == null) return;
+    widget.actions.openInTile?.call(tile.camera, a.started);
+  }
+
   void _onBoard() {
     if (widget.board.historyVersion(widget.alarmId) != _historySeen) _load();
   }
@@ -2151,6 +2303,12 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
                 onPressed: () => _play(a),
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Play recording'),
+              ),
+            if (can.play && widget.actions.openInTile != null)
+              OutlinedButton.icon(
+                onPressed: () => _openInTile(a),
+                icon: const Icon(Icons.grid_view),
+                label: const Text('Open in tile'),
               ),
             if (tile != null)
               OutlinedButton.icon(

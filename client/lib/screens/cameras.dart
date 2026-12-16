@@ -165,9 +165,13 @@ class _Card extends StatelessWidget {
 
 /// A camera's state in words: alarm or motion, online or offline, recording.
 class StateRow extends StatelessWidget {
-  const StateRow(this.tile, {super.key});
+  const StateRow(this.tile, {super.key, this.dotWord = true});
 
   final CameraTile tile;
+
+  /// False leaves the recording dot's word to its tooltip, where room is
+  /// short.
+  final bool dotWord;
 
   @override
   Widget build(BuildContext context) => Wrap(
@@ -184,7 +188,16 @@ class StateRow extends StatelessWidget {
           false => Attention.offline,
           null => Attention.unknown,
         }),
-      if (tile.recording) const RecordingMark(),
+      // The recording dot; "Motion" is said once.
+      if (tile.videoState != null)
+        RecordingDot(
+          tile,
+          sayName: false,
+          word:
+              dotWord &&
+              (tile.attention != Attention.motion ||
+                  tile.videoState != VideoState.motion),
+        ),
     ],
   );
 }
@@ -269,7 +282,11 @@ class CameraPage extends StatelessWidget {
               if (tile != null)
                 Padding(
                   padding: const EdgeInsets.only(right: 16),
-                  child: StateRow(tile),
+                  // A phone's bar has room for the dot alone.
+                  child: StateRow(
+                    tile,
+                    dotWord: MediaQuery.sizeOf(context).width >= 600,
+                  ),
                 ),
               if (tile != null && stream != null && actions.recordings != null)
                 TextButton.icon(

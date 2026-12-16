@@ -193,17 +193,49 @@ func addFile(tw *tar.Writer, name, path string, mod time.Time) error {
 }
 
 // trimSnapshot removes detection history and alarm pictures from a
-// database copy, which are large and not settings, and the health
-// problems the server has raised now, which a server restored from it
-// must find again for itself, and counts what is left for the manifest.
+// database copy, which are large and not settings; the health problems
+// the server has raised now, which a server restored from it must find
+// again for itself; and the recording disks, which describe this
+// computer's disks, as install.id does (a restore keeps the server's
+// own). It counts what is left for the manifest.
 func trimSnapshot(ctx context.Context, path string, m *BackupManifest) error {
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	for _, q := range []string{`DELETE FROM objects`, `DROP TABLE IF EXISTS alarm_pictures`, `DROP TABLE IF EXISTS event_pictures`,
-		`DELETE FROM settings WHERE key = '` + healthRaisedKey + `'`, `VACUUM`} {
+	qs := []string{`DELETE FROM objects`, `DROP TABLE IF EXISTS alarm_pictures`, `DROP TABLE IF EXISTS event_pictures`,
+		`DELETE FROM settings WHERE key = '` + healthRaisedKey + `'`}
+	for _, k := range diskSettings {
+		qs = append(qs, `DELETE FROM settings WHERE key = '`+k+`'`)
+	}
+	// The Admin Tool backs up the database of a server that may not have
+	// run this version yet, which has no recording disk tables.
+	hasTable := func(name string) (bool, error) {
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&n); err != nil {
+			return false, fmt.Errorf("trim backup: %w", err)
+		}
+		return n > 0, nil
+	}
+	for _, table := range diskTables {
+		ok, err := hasTable(table)
+		if err != nil {
+			return err
+		}
+		if ok {
+			qs = append(qs, `DELETE FROM `+table)
+		}
+	}
+	// So is the disks' id sequence: a server restored from the backup
+	// with no disk of its own numbers its first disk 1, not after this
+	// server's.
+	if ok, err := hasTable("sqlite_sequence"); err != nil {
+		return err
+	} else if ok {
+		qs = append(qs, `DELETE FROM sqlite_sequence WHERE name = 'recording_disks'`)
+	}
+	for _, q := range append(qs, `VACUUM`) {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("trim backup: %w", err)
 		}

@@ -23,7 +23,11 @@ Future<LayoutsEdit?> editLayouts(
 /// Opens Edit layouts for the open view of [views]. OK keeps the edited
 /// list for the layout button and puts the view on the layout selected,
 /// keeping its cameras in tile order, as picking it from the button does.
-Future<void> openLayoutEditor(BuildContext context, Views views) async {
+/// Returns that change, so the caller can say what didn't fit, or null.
+Future<LayoutChange?> openLayoutEditor(
+  BuildContext context,
+  Views views,
+) async {
   // An alarm may open another view meanwhile: the layout goes to the
   // view the editor started from.
   final view = views.current;
@@ -32,10 +36,11 @@ Future<void> openLayoutEditor(BuildContext context, Views views) async {
     layouts: views.layouts.layouts,
     current: view.layout,
   );
-  if (got == null) return;
+  if (got == null) return null;
   views.layouts.replaceAll(got.layouts);
   final next = got.apply;
-  if (next != null && next != view.layout) views.setLayout(next, view: view);
+  if (next == null || next == view.layout) return null;
+  return views.setLayout(next, view: view);
 }
 
 /// The layouts the layout button offers, to add to, remove, put in order

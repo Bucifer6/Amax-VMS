@@ -56,35 +56,247 @@ void main() {
     expect(s.duration, const Duration(seconds: 600, milliseconds: 250));
   });
 
-  test('zoomed windows stay inside the day and centre on the playhead', () {
+  group('zoom from a month to a second', () {
     final day = DateTime(2026, 12, 10);
-    expect(timelineWindow(day, const Duration(hours: 24), null), (
-      DateTime(2026, 12, 10),
-      DateTime(2026, 12, 11),
-    ));
-    expect(
-      timelineWindow(day, const Duration(hours: 1), DateTime(2026, 12, 10, 9)),
-      (DateTime(2026, 12, 10, 8, 30), DateTime(2026, 12, 10, 9, 30)),
-    );
-    expect(
-      timelineWindow(
-        day,
-        const Duration(hours: 6),
-        DateTime(2026, 12, 10, 23, 50),
-      ),
-      (DateTime(2026, 12, 10, 18), DateTime(2026, 12, 11)),
-    );
+
+    test('a view zooms around a time and keeps it in place', () {
+      final v = TimelineView.day(day);
+      expect(v.span, const Duration(hours: 24));
+      // The wheel zooms in around the time under the pointer.
+      final at = DateTime(2026, 12, 10, 6);
+      final z = v.zoomed(0.5, around: at);
+      expect(z.span, const Duration(hours: 12));
+      expect(z.fraction(at), closeTo(v.fraction(at), 1e-9));
+      expect(z.from, DateTime(2026, 12, 10, 3));
+      // No closer than 10 seconds, no further than 31 days.
+      expect(v.zoomed(1e-9).span, TimelineView.shortest);
+      expect(v.zoomed(1e9).span, TimelineView.longest);
+      // The buttons keep the playhead where it is.
+      final h = v.withSpan(const Duration(hours: 1), around: at);
+      expect(h.span, const Duration(hours: 1));
+      expect(h.fraction(at), closeTo(0.25, 1e-9));
+      expect(
+        TimelineView.around(at, const Duration(minutes: 1)),
+        TimelineView(
+          DateTime(2026, 12, 10, 5, 59, 30),
+          DateTime(2026, 12, 10, 6, 0, 30),
+        ),
+      );
+    });
+
+    test('panning stays near recorded time and follows the playhead', () {
+      final now = DateTime(2026, 12, 10, 12);
+      final v = TimelineView.around(now, const Duration(hours: 1));
+      // Not all of it in the future.
+      final later = v.panned(const Duration(hours: 5)).limited(now: now);
+      expect(later.from.isBefore(now), isTrue);
+      expect(later.span, v.span);
+      // Not all of it before the oldest recording kept.
+      final oldest = DateTime(2026, 12, 1);
+      final earlier = v
+          .panned(const Duration(days: -20))
+          .limited(now: now, earliest: oldest);
+      expect(earlier.to.isAfter(oldest), isTrue);
+      // Kept in a strip's day.
+      final (from, to) = dayBounds(day);
+      expect(
+        TimelineView.around(
+          DateTime(2026, 12, 10, 23, 50),
+          v.span,
+        ).within(from, to),
+        TimelineView(DateTime(2026, 12, 10, 23), to),
+      );
+      // Playing past the end turns the page; a jump centres.
+      final page = v.following(v.to.add(const Duration(seconds: 1)));
+      expect(page.span, v.span);
+      expect(page.fraction(v.to.add(const Duration(seconds: 1))), 0.1);
+      final far = DateTime(2026, 12, 9, 3);
+      expect(v.following(far).centre, far);
+      expect(v.following(now), v);
+    });
+
+    test('ticks adapt to the zoom, and labels change form', () {
+      Duration step(Duration span) => tickStep(span, 1000);
+      expect(step(const Duration(seconds: 10)), const Duration(seconds: 1));
+      expect(step(const Duration(minutes: 1)), const Duration(seconds: 5));
+      expect(step(const Duration(minutes: 10)), const Duration(minutes: 1));
+      expect(step(const Duration(hours: 1)), const Duration(minutes: 5));
+      expect(step(const Duration(hours: 6)), const Duration(minutes: 30));
+      expect(step(const Duration(hours: 24)), const Duration(hours: 3));
+      expect(step(const Duration(days: 7)), const Duration(hours: 12));
+      expect(step(const Duration(days: 31)), const Duration(days: 7));
+      // Every label at least 64 pixels apart.
+      for (final s in tickSteps) {
+        final picked = step(s * 10);
+        expect(
+          picked.inMicroseconds / (s * 10).inMicroseconds * 1000,
+          greaterThanOrEqualTo(64),
+        );
+      }
+      final t = DateTime(2026, 12, 10, 15, 11, 50);
+      expect(tickLabel(t, const Duration(seconds: 5)), ':50');
+      expect(
+        tickLabel(DateTime(2026, 12, 10, 15, 12), const Duration(seconds: 5)),
+        '15:12',
+      );
+      expect(tickLabel(t, const Duration(minutes: 5)), '15:11');
+      expect(tickLabel(day, const Duration(hours: 3)), 'Thu 10');
+      expect(tickLabel(day, const Duration(days: 7)), 'Thu 10');
+    });
+
+    test('ticks fall on round times, with small marks between', () {
+      final v = TimelineView(
+        DateTime(2026, 12, 10, 8, 35),
+        DateTime(2026, 12, 10, 9, 35),
+      );
+      final ticks = timelineTicks(v, 600);
+      final labelled = [
+        for (final t in ticks)
+          if (t.major) t,
+      ];
+      // 10 minutes apart at 600 pixels; 5 minutes between.
+      expect(
+        labelled.first,
+        TimelineTick(DateTime(2026, 12, 10, 8, 40), '08:40'),
+      );
+      expect(labelled.last.label, '09:30');
+      expect(labelled, hasLength(6));
+      expect(ticks, hasLength(12));
+      expect(ticks.every((t) => t.at.minute % 5 == 0), isTrue);
+      // A week at a time starts on Mondays.
+      final month = TimelineView(DateTime(2026, 12, 1), DateTime(2027, 1, 1));
+      final weeks = tickTimes(month, const Duration(days: 7));
+      expect(weeks.first, DateTime(2026, 12, 7));
+      expect(weeks.every((t) => t.weekday == DateTime.monday), isTrue);
+    });
+
+    test('the clock reads milliseconds and the date in full', () {
+      final t = DateTime(2026, 12, 10, 15, 11, 52, 52);
+      expect(clockMs(t), '15:11:52.052');
+      expect(longDate(t), 'Thursday 10 December 2026');
+      expect(
+        dateHeader(TimelineView.around(t, const Duration(hours: 1))),
+        'Thursday 10 December 2026',
+      );
+      // Past midnight, the header names both days.
+      expect(
+        dateHeader(
+          TimelineView.around(DateTime(2026, 12, 11), const Duration(hours: 2)),
+        ),
+        'Thursday 10 to Friday 11 December 2026',
+      );
+      expect(
+        dateHeader(
+          TimelineView(DateTime(2026, 11, 30, 12), DateTime(2026, 12, 2)),
+        ),
+        'Monday 30 November to Tuesday 1 December 2026',
+      );
+      expect(pageStep(TimelineView.day(day)), const Duration(hours: 3));
+    });
+
+    test('the server\'s time zone reads its clock', () {
+      final london = ClockZone.parse(
+        'GMT0BST,M3.5.0/1,M10.5.0',
+        name: 'Europe/London',
+      )!;
+      // Summer time from 01:00 GMT on 29 March 2026 to 01:00 GMT on
+      // 25 October.
+      expect(london.offsetAt(DateTime.utc(2026, 3, 29, 0, 59)), Duration.zero);
+      expect(
+        london.offsetAt(DateTime.utc(2026, 3, 29, 1)),
+        const Duration(hours: 1),
+      );
+      expect(london.abbreviation(DateTime.utc(2026, 7, 1)), 'BST');
+      expect(
+        london.offsetAt(DateTime.utc(2026, 10, 25, 0, 59)),
+        const Duration(hours: 1),
+      );
+      expect(london.offsetAt(DateTime.utc(2026, 10, 25, 1)), Duration.zero);
+      final summer = DateTime.utc(2026, 7, 1, 14, 11, 52, 52);
+      expect(clockMs(summer, zone: london), '15:11:52.052');
+      expect(london.at(2026, 7, 1, 15, 11, 52, 52), summer);
+      // The day the clocks go back is 25 hours long.
+      final (a, b) = dayBounds(DateTime.utc(2026, 10, 25, 12), zone: london);
+      expect(a, DateTime.utc(2026, 10, 24, 23));
+      expect(b.difference(a), const Duration(hours: 25));
+      // Hours stay on the hour across the change.
+      final hours = tickTimes(
+        TimelineView(a, b),
+        const Duration(hours: 1),
+        zone: london,
+      );
+      expect(hours, hasLength(24));
+      expect(hours.map((t) => london.wall(t).minute).toSet(), {0});
+      // South of the equator, summer runs over the new year.
+      final sydney = ClockZone.parse('AEST-10AEDT,M10.1.0,M4.1.0/3')!;
+      expect(
+        sydney.offsetAt(DateTime.utc(2026, 1, 15)),
+        const Duration(hours: 11),
+      );
+      expect(
+        sydney.offsetAt(DateTime.utc(2026, 7, 15)),
+        const Duration(hours: 10),
+      );
+      final kolkata = ClockZone.parse('<+0530>-5:30')!;
+      expect(clock(DateTime.utc(2026, 1, 1), zone: kolkata), '05:30:00');
+      expect(kolkata.abbreviation(DateTime.utc(2026)), '+0530');
+      for (final bad in ['', 'GM', 'GMT', 'GMT0BST,M13.1.0,M10.5.0']) {
+        expect(ClockZone.parse(bad), isNull, reason: bad);
+      }
+      expect(ClockZone.local.isLocal, isTrue);
+      expect(
+        london.differsHere(summer),
+        summer.toLocal().timeZoneOffset != const Duration(hours: 1),
+      );
+    });
   });
 
-  test('labels fall on round times', () {
-    final labels = timelineLabels(
-      DateTime(2026, 12, 10, 8, 35),
-      DateTime(2026, 12, 10, 9, 35),
-      const Duration(minutes: 10),
-    );
-    expect(labels.first, DateTime(2026, 12, 10, 8, 40));
-    expect(labels.last, DateTime(2026, 12, 10, 9, 30));
-    expect(labels, hasLength(6));
+  group('playback controls', () {
+    test('speeds go from a quarter to 16 times', () {
+      expect(playbackSpeeds.map(speedLabel), [
+        '¼×',
+        '½×',
+        '1×',
+        '2×',
+        '4×',
+        '8×',
+        '16×',
+      ]);
+      expect(speedWords(0.25), 'quarter speed');
+      expect(speedWords(1), 'normal speed');
+      expect(speedWords(8), '8 times');
+      expect(stepSpeed(1, 1), 2);
+      expect(stepSpeed(1, -2), 0.25);
+      expect(stepSpeed(16, 1), 16);
+      expect(stepSpeed(0.25, -1), 0.25);
+    });
+
+    test('previous and next recording jump over gaps', () {
+      // 09:00-10:00 and 11:00-11:10 UTC.
+      final mid = t0.add(const Duration(minutes: 30));
+      expect(nextRecording(spans, mid), spans[1].start.toLocal());
+      expect(nextRecording(spans, spans[1].start), isNull);
+      // In a gap, the next is the one after it.
+      expect(
+        nextRecording(spans, t0.add(const Duration(minutes: 90))),
+        spans[1].start.toLocal(),
+      );
+      // Previous goes to the start of the one playing first, then on back.
+      final into = spans[1].start.add(const Duration(minutes: 2));
+      expect(previousRecording(spans, into), spans[1].start.toLocal());
+      expect(previousRecording(spans, spans[1].start), t0.toLocal());
+      expect(previousRecording(spans, mid), t0.toLocal());
+      expect(previousRecording(spans, t0), isNull);
+      // Pieces less than a second apart count as one recording.
+      final pieces = [
+        RecordingSpan(t0, const Duration(minutes: 10)),
+        RecordingSpan(
+          t0.add(const Duration(minutes: 10, milliseconds: 200)),
+          const Duration(minutes: 10),
+        ),
+      ];
+      expect(nextRecording(pieces, t0), isNull);
+    });
   });
 
   test('a UTC time counts in the local day it falls in', () {
@@ -103,10 +315,10 @@ void main() {
       expect(dayFraction(start, end, t), inInclusiveRange(0.0, 1.0));
       expect(t.isBefore(start), isFalse);
       expect(t.isBefore(end), isTrue);
-      final (from, to) = timelineWindow(t, const Duration(hours: 1), t);
-      expect(t.isBefore(from) || !t.isBefore(to), isFalse);
-      final labels = timelineLabels(from, to, const Duration(minutes: 10));
-      expect(labels.every((x) => x.minute % 10 == 0), isTrue);
+      final v = TimelineView.around(t, const Duration(hours: 1));
+      expect(v.contains(t), isTrue);
+      final ticks = tickTimes(v, const Duration(minutes: 10));
+      expect(ticks.every((x) => x.toLocal().minute % 10 == 0), isTrue);
     }
   });
 

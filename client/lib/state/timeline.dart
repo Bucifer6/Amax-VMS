@@ -1,6 +1,11 @@
+import 'dart:math' as math;
+
 import '../api/activity.dart';
 import '../api/fleet.dart' show siteStride;
 import '../api/models.dart';
+import 'clock_zone.dart';
+
+export 'clock_zone.dart' show ClockZone;
 
 /// Where playback should start when the user picks [t]: [t] itself if it
 /// was recorded, otherwise the start of the next recording, or null when
@@ -29,13 +34,15 @@ Duration clipLength(
   return Duration.zero;
 }
 
-/// The local day [day] falls in, as start and end instants. A UTC time,
-/// such as a recorded span's start, counts in the local day it falls in,
-/// not in its UTC date.
-(DateTime, DateTime) dayBounds(DateTime day) {
-  final l = day.toLocal();
-  final start = DateTime(l.year, l.month, l.day);
-  return (start, DateTime(l.year, l.month, l.day + 1));
+/// The day [day] falls in on [zone]'s clock (this device's unless given),
+/// as start and end instants. A UTC time, such as a recorded span's
+/// start, counts in the day it falls in there, not in its UTC date.
+(DateTime, DateTime) dayBounds(
+  DateTime day, {
+  ClockZone zone = ClockZone.local,
+}) {
+  final l = zone.wall(day);
+  return (zone.at(l.year, l.month, l.day), zone.at(l.year, l.month, l.day + 1));
 }
 
 /// Position of [t] across the day starting at [dayStart], from 0 to 1.
@@ -45,59 +52,477 @@ double dayFraction(DateTime dayStart, DateTime dayEnd, DateTime t) {
   return f.clamp(0.0, 1.0);
 }
 
-/// [t] in local time as HH:MM:SS.
-String clock(DateTime t) {
-  final l = t.toLocal();
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${two(l.hour)}:${two(l.minute)}:${two(l.second)}';
+String _two(int n) => n.toString().padLeft(2, '0');
+
+/// [t] as HH:MM:SS on [zone]'s clock (this device's unless given).
+String clock(DateTime t, {ClockZone zone = ClockZone.local}) {
+  final l = zone.wall(t);
+  return '${_two(l.hour)}:${_two(l.minute)}:${_two(l.second)}';
 }
 
-/// How much of the day the timeline shows at once.
-enum TimelineZoom {
-  day('24 h', Duration(hours: 24), Duration(hours: 3)),
-  quarter('6 h', Duration(hours: 6), Duration(hours: 1)),
-  hour('1 h', Duration(hours: 1), Duration(minutes: 10));
+/// [t] as HH:MM:SS.mmm, as the playback clock shows it: "15:11:52.052".
+String clockMs(DateTime t, {ClockZone zone = ClockZone.local}) {
+  final l = zone.wall(t);
+  return '${clock(t, zone: zone)}.${l.millisecond.toString().padLeft(3, '0')}';
+}
 
-  const TimelineZoom(this.label, this.span, this.labelEvery);
+const _weekdays = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
 
+const _monthNames = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/// [t]'s date in full, as the playback clock shows it: "Thursday
+/// 10 December 2026".
+String longDate(DateTime t, {ClockZone zone = ClockZone.local}) =>
+    _longWall(zone.wall(t));
+
+/// A clock's reading [l] as a date in full.
+String _longWall(DateTime l) =>
+    '${_weekdays[l.weekday - 1]} ${l.day} ${_monthNames[l.month - 1]} '
+    '${l.year}';
+
+/// [t]'s day as a ruler labels it: "Thu 10".
+String shortDay(DateTime t, {ClockZone zone = ClockZone.local}) {
+  final l = zone.wall(t);
+  return '${_weekdays[l.weekday - 1].substring(0, 3)} ${l.day}';
+}
+
+/// The date over the ruler for [view]: "Thursday 10 December 2026", or
+/// "Thursday 10 to Friday 11 December 2026" when it spans days.
+String dateHeader(TimelineView view, {ClockZone zone = ClockZone.local}) {
+  final a = zone.wall(view.from);
+  final b = zone.wall(view.to.subtract(const Duration(milliseconds: 1)));
+  if (a.year == b.year && a.month == b.month && a.day == b.day) {
+    return longDate(view.from, zone: zone);
+  }
+  String day(DateTime l) => '${_weekdays[l.weekday - 1]} ${l.day}';
+  final last = _longWall(b);
+  if (a.year != b.year) return '${_longWall(a)} to $last';
+  if (a.month != b.month) {
+    return '${day(a)} ${_monthNames[a.month - 1]} to $last';
+  }
+  return '${day(a)} to $last';
+}
+
+/// What the timeline shows: any stretch from [shortest] to [longest].
+/// Panning and zooming make new views; the page loads what a view shows.
+class TimelineView {
+  const TimelineView(this.from, this.to);
+
+  /// [span] long, with [centre] in its middle.
+  factory TimelineView.around(DateTime centre, Duration span) {
+    final s = _clampSpan(span);
+    final from = centre.subtract(s ~/ 2);
+    return TimelineView(from, from.add(s));
+  }
+
+  /// The whole of [day]'s day on [zone]'s clock.
+  factory TimelineView.day(DateTime day, {ClockZone zone = ClockZone.local}) {
+    final (from, to) = dayBounds(day, zone: zone);
+    return TimelineView(from, to);
+  }
+
+  /// The closest the timeline zooms in, and the furthest out.
+  static const shortest = Duration(seconds: 10);
+  static const longest = Duration(days: 31);
+
+  final DateTime from, to;
+
+  Duration get span => to.difference(from);
+  DateTime get centre => from.add(span ~/ 2);
+
+  /// Where [t] is across the view: 0 at [from], 1 at [to], and beyond
+  /// those outside it.
+  double fraction(DateTime t) =>
+      t.difference(from).inMicroseconds / span.inMicroseconds;
+
+  /// The time at [f] across the view.
+  DateTime timeAt(double f) =>
+      from.add(Duration(microseconds: (span.inMicroseconds * f).round()));
+
+  bool contains(DateTime t) => !t.isBefore(from) && t.isBefore(to);
+
+  /// [factor] times as long (more than 1 zooms out), keeping [around]
+  /// (the centre unless given) where it is across the view.
+  TimelineView zoomed(double factor, {DateTime? around}) {
+    final at = around ?? centre;
+    final f = fraction(at);
+    final s = _clampSpan(
+      Duration(microseconds: (span.inMicroseconds * factor).round()),
+    );
+    final from = at.subtract(
+      Duration(microseconds: (s.inMicroseconds * f).round()),
+    );
+    return TimelineView(from, from.add(s));
+  }
+
+  /// [span] long, keeping [around] (the centre unless given) where it is
+  /// across the view.
+  TimelineView withSpan(Duration span, {DateTime? around}) =>
+      zoomed(span.inMicroseconds / this.span.inMicroseconds, around: around);
+
+  /// Moved later by [by] (earlier when negative).
+  TimelineView panned(Duration by) => TimelineView(from.add(by), to.add(by));
+
+  /// The same view, moved so it shows some of the past before [now]
+  /// rather than only time still to come, and, when [earliest] is given,
+  /// some time after it.
+  TimelineView limited({required DateTime now, DateTime? earliest}) {
+    final margin = span ~/ 10;
+    var v = this;
+    final latest = now.subtract(margin);
+    if (v.from.isAfter(latest)) v = v.panned(latest.difference(v.from));
+    if (earliest != null) {
+      final first = earliest.add(margin);
+      if (v.to.isBefore(first)) v = v.panned(first.difference(v.to));
+    }
+    return v;
+  }
+
+  /// The same view kept inside [from] to [to], as a camera's strip keeps
+  /// to its day.
+  TimelineView within(DateTime from, DateTime to) {
+    final room = to.difference(from);
+    if (span >= room) return TimelineView(from, to);
+    if (this.from.isBefore(from)) return TimelineView(from, from.add(span));
+    if (this.to.isAfter(to)) return TimelineView(to.subtract(span), to);
+    return this;
+  }
+
+  /// The view that keeps [t] in sight as it plays: this one while [t] is
+  /// in it, else the next page of the same length, with [t] a tenth of
+  /// the way in, or centred on [t] after a jump further away.
+  TimelineView following(DateTime t) {
+    if (contains(t)) return this;
+    final page = TimelineView(
+      t.subtract(span ~/ 10),
+      t.subtract(span ~/ 10).add(span),
+    );
+    // Just past the end, as it plays on: the next page.
+    if (!t.isBefore(to) && t.difference(to) < span ~/ 2) return page;
+    return TimelineView.around(t, span);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is TimelineView && other.from == from && other.to == to;
+
+  @override
+  int get hashCode => Object.hash(from, to);
+
+  @override
+  String toString() => 'TimelineView($from, $to)';
+}
+
+Duration _clampSpan(Duration s) => s < TimelineView.shortest
+    ? TimelineView.shortest
+    : s > TimelineView.longest
+    ? TimelineView.longest
+    : s;
+
+/// The steps the ruler's labels can go in, shortest first.
+const tickSteps = [
+  Duration(seconds: 1),
+  Duration(seconds: 5),
+  Duration(seconds: 10),
+  Duration(seconds: 30),
+  Duration(minutes: 1),
+  Duration(minutes: 5),
+  Duration(minutes: 10),
+  Duration(minutes: 30),
+  Duration(hours: 1),
+  Duration(hours: 3),
+  Duration(hours: 6),
+  Duration(hours: 12),
+  Duration(days: 1),
+  Duration(days: 7),
+];
+
+/// The shortest step whose labels sit at least [gap] pixels apart on a
+/// ruler [width] pixels wide showing [span].
+Duration tickStep(Duration span, double width, {double gap = 64}) {
+  if (width <= 0) return tickSteps.last;
+  final perPixel = span.inMicroseconds / width;
+  for (final s in tickSteps) {
+    if (s.inMicroseconds / perPixel >= gap) return s;
+  }
+  return tickSteps.last;
+}
+
+/// A mark on the ruler: [label] is empty for the small marks between the
+/// labelled ones.
+class TimelineTick {
+  const TimelineTick(this.at, this.label);
+
+  final DateTime at;
   final String label;
-  final Duration span;
 
-  /// How far apart the time labels are.
-  final Duration labelEvery;
+  bool get major => label.isNotEmpty;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TimelineTick && other.at == at && other.label == label;
+
+  @override
+  int get hashCode => Object.hash(at, label);
+
+  @override
+  String toString() => 'TimelineTick($at, $label)';
 }
 
-/// The part of [day] the timeline shows: [span] long, centred on [focus]
-/// when given, and kept inside the day.
-(DateTime, DateTime) timelineWindow(
-  DateTime day,
-  Duration span,
-  DateTime? focus,
-) {
-  final (start, end) = dayBounds(day);
-  if (span >= end.difference(start)) return (start, end);
-  final centre = focus == null || focus.isBefore(start) || !focus.isBefore(end)
-      ? start.add(end.difference(start) ~/ 2)
-      : focus;
-  var from = centre.subtract(span ~/ 2);
-  if (from.isBefore(start)) from = start;
-  if (from.add(span).isAfter(end)) from = end.subtract(span);
-  return (from, from.add(span));
+/// How [t] is labelled on a ruler marked every [step]: ":SS" between the
+/// minutes ("HH:MM" on them) below a minute, "HH:MM" up to a day, and the
+/// day ("Thu 10") at midnight and for longer steps.
+String tickLabel(
+  DateTime t,
+  Duration step, {
+  ClockZone zone = ClockZone.local,
+}) {
+  final l = zone.wall(t);
+  final midnight = l.hour == 0 && l.minute == 0 && l.second == 0;
+  if (step >= const Duration(days: 1) || midnight && step.inSeconds >= 60) {
+    return shortDay(t, zone: zone);
+  }
+  if (step < const Duration(minutes: 1) && l.second != 0) {
+    return ':${_two(l.second)}';
+  }
+  return '${_two(l.hour)}:${_two(l.minute)}';
 }
 
-/// The times to label between [from] and [to], every [step] from midnight.
-List<DateTime> timelineLabels(DateTime from, DateTime to, Duration step) {
-  final (midnight, _) = dayBounds(from);
-  final into = from.difference(midnight).inMinutes;
-  final stepMin = step.inMinutes;
-  var m = (into + stepMin - 1) ~/ stepMin * stepMin;
+/// The times in [view] that fall on whole multiples of [step] on [zone]'s
+/// clock: whole seconds, minutes and hours from midnight, midnights, and
+/// Mondays for weeks.
+List<DateTime> tickTimes(
+  TimelineView view,
+  Duration step, {
+  ClockZone zone = ClockZone.local,
+}) {
   final out = <DateTime>[];
-  for (; ; m += stepMin) {
-    final t = DateTime(midnight.year, midnight.month, midnight.day, 0, m);
-    if (t.isAfter(to)) break;
-    out.add(t);
+  void add(DateTime t) {
+    if (view.contains(t) && (out.isEmpty || t.isAfter(out.last))) out.add(t);
+  }
+
+  final first = zone.wall(view.from);
+  if (step >= const Duration(days: 1)) {
+    var d = first.day;
+    if (step.inDays == 7) d -= (first.weekday - DateTime.monday);
+    for (var i = 0; ; i += step.inDays) {
+      final t = zone.at(first.year, first.month, d + i);
+      if (!t.isBefore(view.to)) break;
+      add(t);
+    }
+  } else if (step >= const Duration(hours: 1)) {
+    // Each day's hours on the clock, so a change of clocks keeps them on
+    // the hour.
+    for (var i = 0; ; i++) {
+      final day = zone.at(first.year, first.month, first.day + i);
+      if (!day.isBefore(view.to)) break;
+      for (var h = 0; h < 24; h += step.inHours) {
+        add(zone.at(first.year, first.month, first.day + i, h));
+      }
+    }
+  } else {
+    final ms = step.inMilliseconds;
+    final into =
+        ((first.hour * 60 + first.minute) * 60 + first.second) * 1000 +
+        first.millisecond;
+    final next = (into + ms - 1) ~/ ms * ms;
+    for (
+      var t = view.from.add(Duration(milliseconds: next - into));
+      t.isBefore(view.to);
+      t = t.add(step)
+    ) {
+      add(t);
+    }
   }
   return out;
+}
+
+/// The ruler's marks for [view] on a ruler [width] pixels wide: labelled
+/// ones at least [gap] pixels apart, and small ones between them at least
+/// [minorGap] apart.
+List<TimelineTick> timelineTicks(
+  TimelineView view,
+  double width, {
+  double gap = 64,
+  double minorGap = 8,
+  ClockZone zone = ClockZone.local,
+}) {
+  final step = tickStep(view.span, width, gap: gap);
+  final i = tickSteps.indexOf(step);
+  // Small marks one step down, where they don't crowd.
+  final perPixel = view.span.inMicroseconds / math.max(1.0, width);
+  final below = i > 0 ? tickSteps[i - 1] : null;
+  final minor = below != null && below.inMicroseconds / perPixel >= minorGap
+      ? below
+      : null;
+  final major = tickTimes(view, step, zone: zone);
+  final labelled = {for (final t in major) t.microsecondsSinceEpoch};
+  return [
+    for (final t in minor == null ? major : tickTimes(view, minor, zone: zone))
+      TimelineTick(
+        t,
+        labelled.contains(t.microsecondsSinceEpoch)
+            ? tickLabel(t, step, zone: zone)
+            : '',
+      ),
+  ];
+}
+
+/// How far Page Up and Page Down move the playhead on [view] before the
+/// timeline has been laid out: a step of the ruler, as a timeline about
+/// 800 pixels wide marks it. Once laid out, the page uses the step drawn
+/// (see `DayTimeline.onStep`).
+Duration pageStep(TimelineView view) => tickStep(view.span, 800, gap: 100);
+
+/// What to load for [view]: whole days on [zone]'s clock, from the start
+/// of its first day to the end of its last, up to today (nothing was
+/// recorded after [now]). Panning within those days then needs no load.
+TimelineView loadRange(
+  TimelineView view, {
+  ClockZone zone = ClockZone.local,
+  DateTime? now,
+}) {
+  final at = now ?? DateTime.now();
+  final (from, _) = dayBounds(view.from, zone: zone);
+  var last = view.to.subtract(const Duration(microseconds: 1));
+  if (last.isAfter(at)) last = at;
+  if (last.isBefore(from)) last = from;
+  final (_, to) = dayBounds(last, zone: zone);
+  return TimelineView(from, to);
+}
+
+/// Whether [loaded] holds all of [view] that can have been recorded by
+/// [now], so showing it needs no load.
+bool rangeCovers(TimelineView? loaded, TimelineView view, {DateTime? now}) {
+  if (loaded == null) return false;
+  final at = now ?? DateTime.now();
+  var end = view.to.isAfter(at) ? at : view.to;
+  if (end.isBefore(view.from)) end = view.from;
+  return !view.from.isBefore(loaded.from) && !end.isAfter(loaded.to);
+}
+
+/// What the playback page does once the timeline stops moving (see
+/// [settledLoad]).
+enum SettledLoad {
+  /// Nothing: the days loaded hold what it shows.
+  none,
+
+  /// Ask again shortly: a load that will play is under way.
+  later,
+
+  /// Load the days it shows, while what plays goes on.
+  now,
+}
+
+/// What to do once the timeline settles on [view], with [loaded] in hand.
+/// While [waiting] for a load that will play, such as the first, Open in
+/// tile's or a day picked, a load for [view] would take its place and
+/// what it was to play would be lost; so the page waits for it to finish.
+SettledLoad settledLoad(
+  TimelineView? loaded,
+  TimelineView view, {
+  required bool waiting,
+  DateTime? now,
+}) {
+  if (waiting) return SettledLoad.later;
+  if (rangeCovers(loaded, view, now: now)) return SettledLoad.none;
+  return SettledLoad.now;
+}
+
+/// The zoom buttons' spans.
+const zoomSpans = [
+  (label: '24 h', span: Duration(hours: 24), words: '24 hours'),
+  (label: '6 h', span: Duration(hours: 6), words: '6 hours'),
+  (label: '1 h', span: Duration(hours: 1), words: '1 hour'),
+  (label: '10 min', span: Duration(minutes: 10), words: '10 minutes'),
+  (label: '1 min', span: Duration(minutes: 1), words: '1 minute'),
+];
+
+// ---- Playback speed and recordings ----
+
+/// The speeds playback offers, slowest first.
+const playbackSpeeds = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+
+/// A speed as the menu shows it: "¼×", "½×", "1×" to "16×".
+String speedLabel(double speed) => switch (speed) {
+  0.25 => '¼×',
+  0.5 => '½×',
+  _ => '${speed % 1 == 0 ? speed.toInt() : speed}×',
+};
+
+/// A speed in words, for screen readers: "quarter speed", "half speed",
+/// "normal speed" or "2 times".
+String speedWords(double speed) => switch (speed) {
+  0.25 => 'quarter speed',
+  0.5 => 'half speed',
+  1.0 => 'normal speed',
+  _ => '${speed % 1 == 0 ? speed.toInt() : speed} times',
+};
+
+/// The speed [steps] places faster (slower when negative) than [speed],
+/// kept to [playbackSpeeds].
+double stepSpeed(double speed, int steps) {
+  var i = playbackSpeeds.indexOf(speed);
+  if (i < 0) i = playbackSpeeds.indexOf(1.0);
+  return playbackSpeeds[(i + steps).clamp(0, playbackSpeeds.length - 1)];
+}
+
+/// Where "Next recording" goes from [t]: the start of the first recording
+/// after the one playing, passing over the gap between them. Null when
+/// there is none in [spans].
+DateTime? nextRecording(Iterable<RecordingSpan> spans, DateTime t) {
+  final after = t.add(nextSlack).microsecondsSinceEpoch;
+  for (final (a, _) in _recordedIntervals(spans)) {
+    if (a > after) return DateTime.fromMicrosecondsSinceEpoch(a);
+  }
+  return null;
+}
+
+/// Where "Previous recording" goes from [t]: the start of the recording
+/// playing, or of the one before when [t] is just after that start
+/// (within [previousSlack]), so pressing again goes on back.
+DateTime? previousRecording(Iterable<RecordingSpan> spans, DateTime t) {
+  final before = t.subtract(previousSlack).microsecondsSinceEpoch;
+  DateTime? found;
+  for (final (a, _) in _recordedIntervals(spans)) {
+    if (a >= before) break;
+    found = DateTime.fromMicrosecondsSinceEpoch(a);
+  }
+  return found;
+}
+
+/// A lettered pin on the timeline, such as a thumbnail search's result.
+class TimelinePin {
+  const TimelinePin(this.at, this.letter, {this.note = ''});
+
+  final DateTime at;
+
+  /// One or two letters, such as "A".
+  final String letter;
+
+  /// What it marks, for the bubble and screen readers.
+  final String note;
 }
 
 // ---- Activity on the timeline ----

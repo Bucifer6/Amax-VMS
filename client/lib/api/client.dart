@@ -208,6 +208,9 @@ abstract interface class VmsSource {
   /// [before], asks for the page after an alarm already listed: servers
   /// with before_id also list the alarms that started at the same moment
   /// with a lower id, older ones only those that started earlier.
+  /// [claimed] ([AlarmClaim]'s wire name) keeps the alarms the user has,
+  /// someone else has or nobody has, on servers that filter by it; older
+  /// servers ignore it, so callers filter what comes back too.
   Future<List<Alarm>> alarms({
     int? cameraId,
     DateTime? after,
@@ -218,6 +221,7 @@ abstract interface class VmsSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   });
 
   /// Records that the user has seen an alarm (operators and admins).
@@ -2095,6 +2099,7 @@ class ApiClient
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     final q = {
       if (cameraId != null) 'camera': '$cameraId',
@@ -2108,6 +2113,7 @@ class ApiClient
       if (byPriority) 'sort': 'priority',
       if (minPriority > 1) 'priority_min': '${min(minPriority, 4)}',
       if (state.isNotEmpty) 'state': state,
+      if (claimed.isNotEmpty) 'claimed': claimed,
       'limit': '$limit',
     };
     final j = await _request(
@@ -3314,6 +3320,15 @@ class ApiClient
   /// A still picture from a camera, JPEG or PNG.
   Future<Uint8List> snapshot(int cameraId) =>
       _bytes('/api/v1/cameras/$cameraId/snapshot');
+
+  /// Tells the server the user saved a picture of a camera's live video
+  /// taken [at], for the audit log. Servers from 0.19.1 and before have
+  /// no such record and answer 404 ([ApiException]).
+  Future<void> notePicture(int cameraId, DateTime at) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/pictures',
+    body: {'at': at.toUtc().toIso8601String()},
+  );
 
   /// Removes a camera. Its recordings are kept until the retention period
   /// ends. Servers after 0.19.0 may want the admin's password again, as

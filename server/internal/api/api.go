@@ -14,6 +14,7 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 	"github.com/Bucifer6/amax-vms/server/internal/onvif"
+	"github.com/Bucifer6/amax-vms/server/internal/recordings"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -57,6 +58,10 @@ type Server struct {
 	// it, so setup can't change it.
 	RecordingsDir   string
 	RecordingsFixed bool
+	// RecordingsDisk is the recording disk (store.RecordingDisk.ID) that
+	// RecordingsDir is, which keys its health problems; 0 when it is not
+	// one.
+	RecordingsDisk int64
 	// ChooseRecordings saves the recordings folder picked at setup; the
 	// server restarts to use it. Nil means it can't be picked.
 	ChooseRecordings func(dir string) error
@@ -66,6 +71,20 @@ type Server struct {
 	Store     *store.Store
 	// Media is nil when MediaMTX is not installed; cameras can still be added.
 	Media *media.Manager
+	// Recordings serves recorded video on the playback port, and export
+	// reads recordings through it. From build step 3c of
+	// docs/product/recording-disks-design.md the server builds it
+	// whether or not MediaMTX is installed; nil only in tests. Health
+	// reads whether it listens, and GET /api/v1/media says so.
+	Recordings *recordings.Server
+	// PlaybackPort is the port Recordings serves on, for GET
+	// /api/v1/media when MediaMTX is not installed; with it, Media's
+	// settings say. 0: the default, 9996.
+	PlaybackPort int
+	// CamerasChanged is told the camera list whenever the API changes it,
+	// with or without MediaMTX, so recorded video knows which cameras
+	// there are (media.RecordingsFolder.SetCameras); nil: nobody is told.
+	CamerasChanged func([]store.Camera)
 	// Bus carries events to live clients and webhooks; Webhooks delivers them.
 	Bus      *events.Bus
 	Webhooks *events.Dispatcher
@@ -75,10 +94,6 @@ type Server struct {
 	// RecentLog returns the newest n lines of the server's log, oldest
 	// first; nil when the log is not kept.
 	RecentLog func(n int) []string
-	// PlaybackURL and PlaybackClient reach the recordings; left empty they
-	// come from Media. Tests set them.
-	PlaybackURL    string
-	PlaybackClient *http.Client
 	// PTZ moves cameras; nil means no camera can move.
 	PTZ PTZController
 	// Mail sends email for the test button; nil means email is off.
@@ -147,8 +162,6 @@ type Server struct {
 	usage usageCache
 	admit admission
 	watch healthMonitor
-	// play is the client exports reach the recordings with.
-	play playbackClient
 	// focus stops focus moves the app didn't stop.
 	focus focusStops
 	// turnReads read a camera's stream sizes again once it is back from
@@ -214,6 +227,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras/{id}/export", s.require(operator, s.exportClip))
 	mux.Handle("GET /api/v1/exports/verify", s.require(operator, s.verifyExport))
 	mux.Handle("GET /api/v1/cameras/{id}/snapshot", s.require(viewer, s.snapshot))
+	mux.Handle("POST /api/v1/cameras/{id}/pictures", s.require(viewer, s.notePicture))
 	mux.Handle("GET /api/v1/cameras/{id}/activity", s.require(viewer, s.cameraActivity))
 	mux.Handle("GET /api/v1/cameras/{id}/settings", s.require(admin, s.getCameraSettings))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/picture", s.require(admin, s.setCameraPicture))

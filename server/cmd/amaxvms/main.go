@@ -229,6 +229,16 @@ func serve(ctx context.Context, args []string) error {
 	if !recordingsFixed {
 		*recordingsDir = media.ChosenRecordingsDir(cfg.DataDir)
 	}
+	install, err := store.InstallID(cfg.DataDir)
+	if err != nil {
+		log.Warn("cannot read or make the server's install id; MQTT sessions are told apart by the settings only", "err", err)
+	}
+	// That folder is a recording disk: the first start of this version,
+	// or of a new server, makes it the first. Its health problems are
+	// keyed by the disk, so this comes before the health monitor takes
+	// up the problems raised before the restart.
+	recordingsIn := media.RecordingsInUse{DataDir: cfg.DataDir, Dir: *recordingsDir, Fixed: recordingsFixed, ServerID: install}
+	recordingsDisk := startRecordingDisks(ctx, db, recordingsIn, log)
 
 	bus := &events.Bus{}
 	// Alarms open when the server stopped can't be known to have ended; close them now.
@@ -283,8 +293,8 @@ func serve(ctx context.Context, args []string) error {
 	// Outputs a pulse left on when the server stopped are switched off.
 	go apiServer.Relays.(*api.ONVIFRelays).Resume(ctx)
 	apiServer.Volumes = media.Volumes
-	apiServer.RecordingsDir, apiServer.RecordingsFixed = *recordingsDir, recordingsFixed
-	apiServer.ChooseRecordings = func(dir string) error { return chooseRecordings(cfg.DataDir, dir) }
+	apiServer.RecordingsDir, apiServer.RecordingsFixed, apiServer.RecordingsDisk = *recordingsDir, recordingsFixed, recordingsDisk
+	apiServer.ChooseRecordings = func(dir string) error { return chooseFirstDisk(ctx, db, recordingsIn, dir, log) }
 	apiServer.SetupDone = func() {
 		if err := config.RemoveSetupCode(cfg.DataDir); err != nil {
 			log.Warn("cannot delete the setup code file", "err", err)
@@ -310,10 +320,6 @@ func serve(ctx context.Context, args []string) error {
 	go clocks.Run(ctx)
 	apiServer.Clocks = clocks
 	host, _ := os.Hostname()
-	install, err := store.InstallID(cfg.DataDir)
-	if err != nil {
-		log.Warn("cannot read or make the server's install id; MQTT sessions are told apart by the settings only", "err", err)
-	}
 	links := &integrations.Manager{Store: db, Sink: apiServer.PointSink, Bus: bus, Log: log, InstallID: install}
 	links.Start(ctx)
 	apiServer.Integrations = links
@@ -328,19 +334,42 @@ func serve(ctx context.Context, args []string) error {
 	defer stopRules()
 	go ruleEngine.Run(rulesCtx)
 
-	// Live view and recording run in MediaMTX. Without it the API still works.
+	dataAbs, _ := filepath.Abs(cfg.DataDir)
+	recAbs := ""
+	if *recordingsDir != "" {
+		recAbs, _ = filepath.Abs(*recordingsDir)
+	}
+	mediaSet := media.Settings{DataDir: dataAbs, RecordingsDir: recAbs, PlaybackPort: playbackPort}.WithDefaults()
+
+	// The server serves recorded video itself on the playback port,
+	// answering as MediaMTX's playback server did (its own is off), and
+	// checks each request as media-auth checks live video. Export reads
+	// the recordings through it too. It runs whether or not MediaMTX is
+	// installed, so recordings play and export without it, and it starts
+	// before MediaMTX, which no longer listens there.
+	var noteSkipped atomic.Pointer[media.Manager]
+	recorded, recordedFolder, err := newRecordedVideo(ctx, db, mediaSet.RecordingsDir, recordingsDisk, apiServer.AllowVideo, &noteSkipped, log)
+	if err != nil {
+		return err
+	}
+	apiServer.Recordings = recorded
+	apiServer.PlaybackPort = mediaSet.PlaybackPort
+	apiServer.CamerasChanged = recordedFolder.SetCameras
+	// It keeps trying while it can't listen; System health says so.
+	recordedAddr, recordedTLS := fmt.Sprintf(":%d", mediaSet.PlaybackPort), tlsutil.ServerConfig(cert)
+	go serveRecordedVideo(ctx, func(ctx context.Context) error {
+		return recorded.ListenAndServe(ctx, recordedAddr, recordedTLS)
+	}, recordedAddr, log)
+
+	// Live view and recording run in MediaMTX. Without it the API, and
+	// the recordings already made, still work.
 	// clockHeld reports whether deleting by age is paused because the
 	// clock jumped ahead (media.Manager.RetentionPaused); without the
 	// media server nothing watches the clock, so nothing is held.
 	clockHeld := func() bool { return false }
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
-		log.Warn("live view and recording are off", "reason", err)
+		log.Warn("live view and recording are off; recordings already made still play and export", "reason", err)
 	} else {
-		dataAbs, _ := filepath.Abs(cfg.DataDir)
-		recAbs := ""
-		if *recordingsDir != "" {
-			recAbs, _ = filepath.Abs(*recordingsDir)
-		}
 		// MediaMTX asks this loopback-only listener whether each viewer may watch.
 		authLn, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -366,6 +395,7 @@ func serve(ctx context.Context, args []string) error {
 			CertFile:      filepath.Join(dataAbs, "server.crt"),
 			KeyFile:       filepath.Join(dataAbs, "server.key"),
 			RetentionDays: *retention,
+			PlaybackPort:  mediaSet.PlaybackPort,
 			APIUser:       apiServer.MediaAPIUser,
 			APIPass:       apiServer.MediaAPIPass,
 		}, log)
@@ -392,6 +422,9 @@ func serve(ctx context.Context, args []string) error {
 		}
 		apiServer.Media = mgr
 		ruleEngine.SetRecorder(mgr)
+		// A recording the recorded-video service can't read shows in
+		// System health until the storage guard can read it.
+		noteSkipped.Store(mgr)
 		go mgr.Run(ctx)
 		// Recording schedules start and stop recording on the minute.
 		go mgr.RunSchedule(ctx, 20*time.Second, db.Cameras)
@@ -451,15 +484,7 @@ func serve(ctx context.Context, args []string) error {
 	// server's ports, through a relay the server connects out to.
 	relayLn := relay.NewListener()
 	remote := &relay.Manager{Cert: cert, API: relayLn, Log: log, Local: func() map[string]string {
-		if apiServer.Media == nil {
-			return nil
-		}
-		set := apiServer.Media.Settings()
-		return map[string]string{
-			"webrtc":   fmt.Sprintf("127.0.0.1:%d", set.WebRTCPort),
-			"hls":      fmt.Sprintf("127.0.0.1:%d", set.HLSPort),
-			"playback": fmt.Sprintf("127.0.0.1:%d", set.PlaybackPort),
-		}
+		return relayPorts(mediaSet, apiServer.Media != nil)
 	}}
 	remote.Start(ctx)
 	apiServer.Remote = remote
@@ -781,6 +806,43 @@ func loadAI(path, device string, log *slog.Logger) aiSetup {
 	st.Accelerated = !rt.OnCPU()
 	log.Info("AI runs on ONNX Runtime", "version", rt.Version, "device", rt.Device)
 	return aiSetup{Runtime: rt, Status: st}
+}
+
+// startRecordingDisks makes sure the recordings folder in use is a
+// recording disk (media.StartRecordingDisks) and returns its id; 0 when
+// it is not one. Recording goes on in the folder either way.
+func startRecordingDisks(ctx context.Context, db *store.Store, in media.RecordingsInUse, log *slog.Logger) int64 {
+	cams, err := db.Cameras(ctx)
+	if err == nil {
+		var id int64
+		if id, err = media.StartRecordingDisks(ctx, db, in, cams, log); err == nil {
+			return id
+		}
+	}
+	log.Error("cannot make the recordings folder a recording disk; recording goes on in it, and this is tried again at the next start", "err", err)
+	return 0
+}
+
+// chooseFirstDisk saves the recordings folder picked at first-run setup
+// and makes it the first recording disk. If the disk can't be saved, the
+// earlier choice is put back, so the folder in use stays the first disk.
+func chooseFirstDisk(ctx context.Context, db *store.Store, in media.RecordingsInUse, dir string, log *slog.Logger) error {
+	before := media.ChosenRecordingsDir(in.DataDir)
+	if err := chooseRecordings(in.DataDir, dir); err != nil {
+		return err
+	}
+	cams, err := db.Cameras(ctx)
+	if err == nil {
+		in.Dir, in.Fixed = media.ChosenRecordingsDir(in.DataDir), false
+		err = media.SetupRecordingDisk(ctx, db, in, cams, log)
+	}
+	if err != nil {
+		if perr := media.ChooseRecordingsDir(in.DataDir, before); perr != nil {
+			log.Warn("cannot put back the recordings folder chosen before", "err", perr)
+		}
+		return fmt.Errorf("cannot make the recordings folder a recording disk: %w", err)
+	}
+	return nil
 }
 
 // chooseRecordings saves the recordings folder picked at first-run setup.

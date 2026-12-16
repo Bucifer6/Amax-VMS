@@ -202,7 +202,7 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema + doorsSchema + exportsSchema + pointsSchema + objectsSchema + classesSchema + trainingSchema + dataSchema + clocksSchema + eventPrefsSchema + incidentsSchema + recordingWindowsSchema); err != nil {
+	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema + doorsSchema + exportsSchema + pointsSchema + objectsSchema + classesSchema + trainingSchema + dataSchema + clocksSchema + eventPrefsSchema + incidentsSchema + recordingWindowsSchema + recordingDisksSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
@@ -284,6 +284,12 @@ func Open(dataDir string) (*Store, error) {
 		// Whether the server acknowledged an alarm as it started
 		// (AlarmSettings.AutoAcknowledge).
 		{"alarms", "acked_auto", "INTEGER NOT NULL DEFAULT 0"},
+		// What an export was asked for, when the clip covers less, and the
+		// gaps inside it (JSON); start_ms and end_ms are what it covers.
+		// Older rows have none: what was asked is what they cover.
+		{"exports", "asked_start_ms", "INTEGER"},
+		{"exports", "asked_end_ms", "INTEGER"},
+		{"exports", "gaps", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()

@@ -11,6 +11,46 @@ import '../api/models.dart';
 /// What most needs an operator's attention on a camera, most urgent first.
 enum Attention { alarm, motion, offline, normal, unknown }
 
+/// What a camera's video is doing, as the recording dot on its tile shows
+/// it. It is a state, not an alert, so the user's event choices don't
+/// change it.
+enum VideoState {
+  /// Activity that keeps video is going on: a red dot.
+  motion,
+
+  /// The camera records all the time, by hand or by a rule, or keeps the
+  /// video after an event or during an alarm: a blue dot.
+  recording,
+
+  /// A camera that records on motion, with nothing going on: a ring.
+  standby,
+
+  /// Recording is off, or outside its schedule: a grey stop.
+  notRecording,
+}
+
+/// Works out a camera's [VideoState]; null while it is offline or its
+/// state is unknown. [recording] is true while the media server records
+/// it (or it records on demand); [activity] while activity that keeps
+/// its video goes on; [kept] while an alarm goes on, or the video kept
+/// after an event still runs.
+VideoState? videoStateOf({
+  required bool? online,
+  required bool recording,
+  required String recordMode,
+  required bool onDemand,
+  required bool activity,
+  required bool kept,
+}) {
+  if (online != true) return null;
+  if (!recording && !onDemand) return VideoState.notRecording;
+  if (activity) return VideoState.motion;
+  final onEvents =
+      recordMode == RecordMode.motion || recordMode == RecordMode.detections;
+  if (!onEvents || onDemand || kept) return VideoState.recording;
+  return VideoState.standby;
+}
+
 /// A camera with its live state, for one tile.
 class CameraTile {
   const CameraTile(
@@ -21,9 +61,39 @@ class CameraTile {
     this.alarms = 0,
     this.recordingUntil,
     this.mediaStopped = false,
+    this.last,
+    this.glowUntil,
+    this.offlineSince,
+    this.videoState,
   });
 
   final Camera camera;
+
+  /// What its video is doing, for the recording dot (see [VideoState]);
+  /// null while it is offline or its state is unknown.
+  final VideoState? videoState;
+
+  /// While the camera is offline: since when, as far as the app heard;
+  /// null when it is online or the time is not known.
+  final DateTime? offlineSince;
+
+  /// The newest event on this camera that the user chose to see, with
+  /// its kind and time, if the board has one.
+  final Alarm? last;
+
+  /// While activity that ended a moment ago still shows on Focus (see
+  /// [Board.afterglow]): until when. Null when there is none, or while
+  /// [motion] goes on.
+  final DateTime? glowUntil;
+
+  /// Whether activity just ended, so Focus still shows the camera as
+  /// Activity, fading, until [glowUntil].
+  bool get afterglow => glowUntil != null && !motion;
+
+  /// The state Focus shows: as [attention], but activity that ended in
+  /// the last few seconds still counts as activity.
+  Attention get focusAttention =>
+      alarms == 0 && afterglow ? Attention.motion : attention;
 
   /// True while the media server that carries this camera has stopped,
   /// so it shows no live video and doesn't record; [online] is false.
@@ -232,9 +302,18 @@ class Board extends ChangeNotifier {
     this.retryDelay = const Duration(seconds: 5),
     this.maxRetryDelay = const Duration(minutes: 1),
     double Function()? jitter,
-  }) : _jitter = jitter ?? Random().nextDouble;
+    DateTime Function()? now,
+  }) : _jitter = jitter ?? Random().nextDouble,
+       _now = now ?? DateTime.now;
 
   final VmsSource source;
+
+  /// The time now, for how long activity glows; tests stand in their own.
+  final DateTime Function() _now;
+
+  /// How long a camera stays Activity on Focus after its activity ends,
+  /// or after a single moment of it, so a short event isn't missed.
+  static const afterglow = Duration(seconds: 10);
 
   /// How long to wait before reconnecting live events the first time;
   /// each failure in a row doubles it, up to [maxRetryDelay].
@@ -318,6 +397,9 @@ class Board extends ChangeNotifier {
   /// kept on the server (or the standard default for older servers).
   EventPrefs get prefs => _prefs;
   set prefs(EventPrefs p) {
+    // A refresh sets the same choices again; keep what each camera last
+    // showed unless the choices really changed.
+    if (p != _prefs) _lastShown.clear();
     _prefs = p;
     _tilesChanged();
   }
@@ -372,6 +454,10 @@ class Board extends ChangeNotifier {
 
   bool shows(Alarm a) =>
       levelOf(a.kind, a.cameraId, priority: a.priority).visible;
+
+  /// Whether the user's choices take in events from [c] at all (see
+  /// [EventPrefs.hears]).
+  bool hearsFrom(Camera c) => prefs.hears(c.id, c.group);
 
   /// Recent alarms this user chose to see, newest first.
   List<Alarm> get shownAlarms => alarms.where(shows).toList();
@@ -597,6 +683,22 @@ class Board extends ChangeNotifier {
 
   void _tilesChanged() => _tileList = null;
 
+  /// The newest event the user chose to see on each camera, kept when
+  /// the board lets older alarms go; cleared when their choices change.
+  final Map<int, Alarm> _lastShown = {};
+
+  /// When each offline camera went offline, as the app heard it: from
+  /// the camera.offline event, or the health problem's start.
+  final Map<int, DateTime> _offlineSince = {};
+
+  /// Keeps the earlier of [at] and the time already kept for [cameraId].
+  void _wentOffline(int cameraId, DateTime at) {
+    final had = _offlineSince[cameraId];
+    if (cameraId != 0 && (had == null || at.isBefore(had))) {
+      _offlineSince[cameraId] = at.toLocal();
+    }
+  }
+
   /// Every camera with its live state, in the server's order.
   List<CameraTile> get tiles => _tiles();
 
@@ -610,7 +712,7 @@ class Board extends ChangeNotifier {
   int turnOf(int cameraId) => tile(cameraId)?.camera.turn ?? 0;
 
   List<CameraTile> _tiles() {
-    final now = DateTime.now();
+    final now = _now();
     final until = _tilesUntil;
     final have = _tileList;
     if (have != null && (until == null || now.isBefore(until))) return have;
@@ -620,12 +722,34 @@ class Board extends ChangeNotifier {
       if (s.recording) recording.add(s.cameraId);
     }
     final waiting = <int, int>{};
+    final glow = <int, DateTime>{};
     for (final a in _alarms.values) {
-      if (!(a.active || a.needsAck) || !shows(a)) continue;
+      if (a.cameraId == 0 || !shows(a)) continue;
+      final last = _lastShown[a.cameraId];
+      if (last == null || last.id == a.id || newestFirst(a, last) < 0) {
+        _lastShown[a.cameraId] = a;
+      }
+      final ended = a.ended;
+      if (isActivityKind(a.kind) && ended != null) {
+        // Activity that ended, or a single moment of it, glows a while.
+        final fades = ended.add(afterglow);
+        final had = glow[a.cameraId];
+        if (fades.isAfter(now) && (had == null || fades.isAfter(had))) {
+          glow[a.cameraId] = fades;
+        }
+      }
+      if (!(a.active || a.needsAck)) continue;
       if (a.active && isActivityKind(a.kind)) motion.add(a.cameraId);
       if (a.waiting) waiting[a.cameraId] = (waiting[a.cameraId] ?? 0) + 1;
     }
+    final (:keeping, :alarmOn) = _videoActivity();
+    // When a recording dot next changes with nothing from the server.
+    DateTime? video;
+    // The tiles are worked out again when the first glow fades.
     DateTime? next;
+    for (final g in glow.values) {
+      if (next == null || g.isBefore(next)) next = g;
+    }
     final list = <CameraTile>[];
     for (final c in _cameras) {
       final stops = _manual[c.id];
@@ -634,15 +758,39 @@ class Board extends ChangeNotifier {
         next = manual;
       }
       final stopped = _mediaStopped.isNotEmpty && mediaStopped(c.id);
+      final isOnline = online.contains(c.id) && !stopped;
+      // A camera back online forgets when it went offline.
+      if (isOnline) _offlineSince.remove(c.id);
+      // The video kept after its latest event, while it runs.
+      var keptTo = _keptUntil(c);
+      if (keptTo != null && !keptTo.isAfter(now)) keptTo = null;
+      for (final change in [keptTo, manual]) {
+        if (change == null) continue;
+        if (next == null || change.isBefore(next)) next = change;
+        if (video == null || change.isBefore(video)) video = change;
+      }
       list.add(
         CameraTile(
           c,
-          online: _mediaAvailable ? online.contains(c.id) && !stopped : null,
+          offlineSince: _mediaAvailable && !isOnline
+              ? _offlineSince[c.id]
+              : null,
+          online: _mediaAvailable ? isOnline : null,
           mediaStopped: _mediaAvailable && stopped,
           recording: recording.contains(c.id),
           motion: motion.contains(c.id),
           alarms: waiting[c.id] ?? 0,
           recordingUntil: manual,
+          last: _lastShown[c.id],
+          glowUntil: glow[c.id],
+          videoState: videoStateOf(
+            online: _mediaAvailable ? isOnline : null,
+            recording: recording.contains(c.id),
+            recordMode: c.recordMode,
+            onDemand: manual != null,
+            activity: keeping.contains(c.id),
+            kept: keptTo != null || alarmOn.contains(c.id),
+          ),
         ),
       );
     }
@@ -652,7 +800,73 @@ class Board extends ChangeNotifier {
     }
     _tileById = byId;
     _tilesUntil = next;
+    _wakeForVideo(video);
     return _tileList = List.unmodifiable(list);
+  }
+
+  /// When each camera's latest plain motion, and its latest other event,
+  /// ended: kept when the board lets older alarms go, for the video kept
+  /// after them (see [_keptUntil]).
+  final Map<int, DateTime> _motionEnded = {}, _eventEnded = {};
+
+  /// The cameras where activity that keeps video goes on ([keeping]),
+  /// and those with another alarm going on ([alarmOn]), whatever the user
+  /// chose to see; notes when each camera's latest event ended. The
+  /// server keeps the video around every alarm, but plain motion only on
+  /// cameras that record on motion, not on detections only.
+  ({Set<int> keeping, Set<int> alarmOn}) _videoActivity() {
+    final keeping = <int>{}, alarmOn = <int>{};
+    for (final a in _alarms.values) {
+      if (a.cameraId == 0) continue;
+      final plain = a.kind == 'motion';
+      final ended = a.ended;
+      if (ended != null) {
+        final ends = plain ? _motionEnded : _eventEnded;
+        final had = ends[a.cameraId];
+        if (had == null || ended.isAfter(had)) ends[a.cameraId] = ended;
+      } else if (!isActivityKind(a.kind)) {
+        alarmOn.add(a.cameraId);
+      } else if (!plain ||
+          _byId[a.cameraId]?.recordMode != RecordMode.detections) {
+        keeping.add(a.cameraId);
+      }
+    }
+    return (keeping: keeping, alarmOn: alarmOn);
+  }
+
+  /// For a camera that records on motion, when the video it keeps after
+  /// its latest event stops: the event's end and the camera's post-event
+  /// time. Null for other cameras, and before any event.
+  DateTime? _keptUntil(Camera c) {
+    final detections = c.recordMode == RecordMode.detections;
+    if (!detections && c.recordMode != RecordMode.motion) return null;
+    final motion = detections ? null : _motionEnded[c.id];
+    final event = _eventEnded[c.id];
+    final last = motion == null || (event != null && event.isAfter(motion))
+        ? event
+        : motion;
+    final post = c.postEventSeconds > 0
+        ? c.postEventSeconds
+        : RecordMode.defaultPost;
+    return last?.add(Duration(seconds: post));
+  }
+
+  /// Tells pages when a camera's recording dot changes though the server
+  /// says nothing: the video kept after an event stops, or recording on
+  /// demand ends.
+  Timer? _videoWake;
+  DateTime? _videoWakeAt;
+
+  void _wakeForVideo(DateTime? at) {
+    if (at == _videoWakeAt) return;
+    _videoWake?.cancel();
+    _videoWake = null;
+    _videoWakeAt = at;
+    if (at == null || _disposed) return;
+    _videoWake = Timer(at.difference(_now()), () {
+      _videoWakeAt = null;
+      _notify();
+    });
   }
 
   /// Recording on demand, by camera, with when it stops.
@@ -1041,12 +1255,14 @@ class Board extends ChangeNotifier {
       case 'camera.online':
         final before = _online(e.cameraId);
         _status[key] = update(online: true);
+        _offlineSince.remove(e.cameraId);
         if (!quiet && !before && health.any((h) => h.cameraId == e.cameraId)) {
           _health(e, true);
         }
       case 'camera.offline':
         final before = _online(e.cameraId);
         _status[key] = update(online: false);
+        if (before) _wentOffline(e.cameraId, e.at);
         if (!quiet && before && !_online(e.cameraId)) _health(e, false);
       case 'recording.started':
         _status[key] = update(recording: true);
@@ -1123,6 +1339,19 @@ class Board extends ChangeNotifier {
         incidentsVersion++;
       case 'health.problem' || 'health.resolved':
         healthVersion++;
+        // A camera offline since before the app heard: the problem says
+        // when it began.
+        final problem = e.data['key'];
+        final since = DateTime.tryParse(e.data['since'] as String? ?? '');
+        if (e.type == 'health.problem' &&
+            problem is String &&
+            problem.startsWith('camera.offline:') &&
+            since != null) {
+          final id = int.tryParse(problem.substring('camera.offline:'.length));
+          if (id != null) {
+            _wentOffline(e.cameraId != 0 ? e.cameraId : id, since);
+          }
+        }
       case 'point.changed':
         final p = Point.fromJson(e.data);
         if (p.id != 0) pointUpdates[p.id] = p;
@@ -1441,13 +1670,45 @@ class Board extends ChangeNotifier {
   void _notify() {
     _tilesChanged();
     _scheduleWake();
+    _scheduleFade();
     if (!_disposed) notifyListeners();
+  }
+
+  /// Tells pages when the next camera's activity stops glowing; the
+  /// server says nothing then.
+  Timer? _fade;
+  DateTime? _fadeAt;
+
+  void _scheduleFade() {
+    final now = _now();
+    DateTime? next;
+    for (final a in _alarms.values) {
+      final ended = a.ended;
+      if (ended == null || a.cameraId == 0 || !isActivityKind(a.kind)) {
+        continue;
+      }
+      final fades = ended.add(afterglow);
+      if (fades.isAfter(now) && (next == null || fades.isBefore(next))) {
+        next = fades;
+      }
+    }
+    if (next == _fadeAt) return;
+    _fade?.cancel();
+    _fade = null;
+    _fadeAt = next;
+    if (next == null || _disposed) return;
+    _fade = Timer(next.difference(now), () {
+      _fadeAt = null;
+      _notify();
+    });
   }
 
   @override
   void dispose() {
     _disposed = true;
     _wake?.cancel();
+    _fade?.cancel();
+    _videoWake?.cancel();
     _retry?.cancel();
     _mediaBack?.cancel();
     _mediaWatch?.cancel();

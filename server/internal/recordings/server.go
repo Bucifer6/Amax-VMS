@@ -153,6 +153,10 @@ type Server struct {
 
 	quietMu sync.Mutex
 	quiet   map[string]time.Time
+
+	listenMu sync.Mutex
+	serving  int // Serve calls running
+	listen   Listening
 }
 
 // New checks c and returns a Server. It fails when Folders or Authorize
@@ -290,6 +294,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsConfig *tls.Conf
 		srv.Protocols = protocols
 	}
 
+	s.noteListening(1, nil)
+	var failed error
+	defer func() { s.noteListening(-1, failed) }()
+
 	errc := make(chan error, 1)
 	go func() {
 		if tlsConfig != nil {
@@ -304,6 +312,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsConfig *tls.Conf
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
+		failed = err
 		return err
 	case <-ctx.Done():
 	}
@@ -320,6 +329,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsConfig *tls.Conf
 // ListenAndServe listens on addr, retrying every 5 seconds while the port
 // is taken (logged at most once a minute), then calls Serve.
 func (s *Server) ListenAndServe(ctx context.Context, addr string, tlsConfig *tls.Config) error {
+	s.listenMu.Lock()
+	s.listen.Addr = addr
+	s.listenMu.Unlock()
 	var logged time.Time
 	for {
 		var lc net.ListenConfig
@@ -329,8 +341,10 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string, tlsConfig *tls
 			return s.Serve(ctx, ln, tlsConfig)
 		}
 		if ctx.Err() != nil {
+			s.noteListening(0, nil)
 			return nil
 		}
+		s.noteListening(0, err)
 		if !isAddrInUse(err) {
 			return err
 		}
@@ -341,9 +355,53 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string, tlsConfig *tls
 		}
 		select {
 		case <-ctx.Done():
+			s.noteListening(0, nil)
 			return nil
 		case <-time.After(s.retryEvery):
 		}
+	}
+}
+
+// Listening is how the server's own listener is getting on, that is,
+// whether recorded video can be reached (see Server.Listening).
+type Listening struct {
+	// Up is true while Serve serves on a listener.
+	Up bool
+	// Addr is the address ListenAndServe was last given.
+	Addr string
+	// Since is when Up last changed, or, while it is false, when the
+	// server first failed to listen or serve; zero before either.
+	Since time.Time
+	// Err is why the server does not serve, while Up is false: the last
+	// error listening on Addr (such as the port being in use, while
+	// ListenAndServe waits for it) or serving. It is nil before
+	// ListenAndServe has tried, and once its context has ended.
+	Err error
+}
+
+// Listening reports whether the server serves recorded video on a
+// listener now, and if not, why not. It is safe for concurrent use.
+func (s *Server) Listening() Listening {
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	return s.listen
+}
+
+// noteListening records that a Serve call started (serving 1) or ended
+// (-1, with the error it ended with), or that listening failed (0).
+func (s *Server) noteListening(serving int, err error) {
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	was := s.serving > 0
+	s.serving += serving
+	up := s.serving > 0
+	if up != was || (!up && err != nil && s.listen.Err == nil) {
+		s.listen.Since = s.now()
+	}
+	s.listen.Up = up
+	s.listen.Err = nil
+	if !up {
+		s.listen.Err = err
 	}
 }
 

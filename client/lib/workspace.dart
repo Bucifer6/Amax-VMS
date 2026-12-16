@@ -13,6 +13,7 @@ import 'state/servers.dart';
 import 'state/sessions.dart';
 import 'state/views.dart';
 import 'ui/privacy.dart';
+import 'ui/save_picture.dart';
 import 'ui/turned_picture.dart';
 import 'ui/widgets.dart';
 import 'video/live_video.dart';
@@ -244,6 +245,7 @@ VmsActions workspaceActions(Workspace ws) {
       ],
       liveChanges: board,
       recordMode: camera.recordMode,
+      retentionDays: camera.retentionDays,
     );
   }
 
@@ -367,6 +369,17 @@ VmsActions workspaceActions(Workspace ws) {
       final r = ws.route(camera.id);
       return r.client.snapshot(r.id);
     },
+    savePicture: (context, camera, frame) {
+      final r = ws.route(camera.id);
+      return saveTilePicture(
+        context,
+        camera: camera,
+        user: r.user.username,
+        frame: frame,
+        snapshot: () => r.client.snapshot(r.id),
+        audit: (at) => r.client.notePicture(r.id, at),
+      );
+    },
     recordTemplates: () async => [
       for (final t in await home.recordingTemplates()) t.name,
     ],
@@ -398,11 +411,18 @@ VmsActions workspaceActions(Workspace ws) {
         throw Exception('not copied to ${failed.join(', ')}');
       }
     },
-    recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => player(camera, stream, at, embedded: false),
-      ),
-    ),
+    recordings: (context, camera, stream, {at}) {
+      // What the timeline shows first, such as a search result's stretch.
+      final start = PlaybackStart.of(context);
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlaybackStart.pass(
+            start,
+            player(camera, stream, at, embedded: false),
+          ),
+        ),
+      );
+    },
     video: (context, stream, full) {
       final r = ws.route(stream.cameraId);
       // The small stream: played when "Save data" is on, and when the

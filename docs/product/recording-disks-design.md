@@ -159,7 +159,7 @@ Three detectors replace the marker stat (section 4).
 
 **P16 (low). Smaller gaps.**
 1. `add-disk` opens the database with `openExisting` and then `own()`s `amaxvms.db`, `-wal` and `-shm`, as `reset` does (cmd/amaxvms/reset.go).
-2. `recordings.MediaMTXVersion = "v1.22.1"` is the one version in Go. A test checks every `MEDIAMTX_VERSION:` pin in .github/workflows equals it. From step 3a it also fails if a workflow can resolve `latest`, and release.yml:49-50 loses that branch. The reader skips segments whose `mtxi` box version is not 0.
+2. `recordings.MediaMTXVersion = "v1.22.1"` is the one version in Go. A test checks every `MEDIAMTX_VERSION:` pin in .github/workflows equals it. From step 3a it also fails if a workflow can resolve `latest` (any line, other than a comment, of a workflow or of packaging/*.sh that names MediaMTX and `latest`), and release.yml:49-50 loses that branch. The reader skips segments whose `mtxi` box version is not 0.
 3. Checked in a scratch module with Go 1.26.12: mediacommon v2.10.1 (`go 1.26.0`) and go-mp4 v1.7.4 (`go 1.14`) build and vet on Linux, Windows and macOS. Only MediaMTX itself needs Go 1.27, and we do not import it.
 4. Pool totals shown to older apps (`disk.total`, `disk.free`, `min_free`) count only disks that take recordings. `recordings_bytes` counts every connected disk.
 
@@ -453,9 +453,13 @@ CREATE TABLE IF NOT EXISTS recording_disk_paths (
 - `SetDiskOffline(ctx, id, *time.Time)`, `SetDiskSpaceGroup(ctx, id, *int64)`, `SwapDiskPaths(ctx, a, b)`.
 - `StreamHomes(ctx)`, `SetStreamHomes(ctx, []StreamHome)` (one transaction).
 - `DiskPaths(ctx)`, `SetDiskPaths(ctx, diskID, []DiskPath, scannedAt)` (replaces the disk's rows).
-- `EnsureFirstDisk(ctx, FirstDisk)`: only when the table is empty. One transaction: insert Disk 1 (id 1) with the given uid, add adopted server ids, home every recorded stream on it with `first_homed = now`, and rename the raised health keys (section 11.3).
-- `SetFirstDisk(ctx, FirstDisk)`: for first-run setup, only while setup is still needed. Same transaction, replacing an empty Disk 1.
-- `AdoptedServers(ctx)`, `AddAdoptedServer(ctx, id)`.
+- `EnsureFirstDisk(ctx, FirstDisk)`: only when the table is empty. One transaction: insert Disk 1 with the given uid, add adopted server ids (with the `recording_disk.adopt` audit entry), home every recorded stream on it with `first_homed = now`, and rename the raised health keys (section 11.3). The store does not import media, so `FirstDisk.Streams` carries the recorded stream paths (`media.RecordedPaths`). The id comes from AUTOINCREMENT rather than being forced to 1: it is 1 on every upgrade and new server, and if every disk was once removed the next first disk still gets a new id, so an id is never used twice. The health rename uses the id the row got.
+- `SetFirstDisk(ctx, FirstDisk)`: for first-run setup, only while setup is still needed (no user yet and at most one disk; `ErrSetupDone` otherwise). Same transaction. The one row made at start is updated in place, keeping its id, with the new path, uid and origin `setup`; its `recording_disk_paths` rows go, as they described the old folder.
+- `AddFlagDisk(ctx, *RecordingDisk, adopted)`: adds a `-recordings` folder that is not listed (origin `flag`). One transaction: the disk, the adopted server id and the `recording_disk.adopt` audit entry, as `EnsureFirstDisk` does, so the disk is never saved without the server it came from.
+- `RenameDiskProblems(ctx, id)`: the health rename of section 11.3 on its own. It changes nothing when no bare key is raised.
+- `AdoptedServers(ctx)`, `AddAdoptedServer(ctx, id)`, `RecordingBalanceAt(ctx)`, `SetRecordingBalanceAt(ctx, t)`.
+- `DiskProblemKey(key, id)` makes a per-disk health key (`storage.full:1`), shared by the rename and api/health.go.
+- media/firstdisk.go wraps these for main.go: `StartRecordingDisks` (section 6.3, steps 1 to 7) and `SetupRecordingDisk` (first-run setup). They read and write the marker, which the store does not touch.
 
 ### 5.3 Migrations
 
@@ -466,7 +470,9 @@ CREATE TABLE IF NOT EXISTS recording_disk_paths (
 ### 5.4 Backups and restores
 
 - `trimSnapshot` (backup.go :199) adds `DELETE FROM recording_disks`, `recording_streams` and `recording_disk_paths`, and deletes the settings `recording_adopted_servers` and `recording_balance_at`.
-- `keepState` (restore.go :290) replaces the three tables and the two settings with the server's own from `old`, guarded by `has(cols, …)`, and sets `sqlite_sequence` for `recording_disks` to the larger of the two, as it does for other tables.
+- `trimSnapshot` deletes from a table only when the database has it, as `BackupFolder` can read a database the new version has not opened yet.
+- `mergeRestore` always deletes the backup's rows of the three tables and its two settings, even from a backup made by hand that has them, before `keepState` runs. `keepState` (restore.go :290) then copies in the server's own from `old` (by `sharedColumns`, skipped when `old` has no such table).
+- The `recording_disks` id sequence is machine state too. `trimSnapshot` deletes its `sqlite_sequence` row, and `mergeRestore` deletes the staged database's row with the backup's disk rows, so `keepState` takes only the server's own sequence from `old`. A restored server with no disk of its own (a restore into a data folder the server has not run in yet, or one staged by 0.19.x and applied after the upgrade) makes Disk 1; one with disks numbers the next after its own.
 - Recordings stay out of backups.
 - Restoring onto a new computer: the new server keeps its own disks. The old recording folder is added from the app; its marker is foreign, so "Add anyway" adopts it (section 6.3).
 
@@ -518,10 +524,14 @@ At start, before the media manager and the API's health loop (main.go, where the
 1. If `recording_disks` is empty, `EnsureFirstDisk` runs for the folder in use: `-recordings`, else `recordings-folder`, else `<data>/recordings`. Origin `flag` when it came from `-recordings`, else `first`.
 2. It reads the marker in Known mode. If the marker has a `disk:` line, that uid is used (adoption). Else a new random uid is made.
 3. If the marker's `server:` line is another id, that id is added to `recording_adopted_servers`, and the audit gets `recording_disk.adopt` by `server` with "Disk 1 at <path>: recordings from server <id> taken over".
-4. The marker is rewritten with this server's id and the uid when the folder is writable. If not, it is rewritten later by the prober.
-5. If the table is not empty and `-recordings` names a folder that is not listed, it is added (origin `flag`, Known mode, same adoption rule). A `-recordings` disk is shown as `fixed`.
+4. The marker is rewritten with this server's id and the uid when the folder is writable. If not, it is rewritten later by the prober. A folder of its own (`-recordings` or `recordings-folder`) with no marker is not marked at start: an empty mount point with the disk not connected must not become the recordings disk. `<data>/recordings` is made and marked, as today's `PrepareRecordingsDir` does. A marker that can't be read (no permission) gets a new uid, so the disk is still listed; a later step reaches the old uid by `use_found`. Each read and each write of a marker at start has the probe's 5-second deadline (section 4.1), so a hung network folder cannot stop the server starting, with or without MediaMTX (D6, D11). A folder that does not answer in time counts as a marker that can't be read: the disk is still listed or kept, and is not marked now. At most one goroutine per folder is left waiting on it.
+5. If the table is not empty and `-recordings` names a folder that is not listed, it is added (origin `flag`, Known mode, same adoption rule) by `AddFlagDisk`, in one transaction with the adopted id and its audit entry. Only then is the marker rewritten, so the old server id is never lost from both. A `-recordings` disk is shown as `fixed`. This is built in step 2. Until step 4, a `-recordings` folder whose marker has the uid of a listed disk (a disk that moved) is only logged, and a `recordings-folder` that is not listed only gives a warning; the folder is still recorded into.
+6. At every start, the marker of the folder in use is brought up to date when it is a listed disk: a legacy marker is filled in, a marker with the disk's uid gets this server's id (the old id is adopted). A marker that names another disk is left alone and logged. The markers of the other listed disks are not read at start: from step 4 the prober brings them up to date.
+7. At every start, when the folder in use is a listed disk, the health rename of section 11.3 runs for it (`RenameDiskProblems`), before the health monitor starts.
 
-First-run setup (`ChooseRecordings`, main.go :783) calls `SetFirstDisk` with origin `setup` and the same adoption rule. It still writes `recordings-folder`.
+First-run setup (`ChooseRecordings`, main.go :783) calls `SetFirstDisk` with origin `setup` and the same adoption rule. It still writes `recordings-folder`. If `SetFirstDisk` fails, the earlier `recordings-folder` is put back, so the folder in use and Disk 1 stay the same.
+
+Built in step 2: `media.StartRecordingDisks` returns the id of the disk the folder in use is (0 when it is not one), and main.go gives it to `api.Server.RecordingsDisk` for the health keys (section 11.3).
 
 In the app, adding a folder whose marker belongs to another server answers 409 `foreign`. "Add anyway" sends `adopt: true` and needs step-up. A folder whose marker uid matches a listed disk that is offline moves that disk to the new path (`recording_disk.relocate`), for example after a drive letter changed.
 
@@ -577,6 +587,8 @@ main.go builds `media.Disks`, the coordinator's disk workers and `recordings.Ser
 - recorded video plays, lists and exports;
 - retention, guard and scans run (they belong to `Disks`, not to the Manager);
 - live video is unavailable, as today.
+
+As built in step 3c (before `media.Disks` exists): main.go builds the recorded-video service, its folder lookup and its listener before the `FindBinary` branch, so recorded video plays, lists and exports without MediaMTX, and remote access maps `playback` either way. Retention, the guard and scans still belong to the Manager until steps 4 and 5 move them into `Disks`, so without MediaMTX they do not run yet (the README says so). A recording the service can't read is noted in the Manager's `unchecked` list once there is a Manager (an `atomic.Pointer` set in the branch); without one it is only logged by the service.
 
 ## 8. Recorded-video server contract
 
@@ -781,6 +793,19 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsConfig *tls.Conf
 // is taken (logged at most once a minute), then calls Serve.
 func (s *Server) ListenAndServe(ctx context.Context, addr string, tlsConfig *tls.Config) error
 
+// Listening is how the server's own listener is getting on. Added in step
+// 3a, for System health and, from step 3c, recordings_available.
+type Listening struct {
+	Up    bool      // Serve is serving on a listener
+	Addr  string    // the address ListenAndServe was last given
+	Since time.Time // when Up last changed, or, while down, when it first failed
+	Err   error     // while down: the last error listening or serving; nil before
+	                // the first try and once ctx has ended
+}
+
+// Listening reports whether the server serves now, and if not, why not.
+func (s *Server) Listening() Listening
+
 // Span is one entry of /list.
 type Span struct {
 	Start    time.Time
@@ -842,8 +867,15 @@ func IsStreamPath(name string) bool // ^cam[0-9]+_(hi|lo)$
 ### 9.4 How later steps use it
 
 - **Step 3a (listener):** main.go builds `recordings.New(Config{Folders: …, Authorize: apiServer.AllowVideo, Log: log, OnSkipped: …})`, where `OnSkipped` adds the file to the media manager's `unchecked` map (media.go :385), which feeds `storage.unchecked`, and runs `ListenAndServe(ctx, fmt.Sprintf(":%d", playbackPort), tlsutil.ServerConfig(cert))` in a goroutine, before MediaMTX starts. Until step 4, `Folders` is the single recordings folder, answering `ok` only for stream paths of existing cameras (MediaMTX answers "not configured" for others).
+  - Built as `(*media.Manager).RecordingFolders(diskID)` (media/playback.go): one root, the recordings folder, with `ID` the disk id `StartRecordingDisks` returned (0 when the folder is not a disk). It knows the cameras of the last `Sync` from a copy kept outside the Manager's lock, because that lock is held while the recordings folder's marker is read, and a hung disk must not hold up a lookup. Only the name MediaMTX records under counts (`cam1_hi`, not `cam01_hi`). A camera's `lo` path is known even when the camera has only one stream now, so older recordings still play.
+  - `OnSkipped` is `(*media.Manager).NoteSkipped`, run in a goroutine of its own because it takes the Manager's lock. It notes only files skipped with reason `open` (could not be opened or read), inside the recordings folder, and not gone (`ENOENT`): that is what `storage.unchecked` means ("can't be read"). A file skipped for `header` or `version` was read: the guard's own pass finds it once it has gone 2 minutes without a change. Noting it would make the guard check it at once, and the newest segment of a stream has no video in its first second, so the guard could delete the segment MediaMTX is writing. `stalled` is the folder's fault, not the file's.
+    - "Inside the recordings folder" means the file's folder is a stream's folder right in it (`media.isStreamFolder`, the rule the guard's own retry uses). It joins the folder's name onto the recordings folder rather than comparing prefixes, so it also holds when the recordings folder is the root of a volume (`E:\`, `/`) or of a share (`\\nas\video`).
+    - The guard's pass (`removeUnreadable`) replaces the `unchecked` map with what it could not read, but keeps the entries noted while it ran (those not in its retry list): the reader tells of a file at most once every 10 minutes, and the guard's later passes skip old idle files, so such a file would otherwise never reach System health.
+  - Until step 3c the listener is built inside the `FindBinary` branch, as it needs the Manager. Export still reaches it over HTTPS on 127.0.0.1 with the user's session, as it reached MediaMTX.
+  - Step 3c: `Manager.RecordingFolders` became `media.RecordingsFolder` (media/playback.go), which needs no Manager: `NewRecordingsFolder(dir, diskID)`, `SetCameras`, `Lookup` (the `Folders`) and `Follow`. main.go gives it the store's cameras at start, re-reads them every 20 seconds (`Follow`, as the recording schedule re-reads them for MediaMTX), and the API tells it of every change at once (`api.Server.CamerasChanged`, called by `syncMedia` with or without MediaMTX). The Manager no longer keeps a camera set of its own. `cmd/amaxvms/recorded.go` `newRecordedVideo` builds the service.
+  - The listener must not give up. `ListenAndServe` waits by itself only while the port is in use; it returns on any other failure (on Windows, WSAEACCES for a port in an excluded range or held for exclusive use). Before step 3a such a failure stopped MediaMTX, which was restarted with backoff and raised `media.down`. So main.go runs it through `serveRecordedVideo` (cmd/amaxvms/recorded.go): any return before ctx ends is tried again after a wait that doubles from 5 seconds to a minute, logged at most once a minute. `api.Server.Recordings` is the `recordings.Server`; health reads `Listening()` and raises `playback.down` (critical, area `server`, "Recorded video can't be served on port 9996") while it is not up and has an error, with `since` from when it first failed.
 - **Step 4 on:** `Folders` is `(*media.Disks).Lookup` (section 10.7).
-- **Step 3b (export):** `exportClip` calls `List` and then `WriteClip` (section 10.8). Export has its own role and camera checks, so it does not call the Authorizer.
+- **Step 3b (export):** `exportClip` calls `List` and then `WriteClip` (section 10.8). Export has its own role and camera checks, so it does not call the Authorizer. Built so: it reads through `api.Server.Recordings`, the same `recordings.Server` the listener serves, so export works while the listener can't listen.
 
 ## 10. HTTP API
 
@@ -924,13 +956,15 @@ Used in all answers and in the `disks` arrays of section 10.5.
   - The same fields, as pool values.
   - `offline_since` is the earliest offline disk that holds video or had streams.
   - New `disks: [{id,label,state,reason,state_since,total,free,reserve,recordings_bytes}]` and `not_recording`. `path` is added only for admins.
-- **`GET /api/v1/media`** (media.go :34): always returns `streams` and `playback_port`. New `recordings_available` (true when the recorded-video server is up) and `live_available` (MediaMTX running). `available` keeps its meaning (live) for older apps.
+- **`GET /api/v1/media`** (media.go :34): always returns `streams` and `playback_port`. New `recordings_available` (true when the recorded-video server is up: `recordings.Server.Listening().Up`) and `live_available` (MediaMTX running). `available` keeps its meaning (live) for older apps.
+  - As built in step 3c: `streams`, `playback_port`, `recordings_available`, `live_available`, `login`, `object_detection`, `time_zone` and `posix_tz` are always there. `available` stays "MediaMTX is installed" (true whenever the Manager exists), as older apps read it; `live_available` is MediaMTX running: the monitor's view (`Monitor.State().Running`) when there is a monitor, else `Process().Running`. The live ports, `ice_servers` and `retention_days` are given only with MediaMTX, because `retention_days` is the `-retention-days` the Manager was given, and nothing applies it without MediaMTX until step 5; without it `reason` is kept. `playback_port` comes from `api.Server.PlaybackPort` without MediaMTX (main.go sets it from `media.Settings.WithDefaults()`), else from the Manager's settings.
 - **`POST /api/v1/setup`**: same body. `ChooseRecordings` also calls `SetFirstDisk`. It still writes `recordings-folder`.
 - **`GET /api/v1/cameras/{id}/export`**: see section 10.8.
 
 ### 10.6 Authorisation of recorded video
 
 - The body of the `read`/`playback` case of `MediaAuthHandler` (auth.go :753-833) becomes `(s *Server) AllowVideo(ctx context.Context, req recordings.AuthRequest) error`. `MediaAuthHandler` keeps calling it for live video, mapping MediaMTX's JSON to the same request.
+  - As built (api/video_auth.go): live video needs what `recordings.AuthRequest` can't carry, namely MediaMTX's session id (`noteVideo`, for closing revoked video), the protocol (`admitLive`) and the session's end (`expireAt`). So the body became `allowVideo(ctx, videoRequest) (*time.Time, error)`, which `MediaAuthHandler` calls with every field. `AllowVideo` maps the reader's request onto it and refuses any action but `playback`, so live video can't pass by it without the viewer limits. The address is `net.IP.String()`, which writes an IPv4-mapped IPv6 address as plain IPv4 in the audit log.
 - Token or password, the user must match, Viewer role or better, `mayWatchPath`, the viewer clip limit read from the query, `auditVideo`, `expireAt`: all unchanged.
 
 ### 10.7 Lookup for the reader
@@ -954,6 +988,22 @@ Used in all answers and in the `disks` arrays of section 10.5.
 7. The `exports` row: `start_ms`/`end_ms` are `From`/`To`; the asked columns and `gaps` as above.
 8. Cut short after writing: audit `export.incomplete` and abort, as now.
 - The `playback()` helper (export.go :222), `playbackClient` and `PlaybackURL`/`PlaybackClient` are removed once no test needs them.
+
+As built in step 3b (api/export.go, store/exports.go):
+- **Removed:** `playback()`, `playbackClient`, `certDER`, `api.Server.PlaybackURL`, `PlaybackClient` and the `play` field. Export no longer marks `videoAudited`, as it no longer passes the Authorizer. With `s.Recordings` nil (no MediaMTX, until step 3c; from step 3c only in tests) export answers 503 as before.
+- **Unavailable is already possible in 3b.** The reader reports the one recordings folder as unavailable, by its disk id, when it is missing, can't be read or stops answering (step 3a). So the 409 can happen now: "Part of this time is on “Disk 1”, which is not connected." With one folder, `partial=1` then finds nothing to read and answers 404.
+- **409 `disks`:** one entry per disk id, in id order. `from` and `to` are the disk's known span clipped to the asked range, and are left out when not known. `label` comes from `recording_disks`, else "Disk <id>". Id 0 (a folder that is not a disk) is "Recordings folder", with the text "Part of this time is in the recordings folder, which can't be read now." Several disks: "…on “Disk 2” and “Disk 3”, which are not connected."
+- **404 texts:** "nothing was recorded in that time" (as now, also for a path the lookup does not know); "The recordings in that time can't be read." when segments were there but all were skipped; "Nothing recorded in that time can be read: it may be on “Disk 2”, which is not connected." when nothing readable was found and a disk was unavailable.
+- **The report used after writing.** The 409 and 404 decisions use `List` (and `WriteClip`'s report when it wrote nothing). Once bytes are sent, the gaps and "left out" come from `WriteClip`'s own report, which holds the lookup's unavailable disks and any that stopped answering during the write. "; left out: …" is written whenever that list is not empty, not only with `partial=1`: a disk can stop answering between the list and the write.
+- **`Amax-Gaps`:** the `Joined` gaps, plus, for each unavailable disk, its span (or the whole asked range when not known) clipped to the asked range, before the clip's first frame and after its last. A piece shorter than 1 second is dropped, as first and last frames rarely fall exactly on the asked times. Overlaps are merged; oldest first. Time after a clip that stopped at a longer break, a change of tracks or an unreadable segment is not a gap: `Amax-Clip-End` shows where the clip stops.
+- **At most 40 gaps in `Amax-Gaps`** (about 2.5 KB). Go's HTTP/1.1 client refuses trailers longer than its 4 KB read buffer ("suspiciously long trailer after chunked body"), and the app reads lines of up to 16 KiB; a camera that keeps reconnecting can give hundreds of joined gaps in 2 hours. A clip with more is followed by `Amax-Gaps-More: <n>`, sent undeclared (`http.TrailerPrefix`), so the declared trailers stay as designed. The `exports` row keeps every gap.
+- **Audit text:** times in UTC to the millisecond, trailing zeros dropped (`2026-12-10T09:00:10.8Z`). "; asked" appears when either end differs at that precision. At most 10 gaps, then "and <n> more". Gaps read `<from> to <to>`.
+- **A segment that can't be read part way** ends the clip cleanly (`Stop = "unreadable"`) and the export is recorded for the shorter range it covers; it is not `export.incomplete`. With fragmented MP4, `WriteClip` returns an error after bytes only when the client goes away, stops reading (below) or the request ends, so only that is `export.incomplete`.
+- **A client that stops reading** but keeps the connection open (a phone app suspended part way, a laptop gone to sleep) would hold the export, and every segment of the clip `WriteClip` has opened, for ever: the API's `http.Server` has no `WriteTimeout`, as exports and event streams run for hours. On Windows those segments then can't be deleted by retention or `FreeUp`; elsewhere their space isn't freed. So `clipWriter` sets a write deadline of `exportWriteTimeout` (30 s) before each write, as the recorded-video service's `writeTimeoutWriter` does (10 s), and once more after the export is recorded, for the last bytes and the trailers that net/http sends after the handler returns (net/http clears the deadline once the answer is finished). A write that times out fails, `WriteClip` returns and closes its files, and the export is `export.incomplete` and broken off. Test: `TestExportStalledClientTimesOut`. `TestExportDiskUnavailable` also covers a disk that stops answering between `List` and `WriteClip`.
+- **`partial`** accepts `1`, `true`, `0`, `false` or nothing; anything else is 400.
+- **`store.Export`** gains `AskedStart`, `AskedEnd` (`asked_start`, `asked_end`) and `Gaps []ExportGap` (`gaps`, always a list). NULL asked columns read as `Start` and `End`; a zero asked time on `AddExport` is stored as `Start` or `End`. `gaps` is `''` when there are none.
+- **`playback.down`** no longer says export stops: export reads the recordings in the server, not over the port. The detail is "Recordings can't be played, because … Live video, recording and export carry on." (section 11.1); from step 3c, without MediaMTX, it ends "Export still works." instead.
+- **For step 7:** with `partial=1`, an unavailable disk whose span lies between two readable parts makes a hole longer than 10 seconds, which ends the clip there; the readable part after it is not exported. Step 7 should let `WriteClip` join across the spans of unavailable disks (for example `ClipOptions` gaining the holes it may cross, reported in `Joined`), or have the app export the rest separately.
 
 ### 10.9 Events
 
@@ -984,6 +1034,7 @@ The area is `storage` unless stated. Problems are per disk, keyed `…:<disk id>
 | `storage.retention` | warning | "The disks can't keep 30 days of recordings". "At today's rate they hold about 18 days, so the oldest recordings go before their time. Add a disk or keep recordings for less time." |
 | `storage.short:<cam>` | as now | From real coverage across disks: "Recordings of Camera 5 from before 12 Dec were deleted early. Its oldest recording is from 12 Dec, so it holds about 3 days of its 30." With a hole: "Camera 5's recordings from 20 Nov to 24 Nov were deleted early to make room." With an offline disk holding some: "Some of its recordings are on “Disk 2”, which is not connected." The action text "Add disk space" becomes "Add a disk". |
 | `storage.clock`, `storage.unchecked`, `storage.set_aside` | as now | `set_aside` lists every disk's folder |
+| `playback.down` (area `server`, from step 3a) | critical | "Recorded video can't be served on port 9996". "Recordings can't be played, because the server can't listen on port 9996 (<error>). Another program may be using the port, or the system may keep it for itself. The server keeps trying, and playback works again by itself once it can listen. Live video, recording and export carry on." Without MediaMTX (from step 3c the service runs without it too, and `media.missing` says live video and recording are off) the last sentence is "Export still works." instead. (From step 3b export does not use the port.) |
 | `recording.stopped:<cam>` (area `recording`) | as now | Also raised when the freshness check finds no new video (section 4.4) |
 
 ### 11.2 Severity and timing
@@ -993,6 +1044,10 @@ Debounce stays 60 seconds (health.go :56). Rules match on area, so existing `sto
 ### 11.3 Upgrade rename
 
 `EnsureFirstDisk` renames, in its transaction, the entries of `health_raised` with key `storage.offline`, `storage.full` or `storage.unreadable` to `…:1`, keeping `severity`, `area`, `title` and `since`. It publishes nothing. main.go runs it before `api.Server` restores raised problems (`restoreRaised`, health.go :465), so the renamed keys are simply still raised and nothing is resolved.
+
+The rename alone is not enough: if health.go still raised the bare key, the monitor would resolve `storage.full:1` and raise `storage.full` a minute after the upgrade. So from step 2 health.go keys these three problems by the disk of the folder in use (`api.Server.RecordingsDisk`, set from `media.StartRecordingDisks`), and uses the bare key only when the folder is not a recording disk. Step 4 replaces this with one problem per disk.
+
+A downgrade to 0.19.x long enough for it to raise the bare key again, then an upgrade again, finds the table not empty, so `EnsureFirstDisk` does nothing. So `media.StartRecordingDisks` also runs the rename (`store.RenameDiskProblems`) at every start for the disk the folder in use is, before the health monitor starts (section 6.3, step 7). It changes nothing when no bare key is raised. If both `storage.full` and `storage.full:1` are raised (a short downgrade), the rename keeps the existing `:1` entry and drops the bare one. Test: upgrade, raise the bare key, start again, and no `health.problem` or `health.resolved` is published.
 
 ## 12. App
 
@@ -1092,7 +1147,7 @@ A short card at the top. "More" opens the second paragraph.
 - Timeline: time inside an unavailable disk's span with no recorded span is shaded with the label "Disk not connected".
 - Banner above the timeline: "Some recordings of this camera are on “Disk 2”, which is not connected." For viewers, who cannot see disk names: "Some recordings of this camera are on a disk that is not connected."
 - Export, on 409 `disk_unavailable`: title "Part of this time can't be exported", text "Part of this time is on “Disk 2”, which is not connected. Export what can be read?" [Cancel] [Export the rest] (sends `partial=1`).
-- After an export whose `Amax-Gaps` trailer is not empty: "The clip has gaps: 10:20:58 to 10:21:03. The export record lists them."
+- After an export whose `Amax-Gaps` trailer is not empty: "The clip has gaps: 10:20:58 to 10:21:03. The export record lists them." `Amax-Gaps` lists at most 40; `Amax-Gaps-More` says how many more (section 10.8). `Amax-Clip-Start` and `Amax-Clip-End` say when the clip covers less than was asked, for example when it stops at a recording that can't be read.
 
 ### 12.10 System tab, health and models
 
@@ -1213,11 +1268,11 @@ A short card at the top. "More" opens the second paragraph.
 One pull request per step. Each step passes the full server gates (gofmt, go vet on Linux, Windows and macOS, go test ./..., go build ./...) and, from step 9, the app gates. Each leaves the server working.
 
 1. **Reader package, standalone** (section 9). New files under server/internal/recordings only, plus go.mod and go.sum. No wiring. Ported MediaMTX tests and new tests (section 16.1). The version test checks every `MEDIAMTX_VERSION:` pin equals `MediaMTXVersion`.
-2. **Store.** The three tables, settings keys, `exports` columns, store API, `EnsureFirstDisk` (with adoption and the health rename) called at start for the current folder, `SetFirstDisk` in setup, backup trim and restore keep. Media still uses its one folder.
+2. **Store.** The three tables, settings keys, `exports` columns, store API, `EnsureFirstDisk` (with adoption and the health rename) called at start for the current folder, `SetFirstDisk` in setup, backup trim and restore keep. Media still uses its one folder. Also in this step, as the rename needs them: `ReadMarker` and `WriteMarker` (section 6.1), media/firstdisk.go (section 6.3), and the three storage health keys by the disk in use (section 11.3). The `exports` columns are added but not yet written; the `Export` struct gains them in step 3b.
 3. **Serve recorded video from the server.**
-   - 3a. `playback: false` in RenderConfig. `AllowVideo` extracted from `MediaAuthHandler`. `recordings.Server` on the playback port with `FixedRoots`-like folders for the one folder. release.yml loses the `latest` branch and the version test refuses it.
-   - 3b. Export in-process with gaps, trailers, audit and `exports` columns. `partial` is accepted but nothing is unavailable yet.
-   - 3c. Disks-independent start: reader and export without MediaMTX; `GET /api/v1/media` always returns streams with `recordings_available` and `live_available`; the relay maps `playback` always.
+   - 3a. `playback: false` in RenderConfig. `AllowVideo` extracted from `MediaAuthHandler`. `recordings.Server` on the playback port with `FixedRoots`-like folders for the one folder. release.yml loses the `latest` branch and the version test refuses it. Built as section 9.4 and 10.6 describe: `media.Manager.RecordingFolders` and `NoteSkipped`, `api.Server.AllowVideo` over a shared `allowVideo`, and the listener in main.go's `FindBinary` branch until 3c, kept trying by `serveRecordedVideo`, with `playback.down` in health while it can't listen. Tests: `TestRenderConfig` (`playback: false`, no playback listener lines), `TestRecordingFolders`, `TestNoteSkipped` (with a file noted while a guard pass runs) and `TestIsStreamFolder` (with a volume's root as the recordings folder) (media), `TestAllowVideo`, `TestRecordedVideoServer` (api: the player's list and clip, 401 without credentials, "not configured" and 404, and export through the new listener) and `TestHealthWhenRecordedVideoCantListen` (api), `TestServeRecordedVideoTriesAgain` (cmd/amaxvms), and `TestReadMediaMTXPinsFindsLatest` and the `Listening` checks in `TestListenAndServeWaitsForThePort` (recordings).
+   - 3b. Export in-process with gaps, trailers, audit and `exports` columns. `partial` is accepted. As built (section 10.8): the one recordings folder can already be unavailable (missing, unreadable or not answering), so the 409 can happen with one disk; `Amax-Gaps` lists at most 40 gaps and `Amax-Gaps-More` the rest; the `playbackClient` path is removed; `playback.down` no longer says export stops. Tests: `TestExportClip` (covered range, joined gap, trailers, audit text, export record through verify, "nothing recorded" and "can't be read", 503 without the service), `TestExportDiskUnavailable` (409 with labels and spans, `partial=1` with the left-out time among the gaps and in the audit, unknown spans, several disks, nothing readable, the one folder not connected, a folder without a disk number, a disk that stops answering between the list and the clip), `TestExportUnreadableEndsClipCleanly`, `TestExportStalledClientTimesOut` (a client that stops reading: the handler returns, `export.incomplete`, no segment left open), `TestExportCutOffIsAudited` and `TestClipGapsAndAuditText` (api/export_clip_test.go), `TestRecordedVideoServer` exporting through the service, and `TestExportAskedRangeAndGaps` (store).
+   - 3c. Disks-independent start: reader and export without MediaMTX; `GET /api/v1/media` always returns streams with `recordings_available` and `live_available`; the relay maps `playback` always. As built (sections 7.3, 9.4 and 10.5): `media.RecordingsFolder` replaces `Manager.RecordingFolders`; main.go builds and starts the service before the `FindBinary` branch (`newRecordedVideo`) and maps the relay with `relayPorts`; `media.Settings.WithDefaults` gives the port and folder without a Manager; `api.Server` gains `PlaybackPort` and `CamerasChanged`; the `media.missing` detail adds "Recordings already made still play and export."; `playback.down` without MediaMTX ends "Export still works." in place of "Live video, recording and export carry on." Retention, the guard and scans without MediaMTX wait for steps 4 and 5. Tests: `TestRecordingFolders` (media: no Manager, `SetCameras`, `Follow`), `TestMediaWithoutMediaMTX`, `TestMediaUnavailable` and `TestMediaFollowsCameras` (api: the fields with and without MediaMTX, a camera added through the API known to recorded video at once), the `media.missing` detail in `TestHealthWhenMediaMTXIsDown`'s no-media case, the no-MediaMTX case of `TestHealthWhenRecordedVideoCantListen`, `TestServeWithoutMediaMTX` (cmd/amaxvms: `serve` with no MediaMTX binary lists, plays and exports a fixture segment, and `/api/v1/media` says so) and `TestRelayPorts`.
 4. **Disk registry and probes.** `media.Disks` with one or more rows, markers with ids, probes and states, swap, `use_found`, per-disk health keys, `Lookup` for the reader, `NewManager` no longer failing on a folder, `Manager.Restart`, systemd `-` prefix and mount ordering. With one disk this behaves as today, plus better failure detection.
 5. **Per-disk workers.** Guard, retention, unreadable cleanup and scans per disk; `FreeUp` over several folders; `recording_disk_paths`; snapshots for `/system` and `/health`; the shared naming from `recordings` used by media. `storage.short` from coverage.
 6. **Planner.** `media.Plan`, rates, homes, per-path `recordPath`, coordinator, freshness, log watch, watchdog, shared-space groups, daily balance. Tested with two disks in tests; still no way for a user to add one.
@@ -1251,7 +1306,7 @@ New:
 - `WriteClip` with nothing in range writes 0 bytes and returns `ErrNotFound`.
 - auth: no credentials gives 401 with `WWW-Authenticate` and no delay; wrong credentials give 401 after a delay (injected clock); Bearer `user:pass`, Bearer token and Basic parse as MediaMTX.
 - CORS preflight, wrong method (404 text), unknown path (404).
-- `Serve` with TLS answers HTTP/2; `ListenAndServe` retries while the port is taken.
+- `Serve` with TLS answers HTTP/2; `ListenAndServe` retries while the port is taken. `Listening` (step 3a): zero before the first try; the port-in-use error, with the time of the first failure, while it waits; up while serving; no error once ctx has ended, whether it was serving or waiting; the error of an address that can never work.
 - version test: every `MEDIAMTX_VERSION:` in ../../../.github/workflows equals `MediaMTXVersion` (skipped if the folder is missing).
 - Gates: `gofmt -l internal/recordings` prints nothing; `go vet ./internal/recordings/...` with GOOS linux, windows and darwin; `go test ./internal/recordings/...`; `go build ./...`.
 
@@ -1290,8 +1345,8 @@ New:
 
 - disks_test.go: list and pool JSON (pool sums only taking disks); volumes; POST 201, 202 (parent chmod 0o500, skipped on Windows), 200 relocation, 409 each code, 422, 400 each reason; adopt needs step-up; PATCH drain, record, reserve raise with step-up, `use_found`; DELETE with and without video, `fixed`, files left; audit rows and `storage.disks` events.
 - system_test.go and health_test.go: every old field kept as pool values; `disks`; snapshot only (a hung fake disk does not block the handler).
-- media_test.go: `streams` and `playback_port` with no MediaMTX.
-- export_test.go: covered range, gaps, trailers, audit text, `exports` row; 409 `disk_unavailable` and `partial=1`.
+- media_test.go: `streams` and `playback_port` with no MediaMTX. Built in step 3c as `TestMediaWithoutMediaMTX`, with `TestMediaUnavailable` and `TestMediaFollowsCameras`.
+- export_test.go: covered range, gaps, trailers, audit text, `exports` row; 409 `disk_unavailable` and `partial=1`. Built in step 3b as export_clip_test.go (section 15, step 3b); step 7 adds the cases where `Lookup` reports a disk.
 - health upgrade test: a full-disk problem raised before upgrade stays raised as `storage.full:1` and no `health.resolved` is published.
 - readme_test.go: the endpoint list.
 
@@ -1300,7 +1355,7 @@ New:
 - adddisk_test.go: refuses network and no-owner file systems with the grant text; database files owned by the service account afterwards (Unix, as root only).
 - service_linux_test.go: `-` prefix and `After=` line.
 - admin_test.go: disks table and handlers.
-- A test that starts the server with no MediaMTX binary and plays and exports a fixture segment.
+- A test that starts the server with no MediaMTX binary and plays and exports a fixture segment. Built in step 3c as `TestServeWithoutMediaMTX` (nomediamtx_test.go): it runs `serve` itself on free ports (the playback port through the test-only `playbackPort` variable), with an admin session and a camera made in the store beforehand.
 
 ### 16.6 End to end (server/internal/api/disks_e2e_test.go)
 

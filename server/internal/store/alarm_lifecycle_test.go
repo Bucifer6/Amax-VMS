@@ -361,6 +361,61 @@ func TestAlarmFilters(t *testing.T) {
 	}
 }
 
+// Alarms by who has them: taken, forwarded, or nobody's, whatever the
+// case of the username, and kept with the claim once acknowledged.
+func TestAlarmFilterClaimed(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	ids := map[string]int64{}
+	for i, kind := range []string{"fire", "tamper", "smoke", "input", "intruder"} {
+		a, _, err := s.StartAlarm(ctx, 1, kind, "", now.Add(time.Duration(i-10)*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[kind] = a.ID
+	}
+	s.ClaimAlarm(ctx, ids["fire"], "Sam", false, now)
+	s.ForwardAlarm(ctx, ids["tamper"], "alex", "sam", "", now)
+	s.ClaimAlarm(ctx, ids["smoke"], "alex", false, now)
+	s.ClaimAlarm(ctx, ids["input"], "sam", false, now)
+	s.AckAlarm(ctx, ids["input"], "sam", now)
+
+	kinds := func(f AlarmFilter) string {
+		t.Helper()
+		list, err := s.Alarms(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range list {
+			out = append(out, a.Kind)
+		}
+		return strings.Join(out, " ")
+	}
+	for name, c := range map[string]struct {
+		f    AlarmFilter
+		want string
+	}{
+		"mine":              {AlarmFilter{Claimed: ClaimedMine, User: "sam"}, "input tamper fire"},
+		"mine, any case":    {AlarmFilter{Claimed: ClaimedMine, User: "SAM"}, "input tamper fire"},
+		"mine, waiting":     {AlarmFilter{Claimed: ClaimedMine, User: "sam", State: AlarmWaiting}, "tamper fire"},
+		"others have":       {AlarmFilter{Claimed: ClaimedOthers, User: "sam"}, "smoke"},
+		"others, for alex":  {AlarmFilter{Claimed: ClaimedOthers, User: "alex"}, "input tamper fire"},
+		"nobody has":        {AlarmFilter{Claimed: ClaimedNobody, User: "sam"}, "intruder"},
+		"no name is nobody": {AlarmFilter{Claimed: ClaimedMine}, ""},
+		"all":               {AlarmFilter{User: "sam"}, "intruder input smoke tamper fire"},
+		"limited":           {AlarmFilter{Claimed: ClaimedMine, User: "sam", Only: Restriction{2}}, ""},
+	} {
+		if got := kinds(c.f); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, c.want)
+		}
+	}
+	if _, err := s.Alarms(ctx, AlarmFilter{Claimed: "mine"}); err != ErrBadClaimed {
+		t.Errorf("unknown claimed: %v", err)
+	}
+}
+
 func TestEscalateAlarms(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()

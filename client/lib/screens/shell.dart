@@ -14,6 +14,7 @@ import '../ui/brand.dart';
 import '../state/data_saver.dart';
 import '../state/health.dart';
 import '../state/overlays.dart';
+import '../state/tile_fit.dart';
 import '../ui/command_palette.dart';
 import '../ui/keyboard.dart';
 import '../ui/priority.dart';
@@ -31,6 +32,7 @@ import 'health.dart';
 import 'incidents.dart';
 import 'live.dart';
 import 'maps.dart';
+import 'playback_controls.dart' show PlaybackStart;
 import 'reports.dart';
 import 'search.dart';
 import 'settings.dart';
@@ -148,16 +150,58 @@ enum _Page {
   final IconData icon, selectedIcon;
 }
 
+/// How the review's timeline starts (see [PlaybackStart]).
+typedef _ReviewStart = ({Duration? span, DateTime? from, DateTime? to});
+
 class _HomeShellState extends State<HomeShell> {
   _Page _current = _Page.live;
   ({int id, DateTime? at, int serial})? _review;
   int _serial = 0;
 
-  void _openReview(int id, DateTime? at) {
+  /// What the review's timeline first shows (see [PlaybackStart]); null
+  /// shows the whole day. Only the review's own player sees it, and it
+  /// ends with the review, so a later Recordings from a tile starts
+  /// afresh.
+  _ReviewStart? _reviewStart;
+
+  void _openReview(int id, DateTime? at, {_ReviewStart? start}) {
     setState(() {
       _current = _Page.live;
       _review = (id: id, at: at, serial: ++_serial);
+      _reviewStart = start;
     });
+  }
+
+  /// Back to the live view grid from a review.
+  void _endReview() {
+    if (_review == null && _reviewStart == null) return;
+    setState(() {
+      _review = null;
+      _reviewStart = null;
+    });
+  }
+
+  /// Open in tile: [camera] in the selected Live tile, in Recordings
+  /// mode, at exactly [at], with the timeline at a minute.
+  void _openInTile(Camera camera, DateTime at) {
+    // An alarm on its own page, over the shell in a window too narrow
+    // for the queue beside it, closes so the tile shows.
+    final route = _route;
+    if (route != null && !route.isCurrent && route.isActive) {
+      Navigator.of(context).popUntil((r) => r == route);
+    }
+    final views = widget.views;
+    final cell = views.selectedCell;
+    if (views.current.cells[cell] != camera.id) {
+      views.place(cell, camera.id);
+      // Placing moves on to the next empty tile: this one stays picked.
+      views.selectCell(cell);
+    }
+    _openReview(
+      camera.id,
+      at,
+      start: (span: const Duration(minutes: 1), from: null, to: null),
+    );
   }
 
   VmsActions _desktopActions() {
@@ -165,7 +209,14 @@ class _HomeShellState extends State<HomeShell> {
     if (source.reviewPlayer == null) return source;
     return VmsActions(
       video: source.video,
-      reviewPlayer: source.reviewPlayer,
+      // The start asked for (see [PlaybackStart]) reaches the review's
+      // player only, not the tiles and lists around it.
+      reviewPlayer: (camera, stream, at, onPosition) => PlaybackStart(
+        span: _reviewStart?.span,
+        from: _reviewStart?.from,
+        to: _reviewStart?.to,
+        child: source.reviewPlayer!(camera, stream, at, onPosition),
+      ),
       recordedSpans: source.recordedSpans,
       ptz: source.ptz,
       editCamera: source.editCamera,
@@ -177,12 +228,22 @@ class _HomeShellState extends State<HomeShell> {
       addCamera: source.addCamera,
       clipPlayer: source.clipPlayer,
       exportClip: source.exportClip,
+      savePicture: source.savePicture,
+      openInTile: _openInTile,
       recordings: (context, camera, stream, {at}) {
         if (ModalRoute.of(context)?.isFirst == false &&
             source.recordings != null) {
           source.recordings!(context, camera, stream, at: at);
         } else {
-          _openReview(camera.id, at?.subtract(const Duration(seconds: 10)));
+          // A search result asks for its stretch on the timeline.
+          final start = PlaybackStart.of(context);
+          _openReview(
+            camera.id,
+            at?.subtract(const Duration(seconds: 10)),
+            start: start == null
+                ? null
+                : (span: start.span, from: start.from, to: start.to),
+          );
         }
       },
     );
@@ -286,12 +347,25 @@ class _HomeShellState extends State<HomeShell> {
       final to = nextTile(views.current.layout.tiles, from, i.direction);
       swapTiles(context, views: views, board: widget.board, from: from, to: to);
     }, enabled: (_) => _onGrid),
+    ClearTileIntent: KeyAction<ClearTileIntent>(
+      (_) => takeOffTile(
+        context,
+        views: widget.views,
+        board: widget.board,
+        cell: widget.views.selectedCell,
+      ),
+      enabled: (_) => _onGrid,
+    ),
     FullScreenIntent: KeyAction<FullScreenIntent>(
       (_) => _live.fullScreen(),
       enabled: (_) => _onGrid,
     ),
     LayoutIntent: KeyAction<LayoutIntent>(
-      (i) => widget.views.setColumns(i.side),
+      (i) => sayLayoutChange(
+        context,
+        widget.views,
+        widget.views.setColumns(i.side),
+      ),
       enabled: (_) => _onGrid,
     ),
     TileRecordingsIntent: KeyAction<TileRecordingsIntent>(
@@ -368,7 +442,7 @@ class _HomeShellState extends State<HomeShell> {
 
   /// Shows the view full screen, from any page.
   void _openWall() {
-    if (_review != null) setState(() => _review = null);
+    _endReview();
     _go(_Page.live);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _live.fullScreen();
@@ -405,7 +479,7 @@ class _HomeShellState extends State<HomeShell> {
 
   /// Back to the live view grid, for a command that changes it.
   void _toGrid() {
-    if (_review != null) setState(() => _review = null);
+    _endReview();
     _go(_Page.live);
   }
 
@@ -1208,7 +1282,7 @@ class _HomeShellState extends State<HomeShell> {
             review: wide ? _review : null,
             openReview: _openReview,
             openAlarms: () => _go(_Page.alarms),
-            returnLive: () => setState(() => _review = null),
+            returnLive: _endReview,
             onAddCamera: widget.user.isAdmin ? widget.actions.addCamera : null,
             board: board,
             views: widget.views,
@@ -1268,7 +1342,9 @@ class _HomeShellState extends State<HomeShell> {
         objects: widget.objects,
         data: widget.actions.buttons,
         canTeach: widget.user.isAdmin,
-        actions: widget.actions,
+        // As the Alarms page: results play in the Live page's tile on a
+        // desktop.
+        actions: actions,
         incidents: _addsToIncidents,
         openIncident: _showIncident,
       ),
@@ -1352,6 +1428,53 @@ class _HomeShellState extends State<HomeShell> {
       ),
     );
     if (picked != null) await choice.set(picked);
+  }
+
+  /// How live tiles show the picture on this device. Each tile can still
+  /// choose otherwise from its menu.
+  Future<void> _chooseTileFit(BuildContext context) async {
+    final picked = await showDialog<bool>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Live tiles on this device'),
+        children: [
+          RadioGroup<bool>(
+            groupValue: tileFit.value,
+            onChanged: (v) => Navigator.of(context).pop(v),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (fill, about) in const [
+                  (
+                    false,
+                    'Nothing is cut off. Pictures that don\'t match the '
+                        'tile\'s shape have black bars.',
+                  ),
+                  (
+                    true,
+                    'No black bars. The edges of the picture that don\'t '
+                        'fit are cut off.',
+                  ),
+                ])
+                  RadioListTile<bool>(
+                    value: fill,
+                    title: Text(TileFit.label(fill)),
+                    subtitle: Text(about),
+                  ),
+              ],
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 4, 24, 0),
+            child: Text(
+              'A tile can choose otherwise from its menu. An enlarged tile '
+              'always shows the whole picture.',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (picked != null) await tileFit.set(picked);
   }
 
   Future<void> _changePassword(BuildContext context) async {
@@ -1511,6 +1634,7 @@ class _HomeShellState extends State<HomeShell> {
               !OverlayPrefs.instance.boxes,
             ),
             'live-engine' => _chooseLiveEngine(context),
+            'tile-fit' => _chooseTileFit(context),
             'keys' => _showShortcuts(),
             _ => null,
           },
@@ -1531,6 +1655,10 @@ class _HomeShellState extends State<HomeShell> {
               child: Text(
                 'Live video: ${LiveEngineChoice.instance.value.label}',
               ),
+            ),
+            PopupMenuItem(
+              value: 'tile-fit',
+              child: Text('Live tiles: ${TileFit.label(tileFit.value)}'),
             ),
             const PopupMenuDivider(),
             CheckedPopupMenuItem(

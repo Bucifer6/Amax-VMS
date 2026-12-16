@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -362,15 +363,28 @@ func TestListenAndServeWaitsForThePort(t *testing.T) {
 		c.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	})
 	s.retryEvery = 20 * time.Millisecond
+	if l := s.Listening(); l.Up || l.Err != nil || !l.Since.IsZero() {
+		t.Errorf("before listening: %+v", l)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	served := make(chan error, 1)
 	go func() { served <- s.ListenAndServe(ctx, addr, nil) }()
 
+	// While it waits for the port, it says why it can't be reached, since
+	// it first tried.
+	waitFor(t, "the port in use to be reported", func() bool { return s.Listening().Err != nil })
+	waiting := s.Listening()
+	if waiting.Up || waiting.Addr != addr || !isAddrInUse(waiting.Err) || waiting.Since.IsZero() {
+		t.Errorf("while the port is in use: %+v", waiting)
+	}
 	time.Sleep(150 * time.Millisecond) // several tries
 	if n := strings.Count(logs.String(), "port is in use"); n != 1 {
 		t.Errorf("logged %d times:\n%s", n, logs.String())
+	}
+	if l := s.Listening(); l.Up || !l.Since.Equal(waiting.Since) || l.Err == nil {
+		t.Errorf("after more tries: %+v, first failed %v", l, waiting.Since)
 	}
 	busy.Close()
 
@@ -382,6 +396,9 @@ func TestListenAndServeWaitsForThePort(t *testing.T) {
 		res.Body.Close()
 		return res.Header.Get("Server") == "amaxvms"
 	})
+	if l := s.Listening(); !l.Up || l.Err != nil || l.Addr != addr || l.Since.Before(waiting.Since) {
+		t.Errorf("serving: %+v", l)
+	}
 
 	cancel()
 	select {
@@ -392,44 +409,137 @@ func TestListenAndServeWaitsForThePort(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("ListenAndServe did not stop")
 	}
+	// Stopped on purpose: down, but nothing wrong.
+	if l := s.Listening(); l.Up || l.Err != nil {
+		t.Errorf("stopped: %+v", l)
+	}
 
 	// an address that can never work is an error, not a retry.
-	if err := s.ListenAndServe(context.Background(), "127.0.0.1:notaport", nil); err == nil {
+	err = s.ListenAndServe(context.Background(), "127.0.0.1:notaport", nil)
+	if err == nil {
 		t.Error("bad address accepted")
+	}
+	if l := s.Listening(); l.Up || l.Err == nil || l.Err.Error() != err.Error() || l.Addr != "127.0.0.1:notaport" {
+		t.Errorf("after a bad address: %+v", l)
+	}
+
+	// Stopped while it waits for the port: nothing is wrong any more.
+	busy, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	ctx, cancel = context.WithCancel(context.Background())
+	go func() { served <- s.ListenAndServe(ctx, busy.Addr().String(), nil) }()
+	waitFor(t, "the port in use to be reported", func() bool { return isAddrInUse(s.Listening().Err) })
+	cancel()
+	if err := <-served; err != nil {
+		t.Errorf("ListenAndServe: %v", err)
+	}
+	if l := s.Listening(); l.Up || l.Err != nil {
+		t.Errorf("stopped while waiting: %+v", l)
 	}
 }
 
-// MediaMTXVersion must name the MediaMTX release the installers ship.
+// MediaMTXVersion must name the MediaMTX release the installers ship, and
+// no workflow may bundle MediaMTX's newest release ("latest") instead: the
+// server serves the recordings that release writes, so a MediaMTX upgrade
+// means checking this package in the same change.
 func TestMediaMTXVersionMatchesWorkflows(t *testing.T) {
-	dir := filepath.Join("..", "..", "..", ".github", "workflows")
-	entries, err := os.ReadDir(dir)
+	root := filepath.Join("..", "..", "..")
+	workflows, _ := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yml"))
+	if len(workflows) == 0 {
+		t.Skip("no workflows folder")
+	}
+	// The script the workflows bundle MediaMTX with, given the version.
+	scripts, _ := filepath.Glob(filepath.Join(root, "packaging", "*.sh"))
+	pins, latest, err := readMediaMTXPins(append(workflows, scripts...))
 	if err != nil {
-		t.Skip("no workflows folder:", err)
+		t.Fatal(err)
 	}
-	found := 0
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yml") {
-			continue
-		}
-		f, err := os.Open(filepath.Join(dir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sc := bufio.NewScanner(f)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			v, ok := strings.CutPrefix(line, "MEDIAMTX_VERSION:")
-			if !ok {
-				continue
-			}
-			found++
-			if v = strings.Trim(strings.TrimSpace(v), `"'`); v != MediaMTXVersion {
-				t.Errorf("%s pins MediaMTX %s, this package follows %s", e.Name(), v, MediaMTXVersion)
-			}
-		}
-		f.Close()
-	}
-	if found == 0 {
+	if len(pins) == 0 {
 		t.Error("no MEDIAMTX_VERSION found in the workflows")
 	}
+	for _, p := range pins {
+		if p.version != MediaMTXVersion {
+			t.Errorf("%s pins MediaMTX %s, this package follows %s", p.file, p.version, MediaMTXVersion)
+		}
+	}
+	for _, l := range latest {
+		t.Errorf("%s can bundle MediaMTX's newest release instead of %s", l, MediaMTXVersion)
+	}
+}
+
+// The check finds a workflow that can resolve "latest", as release.yml
+// could until build step 3a, and leaves other uses of the word alone.
+func TestReadMediaMTXPinsFindsLatest(t *testing.T) {
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release.yml")
+	os.WriteFile(release, []byte(`env:
+  # Not "latest": pinned to the version the server follows.
+  MEDIAMTX_VERSION: v1.22.1
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [ "$MEDIAMTX_VERSION" = latest ]; then
+            MEDIAMTX_VERSION=$(gh api repos/bluenviron/mediamtx/releases/latest --jq .tag_name)
+          fi
+`), 0o600)
+	other := filepath.Join(dir, "client.yml")
+	os.WriteFile(other, []byte("env:\n  MEDIAMTX_VERSION: \"latest\"\n"), 0o600)
+
+	pins, latest, err := readMediaMTXPins([]string{release, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pins) != 2 || pins[0] != (mtxPin{"release.yml", "v1.22.1"}) || pins[1] != (mtxPin{"client.yml", "latest"}) {
+		t.Errorf("pins: %+v", pins)
+	}
+	want := []string{
+		`release.yml:9: if [ "$MEDIAMTX_VERSION" = latest ]; then`,
+		`release.yml:10: MEDIAMTX_VERSION=$(gh api repos/bluenviron/mediamtx/releases/latest --jq .tag_name)`,
+		`client.yml:2: MEDIAMTX_VERSION: "latest"`,
+	}
+	if strings.Join(latest, "\n") != strings.Join(want, "\n") {
+		t.Errorf("latest:\n%s\nwant:\n%s", strings.Join(latest, "\n"), strings.Join(want, "\n"))
+	}
+
+	if _, _, err := readMediaMTXPins([]string{filepath.Join(dir, "missing.yml")}); err == nil {
+		t.Error("a file that can't be read was passed over")
+	}
+}
+
+// mtxPin is a MEDIAMTX_VERSION: line.
+type mtxPin struct{ file, version string }
+
+// readMediaMTXPins reads the MEDIAMTX_VERSION: pins in files, and the
+// lines that can make them bundle MediaMTX's "latest" release instead.
+// Comments are passed over.
+func readMediaMTXPins(files []string) (pins []mtxPin, latest []string, err error) {
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		base := filepath.Base(name)
+		sc := bufio.NewScanner(bytes.NewReader(b))
+		for n := 1; sc.Scan(); n++ {
+			line := strings.TrimSpace(sc.Text())
+			if strings.HasPrefix(line, "#") {
+				continue
+			}
+			if v, ok := strings.CutPrefix(line, "MEDIAMTX_VERSION:"); ok {
+				pins = append(pins, mtxPin{base, strings.Trim(strings.TrimSpace(v), `"'`)})
+			}
+			if lower := strings.ToLower(line); strings.Contains(lower, "mediamtx") && strings.Contains(lower, "latest") {
+				latest = append(latest, base+":"+strconv.Itoa(n)+": "+line)
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+	return pins, latest, nil
 }

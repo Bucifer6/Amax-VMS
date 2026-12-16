@@ -306,6 +306,10 @@ class FleetSource
       retentionDays: h.retentionDays,
       objectDetection: all.any((r) => r.$2.objectDetection),
       iceServers: h.iceServers,
+      // The home server's clock, for its cameras' recordings; each other
+      // server's cameras go by that server's own.
+      timeZone: h.timeZone,
+      posixTz: h.posixTz,
       streams: [
         for (final (s, m) in all)
           for (final x in m.streams) s.stream(x),
@@ -440,6 +444,7 @@ class FleetSource
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     if (cameraId != null) {
       final s = siteOf(cameraId);
@@ -454,6 +459,7 @@ class FleetSource
           byPriority: byPriority,
           minPriority: minPriority,
           state: state,
+          claimed: claimed,
         ))
           s.alarm(a),
       ];
@@ -468,6 +474,8 @@ class FleetSource
         byPriority: byPriority,
         minPriority: minPriority,
         state: state,
+        // Each server answers for the user signed in to it.
+        claimed: claimed,
       ),
     );
     final merged = [

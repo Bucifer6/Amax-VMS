@@ -134,6 +134,9 @@ class Camera {
     location: location,
     recordingOff: recordingOff,
     mainStreamOnly: mainStreamOnly,
+    recordMode: recordMode,
+    preEventSeconds: preEventSeconds,
+    postEventSeconds: postEventSeconds,
     retentionDays: retentionDays,
     keepAllDays: keepAllDays,
     recordSchedule: recordSchedule,
@@ -711,9 +714,17 @@ class MediaInfo {
     this.streams = const [],
     this.objectDetection = false,
     this.iceServers = const [],
+    this.timeZone = '',
+    this.posixTz = '',
   });
 
   final bool available;
+
+  /// The server's time zone, such as "Europe/London", and its POSIX TZ
+  /// rule ("GMT0BST,M3.5.0/1,M10.5.0"), so recorded times read as the
+  /// server's clock did. Empty from servers up to 0.19.1, and then the
+  /// app reads them in this device's time.
+  final String timeZone, posixTz;
 
   /// STUN servers, such as stun:relay.example.com:3478, that help live
   /// video go peer to peer from outside the site.
@@ -782,6 +793,8 @@ class MediaInfo {
         streams: streams,
         objectDetection: objectDetection,
         iceServers: iceServers,
+        timeZone: timeZone,
+        posixTz: posixTz,
       );
 
   StreamPath? _pick(int cameraId, List<String> roles) {
@@ -800,6 +813,8 @@ class MediaInfo {
     rtspsPort: (j['rtsps_port'] as num?)?.toInt() ?? 8322,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     objectDetection: j['object_detection'] as bool? ?? false,
+    timeZone: j['time_zone'] is String ? j['time_zone'] as String : '',
+    posixTz: j['posix_tz'] is String ? j['posix_tz'] as String : '',
     iceServers: [
       for (final u in (j['ice_servers'] as List? ?? const [])) u as String,
     ],
@@ -1326,6 +1341,26 @@ enum AlarmState {
 
   const AlarmState(this.wire, this.label);
   final String wire, label;
+}
+
+/// Who has an alarm, as the Alarms page filters by it: the user (who
+/// took it, or had it forwarded to them), someone else, or nobody.
+/// [wire] is the server's `claimed` filter, which older servers ignore.
+enum AlarmClaim {
+  mine('me'),
+  others('others'),
+  nobody('none');
+
+  const AlarmClaim(this.wire);
+  final String wire;
+
+  /// Who has [a], for the user [username]. Forwarding an alarm claims it
+  /// for the one it went to; usernames match whatever their case.
+  static AlarmClaim of(Alarm a, String username) {
+    final by = a.claimedBy.toLowerCase();
+    if (by.isEmpty) return AlarmClaim.nobody;
+    return by == username.toLowerCase() ? AlarmClaim.mine : AlarmClaim.others;
+  }
 }
 
 /// One step in an alarm's handling, or something an operator wrote

@@ -49,7 +49,8 @@ func TestRenderConfig(t *testing.T) {
 	for _, want := range []string{
 		`source: "rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/high"`, // credentials escaped
 		`cam1_lo:`, `cam2_hi:`,
-		`rtspEncryption: "strict"`, `webrtcEncryption: true`, `hlsEncryption: true`, `playbackEncryption: true`,
+		`rtspEncryption: "strict"`, `webrtcEncryption: true`, `hlsEncryption: true`,
+		"\nplayback: false\n", // the server serves recorded video itself (package recordings)
 		`recordDeleteAfter: 0s`, `"/var/amax/recordings/%path/%Y-%m-%d_%H-%M-%S-%f%z"`,
 		`apiAddress: "127.0.0.1:9997"`, `rtmp: false`, `srt: false`, `moq: false`,
 		`authMethod: http`, `authHTTPAddress: "http://127.0.0.1:7444/media-auth"`,
@@ -63,6 +64,12 @@ func TestRenderConfig(t *testing.T) {
 	}
 	if strings.Contains(s, "authInternalUsers") {
 		t.Error("internal users should not be configured")
+	}
+	// MediaMTX must not listen on the playback port, which is the server's.
+	for _, gone := range []string{"playbackAddress", "playbackEncryption", "playbackServerKey", "playbackServerCert", "playback: true"} {
+		if strings.Contains(s, gone) {
+			t.Errorf("config still has %s", gone)
+		}
 	}
 }
 

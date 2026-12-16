@@ -102,6 +102,16 @@ func mergeRestore(stage, current string, info restoreInfo) error {
 		// and its outputs switched off; the server's queues replace them.
 		{`DELETE FROM main.webhook_deliveries`, nil},
 		{`DELETE FROM main.settings WHERE key = ?`, []any{relayOffsKey}},
+		// Recording disks describe the computer the server runs on, not
+		// settings: they are the server's own (keepState), never the
+		// backup's, whatever a backup file holds. So is the disks' id
+		// sequence: the server numbers its disks after its own, and from 1
+		// when it has had none.
+		{`DELETE FROM main.recording_disk_paths`, nil},
+		{`DELETE FROM main.recording_streams`, nil},
+		{`DELETE FROM main.recording_disks`, nil},
+		{`DELETE FROM main.sqlite_sequence WHERE name = 'recording_disks'`, nil},
+		{`DELETE FROM main.settings WHERE key IN (?, ?)`, []any{adoptedServersKey, balanceAtKey}},
 	} {
 		if _, err := tx.ExecContext(ctx, st.q, st.args...); err != nil {
 			return err
@@ -302,14 +312,25 @@ func keepRows(ctx context.Context, tx *sql.Tx, table, same string) (int64, error
 // gave (so it can't be given again), the webhook messages waiting to be
 // sent, the camera outputs waiting to be switched off, when the
 // settings were last backed up, and when cameras began recording on
-// events. It also moves every id sequence past the server's, so no id
-// the server used is used again.
+// events. It keeps the server's recording disks, the disk each stream
+// records onto, the disks' scans and their settings, which describe
+// this computer. It also moves every id sequence past the server's, so
+// no id the server used is used again.
 func keepState(ctx context.Context, tx *sql.Tx, cols map[string]map[string]bool) error {
 	var steps []sqlStep
 	add := func(ok bool, q string, args ...any) {
 		if ok {
 			steps = append(steps, sqlStep{q, args})
 		}
+	}
+	// The backup's were deleted (mergeRestore); a server from before
+	// recording disks has none, and makes its first at its next start.
+	for _, table := range []string{"recording_disks", "recording_streams", "recording_disk_paths"} {
+		shared, err := sharedColumns(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		add(shared != "", `INSERT INTO main.`+table+` (`+shared+`) SELECT `+shared+` FROM old.`+table)
 	}
 	add(has(cols, "access_systems", "id", "kind", "address", "event_cursor", "last_seen"), `UPDATE main.access_systems SET
 		event_cursor = CASE WHEN o.event_cursor > coalesce(access_systems.event_cursor, -1) THEN o.event_cursor ELSE access_systems.event_cursor END,
@@ -332,6 +353,7 @@ func keepState(ctx context.Context, tx *sql.Tx, cols map[string]map[string]bool)
 		WHERE EXISTS (SELECT 1 FROM main.webhooks w JOIN old.webhooks o ON o.id = w.id AND o.url = w.url WHERE w.id = d.webhook_id) ORDER BY d.id`)
 	settings := has(cols, "settings", "key", "value")
 	add(settings, `INSERT INTO main.settings (key, value) SELECT key, value FROM old.settings WHERE key = ?`, relayOffsKey)
+	add(settings, `INSERT INTO main.settings (key, value) SELECT key, value FROM old.settings WHERE key IN (?, ?)`, adoptedServersKey, balanceAtKey)
 	// The later of the two: when the settings were last backed up, and
 	// when alarms began to escalate (older ones never do).
 	for _, key := range []string{lastBackupKey, escalateFromKey} {

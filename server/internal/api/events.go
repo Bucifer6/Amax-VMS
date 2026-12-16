@@ -362,8 +362,10 @@ func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bo
 // id of the oldest alarm already listed, so the next page holds the
 // alarms that start in the same millisecond with lower ids too),
 // unacked=true, priority_min
-// (1 to 4), state (store.AlarmStates), kind (a comma list),
-// sort=priority (most urgent first) and limit (up to 1000, default 200).
+// (1 to 4), state (store.AlarmStates), kind (a comma list), claimed
+// (me: the user took it or had it forwarded to them; others: someone
+// else has it; none: nobody has), sort=priority (most urgent first) and
+// limit (up to 1000, default 200).
 func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	bad := func(msg string) { writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg}) }
@@ -410,6 +412,14 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.State = v
+	}
+	switch v := q.Get("claimed"); v {
+	case "":
+	case store.ClaimedMine, store.ClaimedOthers, store.ClaimedNobody:
+		f.Claimed, f.User = v, who(r).Name
+	default:
+		bad(store.ErrBadClaimed.Error())
+		return
 	}
 	switch q.Get("sort") {
 	case "", "newest":

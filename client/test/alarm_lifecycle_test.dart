@@ -563,6 +563,10 @@ void main() {
       seen.clear();
       await c.alarms(limit: 10);
       expect(seen.single, 'GET /api/v1/alarms?limit=10');
+      // Who has them: the History's Mine asks the server for the user's.
+      seen.clear();
+      await c.alarms(claimed: AlarmClaim.mine.wire, limit: 100);
+      expect(seen.single, 'GET /api/v1/alarms?claimed=me&limit=100');
     });
 
     test('lifecycle calls send what the server expects', () async {

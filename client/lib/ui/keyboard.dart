@@ -110,6 +110,12 @@ class EnlargeTileIntent extends AppKeyIntent {
   const EnlargeTileIntent();
 }
 
+/// Delete (or Backspace, the Mac's delete key) on Live: takes the
+/// selected tile off the view, with Undo.
+class ClearTileIntent extends AppKeyIntent {
+  const ClearTileIntent();
+}
+
 /// Ctrl+Shift and an arrow on Live: swaps the selected tile with the next
 /// one that way.
 class SwapTileIntent extends AppKeyIntent {
@@ -309,6 +315,8 @@ final Map<ShortcutActivator, Intent> liveShortcuts = {
   const SingleActivator(LogicalKeyboardKey.keyR): const TileRecordingsIntent(),
   const CharacterActivator('/'): const FindCameraIntent(),
   const SingleActivator(LogicalKeyboardKey.keyZ): const EnlargeTileIntent(),
+  const SingleActivator(LogicalKeyboardKey.delete): const ClearTileIntent(),
+  const SingleActivator(LogicalKeyboardKey.backspace): const ClearTileIntent(),
   for (final (key, way) in const [
     (LogicalKeyboardKey.arrowUp, TraversalDirection.up),
     (LogicalKeyboardKey.arrowDown, TraversalDirection.down),
@@ -388,6 +396,10 @@ String spokenKey(String key) => switch (key) {
   '→' => 'Right arrow',
   '?' => 'Question mark',
   '/' => 'Slash',
+  '+' => 'Plus',
+  '−' => 'Minus',
+  '[' => 'Left bracket',
+  ']' => 'Right bracket',
   _ => key,
 };
 
@@ -439,6 +451,9 @@ List<ShortcutArea> shortcutAreas({List<String> pages = const []}) {
       const ShortcutHelp([
         ['Esc'],
       ], 'Put an enlarged tile back'),
+      const ShortcutHelp([
+        ['Delete'],
+      ], 'Take the selected tile off the view'),
       ShortcutHelp([
         [cmd, 'Shift', '↑'],
         [cmd, 'Shift', '↓'],
@@ -464,12 +479,45 @@ List<ShortcutArea> shortcutAreas({List<String> pages = const []}) {
       ], 'Find a camera'),
     ]),
     ShortcutArea('Recordings', [
+      const ShortcutHelp([
+        ['Space'],
+      ], 'Play or pause'),
+      const ShortcutHelp([
+        ['←'],
+        ['→'],
+      ], 'Back or forward 5 seconds'),
+      const ShortcutHelp([
+        ['Shift', '←'],
+        ['Shift', '→'],
+      ], 'Previous or next frame, while paused'),
+      ShortcutHelp(
+        [
+          [cmd, '←'],
+          [pageKey, '←'],
+        ],
+        'Previous event: the start or end of motion, a detection or an '
+        'alarm',
+      ),
       ShortcutHelp([
-        [pageKey, '←'],
-      ], 'Previous event: the start or end of motion, a detection or an alarm'),
-      ShortcutHelp([
+        [cmd, '→'],
         [pageKey, '→'],
       ], 'Next event'),
+      const ShortcutHelp([
+        ['↑'],
+        ['↓'],
+      ], 'Faster or slower, from a quarter to 16 times'),
+      const ShortcutHelp([
+        ['Page Up'],
+        ['Page Down'],
+      ], 'Later or earlier by one mark of the timeline'),
+      const ShortcutHelp([
+        ['+'],
+        ['−'],
+      ], 'Zoom the timeline in or out'),
+      const ShortcutHelp([
+        ['['],
+        [']'],
+      ], 'Set the clip\'s start or end at the playhead'),
     ]),
     ShortcutArea('Alarms', [
       const ShortcutHelp([

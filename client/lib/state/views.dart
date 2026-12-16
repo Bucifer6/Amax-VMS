@@ -817,6 +817,7 @@ class CameraView {
     Map<int, TileAlarm>? alarms,
     Map<int, TilePanel>? panels,
     Map<int, List<TileItem>>? items,
+    Map<int, bool>? fills,
     this.forAlarms = false,
   }) : layout =
            layout ??
@@ -829,12 +830,19 @@ class CameraView {
        items = {
          for (final e in (items ?? const <int, List<TileItem>>{}).entries)
            e.key: List.of(e.value),
-       } {
+       },
+       fills = {...?fills} {
     _fit();
   }
 
   /// Tiles armed for alarms, by tile index: alarms go to them first.
   Set<int> armed;
+
+  /// How tiles show their camera's picture where the operator chose for
+  /// that tile, by tile index: true fills the tile, cutting off the edges
+  /// of the picture; false shows the whole picture, with black bars.
+  /// Tiles not here follow the device's setting (see TileFit).
+  Map<int, bool> fills;
 
   /// Tiles showing a web page, map or buttons in place of a camera, by
   /// tile index.
@@ -865,8 +873,8 @@ class CameraView {
       isFree(cell) && !armed.contains(cell) && (items[cell]?.isEmpty ?? true);
 
   /// Swaps everything tiles [a] and [b] hold: camera, camera tour, web
-  /// page, map or buttons, buttons and input icons, a waiting alarm and
-  /// Arm for alarms. Swapping again puts them back.
+  /// page, map or buttons, buttons and input icons, a waiting alarm, Arm
+  /// for alarms and how the picture fits. Swapping again puts them back.
   void _swap(int a, int b) {
     void swapIn<V>(Map<int, V> m) {
       final x = m.remove(a), y = m.remove(b);
@@ -881,6 +889,7 @@ class CameraView {
     swapIn(panels);
     swapIn(alarms);
     swapIn(items);
+    swapIn(fills);
     final armedA = armed.remove(a), armedB = armed.remove(b);
     if (armedA) armed.add(b);
     if (armedB) armed.add(a);
@@ -911,8 +920,23 @@ class CameraView {
     alarms: alarms,
     panels: panels,
     items: items,
+    fills: fills,
     forAlarms: forAlarms,
   );
+
+  /// Takes the layout and everything each tile holds from [other], as
+  /// copies, keeping the name.
+  void _takeTiles(CameraView other) {
+    layout = other.layout;
+    cells = List.of(other.cells);
+    tours = {...other.tours};
+    armed = {...other.armed};
+    alarms = {...other.alarms};
+    panels = {...other.panels};
+    items = {for (final e in other.items.entries) e.key: List.of(e.value)};
+    fills = {...other.fills};
+    _fit();
+  }
 
   Map<String, Object?> toJson() => {
     'name': name,
@@ -934,6 +958,8 @@ class CameraView {
           if (e.value.isNotEmpty)
             '${e.key}': [for (final i in e.value) i.toJson()],
       },
+    if (fills.isNotEmpty)
+      'fills': {for (final e in fills.entries) '${e.key}': e.value},
     if (forAlarms) 'for_alarms': true,
   };
 
@@ -978,6 +1004,11 @@ class CameraView {
                 if (TileItem.fromJson(i) != null) TileItem.fromJson(i)!,
             ],
       },
+      fills: {
+        for (final e in ((j['fills'] as Map?) ?? const {}).entries)
+          if (int.tryParse('${e.key}') != null && e.value is bool)
+            int.parse('${e.key}'): e.value as bool,
+      },
       forAlarms: j['for_alarms'] == true,
     );
   }
@@ -991,6 +1022,7 @@ class CameraView {
     final oldAlarms = alarms;
     final oldPanels = panels;
     final oldItems = items;
+    final oldFills = fills;
     final used = <int>{};
     cells = [];
     tours = {};
@@ -998,10 +1030,13 @@ class CameraView {
     alarms = {};
     panels = {};
     items = {};
+    fills = {};
     for (final (i, sources) in from.indexed) {
       if (sources.any(oldArmed.contains)) armed.add(i);
       final placed = [for (final s in sources) ...?oldItems[s]];
       if (placed.isNotEmpty) items[i] = placed;
+      final fill = sources.map((s) => oldFills[s]).nonNulls.firstOrNull;
+      if (fill != null) fills[i] = fill;
       for (final s in sources) {
         final a = oldAlarms[s];
         if (a != null) {
@@ -1047,6 +1082,7 @@ class CameraView {
     alarms.removeWhere((cell, _) => cell < 0 || cell >= n);
     panels.removeWhere((cell, _) => cell < 0 || cell >= n);
     items.removeWhere((cell, l) => cell < 0 || cell >= n || l.isEmpty);
+    fills.removeWhere((cell, _) => cell < 0 || cell >= n);
     // A tile shows one thing: a panel wins over a camera or tour.
     for (final cell in panels.keys) {
       cells[cell] = null;
@@ -1258,9 +1294,9 @@ class Views extends ChangeNotifier {
     _changed();
   }
 
-  void setColumns(int columns, {bool spotlight = false}) {
-    if (!viewSizes.contains(columns)) return;
-    setLayout(
+  LayoutChange? setColumns(int columns, {bool spotlight = false}) {
+    if (!viewSizes.contains(columns)) return null;
+    return setLayout(
       columns == 2 && spotlight
           ? TileLayout.spotlight
           : TileLayout.grid(columns),
@@ -1268,20 +1304,73 @@ class Views extends ChangeNotifier {
   }
 
   /// Switches the open view, or [view] wherever it is now, to another
-  /// layout, keeping cameras in tile order (tiles past the end are
-  /// dropped). A [view] that has been closed meanwhile is left alone.
-  void setLayout(TileLayout layout, {CameraView? view}) {
+  /// layout, as the site's old system does: the new layout's tiles take
+  /// what the view showed in tile order, skipping tiles that held nothing,
+  /// so no camera is lost to an empty tile before it. Each tile takes all
+  /// it held: camera or tour, page, map or buttons, its buttons and input
+  /// icons, a waiting alarm, Arm for alarms and how its picture fits. What
+  /// doesn't fit is taken off the view; the change says how many, for
+  /// [undoLayout]. A [view] that has been closed meanwhile, or a layout
+  /// it already has, is left alone and gives null.
+  LayoutChange? setLayout(TileLayout layout, {CameraView? view}) {
     final target = view ?? current;
-    if (!views.any((v) => identical(v, target))) return;
+    if (!views.any((v) => identical(v, target)) || layout == target.layout) {
+      return null;
+    }
+    final before = target.copy(target.name);
+    final held = [
+      for (var i = 0; i < target.cells.length; i++)
+        if (!target.isBare(i)) i,
+    ];
     final n = layout.tiles.length;
     target.relayout(layout, [
-      for (var i = 0; i < n; i++) [i],
+      for (var i = 0; i < n; i++) i < held.length ? [held[i]] : <int>[],
     ]);
     if (identical(target, current)) {
       _pointAtEmpty();
       _enlarged = null;
     }
     _changed();
+    final dropped = held.skip(n).toList();
+    return LayoutChange._(target, target.layout, before, dropped: dropped);
+  }
+
+  /// Puts back the layout and tiles [change] replaced, while its view
+  /// still has the layout it gave. Alarms that came up on the view since
+  /// stay where they are when the old layout has that tile free, and
+  /// alarms acknowledged since stay off. Returns false, changing nothing,
+  /// when it can't.
+  bool undoLayout(LayoutChange change) {
+    final view = change.view;
+    if (!views.any((v) => identical(v, view)) ||
+        !identical(view.layout, change.layout)) {
+      return false;
+    }
+    final now = view.alarms;
+    final droppedAlarms = {
+      for (final c in change.dropped) ?change.before.alarms[c]?.alarmId,
+    };
+    final back = change.before.copy(view.name);
+    back.alarms.removeWhere(
+      (_, a) =>
+          !droppedAlarms.contains(a.alarmId) &&
+          !now.values.any((x) => x.alarmId == a.alarmId),
+    );
+    for (final e in now.entries) {
+      if (back.alarms.values.any((a) => a.alarmId == e.value.alarmId)) {
+        continue;
+      }
+      if (e.key < back.cells.length && back.isFree(e.key)) {
+        back.alarms[e.key] = e.value;
+      }
+    }
+    view._takeTiles(back);
+    if (identical(view, current)) {
+      _pointAtEmpty();
+      _enlarged = null;
+    }
+    _changed();
+    return true;
   }
 
   /// Replaces the open view's layout, cameras and tours together, as the
@@ -1319,7 +1408,8 @@ class Views extends ChangeNotifier {
       ..armed = {...edited.armed}
       ..alarms = kept
       ..panels = {...edited.panels}
-      ..items = {for (final e in edited.items.entries) e.key: List.of(e.value)};
+      ..items = {for (final e in edited.items.entries) e.key: List.of(e.value)}
+      ..fills = {...edited.fills};
     target._fit();
     if (i == selected) {
       _pointAtEmpty();
@@ -1392,14 +1482,65 @@ class Views extends ChangeNotifier {
     _changed();
   }
 
-  void clear(int cell) {
-    if (cell < 0 || cell >= current.cells.length) return;
-    current.cells[cell] = null;
-    current.tours.remove(cell);
-    current.panels.remove(cell);
+  /// Takes the camera, camera tour, page, map or buttons off tile [cell]
+  /// of the open view, leaving the tile empty and the layout as it is.
+  /// Returns what it took, for [undoClear]; null when the tile showed
+  /// none of them.
+  TileClear? clear(int cell) {
+    final view = current;
+    if (cell < 0 || cell >= view.cells.length) return null;
+    final took = TileClear._(
+      view,
+      view.layout,
+      cell,
+      view.cells[cell],
+      view.tours[cell],
+      view.panels[cell],
+    );
+    view.cells[cell] = null;
+    view.tours.remove(cell);
+    view.panels.remove(cell);
     selectedCell = cell;
     // The whole grid shows again, with the emptied tile selected.
     _enlarged = null;
+    _changed();
+    return took.camera == null && took.tour == null && took.panel == null
+        ? null
+        : took;
+  }
+
+  /// Puts back what [clear] took, while the tile is still empty and its
+  /// view has the same layout. Returns false, changing nothing, when it
+  /// can't.
+  bool undoClear(TileClear c) {
+    final view = c.view;
+    if (!views.any((v) => identical(v, view)) ||
+        !identical(view.layout, c.layout) ||
+        c.cell >= view.cells.length ||
+        view.cells[c.cell] != null ||
+        view.tours.containsKey(c.cell) ||
+        view.panels.containsKey(c.cell)) {
+      return false;
+    }
+    view.cells[c.cell] = c.camera;
+    if (c.tour != null) view.tours[c.cell] = c.tour!;
+    if (c.panel != null) view.panels[c.cell] = c.panel!;
+    if (identical(view, current)) selectedCell = c.cell;
+    _changed();
+    return true;
+  }
+
+  /// Fills tile [cell] of the open view with its camera's picture (true),
+  /// cutting off the edges, or shows the whole picture (false); null
+  /// goes back to the device's setting.
+  void setFill(int cell, bool? fill) {
+    if (cell < 0 || cell >= current.cells.length) return;
+    if (current.fills[cell] == fill) return;
+    if (fill == null) {
+      current.fills.remove(cell);
+    } else {
+      current.fills[cell] = fill;
+    }
     _changed();
   }
 
@@ -1688,6 +1829,55 @@ class Views extends ChangeNotifier {
 }
 
 typedef ViewSaver = void Function(String encoded);
+
+/// What [Views.setLayout] did, for [Views.undoLayout].
+class LayoutChange {
+  LayoutChange._(this.view, this.layout, this.before, {required this.dropped});
+
+  /// The view and the layout it was given.
+  final CameraView view;
+  final TileLayout layout;
+
+  /// A copy of the view as it was.
+  final CameraView before;
+
+  /// The tiles, in the old layout, whose contents didn't fit.
+  final List<int> dropped;
+
+  /// How many of [dropped] showed a camera: its own, a tour's or a
+  /// waiting alarm's.
+  int get droppedCameras => dropped
+      .where(
+        (c) =>
+            before.alarms.containsKey(c) ||
+            !before.panels.containsKey(c) &&
+                (before.cells[c] != null || before.tours.containsKey(c)),
+      )
+      .length;
+}
+
+/// What [Views.clear] took off a tile, for [Views.undoClear].
+@immutable
+class TileClear {
+  const TileClear._(
+    this.view,
+    this.layout,
+    this.cell,
+    this.camera,
+    this.tour,
+    this.panel,
+  );
+
+  /// The view and its layout when the tile was emptied.
+  final CameraView view;
+  final TileLayout layout;
+  final int cell;
+
+  /// What the tile showed.
+  final int? camera;
+  final CameraTour? tour;
+  final TilePanel? panel;
+}
 
 /// What [Views.swap] did, for [Views.undoSwap].
 @immutable

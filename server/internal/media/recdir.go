@@ -3,8 +3,11 @@ package media
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // RecordingsMarker is the file that marks a folder as Amax VMS recordings.
@@ -58,4 +61,103 @@ func prepareRecordingsDir(dir string, mark bool) error {
 		}
 	}
 	return os.WriteFile(marker, []byte(markerText), 0o600)
+}
+
+// Marker is what a recordings folder's marker file says after its first
+// line: the server that records into the folder, and which of that
+// server's recording disks the folder is. Both are empty in a marker
+// written before recording disks (a legacy marker), or made by hand.
+//
+//	Amax VMS records video into this folder. Keep this file: ...
+//	server: 3f9a1c0d5e7b2a41
+//	disk: 6c1e0b9a2f4d8e73
+type Marker struct {
+	Server string // the server's install id (store.InstallID)
+	Disk   string // the disk's uid (store.RecordingDisk.UID)
+}
+
+// ErrBadMarker means a marker file has a server: or disk: line the
+// server does not write.
+var ErrBadMarker = errors.New("the recordings folder's marker file has a server or disk line the server did not write")
+
+// maxMarker is how much of a marker file is read.
+const maxMarker = 4 << 10
+
+var (
+	reMarkerServer = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
+	reMarkerDisk   = regexp.MustCompile(`^[0-9a-f]{16}$`)
+)
+
+// ReadMarker reads the marker file in dir (at most 4 KiB of it). It
+// returns an error that is os.ErrNotExist when there is none, and
+// ErrBadMarker when a server: or disk: line is not one the server
+// writes, or comes twice.
+func ReadMarker(dir string) (Marker, error) {
+	f, err := os.Open(filepath.Join(dir, RecordingsMarker))
+	if err != nil {
+		return Marker{}, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxMarker))
+	if err != nil {
+		return Marker{}, err
+	}
+	var m Marker
+	for line := range strings.SplitSeq(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		var field *string
+		var re *regexp.Regexp
+		switch {
+		case strings.HasPrefix(line, "server:"):
+			field, re, line = &m.Server, reMarkerServer, strings.TrimSpace(strings.TrimPrefix(line, "server:"))
+		case strings.HasPrefix(line, "disk:"):
+			field, re, line = &m.Disk, reMarkerDisk, strings.TrimSpace(strings.TrimPrefix(line, "disk:"))
+		default:
+			continue
+		}
+		if !re.MatchString(line) || *field != "" {
+			return Marker{}, fmt.Errorf("%w (%s)", ErrBadMarker, filepath.Join(dir, RecordingsMarker))
+		}
+		*field = line
+	}
+	return m, nil
+}
+
+// WriteMarker writes the marker file in dir with m's lines; an empty
+// field has no line. A file written beside it is renamed over it, so the
+// marker is never missing or half written, not even for a moment: a
+// missing marker means the disk has dropped out.
+func WriteMarker(dir string, m Marker) error {
+	text := markerText
+	if m.Server != "" {
+		if !reMarkerServer.MatchString(m.Server) {
+			return fmt.Errorf("%w: server %q", ErrBadMarker, m.Server)
+		}
+		text += "server: " + m.Server + "\n"
+	}
+	if m.Disk != "" {
+		if !reMarkerDisk.MatchString(m.Disk) {
+			return fmt.Errorf("%w: disk %q", ErrBadMarker, m.Disk)
+		}
+		text += "disk: " + m.Disk + "\n"
+	}
+	f, err := os.CreateTemp(dir, RecordingsMarker+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.WriteString(text)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, filepath.Join(dir, RecordingsMarker))
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }

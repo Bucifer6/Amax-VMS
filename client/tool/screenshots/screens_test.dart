@@ -258,6 +258,7 @@ class _Source
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async => [
     for (final a in alarmList)
       if ((!unacked || a.acked == null) &&

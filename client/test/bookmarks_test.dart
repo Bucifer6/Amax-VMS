@@ -1,6 +1,6 @@
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/screens/playback.dart';
-import 'package:amax_vms/state/timeline.dart';
+import 'package:amax_vms/state/timeline.dart' show ClockZone;
 import 'package:amax_vms/ui/bookmarks.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -91,6 +91,49 @@ void main() {
     },
   );
 
+  testWidgets('times read on the server clock, as the timeline reads them', (
+    tester,
+  ) async {
+    // A server 14 hours ahead of UTC: whatever this device's zone, the
+    // bookmark is at 14:02:10 there.
+    final zone = ClockZone.parse('<+14>-14', name: 'Pacific/Kiritimati')!;
+    final at = DateTime.utc(2026, 12, 10, 0, 2, 10);
+    final b = Bookmark(
+      id: 4,
+      cameraId: 1,
+      start: at,
+      end: at.add(const Duration(seconds: 50)),
+      note: 'Van at the gate',
+      by: 'op',
+    );
+    expect(
+      bookmarkWhen(b.start, b.end, zone: zone),
+      '14:02:10 to 14:03:00 (50 s)',
+    );
+    await tester.pumpWidget(
+      _app(
+        Builder(
+          builder: (context) => Column(
+            children: [
+              BookmarkList(bookmarks: [b], zone: zone, onOpen: (_) {}),
+              TextButton(
+                onPressed: () => confirmRemoveBookmark(context, b, zone: zone),
+                child: const Text('remove'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('14:02:10 to 14:03:00'), findsOneWidget);
+    await tester.tap(find.text('remove'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('"Van at the gate" at 14:02:10 will be removed.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('an empty day says so', (tester) async {
     await tester.pumpWidget(
       _app(BookmarkList(bookmarks: const [], onOpen: (_) {})),
@@ -103,13 +146,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       _app(
-        DayTimeline(
-          day: t,
-          spans: const [],
-          bookmarks: marks,
-          zoom: TimelineZoom.day,
-          onPick: (_) {},
-        ),
+        DayTimeline(day: t, spans: const [], bookmarks: marks, onPick: (_) {}),
       ),
     );
     expect(find.bySemanticsLabel(RegExp('2 bookmarks')), findsOneWidget);

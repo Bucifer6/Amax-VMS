@@ -30,10 +30,15 @@ class LiveCameraVideo extends StatefulWidget {
     this.compact = false,
     this.cover = false,
     this.onReplay,
+    this.soundMark = false,
   });
 
   /// Plays the last 30 seconds; null hides the button.
   final VoidCallback? onReplay;
+
+  /// Marks a camera that sends sound with a microphone at the bottom
+  /// right, as live tiles do (see [SoundMark]).
+  final bool soundMark;
 
   final Board board;
   final int cameraId;
@@ -200,6 +205,9 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
             ),
           ),
         ),
+        // The PTZ pad takes the corner while it is on.
+        if (audio && widget.soundMark && !ptzOn)
+          const Positioned(right: 8, bottom: 8, child: SoundMark()),
         if (ptzOn)
           Positioned(
             right: 8,
@@ -216,6 +224,36 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
       ],
     );
   }
+}
+
+/// A small microphone on a live tile whose camera sends sound, so it is
+/// clear which cameras can be listened to before hovering over them.
+class SoundMark extends StatelessWidget {
+  const SoundMark({super.key});
+
+  static const text = 'This camera has sound';
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: text,
+    // Said once, as its own item, rather than run into the tile's name.
+    excludeFromSemantics: true,
+    child: Semantics(
+      container: true,
+      label: text,
+      child: const DecoratedBox(
+        key: ValueKey('sound-mark'),
+        decoration: BoxDecoration(
+          color: Color(0x99000000),
+          borderRadius: BorderRadius.all(Radius.circular(4)),
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(3),
+          child: Icon(Icons.mic, size: 16, color: VideoColors.text),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The see-through strip of buttons on the picture.

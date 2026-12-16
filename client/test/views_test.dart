@@ -185,4 +185,127 @@ void main() {
     v.prune({1});
     expect(v.current.cells, [1, null, null, 1]);
   });
+
+  group('a new layout', () {
+    test('takes the cameras in order, skipping empty tiles', () {
+      final saved = <String>[];
+      final v = Views([
+        CameraView(
+          name: 'Site',
+          columns: 3,
+          cells: [1, null, 2, null, null, 3, null, null, 4],
+          tours: {
+            6: const CameraTour(cameras: [5, 6]),
+          },
+          fills: {2: true},
+        ),
+      ], onSave: saved.add);
+      final change = v.setLayout(TileLayout.grid(2))!;
+      // 1, 2, 3, the tour and 4 held something: four fit. A tour's tile
+      // holds its first camera.
+      expect(v.current.cells, [1, 2, 3, 5]);
+      expect(v.current.tours.keys, [3]);
+      expect(v.current.fills, {1: true}, reason: 'the fit goes with it');
+      expect(change.dropped, [8]);
+      expect(change.droppedCameras, 1);
+      expect(saved, hasLength(1));
+
+      // The same layout again changes nothing.
+      expect(v.setLayout(TileLayout.grid(2)), isNull);
+      expect(saved, hasLength(1));
+
+      // A bigger layout leaves the rest empty, and drops nothing.
+      final bigger = v.setLayout(TileLayout.grid(3))!;
+      expect(v.current.cells, [1, 2, 3, 5, null, null, null, null, null]);
+      expect(v.current.tours.keys, [3]);
+      expect(bigger.dropped, isEmpty);
+    });
+
+    test('Undo puts back the layout and everything that did not fit', () {
+      final at = DateTime(2026, 12, 15, 15, 11);
+      final v = Views([
+        CameraView(
+          name: 'Site',
+          columns: 3,
+          cells: [1, 2, null, 3, 4, 5, null, null, null],
+          panels: {
+            6: const TilePanel(
+              kind: PanelKind.web,
+              title: 'Weather',
+              url: 'https://example.com',
+            ),
+          },
+          armed: {2},
+        ),
+      ]);
+      final before = v.encode();
+      final change = v.setColumns(2)!;
+      // 1, 2, the armed tile and 3 fit; 4, 5 and the page didn't.
+      expect(v.current.cells, [1, 2, null, 3]);
+      expect(v.current.armed, {2});
+      expect(change.dropped, [4, 5, 6]);
+      expect(change.droppedCameras, 2, reason: 'the page is not a camera');
+
+      expect(v.undoLayout(change), isTrue);
+      expect(v.encode(), before);
+      expect(v.undoLayout(change), isFalse, reason: 'once');
+
+      // An alarm that came up on a dropped tile's camera in the meantime
+      // stays, on its tile, when Undo leaves that tile free.
+      final again = v.setColumns(2)!;
+      v.current.alarms[2] = TileAlarm(alarmId: 9, cameraId: 7, at: at);
+      expect(v.undoLayout(again), isTrue);
+      expect(v.current.layout, TileLayout.grid(3));
+      expect(v.current.alarms[2]?.alarmId, 9);
+
+      // Once the layout changed again, Undo can't.
+      final third = v.setColumns(2)!;
+      v.setColumns(1);
+      expect(v.undoLayout(third), isFalse);
+    });
+  });
+
+  test('taking a tile off and Undo', () {
+    final v = Views([
+      CameraView(
+        name: 'Site',
+        cells: [1, null, null, null],
+        tours: {
+          2: const CameraTour(cameras: [3, 4]),
+        },
+      ),
+    ]);
+    expect(v.clear(1), isNull, reason: 'nothing on it');
+    final one = v.clear(0)!;
+    expect(one.camera, 1);
+    expect(v.current.cells.first, isNull);
+    final tour = v.clear(2)!;
+    expect(tour.tour?.cameras, [3, 4]);
+    expect(v.undoClear(tour), isTrue);
+    expect(v.current.tours[2]?.cameras, [3, 4]);
+    expect(v.selectedCell, 2);
+    // A camera put there since stays.
+    v.place(0, 5);
+    expect(v.undoClear(one), isFalse);
+    expect(v.current.cells.first, 5);
+  });
+
+  test('a tile keeps its own fit, saved, swapped and read back', () {
+    String? saved;
+    final v = Views([
+      CameraView(name: 'Site', cells: [1, 2, null, null]),
+    ], onSave: (s) => saved = s);
+    v.setFill(0, true);
+    v.setFill(1, false);
+    expect(v.current.fills, {0: true, 1: false});
+    v.swap(0, 3);
+    expect(v.current.fills, {3: true, 1: false});
+    v.setFill(1, null);
+    expect(v.current.fills, {3: true});
+    final back = Views.decode(saved!)!;
+    expect(back.current.fills, {3: true});
+    // A view without fits saves none.
+    v.setFill(3, null);
+    expect(saved, isNot(contains('fills')));
+  });
 }

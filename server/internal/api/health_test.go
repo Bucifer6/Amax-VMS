@@ -395,6 +395,10 @@ func TestHealthWhenMediaMTXIsDown(t *testing.T) {
 	if keys(ov.Problems) != "critical media.missing, warning backup.none" || ov.MediaServer.Installed || ov.Storage.Available {
 		t.Errorf("no media server: %q %+v", keys(ov.Problems), ov)
 	}
+	// Recorded video is served without it (build step 3c).
+	if len(ov.Problems) > 0 && !strings.HasSuffix(ov.Problems[0].Detail, "Recordings already made still play and export.") {
+		t.Errorf("no media server: %q", ov.Problems[0].Detail)
+	}
 	if res, body := doAs(t, ht.ts, ht.guard, "GET", "/api/v1/status", nil); !strings.Contains(string(body), `"available":false,"running":false`) {
 		t.Errorf("status without media: %d %s", res.StatusCode, body)
 	}

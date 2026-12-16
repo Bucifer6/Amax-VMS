@@ -136,8 +136,9 @@ void main() {
     expect(find.byType(NavigationRail), findsNothing);
     expect(find.text('Focus'), findsOneWidget);
     expect(find.text('Add camera'), findsOneWidget);
-    // The starter view shows camera 1 in a single tile, at best quality.
-    expect(find.text('tile:cam1_hi'), findsOneWidget);
+    // The starter view shows camera 1 in a single tile, at best quality,
+    // the whole picture.
+    expect(find.text('full:cam1_hi'), findsOneWidget);
 
     await pickLayout(tester, '2×2');
     expect(views.current.cells, [1, null, null, null]);
@@ -311,7 +312,7 @@ void main() {
       addTearDown(board.dispose);
       await tester.pumpWidget(app(board, views, user, actions: videoActions()));
       await tester.pumpAndSettle();
-      expect(find.textContaining('tile:cam1_'), findsOneWidget);
+      expect(find.textContaining('full:cam1_'), findsOneWidget);
       expect(find.text('The video server has stopped'), findsNothing);
       board.apply(
         VmsEvent(
@@ -324,8 +325,10 @@ void main() {
       await tester.pumpAndSettle();
       // In place of a black picture or the last state it had.
       expect(find.text('The video server has stopped'), findsOneWidget);
-      expect(find.textContaining('tile:cam1_'), findsNothing);
-      expect(find.text('Rec'), findsNothing);
+      expect(find.textContaining('full:cam1_'), findsNothing);
+      // Nor a recording dot: nothing records.
+      expect(find.text('Recording'), findsNothing);
+      expect(find.byIcon(Icons.fiber_manual_record), findsNothing);
 
       // Full size, it says what happens next.
       openCamera(

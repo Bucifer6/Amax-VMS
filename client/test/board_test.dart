@@ -112,6 +112,7 @@ class FakeSource implements VmsSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     final list = [
       for (final a in alarmList)
@@ -184,6 +185,7 @@ class PagedSource extends FakeSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     if (!unacked) {
       asked.add(olderThan?.started ?? before);
@@ -916,6 +918,29 @@ void main() {
     board.dispose();
   });
 
+  test('a refresh with the same choices keeps each last event', () async {
+    final src = PrefsSource()
+      ..alarmList = [
+        Alarm(
+          id: 1,
+          cameraId: 2,
+          kind: 'person',
+          started: DateTime.now().subtract(const Duration(hours: 2)),
+        ),
+      ];
+    final board = Board(src);
+    await board.refresh();
+    expect(board.tile(2)!.last?.id, 1);
+    // The alarm is no longer among those the board loads.
+    src.alarmList = [];
+    await board.refresh();
+    expect(board.tile(2)!.last?.id, 1);
+    // Changed choices start again.
+    board.prefs = board.prefs.withKind('tamper', EventLevel.popup);
+    expect(board.tile(2)!.last, isNull);
+    board.dispose();
+  });
+
   test('tiles are worked out once per change and found by id', () async {
     final src = FakeSource();
     final board = Board(src);
@@ -1020,6 +1045,177 @@ void main() {
     early.dispose();
     late.dispose();
   });
+
+  group('the recording dot', () {
+    /// A camera that records [mode], keeping [post] seconds after each
+    /// event (0 for the server's 30).
+    Camera cam(int id, String mode, {int post = 0}) => Camera(
+      id: id,
+      name: 'Camera $id',
+      manufacturer: '',
+      model: '',
+      streams: const [],
+      recordMode: mode,
+      postEventSeconds: post,
+    );
+
+    StreamStatus stream(int id, {bool online = true, bool recording = true}) =>
+        StreamStatus(
+          cameraId: id,
+          role: 'hi',
+          online: online,
+          recording: recording,
+          viewers: 0,
+        );
+
+    VmsEvent alarm(String type, int cam, int id, String kind, DateTime at) =>
+        VmsEvent(
+          id: 'a$id$type',
+          type: type,
+          at: at,
+          cameraId: cam,
+          data: {'alarm_id': id, 'kind': kind},
+        );
+
+    test(
+      'motion, then recording for the post-event time, then standby',
+      () async {
+        var now = DateTime.now();
+        final src = FakeSource()
+          ..cams = [cam(1, RecordMode.motion, post: 20)]
+          ..st = ServerStatus(available: true, streams: [stream(1)]);
+        final board = Board(src, now: () => now);
+        await board.refresh();
+        expect(board.tile(1)!.videoState, VideoState.standby);
+
+        board.apply(alarm('alarm.started', 1, 7, 'motion', now));
+        expect(board.tile(1)!.videoState, VideoState.motion);
+        // The user's choices log plain motion only: a state, not an alert.
+        expect(board.tile(1)!.motion, isFalse);
+
+        now = now.add(const Duration(seconds: 5));
+        board.apply(alarm('alarm.ended', 1, 7, 'motion', now));
+        expect(board.tile(1)!.videoState, VideoState.recording);
+        now = now.add(const Duration(seconds: 19));
+        expect(board.tile(1)!.videoState, VideoState.recording);
+        now = now.add(const Duration(seconds: 2));
+        expect(board.tile(1)!.videoState, VideoState.standby);
+        board.dispose();
+      },
+    );
+
+    test('pages hear when the post-event time ends', () async {
+      final src = FakeSource()
+        ..cams = [cam(1, RecordMode.motion, post: 1)]
+        ..st = ServerStatus(available: true, streams: [stream(1)]);
+      final board = Board(src);
+      await board.refresh();
+      final ended = DateTime.now().subtract(const Duration(milliseconds: 900));
+      board.apply(alarm('alarm.started', 1, 7, 'person', ended));
+      board.apply(alarm('alarm.ended', 1, 7, 'person', ended));
+      expect(board.tile(1)!.videoState, VideoState.recording);
+      var told = 0;
+      board.addListener(() => told++);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(told, greaterThan(0), reason: 'the server says nothing then');
+      expect(board.tile(1)!.videoState, VideoState.standby);
+      board.dispose();
+    });
+
+    test('on detections only, plain motion keeps no video', () async {
+      var now = DateTime.now();
+      final src = FakeSource()
+        ..cams = [cam(1, RecordMode.detections)]
+        ..st = ServerStatus(available: true, streams: [stream(1)]);
+      final board = Board(src, now: () => now);
+      await board.refresh();
+      board.apply(alarm('alarm.started', 1, 7, 'motion', now));
+      expect(board.tile(1)!.videoState, VideoState.standby);
+      now = now.add(const Duration(seconds: 1));
+      board.apply(alarm('alarm.ended', 1, 7, 'motion', now));
+      expect(board.tile(1)!.videoState, VideoState.standby);
+
+      board.apply(alarm('alarm.started', 1, 8, 'vehicle', now));
+      expect(board.tile(1)!.videoState, VideoState.motion);
+      board.apply(alarm('alarm.ended', 1, 8, 'vehicle', now));
+      // The server's 30 seconds after it.
+      now = now.add(const Duration(seconds: 29));
+      expect(board.tile(1)!.videoState, VideoState.recording);
+      now = now.add(const Duration(seconds: 2));
+      expect(board.tile(1)!.videoState, VideoState.standby);
+      board.dispose();
+    });
+
+    test('all the time, by hand, during an alarm, off and offline', () async {
+      final now = DateTime.now();
+      final src = FakeSource()
+        ..cams = [
+          cam(1, RecordMode.continuous),
+          cam(2, RecordMode.motion),
+          cam(3, RecordMode.motion),
+          cam(4, RecordMode.continuous),
+          cam(5, RecordMode.motion),
+        ]
+        ..st = ServerStatus(
+          available: true,
+          streams: [
+            stream(1),
+            stream(2),
+            stream(3),
+            // Recording off, or outside its schedule.
+            stream(4, recording: false),
+            stream(5, online: false, recording: false),
+          ],
+        );
+      final board = Board(src, now: () => now);
+      await board.refresh();
+      expect(
+        [for (final t in board.tiles) t.videoState],
+        [
+          VideoState.recording,
+          VideoState.standby,
+          VideoState.standby,
+          VideoState.notRecording,
+          null,
+        ],
+      );
+      // Motion on a camera that doesn't record keeps nothing.
+      board.apply(alarm('alarm.started', 4, 6, 'motion', now));
+      expect(board.tile(4)!.videoState, VideoState.notRecording);
+      board.apply(alarm('alarm.started', 1, 7, 'motion', now));
+      expect(board.tile(1)!.videoState, VideoState.motion);
+      // Recording on demand.
+      board.apply(
+        VmsEvent(
+          id: 'm',
+          type: 'recording.manual',
+          at: now,
+          cameraId: 2,
+          data: {
+            'until': now
+                .add(const Duration(minutes: 5))
+                .toUtc()
+                .toIso8601String(),
+          },
+        ),
+      );
+      expect(board.tile(2)!.videoState, VideoState.recording);
+      // The server keeps the video around every alarm while it goes on.
+      board.apply(alarm('alarm.started', 3, 8, 'tamper', now));
+      expect(board.tile(3)!.videoState, VideoState.recording);
+      board.dispose();
+    });
+
+    test('unknown without a media server', () async {
+      final src = FakeSource()
+        ..cams = [cam(1, RecordMode.motion)]
+        ..st = const ServerStatus(available: false, streams: []);
+      final board = Board(src);
+      await board.refresh();
+      expect(board.tile(1)!.videoState, isNull);
+      board.dispose();
+    });
+  });
 }
 
 class PrefsSource extends FakeSource implements EventPrefsSource {
@@ -1071,6 +1267,7 @@ class SlowSource extends FakeSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     final then = await super.alarms(
       cameraId: cameraId,

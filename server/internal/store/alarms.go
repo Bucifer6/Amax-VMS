@@ -212,7 +212,9 @@ CREATE INDEX IF NOT EXISTS alarms_camera_queue ON alarms (camera_id, acked_at, p
 CREATE INDEX IF NOT EXISTS alarms_snoozed ON alarms (snoozed_until) WHERE snoozed_until IS NOT NULL;
 CREATE INDEX IF NOT EXISTS alarms_in_hand ON alarms (priority, started_at) WHERE acked_at IS NULL AND claimed_by != '';
 CREATE INDEX IF NOT EXISTS alarms_acknowledged ON alarms (started_at) WHERE acked_at IS NOT NULL AND resolved_at IS NULL;
-CREATE INDEX IF NOT EXISTS alarms_resolved ON alarms (started_at) WHERE resolved_at IS NOT NULL`
+CREATE INDEX IF NOT EXISTS alarms_resolved ON alarms (started_at) WHERE resolved_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS alarms_claimed_by ON alarms (claimed_by COLLATE NOCASE, started_at) WHERE claimed_by != '';
+CREATE INDEX IF NOT EXISTS alarms_claimed ON alarms (started_at) WHERE claimed_by != ''`
 
 // stateIndex is the index that lists the alarms of a state, when one
 // does better than the planner's choice: with no statistics it takes
@@ -223,6 +225,22 @@ var stateIndex = map[string]string{
 	AlarmInHand:       "alarms_in_hand",
 	AlarmAcknowledged: "alarms_acknowledged",
 	AlarmResolved:     "alarms_resolved",
+}
+
+// claimedIndex is the index that lists the alarms someone has, for
+// AlarmFilter.Claimed: one user's by name, or anyone's in time order.
+// Nobody claims motion, so either walks far fewer alarms than the time
+// order would to find a user's few (as History's Mine pages through).
+// A state's own index wins, except over one user's: in hand is the only
+// state with fewer alarms than one user has had.
+func claimedIndex(f AlarmFilter) string {
+	switch {
+	case f.Claimed == ClaimedMine && f.State != AlarmInHand:
+		return "alarms_claimed_by"
+	case f.Claimed == ClaimedOthers && stateIndex[f.State] == "":
+		return "alarms_claimed"
+	}
+	return ""
 }
 
 // fewOnCameras is how many alarms a user limited to some cameras may
@@ -581,6 +599,12 @@ type AlarmFilter struct {
 	State string
 	// Kinds keeps alarms of these kinds; empty is all.
 	Kinds []string
+	// Claimed keeps alarms by who has them (ClaimedMine, ClaimedOthers or
+	// ClaimedNobody), as the claim says now: whoever took it, or the one
+	// it was forwarded to. Empty is all.
+	Claimed string
+	// User is who ClaimedMine and ClaimedOthers are about.
+	User string
 	// ByPriority sorts by priority, highest first, then newest first;
 	// otherwise newest first.
 	ByPriority bool
@@ -591,6 +615,17 @@ type AlarmFilter struct {
 
 // ErrBadAlarmState means an AlarmFilter named an unknown state.
 var ErrBadAlarmState = errors.New("state must be waiting, in_hand, snoozed, acknowledged or resolved")
+
+// Who has an alarm, for AlarmFilter.Claimed: the user (who took it, or
+// had it forwarded to them), someone else, or nobody.
+const (
+	ClaimedMine   = "me"
+	ClaimedOthers = "others"
+	ClaimedNobody = "none"
+)
+
+// ErrBadClaimed means an AlarmFilter named an unknown Claimed.
+var ErrBadClaimed = errors.New("claimed must be me, others or none")
 
 // Alarms lists the alarms f picks, newest (or most urgent) first.
 func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
@@ -632,12 +667,16 @@ func (s *Store) alarmsQuery(ctx context.Context, f AlarmFilter) (string, []any, 
 	}
 	// SQLite has no statistics here, so it takes "acked_at IS NULL" and
 	// a few cameras to pick few alarms, when most alarms are motion that
-	// nobody acknowledges. The index is chosen for it: one for the state;
+	// nobody acknowledges. The index is chosen for it: one for who has
+	// the alarms (claimedIndex); one for the state;
 	// for someone limited to cameras with few alarms, those cameras'
 	// (else they would walk every alarm there is to find theirs);
 	// otherwise the time or queue order, leaving the others out with a
 	// unary + (as sorting every alarm takes longer than walking to theirs).
-	index := stateIndex[f.State]
+	index := claimedIndex(f)
+	if index == "" {
+		index = stateIndex[f.State]
+	}
 	restricted := f.Only != nil && f.CameraID == 0
 	if index == "" && restricted {
 		var err error
@@ -680,6 +719,19 @@ func (s *Store) alarmsQuery(ctx context.Context, f AlarmFilter) (string, []any, 
 	if len(f.Kinds) > 0 {
 		b, _ := json.Marshal(f.Kinds)
 		add("kind IN (SELECT value FROM json_each(?))", string(b))
+	}
+	// Usernames match whatever their case, as at sign-in. Forwarding an
+	// alarm claims it for the one it goes to, so claimed_by says both.
+	switch f.Claimed {
+	case "":
+	case ClaimedMine:
+		add("claimed_by != '' AND claimed_by = ? COLLATE NOCASE", f.User)
+	case ClaimedOthers:
+		add("claimed_by != '' AND claimed_by != ? COLLATE NOCASE", f.User)
+	case ClaimedNobody:
+		add("claimed_by = ''")
+	default:
+		return "", nil, time.Time{}, ErrBadClaimed
 	}
 	now := f.Now
 	if now.IsZero() {

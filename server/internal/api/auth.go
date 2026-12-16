@@ -787,46 +787,15 @@ func (s *Server) MediaAuthHandler() http.Handler {
 				return
 			}
 		case "read", "playback":
-			token := req.Token
-			if token == "" {
-				token = req.Password
-			}
-			p, ok := s.authenticate(r.Context(), token)
-			// The name given must be the token's, so per-user limits count
-			// the right person.
-			if ok && req.Token == "" && req.User != "" && !strings.EqualFold(req.User, p.Name) && p.UserID != 0 {
-				ok = false
-			}
-			if ok && p.Role.AtLeast(store.RoleViewer) && s.mayWatchPath(r.Context(), p, req.Path) {
-				if req.Action == "playback" && !p.Role.AtLeast(store.RoleOperator) && !viewerClip(req.Query) {
-					// Only those who may export take recordings away: a
-					// longer clip from the playback port would be an
-					// export without its record or SHA-256.
-					s.Log.Info("recording download refused", "user", p.Name, "path", req.Path, "query", req.Query)
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				// HLS asks again for every segment, so only stream
-				// openings (WebRTC, RTSPS) are counted against limits.
-				if req.Action == "read" && (req.Protocol == "webrtc" || req.Protocol == "rtsp") {
-					if admitted, why := s.admitLive(r.Context(), p.Name, req.Path); !admitted {
-						s.Log.Info("live stream refused", "user", p.Name, "path", req.Path, "reason", why)
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-				}
-				// Who watched what is in the audit log.
-				s.auditVideo(r.Context(), p, req.Action, req.Path, req.Query, req.IP)
-				// MediaMTX closes the stream when the session would end
-				// by itself; the server closes it sooner if the viewer's
-				// access ends (video_revoke.go).
-				var exp *time.Time
-				if p.Token != "" {
-					exp = s.mediaExpiry(r.Context(), p.Token)
-					if req.Action == "read" {
-						s.noteVideo(req.ID, p.Token, req.Path)
-					}
-				}
+			// The server serves recorded video itself (AllowVideo), so
+			// MediaMTX asks only about live video now; playback is
+			// answered the same way all the same.
+			exp, err := s.allowVideo(r.Context(), videoRequest{
+				Action: req.Action, Path: req.Path, Query: req.Query, IP: req.IP,
+				User: req.User, Password: req.Password, Token: req.Token,
+				ID: req.ID, Protocol: req.Protocol,
+			})
+			if err == nil {
 				writeJSON(w, http.StatusOK, map[string]any{"expireAt": exp})
 				return
 			}

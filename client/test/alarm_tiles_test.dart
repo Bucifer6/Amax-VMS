@@ -283,7 +283,7 @@ void main() {
       board.apply(alarmEv('alarm.started', 1, 4, 'input'));
       await tester.pumpAndSettle();
       expect(views.current.alarms[1]!.alarmId, 4);
-      expect(find.textContaining('tile:cam1_'), findsOneWidget);
+      expect(find.textContaining('full:cam1_'), findsOneWidget);
       await tester.pump(kDoubleTapTimeout);
       final overlay = find.byType(TileAlarmOverlay);
       expect(overlay, findsOneWidget);

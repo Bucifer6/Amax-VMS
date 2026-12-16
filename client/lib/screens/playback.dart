@@ -17,16 +17,20 @@ import '../state/timeline.dart';
 import '../ui/bookmarks.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/incident_dialogs.dart';
+import '../ui/keyboard.dart' show KeyFocusNode;
 import '../ui/widgets.dart';
 import '../ui/zoom.dart';
 import '../video/playback_proxy.dart';
 import '../ui/privacy.dart';
 import 'day_timeline.dart';
+import 'playback_controls.dart';
 
 export 'day_timeline.dart';
+export 'playback_controls.dart';
 
-/// Recorded video for one camera: pick a day, see what was recorded, and
-/// play from any moment.
+/// Recorded video for one camera: see what was recorded over any stretch
+/// from a month to a few seconds, and play from any moment, at speeds
+/// from a quarter to 16 times, a frame at a time while paused.
 class PlaybackPage extends StatefulWidget {
   const PlaybackPage({
     super.key,
@@ -49,7 +53,14 @@ class PlaybackPage extends StatefulWidget {
     this.privacy = const [],
     this.turn = 0,
     this.incidents,
+    this.retentionDays = 0,
   });
+
+  /// How many days this camera's recordings are kept, by its own setting
+  /// ([Camera.retentionDays]); 0 goes by the server's
+  /// ([MediaInfo.retentionDays]). Earlier time is hatched on the
+  /// timeline.
+  final int retentionDays;
 
   /// Where clips, bookmarks and exports of this camera are added to
   /// incidents; null leaves out Add to incident. Only for operators, and
@@ -112,22 +123,59 @@ class _PlaybackPageState extends State<PlaybackPage> {
   PlaybackProxy? _proxy;
   final _subs = <StreamSubscription<Object?>>[];
 
-  // The local day, also when the moment to start at came as a UTC time
-  // (such as the start of a recorded span).
-  late DateTime _day = (widget.startAt ?? DateTime.now()).toLocal();
-  late DateTime? _seek = widget.startAt;
+  /// The player's own keyboard focus: the playback keys work while it has
+  /// it (see [PlaybackKeys]). Clicking the video gives it the keyboard.
+  final _keys = FocusNode(debugLabel: 'Recording player');
+
+  /// The server's clock, which recorded times are read on: its time zone
+  /// when it says (servers after 0.19.1), else this device's. A server
+  /// that knows its zone only as "Local" gives no name to show.
+  late final ClockZone _zone =
+      ClockZone.parse(
+        widget.media.posixTz,
+        name: widget.media.timeZone == 'Local' ? '' : widget.media.timeZone,
+      ) ??
+      ClockZone.local;
+
+  /// What the timeline shows: any stretch from 10 seconds to 31 days.
+  late TimelineView _view;
+  bool _started = false;
+
+  /// The whole days the recordings, activity and bookmarks below cover
+  /// (see [loadRange]); null until the first load.
+  TimelineView? _loaded;
   List<RecordingSpan> _spans = const [];
   CameraActivity _activity = const CameraActivity();
 
-  /// The day's timeline, shared by the bar, the key and Previous and
-  /// Next event.
+  /// The timeline, shared by the bar, the key and Previous and Next
+  /// event.
   final _timeline = TimelineCache();
   List<Bookmark> _bookmarks = const [];
-  TimelineZoom _zoom = TimelineZoom.day;
 
-  /// The clip to export, set from the playhead.
+  /// The bookmark picked in the Bookmarks sheet, drawn larger.
+  int? _highlight;
+
+  /// The clip to export, set from the playhead or by dragging its flags.
   DateTime? _markIn, _markOut;
-  bool _loading = true;
+
+  /// A load the page waits on, such as the first: the video shows a
+  /// spinner. [_fetching] is a load for a panned or zoomed timeline,
+  /// while what plays goes on.
+  bool _loading = true, _fetching = false;
+
+  /// The moment a load the page waits on plays from, for "Loading
+  /// 02:51:56…".
+  late DateTime? _pending = _firstMoment;
+
+  /// Where the page first plays from: a little before the moment asked
+  /// for, to see what led up to it; a tile's recordings start at the
+  /// moment itself. Null plays the latest recording.
+  DateTime? get _firstMoment {
+    final seek = widget.startAt;
+    if (seek == null || widget.embedded) return seek;
+    return seek.subtract(const Duration(seconds: 10));
+  }
+
   String? _error;
 
   /// The moment the current clip starts; the player's position adds to it.
@@ -135,12 +183,21 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Duration _clipLength = Duration.zero;
   Duration _position = Duration.zero;
   bool _playing = false;
+  double _speed = 1;
 
   DateTime? get _now => _clipStart?.add(_position);
 
-  /// Counts day loads, so an older day's answer that comes late is
-  /// dropped instead of drawn over the day now picked.
-  int _dayRun = 0;
+  /// Counts loads, so an older answer that comes late is dropped instead
+  /// of drawn over the time now shown.
+  int _run = 0;
+
+  /// The step between the marks on the ruler as drawn, which Page Up
+  /// and Page Down move by; null until the timeline is laid out.
+  Duration? _markStep;
+
+  /// Waits for the user to stop panning or zooming before loading.
+  Timer? _settle;
+  static const _settleTime = Duration(milliseconds: 300);
 
   @override
   void initState() {
@@ -148,9 +205,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _subs.add(
       _player.stream.position.listen((p) {
         if (!mounted) return;
+        final before = _now;
         setState(() => _position = p);
         final now = _now;
-        if (now != null) widget.onPosition?.call(now);
+        if (now == null) return;
+        widget.onPosition?.call(now);
+        // The timeline turns the page as the playhead plays off its end,
+        // but stays where the user moved it while it is out of sight.
+        if (before != null &&
+            _view.contains(before) &&
+            !now.isBefore(_view.to)) {
+          _show(_view.following(now));
+        }
       }),
     );
     _subs.add(
@@ -164,113 +230,242 @@ class _PlaybackPageState extends State<PlaybackPage> {
         if (done && start != null) _play(start.add(_clipLength));
       }),
     );
+    // The playback keys work at once in a tile's recordings too, unless
+    // a button or text box already has the keyboard.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final had = FocusManager.instance.primaryFocus;
+      if (mounted && (had == null || had is KeyFocusNode)) {
+        _keys.requestFocus();
+      }
+    });
     PlaybackProxy.start(widget.client, widget.media.playbackPort).then((p) {
       if (!mounted) {
         p.close();
         return;
       }
       _proxy = p;
-      _loadDay();
+      final first = _firstMoment;
+      _load(
+        loadRange(_view, zone: _zone),
+        play: first,
+        latest: first == null,
+      );
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    // Open in tile asks for a minute around the moment; a search result
+    // for the stretch it covers. Otherwise the whole day.
+    final at = widget.startAt;
+    _view =
+        PlaybackStart.of(context)?.viewFor(at) ??
+        TimelineView.day(at ?? DateTime.now(), zone: _zone);
+  }
+
+  @override
   void dispose() {
+    _settle?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
     _player.dispose();
     _proxy?.close();
+    _keys.dispose();
     super.dispose();
   }
 
-  Future<void> _loadDay() async {
-    final run = ++_dayRun;
+  /// When the oldest recording kept starts, by the camera's own setting
+  /// or else the server's; null when recordings are kept until the disk
+  /// is full.
+  DateTime? get _keptFrom {
+    final days = widget.retentionDays > 0
+        ? widget.retentionDays
+        : widget.media.retentionDays;
+    return days > 0 ? DateTime.now().subtract(Duration(days: days)) : null;
+  }
+
+  /// Loads the recordings, activity and bookmarks of [range]. Then plays
+  /// from [play], or with [latest] from the most recent recording in it,
+  /// as a day picked does; without either, what plays goes on.
+  Future<void> _load(
+    TimelineView range, {
+    DateTime? play,
+    bool latest = false,
+  }) async {
+    final run = ++_run;
+    _settle?.cancel();
+    final waits = play != null || latest;
     setState(() {
-      _loading = true;
+      if (waits) {
+        _loading = true;
+        _pending = play;
+      } else {
+        _fetching = true;
+      }
       _error = null;
     });
-    final (from, to) = dayBounds(_day);
     try {
       final spans = await widget.client.recordings(
         widget.media.playbackPort,
         widget.stream.path,
-        from,
-        to,
+        range.from,
+        range.to,
       );
-      final activity = await loadTimelineActivity(
-        from,
-        to,
+      final activity = await loadActivityInPieces(
+        range.from,
+        range.to,
         activity: widget.loadActivity,
         alarms: widget.loadAlarms,
         recordMode: widget.recordMode,
       );
-      var marks = const <Bookmark>[];
-      try {
-        marks =
-            await widget.bookmarks?.bookmarks(
-              cameraId: widget.stream.cameraId,
-              after: from,
-              before: to,
-              limit: 1000,
-            ) ??
-            const [];
-      } catch (_) {}
-      if (!mounted || run != _dayRun) return;
+      final marks = await _bookmarksIn(range);
+      if (!mounted || run != _run) return;
       setState(() {
         _spans = spans;
         _activity = activity;
-        _bookmarks = marks;
-        _loading = false;
+        _bookmarks = marks ?? const [];
+        _loaded = range;
+        _loading = _fetching = false;
+        _pending = null;
       });
-      final seek = _seek;
-      _seek = null;
-      if (seek != null && spans.isNotEmpty) {
-        // A little before the moment asked for, to see what led up to it.
-        _play(
-          widget.embedded ? seek : seek.subtract(const Duration(seconds: 10)),
-        );
-      } else if (spans.isNotEmpty) {
-        // Start at the most recent recording of the day, a minute before its end.
+      if (play != null) {
+        await _start(play);
+      } else if (latest) {
+        if (spans.isEmpty) {
+          await _player.stop();
+          if (mounted && run == _run) setState(() => _clipStart = null);
+          return;
+        }
+        // The most recent recording, a minute before its end.
         final last = spans.last;
         final t = last.end.subtract(const Duration(minutes: 1));
-        _play(t.isBefore(last.start) ? last.start : t);
-      } else {
-        await _player.stop();
-        if (mounted && run == _dayRun) setState(() => _clipStart = null);
+        await _play(t.isBefore(last.start) ? last.start : t);
       }
     } catch (e) {
-      if (mounted && run == _dayRun) {
+      if (mounted && run == _run) {
         setState(() {
-          _loading = false;
+          _loading = _fetching = false;
+          _pending = null;
           _error = errorText(e);
         });
       }
     }
   }
 
-  /// Loads the day's activity again after it couldn't be loaded, without
+  /// This camera's bookmarks in [range]; null when they can't be read.
+  Future<List<Bookmark>?> _bookmarksIn(TimelineView range) async {
+    final src = widget.bookmarks;
+    if (src == null) return const [];
+    try {
+      return await src.bookmarks(
+        cameraId: widget.stream.cameraId,
+        after: range.from,
+        before: range.to,
+        limit: 1000,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Loads again after a load failed.
+  void _retry() {
+    final now = _now;
+    if (now != null) {
+      _load(loadRange(_view, zone: _zone));
+    } else {
+      _load(loadRange(_view, zone: _zone), latest: true);
+    }
+  }
+
+  /// Shows [v] on the timeline, and loads what it shows once the user
+  /// stops moving it, unless that is loaded already.
+  void _show(TimelineView v) {
+    if (v != _view) setState(() => _view = v);
+    _settle?.cancel();
+    if (rangeCovers(_loaded, v)) return;
+    _settle = Timer(_settleTime, _settled);
+  }
+
+  /// Loads what the timeline shows once it has stopped moving. While a
+  /// load that will play is under way, such as the first or Open in
+  /// tile's, it waits for that load to finish: a load in its place would
+  /// drop what it was to play.
+  void _settled() {
+    if (!mounted) return;
+    switch (settledLoad(_loaded, _view, waiting: _loading)) {
+      case SettledLoad.none:
+        break;
+      case SettledLoad.later:
+        _settle = Timer(_settleTime, _settled);
+      case SettledLoad.now:
+        _load(loadRange(_view, zone: _zone));
+    }
+  }
+
+  /// Zooms in (1) or out (-1) around the playhead, or the middle when it
+  /// is out of sight.
+  void _zoom(int steps) =>
+      _zoomTo(_view.zoomed(steps > 0 ? 0.5 : 2.0, around: _zoomAround()));
+
+  void _zoomTo(TimelineView v) => _show(v.limited(now: DateTime.now()));
+
+  DateTime? _zoomAround() {
+    final now = _now;
+    return now != null && _view.contains(now) ? now : null;
+  }
+
+  /// Loads the activity again after it couldn't be loaded, without
   /// stopping what plays.
   Future<void> _reloadActivity() async {
-    final run = _dayRun;
-    final (from, to) = dayBounds(_day);
-    final activity = await loadTimelineActivity(
-      from,
-      to,
+    final run = _run;
+    final range = _loaded;
+    if (range == null) return;
+    final activity = await loadActivityInPieces(
+      range.from,
+      range.to,
       activity: widget.loadActivity,
       alarms: widget.loadAlarms,
       recordMode: widget.recordMode,
     );
-    if (mounted && run == _dayRun) setState(() => _activity = activity);
+    if (mounted && run == _run) setState(() => _activity = activity);
   }
 
+  /// Plays from [t]: the timeline moves to show it, and the days around
+  /// it are loaded first when they aren't.
   Future<void> _play(DateTime t) async {
+    final shown = _view.contains(t) ? _view : _view.following(t);
+    if (shown != _view) setState(() => _view = shown);
+    final loaded = _loaded;
+    if (loaded == null || !loaded.contains(t)) {
+      await _load(loadRange(_view, zone: _zone), play: t);
+      return;
+    }
+    _show(_view);
+    await _start(t);
+  }
+
+  /// Opens the recording at [t], or the next one after it, from the
+  /// days loaded.
+  Future<void> _start(DateTime t) async {
     final proxy = _proxy;
+    if (proxy == null) return;
     final from = playableFrom(_spans, t);
-    if (proxy == null || from == null) {
-      if (_spans.isNotEmpty && from == null) {
-        _snack('Nothing was recorded after that time on this day.');
+    if (from == null) {
+      // Nothing more in the days loaded: the next recording after them.
+      final next = await _later(t);
+      if (!mounted) return;
+      if (next == null) {
+        if (_spans.isNotEmpty || _clipStart != null) {
+          _snack('Nothing was recorded after that time.');
+        }
+        return;
       }
+      await _play(next);
       return;
     }
     final length = clipLength(_spans, from);
@@ -287,7 +482,117 @@ class _PlaybackPageState extends State<PlaybackPage> {
       length,
     );
     await _player.open(Media(proxy.local(url).toString()));
+    if (_speed != 1) await _player.setRate(_speed);
   }
+
+  /// The start of the first recording after [t], looking past the days
+  /// loaded up to now; null when there is none.
+  Future<DateTime?> _later(DateTime t) async {
+    final loaded = _loaded;
+    final now = DateTime.now();
+    final from = loaded == null || loaded.to.isBefore(t) ? t : loaded.to;
+    if (!from.isBefore(now)) return null;
+    try {
+      final spans = await widget.client.recordings(
+        widget.media.playbackPort,
+        widget.stream.path,
+        from,
+        now,
+      );
+      final all = [..._spans, ...spans]
+        ..sort((a, b) => a.start.compareTo(b.start));
+      return playableFrom(all, t.isBefore(from) ? from : t);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Next recording: over the gap after the one playing, looking past
+  /// the days loaded.
+  Future<void> _nextRecording() async {
+    final now = _now;
+    if (now == null) return;
+    var next = nextRecording(_spans, now);
+    if (next == null) {
+      final loaded = _loaded;
+      final today = DateTime.now();
+      if (loaded != null && loaded.to.isBefore(today)) {
+        try {
+          final more = await widget.client.recordings(
+            widget.media.playbackPort,
+            widget.stream.path,
+            loaded.to,
+            today,
+          );
+          next = nextRecording([..._spans, ...more], now);
+        } catch (_) {}
+      }
+    }
+    if (!mounted) return;
+    if (next == null) return _snack('There is no later recording.');
+    await _play(next);
+  }
+
+  /// Previous recording: the start of the one playing, or over the gap
+  /// to the one before, looking before the days loaded.
+  Future<void> _previousRecording() async {
+    final now = _now;
+    if (now == null) return;
+    var back = previousRecording(_spans, now);
+    final loaded = _loaded;
+    final kept = _keptFrom;
+    if (back == null &&
+        loaded != null &&
+        (kept == null || loaded.from.isAfter(kept))) {
+      // A month before is as far as one press looks.
+      var from = loaded.from.subtract(const Duration(days: 31));
+      if (kept != null && from.isBefore(kept)) from = kept;
+      try {
+        final more = await widget.client.recordings(
+          widget.media.playbackPort,
+          widget.stream.path,
+          from,
+          loaded.from,
+        );
+        back = previousRecording([...more, ..._spans], now);
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (back == null) return _snack('There is no earlier recording.');
+    await _play(back);
+  }
+
+  void _skip(Duration by) {
+    final now = _now;
+    if (now != null) _play(now.add(by));
+  }
+
+  /// Steps one frame, only while paused: mpv's frame-step and
+  /// frame-back-step.
+  Future<void> _frame(bool forward) async {
+    if (_clipStart == null) return;
+    if (_playing) return _snack('Pause to step one frame at a time.');
+    final p = _player.platform;
+    if (p is NativePlayer) {
+      await p.command([forward ? 'frame-step' : 'frame-back-step']);
+    }
+  }
+
+  void _setSpeed(double speed) {
+    if (speed == _speed) return;
+    setState(() => _speed = speed);
+    _player.setRate(speed);
+  }
+
+  void _setStart(DateTime now) => setState(() {
+    _markIn = now;
+    if (_markOut != null && !_markOut!.isAfter(now)) _markOut = null;
+  });
+
+  void _setEnd(DateTime now) => setState(() {
+    _markOut = now;
+    if (_markIn != null && !_markIn!.isBefore(now)) _markIn = null;
+  });
 
   Widget _exportBar(BuildContext context, DateTime? now) {
     final a = _markIn, b = _markOut;
@@ -300,9 +605,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   'incident.';
       }
       if (a == null || b == null) {
-        return a != null ? 'Starts ${clock(a)}' : 'Ends ${clock(b!)}';
+        return a != null
+            ? 'Starts ${clock(a, zone: _zone)}'
+            : 'Ends ${clock(b!, zone: _zone)}';
       }
-      return '${clock(a)} to ${clock(b)} (${formatLength(b.difference(a))})';
+      return '${clock(a, zone: _zone)} to ${clock(b, zone: _zone)} '
+          '(${formatLength(b.difference(a))})';
     }
 
     return Wrap(
@@ -310,29 +618,21 @@ class _PlaybackPageState extends State<PlaybackPage> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        OutlinedButton.icon(
-          onPressed: now == null
-              ? null
-              : () => setState(() {
-                  _markIn = now;
-                  if (_markOut != null && !_markOut!.isAfter(now)) {
-                    _markOut = null;
-                  }
-                }),
-          icon: const Icon(Icons.first_page),
-          label: const Text('Set start'),
+        Tooltip(
+          message: 'Start the clip at the playhead ([)',
+          child: OutlinedButton.icon(
+            onPressed: now == null ? null : () => _setStart(now),
+            icon: const Icon(Icons.first_page),
+            label: const Text('Set start'),
+          ),
         ),
-        OutlinedButton.icon(
-          onPressed: now == null
-              ? null
-              : () => setState(() {
-                  _markOut = now;
-                  if (_markIn != null && !_markIn!.isBefore(now)) {
-                    _markIn = null;
-                  }
-                }),
-          icon: const Icon(Icons.last_page),
-          label: const Text('Set end'),
+        Tooltip(
+          message: 'End the clip at the playhead (])',
+          child: OutlinedButton.icon(
+            onPressed: now == null ? null : () => _setEnd(now),
+            icon: const Icon(Icons.last_page),
+            label: const Text('Set end'),
+          ),
         ),
         Text(
           describe(),
@@ -404,18 +704,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
   );
 
   Future<void> _reloadBookmarks() async {
-    final src = widget.bookmarks;
-    if (src == null) return;
-    final (from, to) = dayBounds(_day);
-    try {
-      final marks = await src.bookmarks(
-        cameraId: widget.stream.cameraId,
-        after: from,
-        before: to,
-        limit: 1000,
-      );
-      if (mounted) setState(() => _bookmarks = marks);
-    } catch (_) {}
+    final range = _loaded;
+    if (widget.bookmarks == null || range == null) return;
+    final marks = await _bookmarksIn(range);
+    if (mounted && marks != null && range == _loaded) {
+      setState(() => _bookmarks = marks);
+    }
   }
 
   /// Bookmarks the marked clip if both ends are set, else the playhead.
@@ -425,7 +719,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final (start, end) = a != null && b != null ? (a, b) : (now, null);
     final note = await showDialog<String>(
       context: context,
-      builder: (_) => BookmarkNoteDialog(when: bookmarkWhen(start, end)),
+      builder: (_) =>
+          BookmarkNoteDialog(when: bookmarkWhen(start, end, zone: _zone)),
     );
     if (note == null || !mounted) return;
     try {
@@ -454,6 +749,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           ),
           child: BookmarkList(
             bookmarks: _bookmarks,
+            zone: _zone,
             onOpen: (b) => Navigator.pop(context, b),
             onAddToIncident: widget.incidents == null
                 ? null
@@ -463,7 +759,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
                   },
             canRemove: _canRemove,
             onRemove: (b) async {
-              if (!await confirmRemoveBookmark(context, b)) return;
+              if (!await confirmRemoveBookmark(context, b, zone: _zone)) {
+                return;
+              }
               if (!context.mounted) return;
               try {
                 // Someone else's bookmark asks for the password again on
@@ -494,7 +792,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ),
       ),
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
+      // Drawn larger, with its note, and played from just before it.
+      setState(() => _highlight = picked.id);
       _play(picked.start.subtract(const Duration(seconds: 5)));
     }
   }
@@ -502,50 +802,125 @@ class _PlaybackPageState extends State<PlaybackPage> {
   void _snack(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
+  /// The day the timeline's middle is in, on the server's clock.
+  DateTime get _shownDay {
+    final l = _zone.wall(_view.centre);
+    return DateTime(l.year, l.month, l.day);
+  }
+
   Future<void> _pickDay() async {
-    final today = DateTime.now();
-    final keep = widget.media.retentionDays > 0
-        ? widget.media.retentionDays
-        : 365;
-    final first = today.subtract(Duration(days: keep));
+    final today = _zone.wall(DateTime.now());
+    final kept = _keptFrom;
+    final first = kept == null
+        ? DateTime(today.year, today.month, today.day - 365)
+        : _zone.wall(kept);
+    final last = DateTime(today.year, today.month, today.day);
+    var shown = _shownDay;
+    if (shown.isAfter(last)) shown = last;
+    // An alarm older than the recordings kept still opens on its day.
+    var firstDay = DateTime(first.year, first.month, first.day);
+    if (shown.isBefore(firstDay)) firstDay = shown;
     final picked = await showDatePicker(
       context: context,
-      initialDate: _day,
-      // An alarm older than the recordings kept still opens on its day.
-      firstDate: _day.isBefore(first) ? _day : first,
-      lastDate: today,
+      initialDate: shown,
+      firstDate: firstDay,
+      lastDate: last,
     );
-    if (picked != null && mounted) {
-      setState(() => _day = picked);
-      _loadDay();
-    }
+    if (picked != null && mounted) _goDay(picked);
   }
 
   void _shiftDay(int days) {
-    final next = DateTime(_day.year, _day.month, _day.day + days);
-    if (next.isAfter(DateTime.now())) return;
-    setState(() => _day = next);
-    _loadDay();
+    final l = _shownDay;
+    final next = DateTime(l.year, l.month, l.day + days);
+    if (_zone.at(next.year, next.month, next.day).isAfter(DateTime.now())) {
+      return;
+    }
+    _goDay(next);
   }
 
-  /// This camera's alarms as the app hears of them, while the day shown
-  /// is today; null for other days, which don't change.
+  /// Shows the whole of [day] (a date on the server's clock) and plays
+  /// its most recent recording.
+  void _goDay(DateTime day) {
+    final start = _zone.at(day.year, day.month, day.day);
+    setState(() {
+      _view = TimelineView.day(start, zone: _zone);
+      _highlight = null;
+    });
+    _load(loadRange(_view, zone: _zone), latest: true);
+  }
+
+  /// This camera's alarms as the app hears of them, while the time loaded
+  /// takes in now; null for other times, which don't change.
   List<Alarm>? _live() {
     final live = widget.liveAlarms;
-    if (live == null) return null;
-    final (from, to) = dayBounds(_day);
+    final range = _loaded;
+    if (live == null || range == null) return null;
     final now = DateTime.now();
-    return now.isBefore(from) || !now.isBefore(to) ? null : live();
+    return now.isBefore(range.from) || !now.isBefore(range.to) ? null : live();
   }
 
+  TimelineView get _range => _loaded ?? loadRange(_view, zone: _zone);
+
   TimelineModel _model(List<Alarm>? live) {
-    final (from, to) = dayBounds(_day);
+    final r = _range;
     return _timeline.model(
-      from: from,
-      to: to,
+      from: r.from,
+      to: r.to,
       recordings: _spans,
       activity: _activity,
       live: live,
+    );
+  }
+
+  /// The date over the ruler, which is also the day picker, with Previous
+  /// and Next day beside it.
+  Widget _dateRow(BuildContext context) {
+    final theme = Theme.of(context);
+    final d = _shownDay;
+    final lastDay = _zone
+        .at(d.year, d.month, d.day + 1)
+        .isAfter(DateTime.now());
+    final header = dateHeader(_view, zone: _zone);
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        IconButton(
+          tooltip: 'Previous day',
+          icon: const Icon(Icons.chevron_left),
+          onPressed: () => _shiftDay(-1),
+        ),
+        Semantics(
+          label: '$header. Pick a day',
+          button: true,
+          excludeSemantics: true,
+          child: TextButton(onPressed: _pickDay, child: Text(header)),
+        ),
+        IconButton(
+          tooltip: 'Next day',
+          icon: const Icon(Icons.chevron_right),
+          onPressed: lastDay ? null : () => _shiftDay(1),
+        ),
+        if (_fetching)
+          Semantics(
+            label: 'Loading this part of the timeline',
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8),
+              child: SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          )
+        else if (_error != null && _clipStart != null) ...[
+          Icon(Icons.error_outline, size: 18, color: theme.colorScheme.error),
+          const SizedBox(width: 4),
+          Text(
+            'This part of the timeline couldn\'t be loaded.',
+            style: theme.textTheme.bodySmall,
+          ),
+          TextButton(onPressed: _retry, child: const Text('Try again')),
+        ],
+      ],
     );
   }
 
@@ -555,19 +930,33 @@ class _PlaybackPageState extends State<PlaybackPage> {
     Widget build(BuildContext context) {
       final live = _live();
       final model = _model(live);
+      final now = DateTime.now();
+      final kept = _keptFrom;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           DayTimeline(
-            day: _day,
+            day: _range.from,
             spans: _spans,
             activity: _activity,
             live: live,
             cache: _timeline,
             bookmarks: _bookmarks,
             playhead: _now,
-            zoom: _zoom,
+            loaded: _range,
+            view: _view,
+            onView: _show,
+            zone: _zone,
+            keptFrom: kept,
             selection: (_markIn, _markOut),
+            onSelection: widget.canExport
+                ? (s) => setState(() {
+                    _markIn = s.$1;
+                    _markOut = s.$2;
+                  })
+                : null,
+            highlight: _highlight,
+            onStep: (s) => _markStep = s,
             onPick: _play,
           ),
           const SizedBox(height: 8),
@@ -582,14 +971,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
                 position: () => _now,
                 onJump: _play,
               ),
-              SegmentedButton<TimelineZoom>(
-                showSelectedIcon: false,
-                segments: [
-                  for (final z in TimelineZoom.values)
-                    ButtonSegment(value: z, label: Text(z.label)),
-                ],
-                selected: {_zoom},
-                onSelectionChanged: (s) => setState(() => _zoom = s.first),
+              ZoomControls(
+                view: _view,
+                onZoom: _zoom,
+                onSpan: (s) =>
+                    _zoomTo(_view.withSpan(s, around: _zoomAround())),
               ),
             ],
           ),
@@ -598,6 +984,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
             model: model,
             bookmarks: widget.bookmarks != null,
             onRetry: _reloadActivity,
+            future: _view.to.isAfter(now),
+            beforeKept: kept != null && _view.from.isBefore(kept),
           ),
         ],
       );
@@ -612,150 +1000,198 @@ class _PlaybackPageState extends State<PlaybackPage> {
           );
   }
 
+  /// What shows over the video while there is nothing to play.
+  Widget? _overlay() {
+    if (_loading) {
+      final at = _pending;
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            if (at != null) ...[
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(
+                  loadingText(widget.title, at, zone: _zone),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+    if (_clipStart != null) return null;
+    final error = _error;
+    if (error != null) return _Message(error, onRetry: _retry);
+    if (_loaded != null && _spans.isEmpty) {
+      return _Message(
+        _range.span > const Duration(hours: 25)
+            ? 'Nothing was recorded on these days.'
+            : 'Nothing was recorded on this day.',
+      );
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = _now;
-    final loc = MaterialLocalizations.of(context);
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: widget.embedded
-          ? null
-          : AppBar(title: Text('${widget.title}: recordings')),
-      body: LayoutBuilder(
-        builder: (context, box) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ZoomableVideo(
-                    child: TurnedVideo(
-                      turn: widget.turn,
-                      width: widget.stream.width,
-                      height: widget.stream.height,
-                      zones: widget.privacy,
-                      video: Video(
-                        controller: _video,
-                        controls: NoVideoControls,
-                      ),
-                    ),
-                  ),
-                  if (_loading)
-                    const Center(child: CircularProgressIndicator())
-                  else if (_error != null)
-                    _Message(_error!, onRetry: _loadDay)
-                  else if (_spans.isEmpty)
-                    const _Message('Nothing was recorded on this day.'),
-                ],
-              ),
-            ),
-            Material(
-              color: Theme.of(context).colorScheme.surface,
-              // At most 60% of the page, so large text and the timeline's key
-              // scroll rather than push the video out.
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: box.maxHeight * 0.6),
-                child: SingleChildScrollView(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            IconButton(
-                              tooltip: 'Previous day',
-                              icon: const Icon(Icons.chevron_left),
-                              onPressed: () => _shiftDay(-1),
-                            ),
-                            TextButton(
-                              onPressed: _pickDay,
-                              child: Text(loc.formatMediumDate(_day)),
-                            ),
-                            IconButton(
-                              tooltip: 'Next day',
-                              icon: const Icon(Icons.chevron_right),
-                              onPressed: () => _shiftDay(1),
-                            ),
-                            const Spacer(),
-                            IconButton(
-                              tooltip: 'Back 30 seconds',
-                              icon: const Icon(Icons.replay_30),
-                              onPressed: now == null
-                                  ? null
-                                  : () => _play(
-                                      now.subtract(const Duration(seconds: 30)),
-                                    ),
-                            ),
-                            IconButton.filled(
-                              tooltip: _playing ? 'Pause' : 'Play',
-                              icon: Icon(
-                                _playing ? Icons.pause : Icons.play_arrow,
-                              ),
-                              onPressed: _clipStart == null
-                                  ? null
-                                  : _player.playOrPause,
-                            ),
-                            IconButton(
-                              tooltip: 'Forward 30 seconds',
-                              icon: const Icon(Icons.forward_30),
-                              onPressed: now == null
-                                  ? null
-                                  : () => _play(
-                                      now.add(const Duration(seconds: 30)),
-                                    ),
-                            ),
-                            const Spacer(),
-                            SizedBox(
-                              width: 90,
-                              child: Text(
-                                now == null ? '--:--:--' : clock(now),
-                                textAlign: TextAlign.end,
-                                style: const TextStyle(
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
+    final ready = _clipStart != null;
+    final overlay = _overlay();
+    final theme = Theme.of(context);
+    return PlaybackKeys(
+      player: _keys,
+      onPlayPause: ready ? _player.playOrPause : null,
+      onSkip: ready ? _skip : null,
+      onFrame: ready ? _frame : null,
+      onSpeed: ready ? (steps) => _setSpeed(stepSpeed(_speed, steps)) : null,
+      onPage: ready
+          ? (steps) => _skip((_markStep ?? pageStep(_view)) * steps)
+          : null,
+      onZoom: _zoom,
+      onClipStart: widget.canExport && ready ? () => _setStart(_now!) : null,
+      onClipEnd: widget.canExport && ready ? () => _setEnd(_now!) : null,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        appBar: widget.embedded
+            ? null
+            : AppBar(title: Text('${widget.title}: recordings')),
+        body: LayoutBuilder(
+          builder: (context, box) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Focus(
+                  focusNode: _keys,
+                  autofocus: true,
+                  onFocusChange: (_) => setState(() {}),
+                  child: Semantics(
+                    label: 'Recording of ${widget.title}',
+                    hint:
+                        'Space plays or pauses. Left and Right move 5 '
+                        'seconds.',
+                    child: Listener(
+                      // Clicking the video gives the playback keys to it.
+                      onPointerDown: (_) => _keys.requestFocus(),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ZoomableVideo(
+                            child: TurnedVideo(
+                              turn: widget.turn,
+                              width: widget.stream.width,
+                              height: widget.stream.height,
+                              zones: widget.privacy,
+                              video: Video(
+                                controller: _video,
+                                controls: NoVideoControls,
                               ),
                             ),
-                          ],
-                        ),
-                        _timelineArea(context),
-                        if (widget.bookmarks != null) ...[
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              if (widget.canExport)
-                                OutlinedButton.icon(
-                                  onPressed: now == null
-                                      ? null
-                                      : () => _addBookmark(now),
-                                  icon: const Icon(Icons.bookmark_add_outlined),
-                                  label: Text(
-                                    _markIn != null && _markOut != null
-                                        ? 'Bookmark the clip'
-                                        : 'Add bookmark',
+                          ),
+                          ?overlay,
+                          if (_keys.hasFocus)
+                            IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                    color: theme.colorScheme.primary,
+                                    width: 2,
                                   ),
                                 ),
-                              TextButton.icon(
-                                onPressed: _showBookmarks,
-                                icon: const Icon(Icons.bookmarks_outlined),
-                                label: Text('Bookmarks (${_bookmarks.length})'),
                               ),
-                            ],
-                          ),
+                            ),
                         ],
-                        if (widget.canExport) ...[
-                          const SizedBox(height: 8),
-                          _exportBar(context, now),
-                        ],
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
+              Material(
+                color: theme.colorScheme.surface,
+                // At most 60% of the page, so large text and the
+                // timeline's key scroll rather than push the video out.
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: box.maxHeight * 0.6),
+                  child: SingleChildScrollView(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              _dateRow(context),
+                              PlaybackClock(at: now, zone: _zone),
+                            ],
+                          ),
+                          Center(
+                            child: PlaybackControls(
+                              playing: _playing,
+                              ready: ready,
+                              speed: _speed,
+                              onPlayPause: _player.playOrPause,
+                              onSkip: _skip,
+                              onFrame: _frame,
+                              onSpeed: _setSpeed,
+                              onPreviousRecording: _previousRecording,
+                              onNextRecording: _nextRecording,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          _timelineArea(context),
+                          if (widget.bookmarks != null) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                if (widget.canExport)
+                                  OutlinedButton.icon(
+                                    onPressed: now == null
+                                        ? null
+                                        : () => _addBookmark(now),
+                                    icon: const Icon(
+                                      Icons.bookmark_add_outlined,
+                                    ),
+                                    label: Text(
+                                      _markIn != null && _markOut != null
+                                          ? 'Bookmark the clip'
+                                          : 'Add bookmark',
+                                    ),
+                                  ),
+                                TextButton.icon(
+                                  onPressed: _showBookmarks,
+                                  icon: const Icon(Icons.bookmarks_outlined),
+                                  label: Text(
+                                    'Bookmarks (${_bookmarks.length})',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (widget.canExport) ...[
+                            const SizedBox(height: 8),
+                            _exportBar(context, now),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

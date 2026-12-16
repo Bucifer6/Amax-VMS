@@ -253,13 +253,13 @@ func RemoveUnreadable(dir string, c UnreadableCheck) (UnreadableResult, error) {
 		case err != nil:
 			res.Unchecked[p] = err
 		case info.IsDir():
-			if filepath.Dir(p) == dir && pathDir.MatchString(filepath.Base(p)) {
+			if isStreamFolder(dir, p) {
 				scan(p, time.Time{})
 			}
 		case info.Mode().IsRegular():
 			start, ok := segmentStart(filepath.Base(p))
 			sub := filepath.Dir(p)
-			if ok && filepath.Dir(sub) == dir && pathDir.MatchString(filepath.Base(sub)) {
+			if ok && isStreamFolder(dir, sub) {
 				check(sub, filepath.Base(p), start, info.ModTime())
 			}
 		}
@@ -292,6 +292,17 @@ func RemoveUnreadable(dir string, c UnreadableCheck) (UnreadableResult, error) {
 	slices.Sort(res.Removed)
 	res.Removed = slices.Compact(res.Removed)
 	return res, firstErr
+}
+
+// isStreamFolder reports whether folder is a stream's folder (cam1_hi)
+// right in the recordings folder dir. It joins the two rather than
+// comparing prefixes or parent folders, so it holds when dir is the root
+// of a volume, such as E:\ or /, which filepath.Clean leaves ending in a
+// separator, and when it is a network share's root, such as \\nas\video,
+// which it leaves without one.
+func isStreamFolder(dir, folder string) bool {
+	name := filepath.Base(folder)
+	return pathDir.MatchString(name) && filepath.Join(dir, name) == filepath.Clean(folder)
 }
 
 // UncheckedRecordings is what the storage guard could not read to check.
@@ -411,6 +422,18 @@ func (m *Manager) removeUnreadable(ctx context.Context, now time.Time, policy fu
 		}
 		u.err = err
 		m.unchecked[p] = u
+	}
+	// What the recorded-video server noted while this pass ran (see
+	// NoteSkipped) was not in retry, so the pass may not have looked at
+	// it: it is kept, with when it was found, for the next pass. The
+	// server tells of a file only once every 10 minutes.
+	for p, u := range was {
+		if _, ok := m.unchecked[p]; ok {
+			continue
+		}
+		if _, tried := slices.BinarySearch(retry, p); !tried {
+			m.unchecked[p] = u
+		}
 	}
 	m.mu.Unlock()
 	if len(fresh) > 0 {

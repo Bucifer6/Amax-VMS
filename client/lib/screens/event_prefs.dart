@@ -4,6 +4,7 @@ import '../api/client.dart';
 import '../api/event_prefs.dart';
 import '../api/models.dart';
 import '../state/board.dart';
+import '../state/groups.dart';
 import '../ui/priority.dart';
 import '../ui/theme.dart';
 
@@ -392,7 +393,81 @@ class _KindRow extends StatelessWidget {
   }
 }
 
-class _CameraScope extends StatelessWidget {
+/// What the camera scope's search finds: the groups whose path, and the
+/// cameras whose name or group, hold [query], whatever its case. A
+/// group's cameras are found with it.
+({List<String> groups, List<Camera> cameras}) findInScope(
+  List<Camera> cameras,
+  String query,
+) {
+  final q = query.trim().toLowerCase();
+  bool has(String s) => s.toLowerCase().contains(q);
+  bool groupFound(String g) => has(g) || has(CameraGroup(g, const []).label);
+  final groups = {
+    for (final c in cameras)
+      if (c.group.isNotEmpty) c.group,
+  }.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  if (q.isEmpty) return (groups: groups, cameras: cameras);
+  return (
+    groups: groups.where(groupFound).toList(),
+    cameras: [
+      for (final c in cameras)
+        if (has(scopeCameraName(c)) ||
+            (c.group.isNotEmpty && groupFound(c.group)))
+          c,
+    ],
+  );
+}
+
+String scopeCameraName(Camera c) => c.name.isEmpty ? 'Camera ${c.id}' : c.name;
+
+/// [value] with every group and camera in [groups] and [cameras] picked.
+EventPrefs pickInScope(
+  EventPrefs value,
+  List<String> groups,
+  List<Camera> cameras,
+) {
+  final picked = {...value.groups, ...groups};
+  return value.copyWith(
+    groups: picked,
+    cameras: {
+      ...value.cameras,
+      for (final c in cameras)
+        if (!picked.contains(c.group)) c.id,
+    },
+  );
+}
+
+/// [value] with every group and camera in [groups] and [cameras] left
+/// out, and the rest as they were. A camera found whose group is picked
+/// takes its group out with it; that group's other cameras stay picked
+/// one by one.
+EventPrefs clearInScope(
+  EventPrefs value,
+  List<Camera> all,
+  List<String> groups,
+  List<Camera> cameras,
+) {
+  final ids = {for (final c in cameras) c.id};
+  final kept = {...value.groups}..removeAll(groups);
+  final picked = {...value.cameras}..removeAll(ids);
+  for (final g in {
+    for (final c in cameras)
+      if (kept.contains(c.group)) c.group,
+  }) {
+    kept.remove(g);
+    picked.addAll([
+      for (final c in all)
+        if (c.group == g && !ids.contains(c.id)) c.id,
+    ]);
+  }
+  return value.copyWith(groups: kept, cameras: picked);
+}
+
+/// Which cameras' events reach the user: every camera, or the groups and
+/// cameras picked, with a search that narrows the chips, and Select all
+/// and Clear for what it finds.
+class _CameraScope extends StatefulWidget {
   const _CameraScope({
     required this.value,
     required this.cameras,
@@ -404,13 +479,30 @@ class _CameraScope extends StatelessWidget {
   final ValueChanged<EventPrefs>? onChanged;
 
   @override
+  State<_CameraScope> createState() => _CameraScopeState();
+}
+
+class _CameraScopeState extends State<_CameraScope> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final edit = onChanged;
-    final groups = {
-      for (final c in cameras)
-        if (c.group.isNotEmpty) c.group,
-    }.toList()..sort();
+    final value = widget.value, cameras = widget.cameras;
+    final edit = widget.onChanged;
+    final theme = Theme.of(context);
     final all = value.allCameras;
+    final found = findInScope(cameras, _search.text);
+    // Clearing everything would mean every camera, as no pick does: the
+    // switch above says that, so Clear doesn't.
+    final cleared = clearInScope(value, cameras, found.groups, found.cameras);
+    final canClear = !cleared.allCameras && cleared != value;
+    final picked = pickInScope(value, found.groups, found.cameras);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -434,58 +526,143 @@ class _CameraScope extends StatelessWidget {
                 ),
         ),
         if (!all) ...[
-          if (groups.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          TextField(
+            controller: _search,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: 'Find a camera or group',
+              prefixIcon: const Icon(Icons.search),
+              border: const OutlineInputBorder(),
+              isDense: true,
+              suffixIcon: _search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(_search.clear),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              TextButton.icon(
+                onPressed: edit == null || picked == value
+                    ? null
+                    : () => edit(picked),
+                icon: const Icon(Icons.done_all, size: 18),
+                label: const Text('Select all'),
+              ),
+              Tooltip(
+                message: canClear || cleared == value
+                    ? ''
+                    : 'Keep one picked. With none, you hear from every '
+                          'camera.',
+                child: TextButton.icon(
+                  onPressed: edit == null || !canClear
+                      ? null
+                      : () => edit(cleared),
+                  icon: const Icon(Icons.remove_done, size: 18),
+                  label: const Text('Clear'),
+                ),
+              ),
+              if (_search.text.trim().isNotEmpty)
+                Text(
+                  'Acts on the ${found.cameras.length} '
+                  '${found.cameras.length == 1 ? 'camera' : 'cameras'} found',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+          if (found.groups.isEmpty && found.cameras.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No camera or group matches “${_search.text.trim()}”.',
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+          if (found.groups.isNotEmpty) ...[
             const SizedBox(height: 8),
-            Text('Groups', style: Theme.of(context).textTheme.labelLarge),
+            Text('Groups', style: theme.textTheme.labelLarge),
             const SizedBox(height: 4),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final g in groups)
+                for (final g in found.groups) _groupChip(g, value, edit),
+              ],
+            ),
+          ],
+          if (found.cameras.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('Cameras', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final c in found.cameras)
                   FilterChip(
-                    label: Text(g),
-                    selected: value.groups.contains(g),
-                    onSelected: edit == null
+                    label: Text(scopeCameraName(c)),
+                    tooltip: c.group.isEmpty
+                        ? null
+                        : '${CameraGroup(c.group, const []).label} '
+                              '\u203A ${scopeCameraName(c)}',
+                    selected:
+                        value.cameras.contains(c.id) ||
+                        value.groups.contains(c.group),
+                    onSelected: edit == null || value.groups.contains(c.group)
                         ? null
                         : (on) => edit(
                             value.copyWith(
-                              groups: on
-                                  ? {...value.groups, g}
-                                  : ({...value.groups}..remove(g)),
+                              cameras: on
+                                  ? {...value.cameras, c.id}
+                                  : ({...value.cameras}..remove(c.id)),
                             ),
                           ),
                   ),
               ],
             ),
           ],
-          const SizedBox(height: 12),
-          Text('Cameras', style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final c in cameras)
-                FilterChip(
-                  label: Text(c.name.isEmpty ? 'Camera ${c.id}' : c.name),
-                  selected:
-                      value.cameras.contains(c.id) ||
-                      value.groups.contains(c.group),
-                  onSelected: edit == null || value.groups.contains(c.group)
-                      ? null
-                      : (on) => edit(
-                          value.copyWith(
-                            cameras: on
-                                ? {...value.cameras, c.id}
-                                : ({...value.cameras}..remove(c.id)),
-                          ),
-                        ),
-                ),
-            ],
-          ),
         ],
       ],
+    );
+  }
+
+  /// A group's chip, with how many of its cameras are picked: all of
+  /// them when the group is.
+  Widget _groupChip(
+    String g,
+    EventPrefs value,
+    ValueChanged<EventPrefs>? edit,
+  ) {
+    final inGroup = widget.cameras.where((c) => c.group == g).toList();
+    final on = value.groups.contains(g);
+    final n = on
+        ? inGroup.length
+        : inGroup.where((c) => value.cameras.contains(c.id)).length;
+    final name = CameraGroup(g, const []).label;
+    return FilterChip(
+      label: Text(
+        '$name ($n of ${inGroup.length})',
+        semanticsLabel: '$name, $n of ${inGroup.length} cameras picked',
+      ),
+      selected: on,
+      onSelected: edit == null
+          ? null
+          : (pick) => edit(
+              value.copyWith(
+                groups: pick
+                    ? {...value.groups, g}
+                    : ({...value.groups}..remove(g)),
+              ),
+            ),
     );
   }
 }
