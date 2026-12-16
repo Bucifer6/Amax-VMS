@@ -408,7 +408,19 @@ func TestDiskUpkeepOfADiskThatHangs(t *testing.T) {
 	ut.write(ut.a.Path, "cam1_hi", time.Hour)
 	ut.write(ut.b.Path, "cam1_hi", time.Hour)
 	first := ut.d.upkeepTurn(context.Background(), ut.at, 0)
-	waitFor(t, func() bool { return !ut.status(ut.a.ID).ScannedAt.IsZero() })
+	// A's first scan now runs before its unreadable check and retention,
+	// so its scan time is set while its turn still runs: wait for the
+	// whole turn, or the next one skips A as still busy (seen on slow
+	// Windows runners).
+	waitFor(t, func() bool {
+		ut.d.mu.Lock()
+		defer ut.d.mu.Unlock()
+		wk := ut.d.work[ut.a.ID]
+		return wk != nil && !wk.busy
+	})
+	if ut.status(ut.a.ID).ScannedAt.IsZero() {
+		t.Fatal("A's first turn ended without a scan")
+	}
 	const skipped = "upkeep is still running from before"
 	for i := range 3 {
 		ut.at = ut.at.Add(scanEvery)
