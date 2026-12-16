@@ -280,6 +280,31 @@ void main() {
       );
     });
 
+    testWidgets('shades time on a disk that is not connected', (tester) async {
+      await tester.pumpWidget(
+        app(
+          DayTimeline(
+            day: day,
+            spans: recordings,
+            activity: activity,
+            unavailable: [(at(9), at(11))],
+            onPick: (_) {},
+          ),
+        ),
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(point(tester, at(10)));
+      await tester.pump();
+      expect(find.text('Disk not connected 09:00 to 11:00'), findsOneWidget);
+      // Elsewhere with nothing recorded it is a gap, as before.
+      await mouse.moveTo(point(tester, at(12)));
+      await tester.pump();
+      expect(find.textContaining('Disk not connected'), findsNothing);
+      expect(find.textContaining('Not recorded'), findsOneWidget);
+    });
+
     testWidgets('offers Try again when the activity couldn\'t be loaded', (
       tester,
     ) async {

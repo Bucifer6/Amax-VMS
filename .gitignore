@@ -5,3 +5,4 @@ data/
 dist/
 *.exe
 /server/amaxvms
+/server/cmd/amaxvms/amaxvms

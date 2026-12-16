@@ -274,7 +274,9 @@ func (s *Server) startFollow(cam store.Camera, target, mac string) {
 					}
 					s.moves.Store(cam.ID, networkMove{State: "unconfirmed", Address: unsure, Since: time.Now().UTC(),
 						Message: unconfirmedMessage(unsure)})
-					s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "network_unconfirmed"})
+					// The site logs keep it as a warning of the camera.
+					s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "network_unconfirmed",
+						"message": unconfirmedMessage(unsure)})
 					return
 				}
 				where := addr
@@ -286,9 +288,9 @@ func (s *Server) startFollow(cam store.Camera, target, mac string) {
 					_ = s.Store.Audit(context.Background(), "server", "camera.network_lost",
 						fmt.Sprintf("camera %d (%s) did not answer at %s", cam.ID, cam.Name, where), "")
 				}
-				s.moves.Store(cam.ID, networkMove{State: "lost", Address: addr, Since: time.Now().UTC(),
-					Message: "The camera did not answer at " + where + ". Check it is on the network, then enter its address with Replace."})
-				s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "network_lost"})
+				lost := "The camera did not answer at " + where + ". Check it is on the network, then enter its address with Replace."
+				s.moves.Store(cam.ID, networkMove{State: "lost", Address: addr, Since: time.Now().UTC(), Message: lost})
+				s.publish(events.CameraChanged, cam.ID, map[string]any{"name": cam.Name, "what": "network_lost", "message": lost})
 				return
 			case <-tick.C:
 			}

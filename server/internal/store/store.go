@@ -202,7 +202,7 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema + doorsSchema + exportsSchema + pointsSchema + objectsSchema + classesSchema + trainingSchema + dataSchema + clocksSchema + eventPrefsSchema + incidentsSchema + recordingWindowsSchema + recordingDisksSchema); err != nil {
+	if _, err := db.Exec(schema + usersSchema + webhooksSchema + alarmsSchema + mapsSchema + bookmarksSchema + rulesSchema + doorsSchema + exportsSchema + pointsSchema + objectsSchema + classesSchema + trainingSchema + dataSchema + clocksSchema + eventPrefsSchema + incidentsSchema + recordingWindowsSchema + recordingDisksSchema + systemEventsSchema + cameraDevicesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
@@ -294,6 +294,9 @@ func Open(dataDir string) (*Store, error) {
 		// is unstable, kept across a restart.
 		{"recording_disks", "drop_outs", "TEXT NOT NULL DEFAULT ''"},
 		{"recording_disks", "unstable_until", "INTEGER"},
+		// A disk added in the app whose folder the server could not make
+		// or mark: it waits for access (build step 7).
+		{"recording_disks", "await_access", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()
@@ -307,6 +310,10 @@ func Open(dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("upgrade schema: %w", err)
 	}
 	if _, err := db.Exec(alarmsQueueIndex); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
+	if err := upgradeSessions(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("upgrade schema: %w", err)
 	}

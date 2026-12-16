@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -36,8 +37,9 @@ import (
 
 // The Amax Server Admin Tool runs on the server computer: a page on
 // 127.0.0.1 that shows whether the service runs and lets an
-// administrator start, stop and restart it, change its port, recording
-// folder and retention, read its log, check its certificate, make and
+// administrator start, stop and restart it, change its port and
+// retention, add recording disks and give the server access to them,
+// read its log, check its certificate, make and
 // restore settings backups and look for updates. It is a separate
 // process from the service, so it works while the server is stopped.
 
@@ -68,6 +70,11 @@ type adminService interface {
 	// Own gives a path to the service's account, for files the tool
 	// writes that the server reads.
 	Own(path string) error
+	// GiveFolder gives a recording disk's folder, and everything in it,
+	// to the service's account.
+	GiveFolder(dir string) error
+	// Account is the account the service runs as.
+	Account() media.ServiceAccount
 }
 
 type svcState struct {
@@ -210,6 +217,9 @@ func newAdminTool(svc adminService, host string) *adminTool {
 	t.mux.HandleFunc("GET /api/update", t.update)
 	t.mux.HandleFunc("GET /api/accounts", t.accounts)
 	t.mux.HandleFunc("POST /api/reset-password", t.resetPassword)
+	t.mux.HandleFunc("GET /api/disks", t.disks)
+	t.mux.HandleFunc("POST /api/disks", t.addDisk)
+	t.mux.HandleFunc("POST /api/disks/{id}/grant", t.grantDisk)
 	t.mux.HandleFunc("POST /api/bye", func(w http.ResponseWriter, _ *http.Request) {
 		t.bye.Store(time.Now().UnixMilli())
 		w.WriteHeader(http.StatusNoContent)
@@ -466,7 +476,6 @@ type adminStatus struct {
 	Answers bool          `json:"answers"`
 	Running string        `json:"running_version,omitempty"`
 	Data    diskInfo      `json:"data_disk"`
-	Video   diskInfo      `json:"video_disk"`
 	Cert    certInfo      `json:"certificate"`
 	Ports   []portInfo    `json:"ports"`
 	// SetupCode is shown until the first account exists, for setting the
@@ -506,11 +515,6 @@ func (t *adminTool) status(w http.ResponseWriter, r *http.Request) {
 	}
 	c := st.Config
 	st.Data = disk(c.DataDir)
-	rec := c.RecordingsDir
-	if rec == "" {
-		rec = filepath.Join(c.DataDir, "recordings")
-	}
-	st.Video = disk(rec)
 	var cert *x509.Certificate
 	cert, st.Cert = readCert(c.DataDir)
 	st.Ports = []portInfo{
@@ -590,12 +594,16 @@ type settingsRequest struct {
 	Listen        string  `json:"listen"`
 	RetentionDays int     `json:"retention_days"`
 	MinFreeGB     float64 `json:"min_free_gb"`
-	RecordingsDir *string `json:"recordings_dir"`
 }
 
-// settings changes the service's port, how long recordings are kept, the
-// free space to keep or the recordings folder. Settings left out are kept,
-// and the service starts again with the new ones.
+// settings changes the service's port, how long recordings are kept or
+// the free space to keep on each recording disk. Settings left out are
+// kept, and the service starts again with the new ones. Recording disks
+// are added in the Recording disks table, or in the app: when the
+// service's -recordings argument names a folder, it is dropped once that
+// folder is a listed recording disk, which the recordings-folder file
+// then names, so it stays the folder in use but is no longer fixed (the
+// app can stop or remove it like any other).
 func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 	var req settingsRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
@@ -634,36 +642,193 @@ func (t *adminTool) settings(w http.ResponseWriter, r *http.Request) {
 		set["min-free-gb"] = strconv.FormatFloat(req.MinFreeGB, 'f', -1, 64)
 	}
 	recDir := c.RecordingsDir
-	if parseServiceArgs(c.Exe, c.args).RecordingsDir == "" {
+	if flagRec := parseServiceArgs(c.Exe, c.args).RecordingsDir; flagRec == "" {
 		// Only the recordings-folder file names it, which the service's
 		// account may have written: given only as install would.
 		_, recDir = chosenRecordings(c.DataDir, io.Discard)
-	}
-	if req.RecordingsDir != nil {
-		recDir = strings.TrimSpace(*req.RecordingsDir)
-		if recDir != "" {
-			if !filepath.IsAbs(recDir) {
-				adminError(w, http.StatusBadRequest, errors.New("give the recordings folder's full path"))
-				return
-			}
-			recDir = filepath.Clean(recDir)
-			if err := media.MarkRecordingsDir(recDir); err != nil {
-				adminError(w, http.StatusBadRequest, err)
-				return
-			}
-		}
-		set["recordings"] = recDir
+	} else if err := t.unfix(r.Context(), c, filepath.Clean(flagRec)); err == nil {
+		set["recordings"] = ""
 	}
 	args := setFlags(c.args, set)
 	if err := t.svc.Apply(c.Exe, c.DataDir, recDir, args); err != nil {
 		adminError(w, http.StatusBadGateway, err)
 		return
 	}
-	if req.RecordingsDir != nil {
-		// The service's own argument now says where recordings go.
-		media.ChooseRecordingsDir(c.DataDir, "")
-	}
 	adminJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// unfix lets the -recordings folder dir go from the service's arguments:
+// it checks that dir is a listed recording disk, and names it in the
+// recordings-folder file, so the server records into it after the
+// restart as before. An error keeps the argument: a folder the server
+// has not listed yet (it lists it when it starts) stays fixed until the
+// next Save.
+func (t *adminTool) unfix(ctx context.Context, c serviceConfig, dir string) error {
+	tool := newDiskTool(t.svc, c)
+	db, done, err := tool.open(false)
+	if err != nil {
+		return err
+	}
+	rows, err := db.RecordingDisks(ctx)
+	done()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(rows, func(r store.RecordingDisk) bool { return store.SameDiskPath(r.Path, dir) }) {
+		return fmt.Errorf("%s is not a listed recording disk yet", dir)
+	}
+	file := filepath.Join(c.DataDir, media.RecordingsFolderFile)
+	if store.SameDiskPath(dir, filepath.Join(c.DataDir, "recordings")) {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	// The data folder is the service's account's: a file of a fixed
+	// name there may be a link it planted, which writing as an
+	// administrator would follow. A new file of a random name can't be
+	// (O_EXCL), and the rename replaces a link rather than follow it.
+	f, err := os.CreateTemp(c.DataDir, ".recordings-folder-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.WriteString(dir + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, file)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// The server rewrites it when the disk in use is removed.
+	return t.svc.Own(file)
+}
+
+// disks lists the recording disks (GET /api/disks), with what the tool
+// finds at each folder now.
+func (t *adminTool) disks(w http.ResponseWriter, r *http.Request) {
+	c, err := t.config()
+	if err != nil {
+		adminError(w, http.StatusConflict, err)
+		return
+	}
+	tool := newDiskTool(t.svc, c)
+	list, err := tool.list(r.Context())
+	if errors.Is(err, errNoDatabase) {
+		list, err = []toolDisk{}, nil
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, err)
+		return
+	}
+	adminJSON(w, http.StatusOK, map[string]any{"disks": list, "in_use": tool.inUse, "fixed": tool.fixed})
+}
+
+// addDisk adds a folder as a recording disk (POST /api/disks, with path,
+// label and adopt), as "amaxvms add-disk" does: it makes the folder,
+// marks it and gives it to the server's account. A refusal is 400
+// (bad_path), 409 (nested, same_disk, not_empty, foreign, already_added)
+// or 422 (not_connected; grant, with the advice, for a folder the tool
+// can't give), with the error's code.
+func (t *adminTool) addDisk(w http.ResponseWriter, r *http.Request) {
+	var req toolAdd
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<14)).Decode(&req); err != nil {
+		adminError(w, http.StatusBadRequest, err)
+		return
+	}
+	t.runAdd(w, r, req)
+}
+
+// grantDisk gives a listed disk's folder to the server's account (POST
+// /api/disks/{id}/grant, with path): the Give access button of a disk
+// waiting for access. The database, which the server's account can
+// write, names the folder, so it is given only when it is the path the
+// administrator was shown and agreed to (409 otherwise), and after the
+// rules on a folder's path (section 14.1).
+func (t *adminTool) grantDisk(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		adminError(w, http.StatusNotFound, errors.New("no such disk"))
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<14)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		adminError(w, http.StatusBadRequest, err)
+		return
+	}
+	c, err := t.config()
+	if err != nil {
+		adminError(w, http.StatusConflict, err)
+		return
+	}
+	db, done, err := newDiskTool(t.svc, c).open(false)
+	if err != nil {
+		adminError(w, http.StatusConflict, err)
+		return
+	}
+	row, err := db.RecordingDisk(r.Context(), id)
+	done()
+	if errors.Is(err, store.ErrNotFound) {
+		adminError(w, http.StatusNotFound, errors.New("no such disk"))
+		return
+	}
+	if err != nil {
+		adminError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if req.Path == "" || req.Path != row.Path {
+		adminError(w, http.StatusConflict, fmt.Errorf("%s's folder is not the one shown; look at the list again", row.Label))
+		return
+	}
+	t.runAdd(w, r, toolAdd{Path: row.Path})
+}
+
+// runAdd runs the disk tool's add and answers with what it did.
+func (t *adminTool) runAdd(w http.ResponseWriter, r *http.Request, req toolAdd) {
+	c, err := t.config()
+	if err != nil {
+		adminError(w, http.StatusConflict, fmt.Errorf("the service is not installed: %w", err))
+		return
+	}
+	got, err := newDiskTool(t.svc, c).add(r.Context(), req)
+	var fe *media.FolderError
+	var g *grantNeeded
+	switch {
+	case errors.As(err, &g):
+		adminJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": g.Grant.Text, "code": "grant", "grant": g.Grant})
+		return
+	case errors.As(err, &fe):
+		code := http.StatusConflict
+		switch fe.Code {
+		case media.FolderBadPath:
+			code = http.StatusBadRequest
+		case media.FolderNotConnected:
+			code = http.StatusUnprocessableEntity
+		}
+		adminJSON(w, code, map[string]any{"error": fe.Msg, "code": fe.Code, "why": fe.Why, "disk_id": fe.DiskID, "server": fe.Server})
+		return
+	case errors.Is(err, errNoDatabase):
+		adminError(w, http.StatusConflict, errors.New("the server has not started in this data folder yet: start it first"))
+		return
+	case errors.Is(err, errNotStarted), errors.Is(err, errNotSetUp):
+		adminError(w, http.StatusConflict, err)
+		return
+	case err != nil:
+		adminError(w, http.StatusInternalServerError, err)
+		return
+	}
+	msg := fmt.Sprintf("Added %s. The server records onto it within a minute.", got.Disk.Label)
+	if got.Given {
+		msg = fmt.Sprintf("%s is the server's now. The server records onto it within a minute.", got.Disk.Label)
+	}
+	adminJSON(w, http.StatusOK, map[string]any{"id": got.Disk.ID, "label": got.Disk.Label, "path": got.Disk.Path,
+		"given": got.Given, "adopted": got.Adopted, "message": msg})
 }
 
 // logs returns the end of the server's log: 300 lines, or as many as ?lines=

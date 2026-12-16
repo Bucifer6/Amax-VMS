@@ -142,6 +142,57 @@ func TestWriteClipJoinsLegacySegments(t *testing.T) {
 	}
 }
 
+// A break whose time a disk that can't be read may hold (a hole) is
+// joined when what the hole leaves of it is short (build step 7), so a
+// partial export goes on after the missing disk's part; one the hole
+// does not cover still stops the clip.
+func TestWriteClipJoinsAcrossHoles(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	put(t, a, t0, videoSegment(t, 4, 'a', mtxiBox(testStreamA, 1, 0)))
+	put(t, b, t0.Add(34*time.Second), videoSegment(t, 4, 'b', mtxiBox(testStreamB, 1, 0)))
+	s := newTestServer(t, roots(a, b), nil)
+
+	hole := Gap{From: t0.Add(6 * time.Second), To: t0.Add(30 * time.Second)}
+	clip, rep, err := getClip(t, s, t0, time.Minute, ClipOptions{MaxJoinGap: 10 * time.Second, Holes: []Gap{hole}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tags(clipSamples(t, clip)[1]); got != "a0 a1 a2 a3 b0 b1 b2 b3" {
+		t.Errorf("samples %s", got)
+	}
+	if len(rep.Joined) != 1 || !rep.Joined[0].From.Equal(t0.Add(4*time.Second)) || !rep.Joined[0].To.Equal(t0.Add(34*time.Second)) {
+		t.Errorf("joined %+v", rep.Joined)
+	}
+
+	// A hole that leaves 20 seconds of the break uncovered.
+	short := Gap{From: t0.Add(14 * time.Second), To: t0.Add(30 * time.Second)}
+	_, rep, err = getClip(t, s, t0, time.Minute, ClipOptions{MaxJoinGap: 10 * time.Second, Holes: []Gap{short}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Stop != "gap" || len(rep.Joined) != 0 {
+		t.Errorf("report %+v", rep)
+	}
+}
+
+func TestUncovered(t *testing.T) {
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	for _, c := range []struct {
+		holes []Gap
+		want  time.Duration
+	}{
+		{nil, 30 * time.Second},
+		{[]Gap{{at(0), at(30)}}, 0},
+		{[]Gap{{at(-10), at(5)}, {at(20), at(40)}}, 15 * time.Second},
+		{[]Gap{{at(5), at(15)}, {at(10), at(20)}}, 15 * time.Second},
+		{[]Gap{{at(40), at(50)}}, 30 * time.Second},
+	} {
+		if got := uncovered(at(0), at(30), c.holes); got != c.want {
+			t.Errorf("%v: %v, want %v", c.holes, got, c.want)
+		}
+	}
+}
+
 func TestWriteClipLongGapStops(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
 	put(t, a, t0, videoSegment(t, 4, 'a', mtxiBox(testStreamA, 1, 0)))

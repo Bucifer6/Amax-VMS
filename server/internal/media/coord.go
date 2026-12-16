@@ -258,12 +258,12 @@ func (d *Disks) planDiskLocked(r store.RecordingDisk, w *diskWatch, inUse bool, 
 		// The first disk, a -recordings disk and setup's need no check:
 		// they were never added beside another (section 4.5).
 		SpaceChecked: r.SpaceChecked != nil || known(r),
-		// Build step 6: no disk can be added yet, so a disk other than the
-		// folder in use that is not one added by the app or a tool is a
+		// A disk other than the folder in use that no admin added is a
 		// folder recorded into before -recordings changed, which may be
 		// retired for good (on the system disk, say): its streams move to
-		// the folder in use, as they recorded there before the planner.
-		Retired:    !inUse && known(r),
+		// the folder in use, as they recorded there before the planner,
+		// until an admin lets it take recordings (retired).
+		Retired:    retired(r, inUse),
 		ForcedFull: now.Before(w.fullUntil),
 		Slow:       w.state == DiskError && w.reason == ReasonNotAnswering,
 	}
@@ -367,7 +367,9 @@ func (d *Disks) planPass(ctx context.Context) {
 	rows := map[int64]store.RecordingDisk{}
 	for _, r := range d.rows {
 		w := d.watch[r.ID]
-		if w == nil {
+		if w == nil || d.removing[r.ID] {
+			// A disk being removed is left out, so its streams move
+			// (reason removed) before it leaves the list.
 			continue
 		}
 		rows[r.ID] = r
@@ -508,6 +510,17 @@ func (d *Disks) planPass(ctx context.Context) {
 	}
 	if m != nil {
 		m.SetHomes(folders)
+	}
+	moved := 0
+	for _, mv := range res.Moves {
+		if mv.From != 0 {
+			moved++
+		}
+	}
+	if moved > 0 {
+		// One storage.disks event a pass, however many streams moved
+		// from one disk to another (or to none).
+		d.tell(DiskChange{Change: ChangeMoved, Moves: moved})
 	}
 }
 

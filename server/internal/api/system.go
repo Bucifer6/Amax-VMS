@@ -53,6 +53,14 @@ type CameraStorage struct {
 	PerDay int64 `json:"per_day"`
 }
 
+// systemCamera is a camera's recordings in GET /api/v1/system, with the
+// disk each of its recorded streams records onto now, by role
+// ({"hi": 2, "lo": 1}).
+type systemCamera struct {
+	CameraStorage
+	RecordsOn map[string]int64 `json:"records_on"`
+}
+
 // cameraStorage adds up recordings by camera. Paths of removed cameras are
 // returned as the second result.
 func cameraStorage(cams []store.Camera, usage map[string]media.PathUsage) ([]CameraStorage, int64) {
@@ -101,8 +109,11 @@ func cameraStorage(cams []store.Camera, usage map[string]media.PathUsage) ([]Cam
 //
 // With the recording disks (build step 5), every figure comes from what
 // the disks' probes and scans last found, so a disk that hangs can't hold
-// the page up: disk and min_free are the disk the cameras record onto,
-// and the recordings are added up over every disk that can be read.
+// the page up: disk and min_free add up the disks that take recordings
+// (build step 7; a space group counts once), and the recordings are
+// added up over every disk that can be read. disks lists every disk
+// (section 10.2, without grant), and each camera says which disk each of
+// its streams records onto (records_on).
 // They are given whether or not MediaMTX runs, as the recordings play
 // and are kept either way.
 func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
@@ -123,14 +134,17 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 	} else if s.RetentionDays > 0 {
 		out["retention_days"] = s.RetentionDays
 	}
+	out["recordings_available"] = s.Recordings != nil && s.Recordings.Listening().Up
 	if s.Disks != nil {
 		disks := s.Disks.DiskStatuses()
-		for _, d := range disks {
-			if d.InUse && d.SpaceKnown {
-				out["disk"] = media.Disk{Total: d.Total, Free: d.Free}
-				out["min_free"] = s.diskReserve(d)
-			}
+		list, p, on := s.systemDisks(cams, disks)
+		if len(p.members) > 0 {
+			// The pool of the disks that take recordings (build step 7),
+			// which older apps show as the recordings disk.
+			out["disk"] = media.Disk{Total: p.Total, Free: p.Free}
+			out["min_free"] = p.Reserve
 		}
+		out["disks"] = list
 		usage, _ := diskUsage(disks)
 		perCam, removed := cameraStorage(cams, usage)
 		var total int64
@@ -139,7 +153,14 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		out["recordings_bytes"] = total
 		out["removed_cameras_bytes"] = removed
-		out["cameras"] = perCam
+		withDisks := make([]systemCamera, len(perCam))
+		for i, c := range perCam {
+			withDisks[i] = systemCamera{CameraStorage: c, RecordsOn: on[c.CameraID]}
+			if withDisks[i].RecordsOn == nil {
+				withDisks[i].RecordsOn = map[string]int64{}
+			}
+		}
+		out["cameras"] = withDisks
 	} else if s.Media != nil {
 		dir := s.Media.RecordingsDir()
 		if d, err := media.DiskSpace(dir); err == nil {

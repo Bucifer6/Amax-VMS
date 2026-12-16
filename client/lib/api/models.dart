@@ -4,6 +4,7 @@ library;
 import 'dart:math' show max;
 import 'dart:ui' show Offset, Rect;
 
+import 'disks.dart' show RecordingDisk;
 import 'event_prefs.dart' show eventPriority;
 
 class User {
@@ -1039,9 +1040,22 @@ class MediaInfo {
     this.timeZone = '',
     this.posixTz = '',
     this.analyticsIntervalMs = 0,
-  });
+    bool? recordingsAvailable,
+    bool? liveAvailable,
+  }) : recordingsAvailable = recordingsAvailable ?? available,
+       liveAvailable = liveAvailable ?? available;
 
+  /// Whether the server has its media server (MediaMTX) installed, as
+  /// older apps read it.
   final bool available;
+
+  /// Whether recorded video can be played: the server serves it itself
+  /// (from 0.21), with or without live video. Servers before then give
+  /// [available].
+  final bool recordingsAvailable;
+
+  /// Whether live video runs now; [available] from servers before 0.21.
+  final bool liveAvailable;
 
   /// The time between the pictures the server's analytics look at. 0
   /// from servers up to 0.20.0, which can't set how long movement must
@@ -1124,6 +1138,8 @@ class MediaInfo {
         timeZone: timeZone,
         posixTz: posixTz,
         analyticsIntervalMs: analyticsIntervalMs,
+        recordingsAvailable: recordingsAvailable,
+        liveAvailable: liveAvailable,
       );
 
   StreamPath? _pick(int cameraId, List<String> roles) {
@@ -1137,6 +1153,8 @@ class MediaInfo {
 
   factory MediaInfo.fromJson(Map<String, dynamic> j) => MediaInfo(
     available: j['available'] as bool? ?? false,
+    recordingsAvailable: j['recordings_available'] as bool?,
+    liveAvailable: j['live_available'] as bool?,
     webrtcPort: (j['webrtc_port'] as num?)?.toInt() ?? 8889,
     playbackPort: (j['playback_port'] as num?)?.toInt() ?? 9996,
     rtspsPort: (j['rtsps_port'] as num?)?.toInt() ?? 8322,
@@ -1183,6 +1201,8 @@ class DiscoveredDevice {
     this.name = '',
     this.hardware = '',
     this.location = '',
+    this.added,
+    this.cameraId = 0,
   });
 
   /// ONVIF device service URLs, such as http://192.168.1.20/onvif/device_service.
@@ -1190,6 +1210,13 @@ class DiscoveredDevice {
   final String name;
   final String hardware;
   final String location;
+
+  /// Whether the server has the camera added already, by its address;
+  /// null from servers up to 0.21, which don't say.
+  final bool? added;
+
+  /// The camera it is added as, when [added]; else 0.
+  final int cameraId;
 
   /// The address to add it by: its first service URL.
   String get address => addresses.isEmpty ? '' : addresses.first;
@@ -1213,6 +1240,8 @@ class DiscoveredDevice {
     name: j['name'] as String? ?? '',
     hardware: j['hardware'] as String? ?? '',
     location: j['location'] as String? ?? '',
+    added: j['added'] as bool?,
+    cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -2399,6 +2428,7 @@ class CameraStorage {
     required this.bytes,
     this.oldest,
     this.perDay = 0,
+    this.recordsOn = const {},
   });
 
   final int cameraId;
@@ -2411,12 +2441,23 @@ class CameraStorage {
   /// About how much it records in a day.
   final int perDay;
 
+  /// The recording disk each of its streams records onto, by role
+  /// ("hi", "lo"); empty from servers before 0.22, and for a stream no
+  /// disk takes.
+  final Map<String, int> recordsOn;
+
   factory CameraStorage.fromJson(Map<String, dynamic> j) => CameraStorage(
     cameraId: (j['camera_id'] as num?)?.toInt() ?? 0,
     name: j['name'] as String? ?? '',
     bytes: (j['bytes'] as num?)?.toInt() ?? 0,
     oldest: DateTime.tryParse(j['oldest'] as String? ?? '')?.toLocal(),
     perDay: (j['per_day'] as num?)?.toInt() ?? 0,
+    recordsOn: {
+      if (j['records_on'] case final Map m)
+        for (final e in m.entries)
+          if (e.key is String && e.value is num && e.value != 0)
+            e.key as String: (e.value as num).toInt(),
+    },
   );
 }
 
@@ -2434,10 +2475,16 @@ class SystemInfo {
     this.removedCamerasBytes = 0,
     this.cameras = const [],
     this.ai = const AIStatus(),
+    this.disks,
   });
 
   final String version;
   final AIStatus ai;
+
+  /// The recording disks; null from servers before 0.22, which record
+  /// into one folder. The disk figures above are then the pool's: the
+  /// disks that take recordings, together.
+  final List<RecordingDisk>? disks;
   final DateTime? startedAt;
   final bool mediaAvailable;
   final int retentionDays;
@@ -2476,6 +2523,12 @@ class SystemInfo {
           CameraStorage.fromJson(c as Map<String, dynamic>),
       ],
       ai: AIStatus.fromJson(j['ai'] as Map<String, dynamic>? ?? const {}),
+      disks: j['disks'] is List
+          ? [
+              for (final d in j['disks'] as List)
+                if (d is Map) RecordingDisk.fromJson(d.cast<String, dynamic>()),
+            ]
+          : null,
     );
   }
 }
@@ -2564,7 +2617,7 @@ const ruleEvents = {
   'point.fault': 'A detector or zone reports a fault',
   'point.normal': 'A detector or zone goes back to normal',
   'security.login_failed': 'Someone fails to sign in',
-  'storage.pruned': 'The disk fills up',
+  'storage.pruned': 'A disk fills up',
   'object.class': 'Someone or something taught to the search is seen',
   'camera.added': 'A camera is added',
   'camera.removed': 'A camera is removed',
@@ -4490,6 +4543,7 @@ class HistorySettings {
     this.defaultRetentionDays = 365,
     this.minRetentionDays = 7,
     this.maxRetentionDays = 3660,
+    this.siteLogs = false,
   });
 
   /// Days history is kept; 0 keeps it as long as the video.
@@ -4504,6 +4558,10 @@ class HistorySettings {
   /// the disk needs the space.
   final int defaultRetentionDays;
   final int minRetentionDays, maxRetentionDays;
+
+  /// Whether the site logs' server and device entries go with event
+  /// history (servers after 0.21; older ones have no site logs).
+  final bool siteLogs;
 
   bool get followsVideo => retentionDays == 0;
 
@@ -4522,6 +4580,7 @@ class HistorySettings {
       defaultRetentionDays: read('default_retention_days', 365),
       minRetentionDays: read('min_retention_days', 7),
       maxRetentionDays: read('max_retention_days', 3660),
+      siteLogs: j['site_logs'] == true,
     );
   }
 }

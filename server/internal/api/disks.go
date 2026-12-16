@@ -82,10 +82,9 @@ func (s *Server) planStatus() media.PlanStatus {
 // no recording disk), every camera records into the folder in use, and
 // other disks only hold older recordings: a problem of the disk in use
 // stops recording, and one of another disk only stops its video playing.
-// Either way, another disk that is not connected and holds no camera's
-// home raises nothing until step 7 lets an admin remove a disk: it can
-// only be a folder recorded into before -recordings changed, which may be
-// gone for good, and a warning nobody could clear would stay for ever.
+// Either way, every listed disk that is not connected raises a problem
+// (a warning when no camera stops for it): from build step 7 an admin can
+// remove a disk that is gone for good, which clears it.
 func (s *Server) checkDisks(disks []media.DiskStatus, recording bool, add func(HealthProblem)) (media.DiskStatus, bool) {
 	plan := s.planStatus()
 	var inUse media.DiskStatus
@@ -116,11 +115,11 @@ func (s *Server) checkDisks(disks []media.DiskStatus, recording bool, add func(H
 		// record onto: connecting a disk again does not help one that is
 		// read-only or that the server may not write to.
 		detail := fmt.Sprintf("Every recording disk is full, stopped or not connected, so %s not recording. "+
-			"Connect the disk again or free space on it: recording starts again by itself.", cameraCount(len(cams)))
+			"Connect the disk again, add a disk, or let a stopped disk take recordings again: recording starts again by itself.", cameraCount(len(cams)))
 		for _, d := range disks {
 			if d.Stopped > 0 && d.State != media.DiskOffline {
 				detail = fmt.Sprintf("No recording disk can be written to, so %s not recording. "+
-					"Fix the disk problem shown with this one: recording starts again by itself.", cameraCount(len(cams)))
+					"Fix the disk problem shown with this one, or add a disk: recording starts again by itself.", cameraCount(len(cams)))
 				break
 			}
 		}
@@ -139,7 +138,7 @@ func (s *Server) checkDisks(disks []media.DiskStatus, recording bool, add func(H
 		d := byID[id]
 		add(HealthProblem{Key: diskKey("storage.drain_stuck", d), Severity: SeverityWarning, Area: store.HealthStorage,
 			Title:  upper(diskName(d)) + " can't stop taking recordings",
-			Detail: "No other disk has room for its cameras, so they keep recording on it. Free space on another disk."})
+			Detail: "No other disk has room for its cameras, so they keep recording on it. Add a disk, or free space on another."})
 	}
 	for id, names := range groups {
 		if len(names) < 2 {
@@ -192,9 +191,9 @@ func (s *Server) checkDisk(d media.DiskStatus, w diskWork, add func(HealthProble
 	kept := w.planning && w.writes && !w.stops
 	switch d.State {
 	case media.DiskOffline:
-		if !d.InUse && !moved && !w.stops {
-			break
-		}
+		// Every listed disk that is not connected is a problem: one gone
+		// for good (an old folder recorded into before -recordings
+		// changed, say) is removed in the app, which ends it.
 		title := "Recording disk " + name + " is not connected"
 		if d.ID == 0 {
 			title = "The recordings disk is not connected"
@@ -209,6 +208,9 @@ func (s *Server) checkDisk(d media.DiskStatus, w diskWork, add func(HealthProble
 			again = "Connect the disk again and recording starts by itself."
 		case moved:
 			again = recordedSpan(d) + " Connect the disk again: its video plays again by itself, and its cameras move back."
+		}
+		if d.ID != 0 && !w.stops {
+			again += " If it is gone for good, remove it in Server settings › Recording disks; its files are left as they are."
 		}
 		sev := SeverityWarning
 		if w.stops {
@@ -239,11 +241,11 @@ func (s *Server) checkDisk(d media.DiskStatus, w diskWork, add func(HealthProble
 		}
 		// A read-only disk still plays its video. When no camera records
 		// on it, it only matters if the planner could give it cameras:
-		// a warning then, and nothing for a disk that takes none (the
-		// old folder before -recordings changed, or any disk before
-		// the planner runs), which nobody could clear until step 7.
+		// a warning then, and nothing for a disk that takes none (a
+		// retired folder recorded into before -recordings changed, a
+		// drained disk, or any disk before the planner runs).
 		if d.Reason == media.ReasonReadOnly && !w.stops && !moved && !w.writes {
-			retired := !d.InUse && (d.ID == 0 || d.Origin == store.DiskFirst || d.Origin == store.DiskFlag || d.Origin == store.DiskSetup)
+			retired := d.Retired || d.ID == 0 && !d.InUse
 			if w.planning && d.Mode == store.DiskRecord && !retired {
 				add(HealthProblem{Key: diskKey("storage.unreadable", d), Severity: SeverityWarning, Area: store.HealthStorage, began: d.OfflineSince,
 					Title:  upper(name) + " has become read-only",
@@ -336,8 +338,18 @@ func recordedSpan(d media.DiskStatus) string {
 	if oldest.IsZero() {
 		return "Their video on it can't be played until it is back."
 	}
-	day := func(t time.Time) string { return t.Local().Format("2 Jan") }
-	return fmt.Sprintf("Their video on it, from %s to %s, can't be played until it is back.", day(oldest), day(newest))
+	return fmt.Sprintf("Their video on it, %s, can't be played until it is back.", daySpan(oldest.Local(), newest.Local(), "2 Jan"))
+}
+
+// daySpan says which days from and to (in their own time zone) cover, in
+// layout: "from 15 Nov to 16 Dec", or "from 16 Dec" for one day.
+func daySpan(from, to time.Time, layout string) string {
+	fy, fm, fd := from.Date()
+	ty, tm, td := to.Date()
+	if fy == ty && fm == tm && fd == td {
+		return "from " + from.Format(layout)
+	}
+	return "from " + from.Format(layout) + " to " + to.Format(layout)
 }
 
 // diskReserve is the free space the server keeps on a disk: its own,
@@ -384,109 +396,120 @@ func (s *Server) checkDiskStorage(ov *HealthOverview, cams []store.Camera, add f
 	if asideCount > 0 {
 		add(setAsideProblem(asideCount, strings.Join(aside, " and ")))
 	}
+	st.Disks = make([]HealthDisk, 0, len(disks))
+	for _, d := range disks {
+		hd := HealthDisk{ID: d.ID, Label: d.Label, Path: d.Path, State: d.State, Reason: d.Reason, StateSince: timeOrNull(d.Since),
+			Reserve: s.diskReserve(d), RecordingsBytes: d.RecordingsBytes()}
+		if d.ID == 0 {
+			hd.Label = "Recordings folder"
+		}
+		if d.SpaceKnown && d.Readable() {
+			total, free := d.Total, d.Free
+			hd.Total, hd.Free = &total, &free
+		}
+		st.Disks = append(st.Disks, hd)
+	}
 	if !recording {
 		// Nothing records, but recordings already made still play, and
 		// are kept by retention, from the disks.
 		return
 	}
+	plan := s.planStatus()
+	p := s.poolOf(disks, cams, plan)
 	st.RetentionMet = true
-	defaultDays := s.Media.Settings().RetentionDays
-	retention := func(c store.Camera) int {
-		if c.RetentionDays > 0 {
-			return c.RetentionDays
+	st.RetentionTargetDays = p.RetentionTargetDays
+	st.NotRecording = p.NotRecording
+	if plan.Planning {
+		// The earliest disk not connected or working that holds video or
+		// had cameras recording on it.
+		for _, d := range disks {
+			if d.OfflineSince.IsZero() || d.Writable() || d.RecordingsBytes() == 0 && d.Streams+d.Away+d.Stopped == 0 {
+				continue
+			}
+			if st.OfflineSince == nil || d.OfflineSince.Before(*st.OfflineSince) {
+				st.OfflineSince = timePtr(d.OfflineSince)
+			}
 		}
-		return defaultDays
 	}
-	st.RetentionTargetDays = defaultDays
-	if len(cams) > 0 {
-		st.RetentionTargetDays = 0
-		for _, c := range cams {
-			st.RetentionTargetDays = max(st.RetentionTargetDays, retention(c))
+	// While no disk that takes recordings can be counted (none known, not
+	// connected, not answering, or its space not read), storage.retention
+	// is kept as it was, neither resolved nor raised again: a disk that
+	// drops out for less than the minute before storage.offline is raised
+	// would otherwise resolve it and raise it again with a new start.
+	if len(p.members) == 0 {
+		switch {
+		case !found:
+			st.Error = "the recordings disk is not known"
+		case !inUse.Readable():
+			if st.OfflineSince == nil {
+				st.OfflineSince = timePtr(inUse.OfflineSince)
+			}
+			st.Error = "the recordings disk is not connected"
+			if inUse.State != media.DiskOffline {
+				st.Error = "the recordings disk isn't answering"
+			}
+		default:
+			st.Error = "the recordings disk can't be read"
+			if inUse.Detail != "" {
+				st.Error += ": " + inUse.Detail
+			}
 		}
-	}
-	// While the disk in use can't be counted (not known, not connected,
-	// not answering, or its space not read), storage.retention is kept
-	// as it was, neither resolved nor raised again: a disk that drops out
-	// for less than the minute before storage.offline is raised would
-	// otherwise resolve it and raise it again with a new start.
-	if !found {
-		st.Error = "the recordings disk is not known"
 		ov.undecided = append(ov.undecided, "storage.retention")
 		return
 	}
-	if !inUse.Readable() {
-		st.OfflineSince = timePtr(inUse.OfflineSince)
-		st.Error = "the recordings disk is not connected"
-		if inUse.State != media.DiskOffline {
-			st.Error = "the recordings disk isn't answering"
-		}
-		ov.undecided = append(ov.undecided, "storage.retention")
-		return
-	}
-	if !inUse.Writable() {
+	if found && !inUse.Writable() && !plan.Planning {
 		// Recording stopped, though recordings on it still play.
 		st.OfflineSince = timePtr(inUse.OfflineSince)
 	}
-	if !inUse.SpaceKnown {
-		st.Error = "the recordings disk can't be read"
-		if inUse.Detail != "" {
-			st.Error += ": " + inUse.Detail
-		}
-		ov.undecided = append(ov.undecided, "storage.retention")
-		return
-	}
 	st.Available = true
-	st.Total, st.Free = inUse.Total, inUse.Free
-	st.MinFree = s.diskReserve(inUse)
+	// The pool: the disks that take recordings, a space group once
+	// (build step 7).
+	st.Total, st.Free, st.MinFree = p.Total, p.Free, p.Reserve
 
-	usage, cover := diskUsage(disks)
+	_, cover := diskUsage(disks)
 	early := s.Disks.DeletedEarly()
 	now := time.Now()
+	def := s.defaultRetention()
 	for _, c := range cams {
-		days := retention(c)
+		days := def
+		if c.RetentionDays > 0 {
+			days = c.RetentionDays
+		}
 		e, ok := early[c.ID]
 		if !ok || days <= 0 || now.Sub(e.To) >= time.Duration(days)*24*time.Hour {
 			continue
 		}
 		add(shortProblem(c, days, e, cover[c.ID], now))
 	}
-	if inUse.ScannedAt.IsZero() {
-		// Not counted yet: the disk's first scan since the start (or since
+	if !p.scanned {
+		// Not counted yet: a disk's first scan since the start (or since
 		// it moved) has not ended. What depends on the figures is kept as
 		// it was, not resolved and raised again a few minutes later.
 		st.Error = "the recordings on the disk are not counted yet"
 		ov.undecided = append(ov.undecided, "storage.retention")
 		return
 	}
-	perCam, _ := cameraStorage(cams, usage)
-	for _, d := range disks {
-		if d.Readable() {
-			st.RecordingsBytes += d.RecordingsBytes()
-		}
-	}
-	byID := map[int64]store.Camera{}
-	for _, c := range cams {
-		byID[c.ID] = c
-	}
-	var needed int64
-	for _, pc := range perCam {
-		st.PerDay += pc.PerDay
-		needed += pc.PerDay * int64(retention(byID[pc.CameraID]))
-	}
+	st.RecordingsBytes = p.RecordingsBytes
+	st.PerDay = p.PerDay
 	if st.PerDay <= 0 {
 		return
 	}
-	// What the disk the cameras record onto can hold: what it holds now,
-	// plus its free space above what the guard keeps.
-	capacity := inUse.RecordingsBytes() + int64(inUse.Free) - int64(st.MinFree)
-	days := int(max(capacity, 0) / st.PerDay)
-	st.DaysHeldEstimate = &days
-	st.RetentionMet = needed <= capacity
+	st.DaysHeldEstimate = p.DaysHeldEstimate
+	st.RetentionMet = p.RetentionMet
 	if !st.RetentionMet {
-		add(HealthProblem{Key: "storage.retention", Severity: SeverityWarning, Area: store.HealthStorage,
-			Title: fmt.Sprintf("The disk can't keep %s of recordings", plainDays(st.RetentionTargetDays)),
-			Detail: fmt.Sprintf("At today's rate it holds about %s, so the oldest recordings will go before their time. Add disk space or keep recordings for less time.",
-				plainDays(days))})
+		days := 0
+		if p.DaysHeldEstimate != nil {
+			days = *p.DaysHeldEstimate
+		}
+		title := fmt.Sprintf("The disk can't keep %s of recordings", plainDays(st.RetentionTargetDays))
+		detail := fmt.Sprintf("At today's rate it holds about %s, so the oldest recordings will go before their time. Add a disk or keep recordings for less time.",
+			plainDays(days))
+		if len(p.members) >= 2 {
+			title = fmt.Sprintf("The disks can't keep %s of recordings", plainDays(st.RetentionTargetDays))
+			detail = fmt.Sprintf("At today's rate they hold about %s, so the oldest recordings will go before their time. Add a disk or keep recordings for less time.",
+				plainDays(days))
+		}
+		add(HealthProblem{Key: "storage.retention", Severity: SeverityWarning, Area: store.HealthStorage, Title: title, Detail: detail})
 	}
 }
 
@@ -588,7 +611,7 @@ func shortProblem(c store.Camera, days int, e media.Early, cov coverage, now tim
 		}
 		detail += fmt.Sprintf(" Some of its recordings are on %s, which %s not connected.", joinAnd(names), verb)
 	}
-	detail += " Add disk space or keep recordings for less time."
+	detail += " Add a disk or keep recordings for less time."
 	return HealthProblem{Key: fmt.Sprintf("storage.short:%d", c.ID), Severity: SeverityWarning, Area: store.HealthStorage, CameraID: c.ID,
 		Title: fmt.Sprintf("%s keeps less than %s", c.Name, plainDays(days)), Detail: detail}
 }

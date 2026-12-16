@@ -206,8 +206,8 @@ func TestHealthProblemsPerDisk(t *testing.T) {
 	}
 
 	// Disk 2 not connected, unstable; disk 1 full. Disk 2 is not in
-	// use: until disks can be removed (build step 7), it may be an old
-	// folder retired for good, so its not being connected raises nothing.
+	// use, but from build step 7 an admin can remove a disk that is gone
+	// for good, so its not being connected is a warning that says so.
 	fd.list[0].Free = 1 << 20
 	fd.list[1].State, fd.list[1].Reason, fd.list[1].OfflineSince = media.DiskOffline, media.ReasonWrongDisk, gone
 	fd.list[1].Unstable, fd.list[1].DropOuts = true, 3
@@ -218,8 +218,10 @@ func TestHealthProblemsPerDisk(t *testing.T) {
 			t.Errorf("want %s in %q", want, keys(ov.Problems))
 		}
 	}
-	if p := find(ov, "storage.offline:2"); p != nil {
-		t.Errorf("an old disk not connected: %+v", p)
+	if p := find(ov, "storage.offline:2"); p == nil || p.Severity != SeverityWarning || p.Title != "Recording disk “Disk 2” is not connected" ||
+		!strings.Contains(p.Detail, "A different disk is connected at /mnt/video2.") ||
+		!strings.Contains(p.Detail, "remove it in Server settings › Recording disks; its files are left as they are") {
+		t.Errorf("another disk not connected: %+v", p)
 	}
 	if p := find(ov, "storage.unstable:2"); p == nil || p.Title != "“Disk 2” keeps dropping out" || !strings.Contains(p.Detail, "3 times") ||
 		!strings.Contains(p.Detail, "an hour after the last time it dropped out") {
@@ -394,7 +396,7 @@ func TestHealthStorageFromTheDisks(t *testing.T) {
 	p := find(ht.overview(t, ht.op), short)
 	if p == nil || p.Title != camA.Name+" keeps less than 30 days" ||
 		!strings.HasPrefix(p.Detail, "The disk filled up, so recordings of "+camA.Name+" from before ") ||
-		!strings.Contains(p.Detail, "so it holds about 10 days of its 30. Add disk space or keep recordings for less time.") {
+		!strings.Contains(p.Detail, "so it holds about 10 days of its 30. Add a disk or keep recordings for less time.") {
 		t.Errorf("deleted before a time: %+v", p)
 	}
 

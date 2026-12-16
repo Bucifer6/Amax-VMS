@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -25,6 +26,12 @@ import (
 type ClipOptions struct {
 	Format     string        // "fmp4" (default) or "mp4"
 	MaxJoinGap time.Duration // 0: stop at the first segment that can't be concatenated, as MediaMTX
+	// Holes are stretches whose recordings can't be read now, such as
+	// those of a recording disk that is not connected. With MaxJoinGap, a
+	// break is joined when what it leaves of them is at most MaxJoinGap,
+	// so the clip goes on with the readable part after the hole; the
+	// break is in Joined.
+	Holes []Gap
 }
 
 // Gap is a stretch of time with no video.
@@ -130,7 +137,7 @@ func (s *Server) clip(
 	end := start.Add(duration)
 	segments, err := s.findSegments(ctx, rq, path, &start, &end)
 	if err == nil {
-		err = s.seekAndMux(ctx, rq, segments, start, duration, tm, cw, opt.MaxJoinGap, &rep)
+		err = s.seekAndMux(ctx, rq, segments, start, duration, tm, cw, opt.MaxJoinGap, opt.Holes, &rep)
 	}
 
 	rep.Bytes = cw.n
@@ -181,6 +188,7 @@ func (s *Server) seekAndMux(
 	m *trackingMuxer,
 	cw *countingWriter,
 	maxJoinGap time.Duration,
+	holes []Gap,
 	rep *ClipReport,
 ) error {
 	var files []*guardedFile
@@ -319,7 +327,7 @@ func (s *Server) seekAndMux(
 			}
 			// the joined segment starts in the clip at its file start time.
 			gap := seg.start.Sub(clipEnd)
-			if gap > maxJoinGap {
+			if gap > maxJoinGap && uncovered(clipEnd, seg.start, holes) > maxJoinGap {
 				rep.Stop = "gap"
 				break
 			}
@@ -583,4 +591,37 @@ func (s *Server) onGet(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("Recorded video stopped part way", "path", pathName, "error", err)
 		return
 	}
+}
+
+// uncovered is how much of [from, to) none of holes covers.
+func uncovered(from, to time.Time, holes []Gap) time.Duration {
+	left := to.Sub(from)
+	if left <= 0 || len(holes) == 0 {
+		return max(left, 0)
+	}
+	hs := make([]Gap, 0, len(holes))
+	for _, h := range holes {
+		f, t := h.From, h.To
+		if f.Before(from) {
+			f = from
+		}
+		if t.After(to) {
+			t = to
+		}
+		if t.After(f) {
+			hs = append(hs, Gap{f, t})
+		}
+	}
+	slices.SortFunc(hs, func(a, b Gap) int { return a.From.Compare(b.From) })
+	at := from
+	for _, h := range hs {
+		if h.From.After(at) {
+			at = h.From
+		}
+		if h.To.After(at) {
+			left -= h.To.Sub(at)
+			at = h.To
+		}
+	}
+	return left
 }

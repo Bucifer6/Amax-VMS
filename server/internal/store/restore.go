@@ -15,7 +15,7 @@ import (
 // A restore puts back the backup's settings: cameras, users and their
 // passwords, rules, maps, doors, integrations, webhooks and every other
 // setting. What happened on the server stays as the server has it, as
-// the audit log does: a restore undoes a change to the settings, not the
+// the audit log and the site log's system events do: a restore undoes a change to the settings, not the
 // evidence recorded since the backup was made.
 
 // keptTables hold what happened rather than how the server is set up.
@@ -112,6 +112,11 @@ func mergeRestore(stage, current string, info restoreInfo) error {
 		{`DELETE FROM main.recording_disks`, nil},
 		{`DELETE FROM main.sqlite_sequence WHERE name = 'recording_disks'`, nil},
 		{`DELETE FROM main.settings WHERE key IN (?, ?)`, []any{adoptedServersKey, balanceAtKey}},
+		// The site log's system events are what happened to the server
+		// and its devices: the server's own are kept below, as the audit
+		// log is, never the backup's (a backup made before 0.22 trimmed
+		// them may still hold some).
+		{`DELETE FROM main.system_events`, nil},
 	} {
 		if _, err := tx.ExecContext(ctx, st.q, st.args...); err != nil {
 			return err
@@ -151,6 +156,9 @@ func mergeRestore(stage, current string, info restoreInfo) error {
 			if audit, err = keepAudit(ctx, tx); err != nil {
 				return fmt.Errorf("keep the audit log: %w", err)
 			}
+		}
+		if err := keepSystemEvents(ctx, tx); err != nil {
+			return fmt.Errorf("keep the site log: %w", err)
 		}
 	} else if err := beganOnEvents(ctx, tx, false); err != nil {
 		return err
@@ -408,6 +416,18 @@ func keepAudit(ctx context.Context, tx *sql.Tx) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// keepSystemEvents puts the server's system events (the site log) in
+// the backup's database, with their ids: all of them, as the backup
+// holds none.
+func keepSystemEvents(ctx context.Context, tx *sql.Tx) error {
+	cols, err := sharedColumns(ctx, tx, "system_events")
+	if err != nil || cols == "" {
+		return err // a server from before the site log
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO main.system_events (`+cols+`) SELECT `+cols+` FROM old.system_events ORDER BY id`)
+	return err
 }
 
 // restoreFailed sets a restore that could not be applied aside, in a

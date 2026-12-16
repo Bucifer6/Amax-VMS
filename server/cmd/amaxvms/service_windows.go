@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
 
 const serviceDisplayName = "Amax VMS server"
@@ -446,6 +448,45 @@ func (systemService) Logs(dataDir string, lines int) (string, error) {
 // Own has nothing to do on Windows: files the tool writes in the data
 // folder take its permissions, which give the service's account its use.
 func (systemService) Own(string) error { return nil }
+
+// serviceStartName is the account the service runs as.
+func serviceStartName() (string, error) {
+	var name string
+	err := withService(func(s *mgr.Service) error {
+		c, err := s.Config()
+		name = c.ServiceStartName
+		return err
+	})
+	return name, err
+}
+
+// GiveFolder gives a recording disk's folder to the service's own account
+// and, when it runs as an account an administrator chose, to that account
+// too, as install gives the data folder ("amaxvms add-disk", the Admin
+// Tool's Give access).
+func (systemService) GiveFolder(dir string) error {
+	cur, err := serviceStartName()
+	if err != nil {
+		return err
+	}
+	if isLocalSystem(cur) || strings.EqualFold(cur, serviceAccount) {
+		cur = ""
+	}
+	return giveFolders(cur, dir)
+}
+
+// Account is the account the service runs as, with the computer's name
+// and domain, for the advice on network folders.
+func (systemService) Account() media.ServiceAccount {
+	a := media.CurrentAccount()
+	a.Name, a.Virtual = serviceAccount, true
+	if cur, err := serviceStartName(); err == nil && cur != "" {
+		dom, _, _ := strings.Cut(strings.ToUpper(cur), `\`)
+		a.Name = cur
+		a.Virtual = isLocalSystem(cur) || dom == "NT SERVICE" || dom == "NT AUTHORITY"
+	}
+	return a
+}
 
 // grantFolderHint says how to give a folder the server can't write to
 // the service's account.

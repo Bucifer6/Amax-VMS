@@ -240,6 +240,27 @@ type AccessSink struct{ s *Server }
 // AccessSink returns the server's sink for connected access systems.
 func (s *Server) AccessSink() AccessSink { return AccessSink{s} }
 
+// Access system connection events, for the site logs. Admins' apps get
+// them live too.
+const (
+	AccessSystemConnected    = "access_system.connected"
+	AccessSystemDisconnected = "access_system.disconnected"
+)
+
+// Connected announces that the server connected to a system, with what
+// the system says it is.
+func (a AccessSink) Connected(sys store.AccessSystem, info string) {
+	a.s.publish(AccessSystemConnected, 0, map[string]any{"access_system_id": sys.ID, "name": sys.Name, "info": info})
+}
+
+// Disconnected announces that the server lost a system, or could not
+// connect to it at first, and why.
+func (a AccessSink) Disconnected(sys store.AccessSystem, err error) {
+	a.s.publish(AccessSystemDisconnected, 0, map[string]any{"access_system_id": sys.ID, "name": sys.Name, "error": err.Error()})
+}
+
+var _ accessctl.ConnectionSink = AccessSink{}
+
 // SyncDoors saves a system's doors. A new door is linked to the cameras
 // at the system's own address, such as a 2N intercom's camera.
 func (a AccessSink) SyncDoors(ctx context.Context, sys store.AccessSystem, doors []store.SystemDoor) error {

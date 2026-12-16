@@ -89,12 +89,24 @@
       <input id="port" type="number" min="1" max="65535" required>
       <label for="retention">Keep recordings for (days)</label>
       <input id="retention" type="number" min="1" max="3650" required>
-      <label for="minfree">Free space to keep on the video disk (GB, 0 is automatic)</label>
+      <label for="minfree">Free space to keep on each recording disk (GB, 0 is automatic)</label>
       <input id="minfree" type="number" min="0" max="50" step="0.5" required>
-      <label for="recdir">Recordings folder (empty: in the data folder)</label>
-      <input id="recdir" type="text" placeholder="for example D:\AmaxRecordings or /mnt/video">
-      <p class="hint">A new folder must be empty. Video already recorded stays in the old folder and can't be played back from the new one. Per-camera retention and schedules are set in the app.</p>
+      <p class="hint">Per-camera retention and schedules, and a disk's own free space to keep, are set in the app. Recording disks are added below.</p>
       <div class="row"><button class="primary" type="submit">Save and restart</button></div>
+    </form>
+  </section>
+
+  <section class="wide">
+    <h2>Recording disks</h2>
+    <p class="hint" style="margin-top:0">Recordings are spread over these disks. To give the server more room, add a folder on another disk: the tool makes the folder and lets the server write there, and the server records onto it within a minute. Add, stop and remove disks in the app too: Server settings › Recording disks.</p>
+    <table><thead><tr><th>Disk</th><th>Folder</th><th>State</th><th>Free</th><th></th></tr></thead><tbody id="rdisks"></tbody></table>
+    <div id="grant" class="hint" style="display:none"></div>
+    <form id="adddisk">
+      <label for="dpath">Folder to add, on another disk</label>
+      <input id="dpath" type="text" required placeholder="for example E:\Amax VMS Recordings or /mnt/video2/amaxvms">
+      <label for="dlabel">Name (optional)</label>
+      <input id="dlabel" type="text" maxlength="64" placeholder="for example Video 2">
+      <div class="row"><button class="primary" type="submit">Add disk</button></div>
     </form>
   </section>
 
@@ -223,37 +235,13 @@ function render(s) {
   $('data').textContent = s.config.data_dir;
   $('token').textContent = s.setup_code ? 'Not set up yet. Open the Amax VMS app on this computer to set it up, or on another computer with the setup code ' + s.setup_code + '.' : '';
 
-  const disks = $('disks');
-  disks.replaceChildren();
-  for (const [name, d] of [['Data', s.data_disk], ['Video', s.video_disk]]) {
-    const box = document.createElement('div');
-    box.style.marginBottom = '12px';
-    const title = document.createElement('div');
-    title.innerHTML = '<strong></strong> <span class="hint"></span>';
-    title.firstChild.textContent = name;
-    title.lastChild.textContent = d.path;
-    box.appendChild(title);
-    if (d.error) {
-      const e = document.createElement('div'); e.className = 'bad-text'; e.textContent = d.error; box.appendChild(e);
-    } else {
-      const used = d.total ? (d.total - d.free) / d.total : 0;
-      const bar = document.createElement('div');
-      bar.className = 'bar' + (used > 0.95 ? ' full' : '');
-      const fill = document.createElement('div'); fill.style.width = (used * 100).toFixed(1) + '%';
-      bar.appendChild(fill);
-      const t = document.createElement('div'); t.className = 'hint'; t.style.margin = '0';
-      t.textContent = size(d.free) + ' free of ' + size(d.total);
-      box.append(bar, t);
-    }
-    disks.appendChild(box);
-  }
+  showStorage();
 
   if (document.activeElement?.form !== $('settings')) {
     const c = s.config;
     $('port').value = (c.listen.match(/(\d+)$/) || [, '7443'])[1];
     $('retention').value = c.retention_days;
     $('minfree').value = c.min_free_gb;
-    $('recdir').value = c.recordings_dir;
   }
   for (const el of $('settings').elements) el.disabled = !svc.installed;
 
@@ -274,6 +262,100 @@ function render(s) {
     btn.onclick = () => restore(null, b.name);
     return row([b.name, size(b.size), btn]);
   }));
+}
+
+// recDisks is the last list of recording disks.
+let recDisks = [];
+
+// showStorage shows the data folder's disk and one box per recording disk.
+function showStorage() {
+  if (!status) return;
+  const boxes = [['Data', status.data_disk.path, status.data_disk]];
+  for (const d of recDisks) {
+    boxes.push([d.label + (d.in_use ? ' (in use)' : ''), d.path,
+      d.state === 'ok' ? { total: d.total, free: d.free } : { error: stateText(d) }]);
+  }
+  const disks = $('disks');
+  disks.replaceChildren();
+  for (const [name, path, d] of boxes) {
+    const box = document.createElement('div');
+    box.style.marginBottom = '12px';
+    const title = document.createElement('div');
+    title.innerHTML = '<strong></strong> <span class="hint"></span>';
+    title.firstChild.textContent = name;
+    title.lastChild.textContent = path;
+    box.appendChild(title);
+    if (d.error) {
+      const e = document.createElement('div'); e.className = 'bad-text'; e.textContent = d.error; box.appendChild(e);
+    } else {
+      const used = d.total ? (d.total - d.free) / d.total : 0;
+      const bar = document.createElement('div');
+      bar.className = 'bar' + (used > 0.95 ? ' full' : '');
+      const fill = document.createElement('div'); fill.style.width = (used * 100).toFixed(1) + '%';
+      bar.appendChild(fill);
+      const t = document.createElement('div'); t.className = 'hint'; t.style.margin = '0';
+      t.textContent = size(d.free) + ' free of ' + size(d.total);
+      box.append(bar, t);
+    }
+    disks.appendChild(box);
+  }
+}
+
+function stateText(d) {
+  const words = { ok: 'Connected', waiting: 'Waiting for access', wrong_disk: 'Another disk is connected here', not_connected: 'Not connected' };
+  let t = words[d.state] || d.state;
+  if (d.detail && d.state !== 'ok') t += ': ' + d.detail;
+  if (d.fixed) t += '. Set by -recordings';
+  if (d.mode === 'drain') t += '. Takes no new recordings';
+  else if (d.state === 'ok' && !d.space_checked) t += '. The server checks it before it records there';
+  return t;
+}
+
+async function loadDisks() {
+  try {
+    const j = await call('GET', '/api/disks');
+    recDisks = j.disks;
+    $('rdisks').replaceChildren(...j.disks.map(d => {
+      const cells = [d.label + (d.in_use ? ' (in use)' : ''), d.path, stateText(d), d.total ? size(d.free) + ' of ' + size(d.total) : ''];
+      if (d.grant && d.grant.kind === 'command') {
+        const btn = document.createElement('button');
+        btn.textContent = 'Give access';
+        btn.onclick = e => {
+          if (!confirm('Give the folder ' + d.path + ', and everything in it, to the server\'s account? Do this only if it is the folder you chose for ' + d.label + '.')) return;
+          busyDisks(e.target, async () => {
+            const r = await call('POST', '/api/disks/' + d.id + '/grant', { path: d.path });
+            toast(r.message);
+          });
+        };
+        cells.push(btn);
+      } else if (d.grant) {
+        const b = document.createElement('button');
+        b.textContent = 'How to give access';
+        b.onclick = () => showGrant(d.grant);
+        cells.push(b);
+      } else cells.push('');
+      return row(cells);
+    }));
+    showStorage();
+  } catch (e) { toast(e.message, true); }
+}
+
+function showGrant(g) {
+  const el = $('grant');
+  el.replaceChildren(g.text);
+  if (g.command) {
+    const code = document.createElement('pre');
+    code.style.userSelect = 'all';
+    code.textContent = g.command;
+    el.appendChild(code);
+  }
+  el.style.display = '';
+}
+
+async function busyDisks(btn, f) {
+  btn.disabled = true;
+  try { await f(); } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; await loadDisks(); }
 }
 
 async function refresh() {
@@ -309,16 +391,32 @@ $('settings').onsubmit = e => {
   e.preventDefault();
   const btn = e.submitter;
   busy(btn, async () => {
-    const rec = $('recdir').value.trim();
-    if (rec !== status.config.recordings_dir && !confirm('Change the recordings folder? Video already recorded stays in ' + (status.config.recordings_dir || 'the data folder') + '.')) return;
     await call('PUT', '/api/settings', {
       listen: $('port').value,
       retention_days: +$('retention').value,
       min_free_gb: +$('minfree').value,
-      recordings_dir: rec,
     });
     toast('Saved. The server is restarting.');
     setTimeout(refresh, 3000);
+  });
+};
+
+$('adddisk').onsubmit = e => {
+  e.preventDefault();
+  $('grant').style.display = 'none';
+  busyDisks(e.submitter, async () => {
+    const body = { path: $('dpath').value.trim(), label: $('dlabel').value.trim() };
+    let r = await fetch('/api/disks', { method: 'POST', headers: { 'X-Amax-Admin': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let j = await r.json().catch(() => ({}));
+    if (r.status === 409 && j.code === 'foreign' && confirm(j.error + '. Take its recordings over? They are then this server\'s.')) {
+      body.adopt = true;
+      r = await fetch('/api/disks', { method: 'POST', headers: { 'X-Amax-Admin': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      j = await r.json().catch(() => ({}));
+    }
+    if (r.status === 422 && j.grant) { showGrant(j.grant); return; }
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    $('dpath').value = ''; $('dlabel').value = '';
+    toast(j.message);
   });
 };
 
@@ -401,9 +499,11 @@ $('check').onclick = e => busy(e.target, async () => {
 
 $('refresh-log').onclick = loadLog;
 refresh();
+loadDisks();
 loadLog();
 loadAccounts();
 setInterval(refresh, 10000);
+setInterval(loadDisks, 30000);
 // Closing this window ends the Admin Tool.
 addEventListener('pagehide', () => {
   fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-Amax-Admin': '1' } }).catch(() => {});

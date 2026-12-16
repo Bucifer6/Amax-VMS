@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../api/activity.dart';
 import '../api/client.dart';
+import '../api/disks.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
 import '../ui/bookmarks.dart';
@@ -145,6 +146,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
   /// (see [loadRange]); null until the first load.
   TimelineView? _loaded;
   List<RecordingSpan> _spans = const [];
+
+  /// Recording disks that may hold more of what is loaded but are not
+  /// connected (servers from 0.21 say), and their names, for admins.
+  List<UnavailableDisk> _unavailable = const [];
+  Map<int, String> _diskLabels = const {};
   CameraActivity _activity = const CameraActivity();
 
   /// The timeline, shared by the bar, the key and Previous and Next
@@ -309,12 +315,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
       _error = null;
     });
     try {
-      final spans = await widget.client.recordings(
+      final list = await widget.client.recordingList(
         widget.media.playbackPort,
         widget.stream.path,
         range.from,
         range.to,
       );
+      final spans = list.spans;
+      if (list.unavailable.isNotEmpty) unawaited(_loadDiskLabels());
       final activity = await loadActivityInPieces(
         range.from,
         range.to,
@@ -326,6 +334,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (!mounted || run != _run) return;
       setState(() {
         _spans = spans;
+        _unavailable = list.unavailable;
         _activity = activity;
         _bookmarks = marks ?? const [];
         _loaded = range;
@@ -353,6 +362,19 @@ class _PlaybackPageState extends State<PlaybackPage> {
           _error = errorText(e);
         });
       }
+    }
+  }
+
+  /// The recording disks' names, for admins, who may see them; others
+  /// are told only that a disk is not connected.
+  Future<void> _loadDiskLabels() async {
+    if (!widget.isAdmin || _diskLabels.isNotEmpty) return;
+    try {
+      final d = await widget.client.recordingDisks();
+      if (!mounted) return;
+      setState(() => _diskLabels = {for (final x in d.disks) x.id: x.label});
+    } catch (_) {
+      // "Disk 2" then.
     }
   }
 
@@ -701,6 +723,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     from: from,
     to: to,
     incidents: widget.incidents,
+    zone: _zone,
   );
 
   Future<void> _reloadBookmarks() async {
@@ -935,9 +958,23 @@ class _PlaybackPageState extends State<PlaybackPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (_unavailable.isNotEmpty)
+            UnavailableBanner(
+              text: unavailableBanner(
+                _unavailable,
+                labels: _diskLabels,
+                admin: widget.isAdmin,
+              ),
+            ),
           DayTimeline(
             day: _range.from,
             spans: _spans,
+            unavailable: unavailableSpans(
+              _unavailable,
+              _range.from,
+              _range.to,
+              now: now,
+            ),
             activity: _activity,
             live: live,
             cache: _timeline,
@@ -1030,6 +1067,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (_clipStart != null) return null;
     final error = _error;
     if (error != null) return _Message(error, onRetry: _retry);
+    if (_loaded != null && _spans.isEmpty && _unavailable.isNotEmpty) {
+      return _Message(
+        unavailableBanner(
+          _unavailable,
+          labels: _diskLabels,
+          admin: widget.isAdmin,
+        ),
+      );
+    }
     if (_loaded != null && _spans.isEmpty) {
       return _Message(
         _range.span > const Duration(hours: 25)
@@ -1238,6 +1284,8 @@ class _Message extends StatelessWidget {
 /// dialog), showing how far it has got with a way to stop it. Then it says
 /// where the clip went, with its SHA-256, and offers Add to incident when
 /// [incidents] is given. [title], the camera's name, names the file.
+/// [zone] is the clock the times it gives are read on, as the timeline
+/// gives them.
 Future<void> exportClipToFile(
   BuildContext context, {
   required ApiClient client,
@@ -1246,6 +1294,7 @@ Future<void> exportClipToFile(
   required DateTime from,
   required DateTime to,
   IncidentSource? incidents,
+  ClockZone zone = ClockZone.local,
 }) async {
   void snack(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -1284,61 +1333,78 @@ Future<void> exportClipToFile(
     if (android) await _deleteQuietly(file);
     return;
   }
-  final progress = ValueNotifier<ExportProgress>(const (0, Duration.zero));
-  final stop = Completer<void>();
-  BuildContext? dialog;
-  unawaited(
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) {
-        dialog = context;
-        return ExportProgressDialog(
-          length: to.difference(from),
-          progress: progress,
-          onCancel: () {
-            if (!stop.isCompleted) stop.complete();
-          },
-        );
-      },
-    ),
-  );
   String? hash;
   Object? error;
+  ClipCoverage? coverage;
   var received = 0;
-  final out = file.openWrite();
-  try {
-    hash = await client.exportClip(
-      cameraId,
-      from,
-      to,
-      out,
-      onBytes: (n) => progress.value = (received = n, progress.value.$2),
-      onTime: (t) => progress.value = (progress.value.$1, t),
-      cancel: stop.future,
+  // Asked again with partial when part of the time is on a disk that is
+  // not connected and the user wants the rest.
+  for (var partial = false; ; partial = true) {
+    final progress = ValueNotifier<ExportProgress>(const (0, Duration.zero));
+    final stop = Completer<void>();
+    BuildContext? dialog;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) {
+          dialog = context;
+          return ExportProgressDialog(
+            length: to.difference(from),
+            progress: progress,
+            onCancel: () {
+              if (!stop.isCompleted) stop.complete();
+            },
+          );
+        },
+      ),
     );
-  } catch (e) {
-    error = e;
-  }
-  try {
-    await out.close();
-  } catch (e) {
-    error ??= e;
-  }
-  // What arrived matched the server's SHA-256 and length; the file on
-  // disk must hold all of it too.
-  error ??= await checkSavedClip(file, received);
-  if (error != null) {
-    // A part of a clip is no evidence; don't leave it looking like one.
-    await _deleteQuietly(file);
-  }
-  // The dialog closes even when this page has gone meanwhile.
-  final shown = dialog;
-  if (shown != null && shown.mounted) Navigator.of(shown).pop();
-  progress.dispose();
-  if (!context.mounted) {
-    if (android) await _deleteQuietly(file);
-    return;
+    hash = null;
+    error = null;
+    received = 0;
+    final out = file.openWrite();
+    try {
+      hash = await client.exportClip(
+        cameraId,
+        from,
+        to,
+        out,
+        onBytes: (n) => progress.value = (received = n, progress.value.$2),
+        onTime: (t) => progress.value = (progress.value.$1, t),
+        cancel: stop.future,
+        partial: partial,
+        onCoverage: (c) => coverage = c,
+      );
+    } catch (e) {
+      error = e;
+    }
+    try {
+      await out.close();
+    } catch (e) {
+      error ??= e;
+    }
+    // What arrived matched the server's SHA-256 and length; the file on
+    // disk must hold all of it too.
+    error ??= await checkSavedClip(file, received);
+    if (error != null) {
+      // A part of a clip is no evidence; don't leave it looking like one.
+      await _deleteQuietly(file);
+    }
+    // The dialog closes even when this page has gone meanwhile.
+    final shown = dialog;
+    if (shown != null && shown.mounted) Navigator.of(shown).pop();
+    progress.dispose();
+    if (!context.mounted) {
+      if (android) await _deleteQuietly(file);
+      return;
+    }
+    final away = error;
+    if (away is! DiskUnavailable || partial) break;
+    if (!await askExportTheRest(context, away)) {
+      if (android) await _deleteQuietly(file);
+      return;
+    }
+    if (!context.mounted) return;
   }
   if (error is ExportCancelled) {
     snack('Export cancelled. The part already saved was deleted.');
@@ -1373,6 +1439,7 @@ Future<void> exportClipToFile(
             ? 'Saved to $path\n\nSHA-256: $hash\n\n'
                   'The server keeps the same fingerprint in its audit log, '
                   'so this copy can be checked later.'
+                  '${clipCoverageText(coverage, from: from, to: to, zone: zone)}'
             : notSaved
             ? saveFailure(error)
             : exportFailure(error, saved: received),
@@ -1400,6 +1467,114 @@ Future<void> exportClipToFile(
       ],
     ),
   );
+}
+
+/// Asks whether to export what can be read, when part of the time is on
+/// a disk that is not connected (section 12.9 of
+/// docs/product/recording-disks-design.md).
+Future<bool> askExportTheRest(BuildContext context, DiskUnavailable e) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Part of this time can’t be exported'),
+      content: Text('${sentence(e.message)} Export what can be read?'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Export the rest'),
+        ),
+      ],
+    ),
+  );
+  return ok == true;
+}
+
+/// What an exported clip leaves out, after "Clip saved": its gaps, and
+/// where it starts or ends when that is not the time asked; empty when
+/// it is whole. [c] is null from servers before 0.21. Times are read on
+/// [zone], the server's clock that the timeline shows.
+String clipCoverageText(
+  ClipCoverage? c, {
+  required DateTime from,
+  required DateTime to,
+  ClockZone zone = ClockZone.local,
+}) {
+  if (c == null) return '';
+  String t(DateTime x) => clock(x, zone: zone);
+
+  final out = <String>[];
+  if (c.gaps.isNotEmpty) {
+    final listed = [for (final (a, b) in c.gaps) '${t(a)} to ${t(b)}'];
+    final more = c.moreGaps > 0 ? ' and ${c.moreGaps} more' : '';
+    out.add(
+      'The clip has gaps: ${listed.join(', ')}$more. The export record '
+      'lists them.',
+    );
+  }
+  final a = c.start, b = c.end;
+  const slack = Duration(seconds: 1);
+  if (a != null &&
+      b != null &&
+      (a.difference(from) > slack || to.difference(b) > slack)) {
+    out.add('It covers ${t(a)} to ${t(b)} of the time asked.');
+  }
+  return out.isEmpty ? '' : '\n\n${out.join(' ')}';
+}
+
+/// What the banner over the timeline says when some recordings may be on
+/// a disk that is not connected. Admins see the disks' names ([labels],
+/// else "Disk 2"); others, who may not see them, are told only that a
+/// disk is not connected.
+String unavailableBanner(
+  List<UnavailableDisk> disks, {
+  Map<int, String> labels = const {},
+  bool admin = false,
+}) {
+  final ids = {for (final d in disks) d.diskId}.toList()..sort();
+  if (!admin) {
+    return 'Some recordings of this camera are on a disk that is not '
+        'connected.';
+  }
+  if (ids.length == 1 && ids.first == 0) {
+    return 'Some recordings of this camera are in the recordings folder, '
+        'which can’t be read now.';
+  }
+  final names = [
+    for (final id in ids)
+      if (id != 0) '“${labels[id] ?? 'Disk $id'}”',
+  ];
+  final joined = names.length == 1
+      ? names.first
+      : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+  return 'Some recordings of this camera are on $joined, which '
+      '${names.length == 1 ? 'is' : 'are'} not connected.';
+}
+
+/// The banner over the timeline: some recordings may be on a disk that is
+/// not connected.
+class UnavailableBanner extends StatelessWidget {
+  const UnavailableBanner({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Icon(Icons.storage, size: 18, color: theme.colorScheme.error),
+          const SizedBox(width: 8),
+          Expanded(child: Text(text, style: theme.textTheme.bodySmall)),
+        ],
+      ),
+    );
+  }
 }
 
 Future<void> _deleteQuietly(File file) async {

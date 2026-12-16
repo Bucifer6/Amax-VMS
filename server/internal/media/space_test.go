@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"maps"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -104,5 +105,69 @@ func TestSpaceGroupAtRunTime(t *testing.T) {
 	}
 	if pt.logs.count("two recording disks share their free space") != 2 {
 		t.Errorf("log:\n%s", pt.logs.b.String())
+	}
+}
+
+// spaceTestSeams make the write-and-delete test write nothing: writing
+// the file takes size from the free space of each folder in shared (the
+// new folder's volume), and removing it gives it back. Each look at the
+// space of a folder in busy first takes another 100 MiB, as recordings
+// written meanwhile would.
+func spaceTestSeams(t *testing.T, fsys *fakeDiskFS, shared []string, busy string) {
+	t.Helper()
+	oldW, oldR, oldWait, oldPoll := spaceTestWrite, spaceTestRemove, spaceTestWait, spaceTestPoll
+	t.Cleanup(func() { spaceTestWrite, spaceTestRemove, spaceTestWait, spaceTestPoll = oldW, oldR, oldWait, oldPoll })
+	spaceTestWait, spaceTestPoll = 200*time.Millisecond, time.Millisecond
+	move := func(by int64) {
+		for _, dir := range shared {
+			fsys.set(dir, func(d *fakeDisk) { d.space.Free = uint64(int64(d.space.Free) + by) })
+		}
+	}
+	spaceTestWrite = func(name string, size int64) error { move(-size); return nil }
+	spaceTestRemove = func(string) error { move(spaceTestSize); return nil }
+	if busy != "" {
+		done := make(chan struct{})
+		t.Cleanup(func() { <-done })
+		go func() {
+			defer close(done)
+			for range 50 {
+				fsys.set(busy, func(fd *fakeDisk) { fd.space.Free -= 10 << 20 })
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+}
+
+// The add-time test (section 4.5): a listed disk whose free space rises
+// when the new folder's test file is deleted shares its space with it;
+// one whose free space only falls (other writing) does not.
+func TestSharesSpace(t *testing.T) {
+	a := &store.RecordingDisk{Origin: store.DiskFirst, Path: filepath.Join(t.TempDir(), "a")}
+	dt := newDiskTest(t, a)
+	dt.fs.add(a.Path, marker(a.UID)).space = volumeSpace{Total: 1 << 40, Free: 100 << 30}
+	dt.start()
+	ctx := context.Background()
+	fresh := filepath.Join(dt.data, "fresh")
+	dt.fs.add(fresh, nil).space = volumeSpace{Total: 1 << 40, Free: 100 << 30}
+
+	// Separate volumes, while recordings fill the listed one.
+	spaceTestSeams(t, dt.fs, []string{fresh}, a.Path)
+	if shared, err := dt.d.sharesSpace(ctx, fresh, *a); err != nil || shared {
+		t.Errorf("separate: %v, %v", shared, err)
+	}
+	// One volume: both folders' free space moves with the file.
+	spaceTestSeams(t, dt.fs, []string{fresh, a.Path}, "")
+	if shared, err := dt.d.sharesSpace(ctx, fresh, *a); err != nil || !shared {
+		t.Errorf("shared: %v, %v", shared, err)
+	}
+	// Too little free space for the test: nothing is written.
+	written := false
+	spaceTestWrite = func(string, int64) error { written = true; return nil }
+	dt.fs.set(fresh, func(d *fakeDisk) { d.space.Free = 1 << 30 })
+	if shared, err := dt.d.sharesSpace(ctx, fresh, *a); err != nil || shared || written {
+		t.Errorf("little room: %v, %v, written %v", shared, err, written)
+	}
+	if n := len(dt.d.paused); n != 0 {
+		t.Errorf("upkeep still paused: %v", dt.d.paused)
 	}
 }

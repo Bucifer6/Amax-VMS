@@ -376,6 +376,13 @@ class Board extends ChangeNotifier {
   /// open System tab shows it. Only admins get the event.
   int historySettingsVersion = 0;
 
+  /// Goes up when a recording disk changes (added, removed, not
+  /// connected, full, cameras moved: `storage.disks`) or a disk filled up
+  /// and old recordings were deleted (`storage.pruned`), so an open
+  /// Recording disks tab and System tab read theirs again. Only admins
+  /// get these events.
+  int storageVersion = 0;
+
   /// The latest state of each point that changed since the board started,
   /// by point id; maps lay these over the points they loaded.
   final Map<int, Point> pointUpdates = {};
@@ -1216,6 +1223,7 @@ class Board extends ChangeNotifier {
     mapsVersion++;
     auditSettingsVersion++;
     historySettingsVersion++;
+    storageVersion++;
     // Points may have changed unseen: maps and tiles read them again.
     pointUpdates.clear();
     _notify();
@@ -1330,6 +1338,8 @@ class Board extends ChangeNotifier {
         auditSettingsVersion++;
       case 'history_settings.changed':
         historySettingsVersion++;
+      case 'storage.disks' || 'storage.pruned':
+        storageVersion++;
       case 'map.changed':
         mapsVersion++;
       case 'door.event':

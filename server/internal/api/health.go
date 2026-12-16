@@ -122,7 +122,7 @@ type HealthCameras struct {
 	RecordingOff int `json:"recording_off"`
 }
 
-// HealthStorage is the recordings disk.
+// HealthStorage is the recording disks: as one pool, and each disk.
 type HealthStorage struct {
 	// Available is false when the server has no media server, so records
 	// nothing, or the disk can't be read (Error says why).
@@ -152,6 +152,26 @@ type HealthStorage struct {
 	// retention was paused because the server's clock jumped forward.
 	DeletingPausedSince *time.Time `json:"deleting_paused_since,omitempty"`
 	Error               string     `json:"error,omitempty"`
+	// Disks are the recording disks (build step 7); the figures above
+	// add up those that take recordings. NotRecording counts the cameras
+	// with a recorded stream that no disk can take or that writes nothing.
+	Disks        []HealthDisk `json:"disks"`
+	NotRecording int          `json:"not_recording"`
+}
+
+// HealthDisk is one recording disk in the health overview. Path is given
+// to admins only.
+type HealthDisk struct {
+	ID              int64      `json:"id"`
+	Label           string     `json:"label"`
+	Path            string     `json:"path,omitempty"`
+	State           string     `json:"state"`
+	Reason          string     `json:"reason"`
+	StateSince      *time.Time `json:"state_since"`
+	Total           *uint64    `json:"total"`
+	Free            *uint64    `json:"free"`
+	Reserve         uint64     `json:"reserve"`
+	RecordingsBytes int64      `json:"recordings_bytes"`
 }
 
 // HealthIntegration is one integration's link.
@@ -323,6 +343,10 @@ func (s *Server) healthOverview(w http.ResponseWriter, r *http.Request) {
 		// Each action so far is an admin's.
 		for i := range ov.Problems {
 			ov.Problems[i].Actions = nil
+		}
+		// Where each disk is, only admins see.
+		for i := range ov.Storage.Disks {
+			ov.Storage.Disks[i].Path = ""
 		}
 	}
 	ov.Status = healthStatus(ov.Problems)

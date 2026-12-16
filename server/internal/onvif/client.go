@@ -289,16 +289,18 @@ func (c *Client) callWith(ctx context.Context, hc *http.Client, endpoint string,
 		return ErrUnauthorized
 	}
 	if res.StatusCode != http.StatusOK {
-		return &FaultError{Status: res.StatusCode, Reason: faultReason(data)}
+		return &FaultError{Status: res.StatusCode, Reason: faultReason(data), Code: faultCode(data)}
 	}
 	return xml.Unmarshal(data, out)
 }
 
 // FaultError is a camera's answer other than 200 OK, with the reason its
-// SOAP fault gives (or "no reason given").
+// SOAP fault gives (or "no reason given") and its most precise fault
+// code without the namespace prefix, such as "PasswordTooWeak" (or "").
 type FaultError struct {
 	Status int
 	Reason string
+	Code   string
 }
 
 func (e *FaultError) Error() string {
@@ -397,6 +399,36 @@ func faultReason(data []byte) string {
 		return f.Body.Fault.Reason.Text
 	}
 	return "no reason given"
+}
+
+// faultCode is a SOAP 1.2 fault's innermost subcode (or its code when it
+// has none), without the namespace prefix: ONVIF puts its own errors,
+// such as ter:PasswordTooWeak, in the subcodes.
+func faultCode(data []byte) string {
+	type code struct {
+		Value   string `xml:"Value"`
+		Subcode *code  `xml:"Subcode"`
+	}
+	var f struct {
+		Body struct {
+			Fault struct {
+				Code code `xml:"Code"`
+			} `xml:"Fault"`
+		} `xml:"Body"`
+	}
+	if xml.Unmarshal(data, &f) != nil {
+		return ""
+	}
+	v := ""
+	for c := &f.Body.Fault.Code; c != nil; c = c.Subcode {
+		if t := strings.TrimSpace(c.Value); t != "" {
+			v = t
+		}
+	}
+	if _, local, ok := strings.Cut(v, ":"); ok {
+		v = local
+	}
+	return v
 }
 
 func xmlEscape(s string) string {

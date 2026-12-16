@@ -2131,7 +2131,8 @@ void main() {
     await tester.tap(find.text('Webhooks'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-webhooks-light');
-    await tester.tap(find.text('Audit log'));
+    // The audit log is under Logs.
+    await tester.tap(find.text('Logs'));
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-audit-light');
   });

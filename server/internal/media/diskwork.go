@@ -157,10 +157,13 @@ func (d *Disks) upkeepTurn(ctx context.Context, wall time.Time, mono time.Durati
 		if guards == nil {
 			guarded = id == in && d.inUse != ""
 		}
+		// A shared-space test against the disk keeps its guard and
+		// retention from freeing space meanwhile.
+		held := d.paused[id] > 0
 		j := diskJob{id: id, row: row, work: wk, roots: roots,
-			guard:      writable && guarded,
+			guard:      writable && guarded && !held,
 			unreadable: writable,
-			retain:     writable && !paused && (!wk.retainedOK || mono-wk.retained >= retainEvery),
+			retain:     writable && !paused && !held && (!wk.retainedOK || mono-wk.retained >= retainEvery),
 			scan:       readable && (!wk.scannedOK || mono-wk.scanned >= scanEvery),
 		}
 		j.scanFirst = j.scan && !wk.scannedOK
@@ -250,12 +253,13 @@ func (d *Disks) maintain(ctx context.Context, j diskJob, wall time.Time) {
 		if r, err := policy(ctx); err == nil {
 			keep = &r
 		}
+		gen := d.scanStart(j.id)
 		paths, err := scanFolder(dir, keep, wall)
 		if err != nil {
 			log.Warn("cannot count the recordings on a recording disk", "err", err)
 			return
 		}
-		d.noteScan(ctx, j.id, j.row.Path, paths, wall)
+		d.noteScanOf(ctx, j.id, j.row.Path, paths, wall, gen)
 	}
 	if j.scan && j.scanFirst {
 		scan()
@@ -349,17 +353,32 @@ func (d *Disks) guardRootsLocked() map[int64][]FreeRoot {
 // for a recording disk, in memory for the folder in use that is none.
 // Nothing is kept once the disk has left dir (a swap or a move while the
 // scan ran): what it found is another disk's, and the disk's next turn
-// scans its new folder.
+// scans its new folder. Nor is a scan that started before the last one
+// kept (an upkeep scan that ends after CountDisk's): gen is the scan's
+// number from scanStart.
 func (d *Disks) noteScan(ctx context.Context, id int64, dir string, paths []store.DiskPath, at time.Time) {
+	d.noteScanOf(ctx, id, dir, paths, at, d.scanStart(id))
+}
+
+// scanStart numbers a scan of disk id as it starts.
+func (d *Disks) scanStart(id int64) uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.scanGen++
+	return d.scanGen
+}
+
+// noteScanOf is noteScan for the scan numbered gen.
+func (d *Disks) noteScanOf(ctx context.Context, id int64, dir string, paths []store.DiskPath, at time.Time, gen uint64) {
 	still := func() bool {
 		row, ok := d.rowLocked(id)
 		return ok && store.SameDiskPath(row.Path, dir)
 	}
 	d.mu.Lock()
-	ok := still()
+	ok := still() && gen > d.scanKept[id]
 	d.mu.Unlock()
 	if !ok {
-		return // removed or moved meanwhile
+		return // removed or moved meanwhile, or counted again since
 	}
 	if id != 0 {
 		// The store saves it only while the disk is at dir there too: the
@@ -373,9 +392,10 @@ func (d *Disks) noteScan(ctx context.Context, id int64, dir string, paths []stor
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !still() {
-		return // removed or moved meanwhile
+	if !still() || gen <= d.scanKept[id] {
+		return // removed or moved meanwhile, or counted again since
 	}
+	d.scanKept[id] = gen
 	byPath := make(map[string]store.DiskPath, len(paths))
 	for _, p := range paths {
 		p.DiskID, p.ScannedAt = id, at

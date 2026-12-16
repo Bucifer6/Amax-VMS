@@ -93,6 +93,10 @@ func run(cmd string, args []string) error {
 		err = setupCode(args)
 	case "reset-password":
 		err = resetPassword(args)
+	case "add-disk":
+		err = addDisk(args)
+	case "disks":
+		err = listDisks(args)
 	case "discover":
 		err = discover(args)
 	case "probe":
@@ -104,7 +108,7 @@ func run(cmd string, args []string) error {
 	case "tray":
 		err = tray(args)
 	default:
-		err = fmt.Errorf("unknown command %q (use serve, admin, tray, setup-code, reset-password, discover, probe, ai-benchmark, service, install or uninstall)", cmd)
+		err = fmt.Errorf("unknown command %q (use serve, admin, tray, setup-code, reset-password, add-disk, disks, discover, probe, ai-benchmark, service, install or uninstall)", cmd)
 	}
 	return err
 }
@@ -284,6 +288,15 @@ func serve(ctx context.Context, args []string) error {
 	hooks := &events.Dispatcher{Source: db, Log: log}
 	go hooks.Run(ctx, bus)
 	apiServer := &api.Server{ObjectDetection: engine.Detector != nil, AI: ai.Status, SearchModel: searchModel, Started: time.Now(), DataDir: cfg.DataDir, Restart: func() { restart.Store(true); stopServing() }, Devices: api.ONVIFDevices{}, MinFree: uint64(*minFreeGB * (1 << 30)), Discover: onvif.Discover, Probe: api.ProbeCamera, PTZ: &api.ONVIFPTZ{}, Relays: &api.ONVIFRelays{Store: db}, Settings: api.ONVIFSettings{}, Mail: rules.SMTP, Store: db, Log: log, Bus: bus, Webhooks: hooks}
+	// The site logs keep what happens to the server and its devices,
+	// from here on; at the end, what is already published, such as the
+	// server stopping, is written before the database closes.
+	siteLog := apiServer.StartSystemLog()
+	defer siteLog.Stop(2 * time.Second)
+	// The devices table's MAC addresses and ports, read from each camera
+	// when it is added or replaced and every hour.
+	deviceChecks := apiServer.StartDeviceChecks()
+	defer deviceChecks.Stop()
 	if site != nil {
 		apiServer.Site = site
 	}
@@ -369,6 +382,11 @@ func serve(ctx context.Context, args []string) error {
 	go busy.run(ctx, bus)
 	disks, err := media.NewDisks(ctx, media.DisksConfig{Store: db, DataDir: dataAbs, InUse: mediaSet.RecordingsDir,
 		ServerID: install, MinFree: apiServer.MinFree, Log: log,
+		// A -recordings folder can't be removed or moved in the app.
+		Fixed: recordingsFixed,
+		Changed: func(c media.DiskChange) {
+			bus.Publish(events.New(api.StorageDisks, 0, api.DiskChangeData(c)))
+		},
 		Retention: retentionPolicy(db, *retention),
 		Cameras:   db.Cameras, Busy: busy.busy,
 		Pruned: func(p media.DiskPruned) {
@@ -727,12 +745,13 @@ func lastUntil(windows map[int64][][2]time.Time) map[int64]time.Time {
 }
 
 // pruneAlarms deletes event history (alarms, the footage search index,
-// external data, recordings started on demand and door events) older
-// than its retention, daily: the admin's setting, or as long as any
-// camera keeps video (store.HistorySettings.Days). While held reports
-// that the clock has jumped ahead, it deletes nothing and looks again
-// hourly, as a clock a year ahead would otherwise take a year of
-// history with it (see media.ClockJumpLimit).
+// external data, recordings started on demand, door events and the site
+// logs' system events) older than its retention, daily: the admin's
+// setting, or as long as any camera keeps video
+// (store.HistorySettings.Days). While held reports that the clock has
+// jumped ahead, it deletes nothing and looks again hourly, as a clock a
+// year ahead would otherwise take a year of history with it (see
+// media.ClockJumpLimit).
 func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, held func() bool, log *slog.Logger) {
 	daily(ctx, held, "event history", log, func() {
 		cams, err := db.Cameras(ctx)
@@ -748,8 +767,19 @@ func pruneAlarms(ctx context.Context, db *store.Store, retentionDays int, held f
 	})
 }
 
+// siteLogMost is the most system events the site logs keep
+// (store.MaxSystemEvents); tests lower it.
+var siteLogMost = store.MaxSystemEvents
+
 // pruneHistory deletes event history from more than days ago; 0 keeps it.
+// The site logs' system events are also cut to the newest siteLogMost,
+// however long history is kept.
 func pruneHistory(ctx context.Context, db *store.Store, days int, log *slog.Logger) {
+	if n, err := db.TrimSystemEvents(ctx, siteLogMost); err != nil {
+		log.Warn("cannot trim the site logs", "err", err)
+	} else if n > 0 {
+		log.Info("deleted the oldest site log entries past the most kept", "entries", n, "kept", siteLogMost)
+	}
 	if days <= 0 {
 		return
 	}
@@ -776,6 +806,11 @@ func pruneHistory(ctx context.Context, db *store.Store, days int, log *slog.Logg
 		log.Warn("cannot prune door events", "err", err)
 	} else if n > 0 {
 		log.Info("pruned old door events", "events", n, "days", days)
+	}
+	if n, err := db.PruneSystemEvents(ctx, before); err != nil {
+		log.Warn("cannot prune the site logs", "err", err)
+	} else if n > 0 {
+		log.Info("pruned old site log entries", "entries", n, "days", days)
 	}
 }
 

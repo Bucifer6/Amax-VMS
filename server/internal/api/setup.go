@@ -104,6 +104,8 @@ func (s *Server) runSetup(w http.ResponseWriter, r *http.Request) {
 		// Recordings is the folder for recordings; empty keeps them in the
 		// data directory.
 		Recordings string `json:"recordings"`
+		// Device is the computer's name, for the list of who is signed in.
+		Device string `json:"device"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -154,11 +156,13 @@ func (s *Server) runSetup(w http.ResponseWriter, r *http.Request) {
 	if !s.userError(w, err) {
 		return
 	}
-	token, u, exp, err := s.Store.NewSession(r.Context(), u.ID)
+	from := s.sessionFrom(r, req.Device)
+	token, u, exp, err := s.Store.NewSessionFrom(r.Context(), u.ID, from)
 	if err != nil {
 		s.internalError(w, "setup", err)
 		return
 	}
+	s.sessionStarted(r.Context(), u, token, from)
 	s.audit(r, u.Username, "setup", "first admin account"+map[bool]string{true: ", recordings in " + rec, false: ""}[rec != "" && rec != s.RecordingsDir])
 	if s.SetupDone != nil {
 		s.SetupDone()

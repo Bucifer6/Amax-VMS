@@ -65,7 +65,8 @@ func TestHealthProblemsWithThePlanner(t *testing.T) {
 		t.Fatalf("stopped: %q %+v", keys(ov.Problems), p)
 	}
 	p = find(ov, "storage.no_disk")
-	if p == nil || p.Severity != SeverityCritical || p.Title != "No disk can take recordings" || !strings.Contains(p.Detail, "so 2 cameras are not recording") {
+	if p == nil || p.Severity != SeverityCritical || p.Title != "No disk can take recordings" || !strings.Contains(p.Detail, "so 2 cameras are not recording") ||
+		!strings.HasSuffix(p.Detail, "Connect the disk again, add a disk, or let a stopped disk take recordings again: recording starts again by itself.") {
 		t.Fatalf("no disk: %+v", p)
 	}
 	pd.plan.NoHome = nil
@@ -108,7 +109,8 @@ func TestHealthProblemsWithThePlanner(t *testing.T) {
 	if p := find(ov, "storage.shared_space:1"); p == nil || p.Title != "“Disk 1” and “Disk 3” share their space" {
 		t.Errorf("shared space: %q %+v", keys(ov.Problems), p)
 	}
-	if p := find(ov, "storage.drain_stuck:2"); p == nil || p.Title != "“Disk 2” can't stop taking recordings" {
+	if p := find(ov, "storage.drain_stuck:2"); p == nil || p.Title != "“Disk 2” can't stop taking recordings" ||
+		p.Detail != "No other disk has room for its cameras, so they keep recording on it. Add a disk, or free space on another." {
 		t.Errorf("drain stuck: %q %+v", keys(ov.Problems), p)
 	}
 	pd.plan.DrainStuck = nil
@@ -179,7 +181,8 @@ func TestHealthWithThePlannerOnOneDisk(t *testing.T) {
 		ov = ht.overview(t, ht.op)
 		p = find(ov, "storage.no_disk")
 		if find(ov, c.key) == nil || p == nil || !strings.Contains(p.Detail, "so 2 cameras are not recording") ||
-			strings.Contains(p.Detail, "Connect the disk again") || strings.Contains(p.Detail, "free space") {
+			strings.Contains(p.Detail, "Connect the disk again") || strings.Contains(p.Detail, "free space") ||
+			!strings.Contains(p.Detail, "Fix the disk problem shown with this one, or add a disk") {
 			t.Errorf("%s: %q %+v", c.reason, keys(ov.Problems), p)
 		}
 	}

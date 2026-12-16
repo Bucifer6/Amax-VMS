@@ -35,6 +35,10 @@ type principal struct {
 	// SignedIn is when the session started (when the password, and code,
 	// were last checked); zero for the bootstrap admin token.
 	SignedIn time.Time
+	// SessionID is the session's public id, and From where it was signed
+	// in from; empty for the bootstrap admin token.
+	SessionID string
+	From      store.SessionFrom
 }
 
 type ctxKey struct{}
@@ -59,7 +63,7 @@ func (s *Server) authenticate(ctx context.Context, token string) (principal, boo
 	if err != nil {
 		return principal{}, false
 	}
-	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token, Access: u.Access, SignedIn: ses.Created}, true
+	return principal{Name: u.Username, Role: u.Role, UserID: u.ID, TwoFactor: u.TwoFactor, Token: token, Access: u.Access, SignedIn: ses.Created, SessionID: ses.ID, From: ses.SessionFrom}, true
 }
 
 // require lets a request through only with a valid token whose role is at least min.
@@ -306,6 +310,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		// Code is the authenticator app's code, for users with two-factor
 		// sign-in. Without it they get 401 with two_factor_required.
 		Code string `json:"code"`
+		// Device is the computer's name, for the list of who is signed in.
+		Device string `json:"device"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
@@ -330,7 +336,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			s.publish(events.LoginRateLimit, 0, map[string]any{"ip": ip, "username": eventUsername(req.Username)})
 		}
 	}
-	token, u, exp, err := s.Store.Login(r.Context(), req.Username, req.Password, req.Code)
+	from := s.sessionFrom(r, req.Device)
+	token, u, exp, err := s.Store.LoginFrom(r.Context(), req.Username, req.Password, req.Code, from)
 	if errors.Is(err, store.ErrTwoFactorRequired) {
 		// The password was right; this is not a failure.
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "two_factor_required": true})
@@ -356,6 +363,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	check.succeeded()
 	s.audit(r, u.Username, "login", "")
+	s.sessionStarted(r.Context(), u, token, from)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires_at": exp, "user": u})
 }
 
@@ -368,6 +376,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r, "", "logout", "")
+		s.sessionEnded(store.SignedIn{ID: p.SessionID, UserID: p.UserID, Username: p.Name, Role: p.Role, SessionFrom: p.From}, "signed_out", p.Name)
 		s.closeRevokedVideoSoon()
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -381,12 +390,14 @@ func (s *Server) endMySessions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the admin token has no sessions to end"})
 		return
 	}
-	n, err := s.Store.EndSessions(r.Context(), p.UserID, p.Token)
+	ended, err := s.Store.EndUserSessions(r.Context(), p.UserID, p.Token)
 	if err != nil {
 		s.internalError(w, "end sessions", err)
 		return
 	}
+	n := len(ended)
 	s.audit(r, "", "sessions.end", fmt.Sprintf("%d other sessions", n))
+	s.sessionsEnded(ended, "ended", p.Name)
 	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
 }
@@ -405,12 +416,14 @@ func (s *Server) endUserSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.confirmIdentity(w, r, "", "", "sign a user out everywhere") {
 		return
 	}
-	n, err := s.Store.EndSessions(r.Context(), id, "")
+	ended, err := s.Store.EndUserSessions(r.Context(), id, "")
 	if err != nil {
 		s.internalError(w, "end sessions", err)
 		return
 	}
+	n := len(ended)
 	s.audit(r, "", "sessions.end", fmt.Sprintf("%s: %d sessions", u.Username, n))
+	s.sessionsEnded(ended, "ended", who(r).Name)
 	s.closeRevokedVideoSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
 }
@@ -428,8 +441,22 @@ var stepUpWindow = 10 * time.Minute
 // body gave; without them they are taken from its headers (see
 // confirmHeaders).
 func (s *Server) confirmIdentity(w http.ResponseWriter, r *http.Request, password, code, what string) bool {
+	return s.checkIdentity(w, r, password, code, what, false)
+}
+
+// confirmTyped is confirmIdentity for an action the app always asks the
+// password for: a password or code the request carries is checked even
+// within stepUpWindow, so a wrong one never passes.
+func (s *Server) confirmTyped(w http.ResponseWriter, r *http.Request, what string) bool {
+	hp, hc := confirmHeaders(r)
+	return s.checkIdentity(w, r, "", "", what, hp != "" || hc != "")
+}
+
+// checkIdentity is confirmIdentity; typed checks what the request gives
+// even after a sign-in moments ago.
+func (s *Server) checkIdentity(w http.ResponseWriter, r *http.Request, password, code, what string, typed bool) bool {
 	p := who(r)
-	if p.UserID == 0 || time.Since(p.SignedIn) < stepUpWindow {
+	if p.UserID == 0 || !typed && time.Since(p.SignedIn) < stepUpWindow {
 		return true // the bootstrap token, or a sign-in moments ago
 	}
 	hp, hc := confirmHeaders(r)
@@ -544,7 +571,8 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Store.UpdateUser(r.Context(), u.ID, store.UserUpdate{Password: &req.New}); !s.userError(w, err) {
 		return
 	}
-	token, u, exp, err := s.Store.NewSession(r.Context(), u.ID)
+	// The new session is this one again: it keeps what signed in.
+	token, u, exp, err := s.Store.NewSessionFrom(r.Context(), u.ID, store.SessionFrom{IP: clientIP(r), Client: p.From.Client, Device: p.From.Device})
 	if err != nil {
 		s.internalError(w, "change password", err)
 		return

@@ -4,8 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../api/disks.dart' show RecordingDiskSource;
 import '../api/event_prefs.dart';
 import '../api/fleet.dart' show isHomeId;
+import '../api/logs.dart' show SiteLogSource;
 import '../api/models.dart';
 import '../state/board.dart';
 import '../state/views.dart';
@@ -14,6 +16,7 @@ import '../ui/brand.dart';
 import '../state/data_saver.dart';
 import '../state/health.dart';
 import '../state/overlays.dart';
+import '../state/poll.dart';
 import '../state/tile_fit.dart';
 import '../ui/command_palette.dart';
 import '../ui/keyboard.dart';
@@ -33,9 +36,12 @@ import 'incidents.dart';
 import 'live.dart';
 import 'maps.dart';
 import 'playback_controls.dart' show PlaybackStart;
+import 'recording_disks.dart' show recordingDisksKnown;
 import 'reports.dart';
 import 'search.dart';
+import 'site_health.dart' show SiteHealthIndicator;
 import 'settings.dart';
+import 'setup.dart' show DeviceServer;
 
 /// The app once logged in: Live video, the Focus overview and Alarms, with
 /// a side rail on wide screens and a bottom bar on phones.
@@ -60,11 +66,18 @@ class HomeShell extends StatefulWidget {
     this.incidents,
     this.reports,
     this.health,
+    this.otherHealth = const [],
+    this.signedOutServers = const [],
     this.onServers,
     this.onNewWindow,
     this.serverName,
     this.logoutLabel = 'Log out',
+    this.deviceServers = const [],
   });
+
+  /// The other servers the user is signed in to as an admin, for the
+  /// Devices tab's server choice.
+  final List<DeviceServer> deviceServers;
 
   /// Opens the list of servers to sign in to more of them; null hides it.
   final VoidCallback? onServers;
@@ -96,6 +109,17 @@ class HomeShell extends StatefulWidget {
   /// The home server's system health, shown to operators and admins in
   /// the top bar and on its own page; null hides it.
   final HealthSource? health;
+
+  /// The system health of the other servers the app shows, for those the
+  /// user is an operator or admin of. With any, the top bar's health
+  /// pill adds up every server ("2 servers · 1 warning"), checked every
+  /// 30 seconds, and opens the Site servers list.
+  final List<({String name, HealthSource source})> otherHealth;
+
+  /// The names of the site's servers the app knows but is not signed in
+  /// to. The health pill counts them ("3 servers · 1 signed out"), so a
+  /// server left out of the sign-in is never missing from the total.
+  final List<String> signedOutServers;
 
   /// Server settings; offered to admins when set.
   final AdminSource? admin;
@@ -281,6 +305,10 @@ class _HomeShellState extends State<HomeShell> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _route = ModalRoute.of(context);
+    // The servers' health is checked only while the shell shows, not
+    // under a page opened over it (such as System health, which checks
+    // itself).
+    _sitePoll?.onScreen(TickerMode.valuesOf(context).enabled);
   }
 
   /// Takes the keyboard back when it falls out of the app, as when the
@@ -625,6 +653,24 @@ class _HomeShellState extends State<HomeShell> {
           keywords: 'who signed in changed watched exported history security',
           run: () => _openSettings(this.context, tab: SettingsTab.audit),
         ),
+      if (user.isAdmin && widget.admin is SiteLogSource)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open site logs',
+          icon: Icons.list_alt_outlined,
+          keywords: 'logs events offline recording disk errors warnings',
+          run: () => _openSettings(this.context, tab: SettingsTab.logs),
+        ),
+      if (user.isAdmin &&
+          widget.admin is RecordingDiskSource &&
+          recordingDisksKnown(widget.admin as RecordingDiskSource) != false)
+        PaletteCommand(
+          group: 'Actions',
+          label: 'Open recording disks',
+          icon: Icons.storage,
+          keywords: 'disk storage drive volume full add',
+          run: () => _openSettings(this.context, tab: SettingsTab.storage),
+        ),
       if (user.isAdmin && widget.admin != null)
         PaletteCommand(
           group: 'Actions',
@@ -746,7 +792,27 @@ class _HomeShellState extends State<HomeShell> {
     if (health != null && widget.user.canAcknowledge) {
       _health = HealthWatch(health, widget.board)..refresh();
     }
+    _others = [
+      for (final o in widget.otherHealth)
+        HealthWatch(o.source, widget.board)..refresh(),
+    ];
+    if (_others.isNotEmpty) {
+      _sitePoll = PollWhileSeen(const Duration(seconds: 30), () {
+        _health?.refresh();
+        for (final w in _others) {
+          w.refresh();
+        }
+      });
+    }
   }
+
+  /// The other servers' health, for the top bar's total; empty with one
+  /// server.
+  List<HealthWatch> _others = const [];
+
+  /// Checks every server again every 30 seconds while the app is in front
+  /// and the shell shows; null with one server.
+  PollWhileSeen? _sitePoll;
 
   /// The home server's health, for operators and admins; null for viewers
   /// and when it isn't offered.
@@ -985,6 +1051,10 @@ class _HomeShellState extends State<HomeShell> {
     widget.board.removeListener(_onBoard);
     FocusManager.instance.removeListener(_keepKeys);
     _health?.dispose();
+    _sitePoll?.dispose();
+    for (final w in _others) {
+      w.dispose();
+    }
     _keys.dispose();
     _shortcutManager.dispose();
     super.dispose();
@@ -1590,7 +1660,15 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
         ),
-      if (_health case final health?)
+      if (_others.isNotEmpty ||
+          (_health != null && widget.signedOutServers.isNotEmpty))
+        SiteHealthIndicator(
+          watches: [?_health, ..._others],
+          signedOut: widget.signedOutServers,
+          compact: !roomy,
+          onTap: widget.onServers ?? () => _openHealth(context),
+        )
+      else if (_health case final health?)
         HealthIndicator(
           watch: health,
           compact: !roomy,
@@ -1742,7 +1820,10 @@ class _HomeShellState extends State<HomeShell> {
                 ),
               ),
             if (widget.onServers != null)
-              const PopupMenuItem(value: 'servers', child: Text('Servers')),
+              const PopupMenuItem(
+                value: 'servers',
+                child: Text('Site servers'),
+              ),
             PopupMenuItem(value: 'logout', child: Text(widget.logoutLabel)),
           ],
         ),
@@ -1807,6 +1888,11 @@ class _HomeShellState extends State<HomeShell> {
           openBackup: admin is SetupSource
               ? (context) => _openSettings(context, tab: SettingsTab.backup)
               : null,
+          openRecordingDisks:
+              admin is RecordingDiskSource &&
+                  recordingDisksKnown(admin as RecordingDiskSource) != false
+              ? (context) => _openSettings(context, tab: SettingsTab.storage)
+              : null,
         ),
       ),
     );
@@ -1836,9 +1922,28 @@ class _HomeShellState extends State<HomeShell> {
           actions: widget.actions,
           cameraId: c.id,
         ),
+        openRecording: _openRecordingAt,
+        serverName: widget.serverName ?? '',
+        deviceServers: widget.deviceServers,
       ),
     ),
   );
+
+  /// Plays [camera]'s recording a few seconds before [at], or says why it
+  /// can't.
+  void _openRecordingAt(BuildContext context, Camera camera, DateTime at) {
+    final open = widget.actions.recordings;
+    final stream = widget.board.media.fullStream(camera.id);
+    if (open == null || stream == null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text('Recordings of ${camera.name} can\'t be played here.'),
+        ),
+      );
+      return;
+    }
+    open(context, camera, stream, at: at.subtract(const Duration(seconds: 5)));
+  }
 }
 
 /// A page link in the top bar: icon and label, underlined in gold when

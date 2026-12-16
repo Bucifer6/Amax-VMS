@@ -205,6 +205,13 @@ void main() {
         find.textContaining(r'Recordings go in D:\Amax VMS Recordings'),
         findsOneWidget,
       );
+      expect(
+        find.text(
+          'You can add more disks later, in Server settings › Recording '
+          'disks.',
+        ),
+        findsOneWidget,
+      );
       await tapKey(tester, 'setup-finish');
       expect(server!.setups.single, {
         'username': 'john',

@@ -14,9 +14,14 @@ class HistoryRetentionTile extends StatefulWidget {
     required this.source,
     this.board,
     this.auditTab,
+    this.openAudit,
   });
 
   final HistorySource source;
+
+  /// Shows the audit log on the Logs tab, under the site logs, before
+  /// the line under the tile opens it; null opens the tab as it is.
+  final VoidCallback? openAudit;
 
   /// The settings tab of the audit log, which has its own setting for
   /// how long it is kept: a line under the tile points to it. Null leaves
@@ -137,9 +142,10 @@ class _HistoryRetentionTileState extends State<HistoryRetentionTile> {
         tile,
         OtherTabLine(
           icon: Icons.receipt_long_outlined,
-          text: 'The audit log has its own setting on the Audit log tab.',
+          text: 'The audit log has its own setting, under Logs.',
           action: 'Open Audit log',
           tab: audit,
+          onOpen: widget.openAudit,
           indent: true,
         ),
       ],
@@ -149,7 +155,10 @@ class _HistoryRetentionTileState extends State<HistoryRetentionTile> {
 
 /// How long history is kept, in words.
 String historyRetentionText(HistorySettings s) {
-  const what = 'Alarms, door events, external data and the search index';
+  final what = s.siteLogs
+      ? 'Alarms, door events, external data, site log entries and the '
+            'search index'
+      : 'Alarms, door events, external data and the search index';
   final now = s.keptDays == 0
       ? 'while a camera keeps its events’ video until the disk is full'
       : '${s.keptDays} days now';
@@ -244,10 +253,17 @@ class _HistoryRetentionDialogState extends State<HistoryRetentionDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Alarms with their notes, door events, external data and '
-                'the footage search index. Older history is deleted once a '
-                'day. Alarms in an incident stay as long as the incident.',
+              Text(
+                s.siteLogs
+                    ? 'Alarms with their notes, door events, external data, '
+                          'the footage search index and the site logs’ '
+                          'camera and server entries. Older history is '
+                          'deleted once a day. Alarms in an incident stay as '
+                          'long as the incident.'
+                    : 'Alarms with their notes, door events, external data '
+                          'and the footage search index. Older history is '
+                          'deleted once a day. Alarms in an incident stay as '
+                          'long as the incident.',
               ),
               RadioGroup<bool>(
                 groupValue: _followVideo,

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart' show errorText;
 import '../api/health.dart';
 import '../state/health.dart';
+import '../state/poll.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -127,7 +128,7 @@ class HealthIndicator extends StatelessWidget {
 /// at risk, the most serious first, each with what to do and a way to it,
 /// then how cameras, recording, storage, integrations, access systems and
 /// the server are doing. It follows the server's health events and checks
-/// again every [refreshEvery] while open. Restricted users see only their
+/// again every [refreshEvery] while open and the app is in front. Restricted users see only their
 /// cameras and the server's own problems.
 class HealthPage extends StatefulWidget {
   const HealthPage({
@@ -137,6 +138,7 @@ class HealthPage extends StatefulWidget {
     this.openIntegrations,
     this.openAccessSystems,
     this.openBackup,
+    this.openRecordingDisks,
     this.serverName,
     this.refreshEvery = const Duration(seconds: 30),
     this.now = DateTime.now,
@@ -156,6 +158,10 @@ class HealthPage extends StatefulWidget {
   /// Opens backup settings, for admins; null hides it.
   final void Function(BuildContext context)? openBackup;
 
+  /// Opens Server settings › Recording disks, for admins of servers that
+  /// have them; null hides it.
+  final void Function(BuildContext context)? openRecordingDisks;
+
   /// The server's name when the app shows several.
   final String? serverName;
 
@@ -169,7 +175,7 @@ class HealthPage extends StatefulWidget {
 }
 
 class _HealthPageState extends State<HealthPage> {
-  Timer? _timer;
+  late final PollWhileSeen _poll;
 
   /// True while "The new time is right" is being sent.
   bool _accepting = false;
@@ -182,12 +188,18 @@ class _HealthPageState extends State<HealthPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.watch.refresh();
     });
-    _timer = Timer.periodic(widget.refreshEvery, (_) => widget.watch.refresh());
+    _poll = PollWhileSeen(widget.refreshEvery, () => widget.watch.refresh());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _poll.onScreen(TickerMode.valuesOf(context).enabled);
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _poll.dispose();
     super.dispose();
   }
 
@@ -287,6 +299,7 @@ class _HealthPageState extends State<HealthPage> {
                     wide: box.maxWidth > 760,
                     openIntegrations: widget.openIntegrations,
                     openAccessSystems: widget.openAccessSystems,
+                    openRecordingDisks: widget.openRecordingDisks,
                   ),
                 ],
               ),
@@ -355,6 +368,7 @@ class _HealthPageState extends State<HealthPage> {
     final integrations = widget.openIntegrations;
     final access = widget.openAccessSystems;
     final backup = widget.openBackup;
+    final disks = widget.openRecordingDisks;
     return [
       if (p.actions.contains(acceptClockAction))
         OutlinedButton.icon(
@@ -364,7 +378,7 @@ class _HealthPageState extends State<HealthPage> {
         ),
       if (p.cameraId != 0 &&
           camera != null &&
-          widget.watch.board.tile(p.cameraId) != null)
+          widget.watch.board?.tile(p.cameraId) != null)
         OutlinedButton.icon(
           onPressed: () => camera(context, p.cameraId),
           icon: const Icon(Icons.videocam_outlined, size: 18),
@@ -387,6 +401,15 @@ class _HealthPageState extends State<HealthPage> {
           onPressed: () => backup(context),
           icon: const Icon(Icons.settings_backup_restore, size: 18),
           label: const Text('Open backup settings'),
+        ),
+      // Every storage problem but the clock's, which has its own button.
+      if (p.area == 'storage' &&
+          !p.actions.contains(acceptClockAction) &&
+          disks != null)
+        OutlinedButton.icon(
+          onPressed: () => disks(context),
+          icon: const Icon(Icons.storage, size: 18),
+          label: const Text('Open recording disks'),
         ),
     ];
   }
@@ -623,6 +646,42 @@ class _ProblemCard extends StatelessWidget {
   }
 }
 
+/// One recording disk on the Storage card: "Disk 1 — 52 GB free of 4 TB",
+/// with its state.
+_Item _diskItem(HealthDisk d) {
+  final (HealthLevel level, String word) = switch (d.state) {
+    'ok' => (HealthLevel.ok, 'Working'),
+    'draining' => (HealthLevel.ok, 'Not taking new recordings'),
+    'full' => (HealthLevel.warning, 'Full'),
+    'no_access' => (HealthLevel.warning, 'Waiting for access'),
+    'offline' when d.reason == 'wrong_disk' => (
+      HealthLevel.critical,
+      'Different disk',
+    ),
+    'offline' => (HealthLevel.critical, 'Not connected'),
+    'error' => (
+      HealthLevel.critical,
+      switch (d.reason) {
+        'read_only' => 'Read-only',
+        'io_error' => 'Disk errors',
+        'not_answering' => 'Not answering',
+        'write_errors' => 'Recording failed',
+        _ => 'Disk error',
+      },
+    ),
+    _ => (HealthLevel.warning, d.state),
+  };
+  final name = d.label.isEmpty ? 'Disk ${d.id}' : d.label;
+  final total = d.total, free = d.free;
+  return _Item(
+    name: total == null || free == null
+        ? name
+        : '$name — ${formatBytes(free)} free of ${formatBytes(total)}',
+    state: (level, word),
+    detail: d.path,
+  );
+}
+
 /// Cards for each part: cameras, recording, storage, integrations, access
 /// systems and the server, each headed by the worst of its problems.
 class _Summary extends StatelessWidget {
@@ -632,6 +691,7 @@ class _Summary extends StatelessWidget {
     required this.wide,
     this.openIntegrations,
     this.openAccessSystems,
+    this.openRecordingDisks,
   });
 
   final HealthOverview overview;
@@ -639,6 +699,7 @@ class _Summary extends StatelessWidget {
   final bool wide;
   final void Function(BuildContext context)? openIntegrations;
   final void Function(BuildContext context)? openAccessSystems;
+  final void Function(BuildContext context)? openRecordingDisks;
 
   /// The worst problem in [areas], with how many there are, as a level
   /// and a word: "Working", "2 warnings", "1 critical".
@@ -730,6 +791,15 @@ class _Summary extends StatelessWidget {
                         'as set.',
             if (s.error.isNotEmpty) s.error,
           ],
+          items: s.disks == null
+              ? null
+              : [for (final d in s.disks!) _diskItem(d)],
+          action: s.disks == null || openRecordingDisks == null
+              ? null
+              : TextButton(
+                  onPressed: () => openRecordingDisks!(context),
+                  child: const Text('Open recording disks'),
+                ),
         ),
       _Card(
         title: 'Integrations',

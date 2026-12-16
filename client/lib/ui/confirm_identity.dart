@@ -43,12 +43,16 @@ Future<T?> withIdentity<T extends Object>(
 /// it wants the password. [what] says what for, as the server would
 /// ("restore a backup"). Servers that don't want them ignore them. Asks
 /// again while they are wrong; returns null when the user cancelled.
+/// [note] says why it is asked, under the request.
 Future<T?> withIdentityFirst<T extends Object>(
   BuildContext context,
   Future<T> Function(String password, String code) run, {
   required String what,
   bool twoFactor = false,
   String action = 'Confirm',
+  String note =
+      'The server may want it before this. It goes with the file, so '
+      'the file is sent only once.',
 }) async {
   final got = await showDialog<_Outcome<T>>(
     context: context,
@@ -62,9 +66,7 @@ Future<T?> withIdentityFirst<T extends Object>(
       ),
       run: run,
       action: action,
-      note:
-          'The server may want it before this. It goes with the file, so '
-          'the file is sent only once.',
+      note: note,
     ),
   );
   if (got == null) return null;
