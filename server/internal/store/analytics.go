@@ -309,14 +309,19 @@ func PatchAnalytics(stored *Analytics, sent []byte) (*Analytics, error) {
 // patchRules lays each rule sent over the stored rule it stands for, as
 // PatchAnalytics does for the analytics: so an older app, which doesn't
 // send a rule's off switch, timeout or sensitivity, can't reset them. A
-// sent rule stands for the stored rule of the same type and name, or,
-// when renamed, the one of the same type, place and drawing (the same
-// area, or the same line and direction) whose name no sent rule has. A
-// rule with neither is new, and gets the defaults: so a rule removed and
-// another added in its place in an older app is not switched off by the
-// one removed. A drawing an older app gives a new rule as it is (no
-// area, or its first line) doesn't count. What can't be read is left as
-// sent, for decoding to refuse.
+// sent rule stands for the stored rule of the same type, name and
+// drawing (the same area, or the same line and direction), or, when
+// renamed, the one of the same type, place and drawing whose name no
+// sent rule has. A rule with neither is new, and gets the defaults: so a
+// rule removed and another added in its place in an older app is not
+// switched off by the one removed, even with the same name, as both apps
+// name a new rule after its type. For the same reason a rule whose
+// drawing an older app changed gets the defaults too: from the request
+// alone it can't be told from a rule added in place of one removed, and
+// a rule wrongly on raises events the admin sees, where one wrongly off
+// raises nothing. A drawing an older app gives a new rule as it is (no
+// area, or its first line) doesn't count for a renamed rule. What can't
+// be read is left as sent, for decoding to refuse.
 func patchRules(stored []AnalyticsRule, sent json.RawMessage) json.RawMessage {
 	var rules []map[string]json.RawMessage
 	if len(stored) == 0 || json.Unmarshal(sent, &rules) != nil {
@@ -343,7 +348,7 @@ func patchRules(stored []AnalyticsRule, sent json.RawMessage) json.RawMessage {
 		match[i] = -1
 		name, typ := text(r, "name"), text(r, "type")
 		for j, o := range stored {
-			if !used[j] && name != "" && o.Type == typ && strings.EqualFold(o.Name, name) {
+			if !used[j] && name != "" && o.Type == typ && strings.EqualFold(o.Name, name) && drawnAs(o, r) {
 				used[j], match[i] = true, j
 				break
 			}
@@ -387,33 +392,48 @@ var appLine = [2][2]float64{{0.2, 0.6}, {0.8, 0.6}}
 // older app gives a new rule as it is (no area, or its first line, both
 // ways) is not the stored rule's, as a new rule could have it too.
 func sameDrawing(o AnalyticsRule, sent map[string]json.RawMessage) bool {
+	if !drawnAs(o, sent) {
+		return false
+	}
+	if o.Type == RuleLine {
+		return !(nearPoint(o.Line[0], appLine[0]) && nearPoint(o.Line[1], appLine[1]) && lineDirection(o.Direction) == "both")
+	}
+	return len(o.Area) > 0
+}
+
+// drawnAs reports whether a rule sent has the stored rule's drawing: its
+// line and direction for line crossing, else its area (none for the
+// whole picture), whatever it is.
+func drawnAs(o AnalyticsRule, sent map[string]json.RawMessage) bool {
 	var r AnalyticsRule
 	b, err := json.Marshal(sent)
 	if err != nil || json.Unmarshal(b, &r) != nil {
 		return false
 	}
-	near := func(a, b [2]float64) bool { return math.Abs(a[0]-b[0]) < 1e-6 && math.Abs(a[1]-b[1]) < 1e-6 }
 	if o.Type == RuleLine {
-		dir := func(d string) string {
-			if d == "" {
-				return "both"
-			}
-			return d
-		}
-		if dir(r.Direction) != dir(o.Direction) || !near(r.Line[0], o.Line[0]) || !near(r.Line[1], o.Line[1]) {
-			return false
-		}
-		return !(near(o.Line[0], appLine[0]) && near(o.Line[1], appLine[1]) && dir(o.Direction) == "both")
+		return lineDirection(r.Direction) == lineDirection(o.Direction) && nearPoint(r.Line[0], o.Line[0]) && nearPoint(r.Line[1], o.Line[1])
 	}
-	if len(o.Area) == 0 || len(r.Area) != len(o.Area) {
+	if len(r.Area) != len(o.Area) {
 		return false
 	}
 	for k := range o.Area {
-		if !near(r.Area[k], o.Area[k]) {
+		if !nearPoint(r.Area[k], o.Area[k]) {
 			return false
 		}
 	}
 	return true
+}
+
+func nearPoint(a, b [2]float64) bool {
+	return math.Abs(a[0]-b[0]) < 1e-6 && math.Abs(a[1]-b[1]) < 1e-6
+}
+
+// lineDirection is a line's direction, "both" when none is set.
+func lineDirection(d string) string {
+	if d == "" {
+		return "both"
+	}
+	return d
 }
 
 // hasKey reports whether m has key, matched as JSON decoding matches it,

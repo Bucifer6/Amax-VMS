@@ -51,6 +51,15 @@ class _NamedRules extends FakeRules implements AlarmNameSource {
       AlarmName(kind: 'input', source: 'Gate', count: 3),
       AlarmName(kind: 'person', source: 'server', count: 90),
       AlarmName(kind: 'tamper', count: 2),
+      // An operator's alarm names the operator and the note: no source a
+      // rule could pick.
+      AlarmName(
+        kind: 'manual',
+        source: 'Raised by sam: Test',
+        count: 1,
+        origin: 'manual',
+      ),
+      AlarmName(kind: 'manual', source: 'Raised by amy: Smoke', count: 1),
     ];
   }
 }
@@ -269,13 +278,14 @@ void main() {
     });
 
     for (final (name, size) in [
+      ('a small phone', Size(320, 900)),
       ('a phone', Size(390, 900)),
       ('a desktop', Size(1000, 900)),
     ]) {
       testWidgets('fits $name at 200% text', (tester) async {
         await _pumpList(
           tester,
-          rules: [_gate, _line],
+          rules: [_gate, _line.copyWith(off: true)],
           onChanged: (_) {},
           size: size,
           text: 2,
@@ -505,6 +515,15 @@ void main() {
       expect(find.byKey(const ValueKey('source-Day activity')), findsOneWidget);
       expect(find.byKey(const ValueKey('source-Gate')), findsOneWidget);
       expect(find.byKey(const ValueKey('source-server')), findsNothing);
+      // Nor an operator's alarm, whose source is its note.
+      expect(
+        find.byKey(const ValueKey('source-Raised by sam: Test')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('source-Raised by amy: Smoke')),
+        findsNothing,
+      );
       // Picking a kind narrows what is offered.
       await tester.tap(find.widgetWithText(FilterChip, 'Person'));
       await tester.pumpAndSettle();

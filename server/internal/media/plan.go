@@ -94,6 +94,11 @@ type PlanDisk struct {
 	// Unstable disks drop out often; Barred ones failed MediaMTX's writes
 	// (section 4.3). Neither takes streams.
 	Unstable, Barred bool
+	// Slow: its last probe did not answer within 5 seconds (state error,
+	// reason not_answering). Its streams leave it for another disk, but
+	// stay on it while none can take them: MediaMTX may still be writing
+	// to it, and a busy disk or a NAS can be slow to answer for a moment.
+	Slow bool
 	// SpaceChecked is true once it passed the shared-space check, or when
 	// it needs none.
 	SpaceChecked bool
@@ -514,7 +519,8 @@ func (p *planner) backDue(s *PlanStream) bool {
 // placeUrgent finds s a home now: its preferred disk when it can take
 // it, else the disk with the most time left, else, when every disk is
 // full, the one with the least demand for its size; else it stays on a
-// disk it can still be written to; else it has none.
+// disk it can still be written to, or one only slow to answer; else it
+// has none.
 func (p *planner) placeUrgent(s *PlanStream, reason string, stuck map[int64]bool) {
 	h := p.home[s.Path]
 	var to *space
@@ -535,9 +541,9 @@ func (p *planner) placeUrgent(s *PlanStream, reason string, stuck map[int64]bool
 	target := int64(0)
 	if to != nil {
 		target = to.target.ID
-	} else if d := p.disks[h]; d != nil && d.writable() {
-		// A draining disk, or one barred for write errors: the stream
-		// stays rather than stop.
+	} else if d := p.disks[h]; d != nil && (d.writable() || d.Slow) {
+		// A draining disk, one barred for write errors, or one slow to
+		// answer: the stream stays rather than stop.
 		if d.Mode == store.DiskDrain {
 			stuck[h] = true
 		}

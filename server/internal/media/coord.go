@@ -265,6 +265,7 @@ func (d *Disks) planDiskLocked(r store.RecordingDisk, w *diskWatch, inUse bool, 
 		// the folder in use, as they recorded there before the planner.
 		Retired:    !inUse && known(r),
 		ForcedFull: now.Before(w.fullUntil),
+		Slow:       w.state == DiskError && w.reason == ReasonNotAnswering,
 	}
 	switch {
 	case w.state == "" || w.fresh:
@@ -571,7 +572,9 @@ func (d *Disks) PlanStatus() PlanStatus {
 // the stream keeps failing (3 errors within a minute), the stream is
 // marked write_error and moves to another disk, keeping its preference;
 // when 2 streams of one disk are marked within 5 minutes, the disk is
-// barred from new recordings for an hour.
+// barred from new recordings for an hour. A write refused for want of
+// space or quota (spaceFailure) only makes the disk full for a minute, as
+// the probe's would.
 func (d *Disks) RecorderError(path, msg string) {
 	if !WriteFailure(msg) {
 		return
@@ -587,6 +590,21 @@ func (d *Disks) RecorderError(path, msg string) {
 	w := d.watch[id]
 	if w == nil {
 		d.mu.Unlock()
+		return
+	}
+	if reason, ok := spaceFailure(msg); ok {
+		// The disk is full for a minute, as when the probe's write is
+		// refused for want of space; it does not fail.
+		w.fullUntil, w.fullReason = now.Add(fullFor), reason
+		probe := now.Sub(d.plan.extraProbe[id]) >= extraProbeEvery
+		if probe {
+			d.plan.extraProbe[id] = now
+		}
+		ctx := d.plan.ctx
+		d.mu.Unlock()
+		if probe && ctx != nil {
+			go d.probeDisks(ctx, id)
+		}
 		return
 	}
 	cut := now.Add(-errWindow)
@@ -612,14 +630,23 @@ func (d *Disks) RecorderError(path, msg string) {
 		}
 	}
 	row, _ := d.rowLocked(id)
+	other := (mark || barred) && d.otherTakesLocked(id, now)
 	ctx := d.plan.ctx
 	d.mu.Unlock()
 	if mark {
-		d.log.Warn("MediaMTX keeps failing to write a stream's recordings, though the disk passes the server's test; the stream moves to another disk",
+		what := "the stream moves to another disk"
+		if !other {
+			what = "no other disk can take it, so it keeps recording there"
+		}
+		d.log.Warn("MediaMTX keeps failing to write a stream's recordings, though the disk passes the server's test; "+what,
 			"path", path, "disk", row.Label, "dir", row.Path, "err", msg)
 	}
 	if barred {
-		d.log.Error("MediaMTX keeps failing to write recordings onto a disk; it takes no new recordings for an hour",
+		what := "it takes no new recordings for an hour"
+		if !other {
+			what = "no other disk can take its recordings, so they stay on it"
+		}
+		d.log.Error("MediaMTX keeps failing to write recordings onto a disk; "+what,
 			"disk", row.Label, "dir", row.Path)
 	}
 	if probe && ctx != nil {
@@ -628,6 +655,22 @@ func (d *Disks) RecorderError(path, msg string) {
 	if mark {
 		d.replan(0)
 	}
+}
+
+// otherTakesLocked reports whether a recording disk other than id takes
+// new streams now (PlanDisk.takes). Call with d.mu held.
+func (d *Disks) otherTakesLocked(id int64, now time.Time) bool {
+	in := d.inUseRowLocked()
+	for _, r := range d.rows {
+		w := d.watch[r.ID]
+		if r.ID == id || w == nil {
+			continue
+		}
+		if d.planDiskLocked(r, w, in != nil && in.ID == r.ID, now).takes() {
+			return true
+		}
+	}
+	return false
 }
 
 // probeDisks probes the disks ids at once, outside the probes' rounds.

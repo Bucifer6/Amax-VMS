@@ -482,6 +482,59 @@ func TestDiskUnstableUntilAnHourAfterTheLastDropOut(t *testing.T) {
 	}
 }
 
+// A disk's drop-outs, and its being unstable, are kept across a restart
+// (of the server, or a crash the flaky disk caused): drop-outs before and
+// after one count together, and an unstable disk stays unstable, even
+// while it is still not connected at the start.
+func TestDiskDropOutsKeptAcrossARestart(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "video")
+	disk := &store.RecordingDisk{Path: dir, Origin: store.DiskFlag}
+	dt := newDiskTest(t, disk)
+	dt.inUseDir = dir
+	dt.fs.add(dir, marker(disk.UID))
+	dt.start()
+	dropOut := func() time.Time {
+		t.Helper()
+		dt.fs.set(dir, func(d *fakeDisk) { d.missing = true })
+		dt.probe(time.Minute)
+		lost := dt.at
+		dt.fs.set(dir, func(d *fakeDisk) { d.missing = false })
+		for range goodProbes {
+			dt.probe(10 * time.Second)
+		}
+		return lost
+	}
+	restart := func() {
+		t.Helper()
+		at := dt.at
+		dt.start()
+		dt.at = at
+	}
+	dropOut()
+	restart()
+	dropOut()
+	restart()
+	last := dropOut()
+	if s := dt.status(disk.ID); !s.Unstable || s.DropOuts != 3 || !s.UnstableUntil.Equal(last.Add(dropWindow)) {
+		t.Fatalf("three drop-outs with two restarts between: %+v", s)
+	}
+	// Stopped, the disk gone meanwhile, started again: still unstable.
+	dt.fs.set(dir, func(d *fakeDisk) { d.missing = true })
+	dt.at = dt.at.Add(5 * time.Minute)
+	restart()
+	dt.stateIs(disk.ID, DiskOffline, ReasonMissingFolder)
+	if s := dt.status(disk.ID); !s.Unstable || s.DropOuts != 3 || !s.UnstableUntil.Equal(last.Add(dropWindow)) {
+		t.Errorf("after a restart while not connected: %+v", s)
+	}
+	// An hour after the last drop-out, it is not.
+	dt.fs.set(dir, func(d *fakeDisk) { d.missing = false })
+	restart()
+	dt.at = last.Add(dropWindow + time.Second)
+	if s := dt.status(disk.ID); s.Unstable || s.DropOuts != 0 {
+		t.Errorf("an hour on: %+v", s)
+	}
+}
+
 // A disk that stops answering is not answering after probeWait; no other
 // probe of it starts until the stuck one returns, so at most one
 // goroutine is left on it.

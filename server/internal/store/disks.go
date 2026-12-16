@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS recording_disks (
 	fs_type       TEXT NOT NULL DEFAULT '',
 	network       INTEGER NOT NULL DEFAULT 0,
 	space_checked INTEGER,
-	space_group   INTEGER
+	space_group   INTEGER,
+	drop_outs      TEXT NOT NULL DEFAULT '',
+	unstable_until INTEGER
 );
 CREATE TABLE IF NOT EXISTS recording_streams (
 	path              TEXT PRIMARY KEY,
@@ -150,6 +152,11 @@ type RecordingDisk struct {
 	// SpaceGroup is the lowest id of the disks it shares its space with;
 	// nil when it shares it with none.
 	SpaceGroup *int64
+	// DropOuts are when it dropped out in the last hour, and
+	// UnstableUntil until when it is unstable (nil: it is not), as the
+	// probes last saved them (SetDiskDropOuts), so a restart keeps them.
+	DropOuts      []time.Time
+	UnstableUntil *time.Time
 }
 
 // DiskPatch changes a recording disk; nil fields stay as they are.
@@ -300,15 +307,28 @@ func idOrNull(id int64) any {
 	return id
 }
 
-const diskColumns = `id, uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group`
+const diskColumns = `id, uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group, drop_outs, unstable_until`
 
 func scanDisk(row scanner) (RecordingDisk, error) {
 	var d RecordingDisk
-	var reserve, offline, checked, group sql.NullInt64
+	var reserve, offline, checked, group, unstable sql.NullInt64
 	var added int64
-	if err := row.Scan(&d.ID, &d.UID, &d.Path, &d.Label, &d.Mode, &reserve, &d.Origin, &added, &d.AddedBy, &offline, &d.FSType, &d.Network, &checked, &group); err != nil {
+	var drops string
+	if err := row.Scan(&d.ID, &d.UID, &d.Path, &d.Label, &d.Mode, &reserve, &d.Origin, &added, &d.AddedBy, &offline, &d.FSType, &d.Network, &checked, &group,
+		&drops, &unstable); err != nil {
 		return RecordingDisk{}, err
 	}
+	if drops != "" {
+		var ms []int64
+		// What can't be read counts as no drop-out: it only keeps a disk
+		// from new streams for a while.
+		if json.Unmarshal([]byte(drops), &ms) == nil {
+			for _, t := range ms {
+				d.DropOuts = append(d.DropOuts, time.UnixMilli(t).UTC())
+			}
+		}
+	}
+	d.UnstableUntil = timeOrNil(unstable)
 	d.AddedAt = time.UnixMilli(added).UTC()
 	if reserve.Valid {
 		d.Reserve = &reserve.Int64
@@ -559,6 +579,25 @@ func (s *Store) updateDisk(ctx context.Context, q string, args ...any) error {
 // working; nil while it works.
 func (s *Store) SetDiskOffline(ctx context.Context, id int64, since *time.Time) error {
 	return s.updateDisk(ctx, `UPDATE recording_disks SET offline_since = ? WHERE id = ?`, msOrNull(since), id)
+}
+
+// SetDiskDropOuts saves when a disk dropped out in the last hour, and
+// until when it is unstable (nil: it is not), so that a restart keeps
+// them.
+func (s *Store) SetDiskDropOuts(ctx context.Context, id int64, drops []time.Time, unstableUntil *time.Time) error {
+	ms := make([]int64, 0, len(drops))
+	for _, t := range drops {
+		ms = append(ms, t.UnixMilli())
+	}
+	text := ""
+	if len(ms) > 0 {
+		b, err := json.Marshal(ms)
+		if err != nil {
+			return err
+		}
+		text = string(b)
+	}
+	return s.updateDisk(ctx, `UPDATE recording_disks SET drop_outs = ?, unstable_until = ? WHERE id = ?`, text, msOrNull(unstableUntil), id)
 }
 
 // SetDiskSpaceGroup saves the lowest id of the disks a disk shares its
@@ -1003,7 +1042,8 @@ func firstDisk(ctx context.Context, tx *sql.Tx, d *RecordingDisk, f FirstDisk, r
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET uid = ?, path = ?, mode = ?, reserve = NULL, origin = ?, added_at = ?,
-			added_by = '', offline_since = NULL, fs_type = '', network = 0, space_checked = NULL, space_group = NULL WHERE id = ?`,
+			added_by = '', offline_since = NULL, fs_type = '', network = 0, space_checked = NULL, space_group = NULL,
+			drop_outs = '', unstable_until = NULL WHERE id = ?`,
 			d.UID, d.Path, DiskRecord, d.Origin, now.UTC().UnixMilli(), id); err != nil {
 			return err
 		}

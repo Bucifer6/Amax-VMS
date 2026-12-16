@@ -965,7 +965,7 @@ func (m *Manager) runOnce(ctx context.Context) error {
 		m.stopRun = nil
 		m.mu.Unlock()
 	}()
-	cmd := exec.CommandContext(ctx, m.set.Binary, m.ConfigPath())
+	cmd := mediaCommand(ctx, m.set.Binary, m.ConfigPath())
 	cmd.Dir = filepath.Join(m.set.DataDir, "media")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -990,6 +990,16 @@ func (m *Manager) runOnce(ctx context.Context) error {
 		}
 	}, m.log)
 	return cmd.Wait()
+}
+
+// mediaCommand is the command that runs MediaMTX: stopped when ctx ends,
+// and, where the system can (Linux), killed when the server dies, even
+// by kill -9 or a crash. Left running, it would keep recording and hold
+// its ports, so the next server's MediaMTX could not start.
+func mediaCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	dieWithServer(cmd)
+	return cmd
 }
 
 // maxLogLine is the longest MediaMTX output line logged whole.

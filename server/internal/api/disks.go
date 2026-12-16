@@ -112,10 +112,20 @@ func (s *Server) checkDisks(disks []media.DiskStatus, recording bool, add func(H
 		for _, p := range plan.NoHome {
 			cams[pathCamera(p)] = true
 		}
+		// The advice fits the problem of the disks the stopped cameras
+		// record onto: connecting a disk again does not help one that is
+		// read-only or that the server may not write to.
+		detail := fmt.Sprintf("Every recording disk is full, stopped or not connected, so %s not recording. "+
+			"Connect the disk again or free space on it: recording starts again by itself.", cameraCount(len(cams)))
+		for _, d := range disks {
+			if d.Stopped > 0 && d.State != media.DiskOffline {
+				detail = fmt.Sprintf("No recording disk can be written to, so %s not recording. "+
+					"Fix the disk problem shown with this one: recording starts again by itself.", cameraCount(len(cams)))
+				break
+			}
+		}
 		add(HealthProblem{Key: "storage.no_disk", Severity: SeverityCritical, Area: store.HealthStorage,
-			Title: "No disk can take recordings",
-			Detail: fmt.Sprintf("Every recording disk is full, stopped or not connected, so %s not recording. "+
-				"Connect the disk again or free space on it: recording starts again by itself.", cameraCount(len(cams)))})
+			Title: "No disk can take recordings", Detail: detail})
 	}
 	byID := map[int64]media.DiskStatus{}
 	groups := map[int64][]string{}
@@ -175,6 +185,11 @@ func (s *Server) checkDisk(d media.DiskStatus, w diskWork, add func(HealthProble
 	case moved:
 		stopped = fmt.Sprintf("Its %s now record on other disks.", plural(d.Away, "camera"))
 	}
+	// kept: no other disk can take its cameras, so they record on it
+	// still, though it has a problem (barred for write errors, or slow to
+	// answer).
+	const keptOn = "No other disk can take its cameras, so they keep recording on it."
+	kept := w.planning && w.writes && !w.stops
 	switch d.State {
 	case media.DiskOffline:
 		if !d.InUse && !moved && !w.stops {
@@ -204,12 +219,20 @@ func (s *Server) checkDisk(d media.DiskStatus, w diskWork, add func(HealthProble
 	case media.DiskError:
 		if d.Reason == media.ReasonWriteErrors {
 			detail := "MediaMTX could not write recordings to it, though the server's own test passes."
-			if w.stops {
-				detail += " " + stopped
-			} else if w.planning {
-				detail += " Its cameras moved to other disks."
+			again := fmt.Sprintf(" It takes new recordings again at %s.", d.BarredUntil.Local().Format("15:04"))
+			switch {
+			case w.stops:
+				detail += " " + stopped + again
+			case kept:
+				// The planner had nowhere else to put them: the bar only
+				// keeps new cameras off it while another disk can take
+				// them.
+				detail += " " + keptOn
+			case moved:
+				detail += " Its cameras moved to other disks." + again
+			default:
+				detail += again
 			}
-			detail += fmt.Sprintf(" It takes new recordings again at %s.", d.BarredUntil.Local().Format("15:04"))
 			add(HealthProblem{Key: diskKey("storage.write_errors", d), Severity: SeverityWarning, Area: store.HealthStorage,
 				Title: "Recording onto " + name + " keeps failing", Detail: detail})
 			break
@@ -244,6 +267,8 @@ func (s *Server) checkDisk(d media.DiskStatus, w diskWork, add func(HealthProble
 			detail = fmt.Sprintf("The folder %s is a link, which a recording disk can't be. Choose the folder it links to instead.", d.Path)
 		}
 		switch {
+		case kept:
+			detail = keptOn + " " + stopped + " " + detail
 		case w.stops || moved:
 			detail = stopped + " " + detail
 		case d.Reason == media.ReasonNotAnswering:
@@ -379,8 +404,14 @@ func (s *Server) checkDiskStorage(ov *HealthOverview, cams []store.Camera, add f
 			st.RetentionTargetDays = max(st.RetentionTargetDays, retention(c))
 		}
 	}
+	// While the disk in use can't be counted (not known, not connected,
+	// not answering, or its space not read), storage.retention is kept
+	// as it was, neither resolved nor raised again: a disk that drops out
+	// for less than the minute before storage.offline is raised would
+	// otherwise resolve it and raise it again with a new start.
 	if !found {
 		st.Error = "the recordings disk is not known"
+		ov.undecided = append(ov.undecided, "storage.retention")
 		return
 	}
 	if !inUse.Readable() {
@@ -389,6 +420,7 @@ func (s *Server) checkDiskStorage(ov *HealthOverview, cams []store.Camera, add f
 		if inUse.State != media.DiskOffline {
 			st.Error = "the recordings disk isn't answering"
 		}
+		ov.undecided = append(ov.undecided, "storage.retention")
 		return
 	}
 	if !inUse.Writable() {
@@ -400,6 +432,7 @@ func (s *Server) checkDiskStorage(ov *HealthOverview, cams []store.Camera, add f
 		if inUse.Detail != "" {
 			st.Error += ": " + inUse.Detail
 		}
+		ov.undecided = append(ov.undecided, "storage.retention")
 		return
 	}
 	st.Available = true

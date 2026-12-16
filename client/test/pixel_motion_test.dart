@@ -211,7 +211,7 @@ void main() {
       find.text('Motion now: 0.4% of the zones changed. Needs 0.8%.'),
       findsOneWidget,
     );
-    expect(find.text('Counts as motion from here'), findsOneWidget);
+    expect(find.text('Enough change from here'), findsOneWidget);
     expect(
       find.bySemanticsLabel(
         'Still. Motion now: 0.4% of the zones changed. Needs 0.8%.',
@@ -221,7 +221,12 @@ void main() {
     await tester.pumpWidget(
       _host(
         const MotionMeter(
-          level: MotionLevel(level: 0.02, need: 0.008, pictures: 3),
+          level: MotionLevel(
+            level: 0.02,
+            need: 0.008,
+            active: true,
+            pictures: 3,
+          ),
         ),
       ),
     );
@@ -231,6 +236,35 @@ void main() {
       find.text('Motion now: 2.0% of the picture changed. Needs 0.8%.'),
       findsOneWidget,
     );
+    // Enough has changed, but movement must last longer before it is
+    // motion: the server says it isn't yet.
+    await tester.pumpWidget(
+      _host(
+        const MotionMeter(
+          level: MotionLevel(level: 0.02, need: 0.01, pictures: 5),
+        ),
+      ),
+    );
+    expect(find.text('Motion'), findsNothing);
+    expect(find.text('Changing'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(
+        'Changing, not motion yet. Motion now: 2.0% of the picture changed. '
+        'Needs 1.0%.',
+      ),
+      findsOneWidget,
+    );
+    // Movement has stopped, but the event the settings start is still
+    // on.
+    await tester.pumpWidget(
+      _host(
+        const MotionMeter(
+          level: MotionLevel(level: 0, need: 0.01, active: true, pictures: 9),
+        ),
+      ),
+    );
+    expect(find.text('Motion'), findsOneWidget);
+    expect(find.text('Still'), findsNothing);
     handle.dispose();
   });
 
@@ -259,7 +293,7 @@ void main() {
           reason: 'need $need at text ${text}x: tick $tick, arrow $arrow',
         );
         // The words stay beside it, on the side with room, and fit.
-        final words = tester.getRect(find.text('Counts as motion from here'));
+        final words = tester.getRect(find.text('Enough change from here'));
         expect(words.left, greaterThanOrEqualTo(bar.left - 0.5));
         expect(words.right, lessThanOrEqualTo(bar.right + 0.5));
         if (meterPosition(need) > 0.5) {

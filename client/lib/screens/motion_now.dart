@@ -48,8 +48,10 @@ double meterPosition(double share) {
 const _arrowSize = 18.0;
 
 /// How much of the zones changed in the latest picture, on a log scale,
-/// with a tick where it counts as motion, and an icon and a word: "Still"
-/// or "Motion".
+/// with a tick where enough has changed, and an icon and a word: "Motion"
+/// while the server says the settings would call it motion (which waits
+/// for "Movement must last" and holds a moment after), "Changing" while
+/// enough changes but it isn't motion yet, else "Still".
 class MotionMeter extends StatelessWidget {
   const MotionMeter({super.key, required this.level, this.wholePicture = true});
 
@@ -62,7 +64,13 @@ class MotionMeter extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final states = StateColors.read(context);
-    final moving = level.moving;
+    final moving = level.active;
+    final changing = !moving && level.moving;
+    final word = moving
+        ? 'Motion'
+        : changing
+        ? 'Changing'
+        : 'Still';
     final where = wholePicture ? 'the picture' : 'the zones';
     final text =
         'Motion now: ${percentText(level.level)} of $where changed. Needs '
@@ -71,7 +79,7 @@ class MotionMeter extends StatelessWidget {
     return Semantics(
       key: const ValueKey('motion-meter'),
       container: true,
-      label: '${moving ? 'Motion' : 'Still'}. $text',
+      label: '${changing ? 'Changing, not motion yet' : word}. $text',
       excludeSemantics: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -85,15 +93,16 @@ class MotionMeter extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    moving ? Icons.directions_run : Icons.pause_circle_outline,
+                    moving
+                        ? Icons.directions_run
+                        : changing
+                        ? Icons.hourglass_top
+                        : Icons.pause_circle_outline,
                     size: 18,
                     color: moving ? states.motion : states.normal,
                   ),
                   const SizedBox(width: Space.iconGap),
-                  Text(
-                    moving ? 'Motion' : 'Still',
-                    style: theme.textTheme.labelLarge,
-                  ),
+                  Text(word, style: theme.textTheme.labelLarge),
                 ],
               ),
               Text(text, style: theme.textTheme.bodySmall),
@@ -126,7 +135,7 @@ class MotionMeter extends StatelessWidget {
               );
               final words = Flexible(
                 child: Text(
-                  'Counts as motion from here',
+                  'Enough change from here',
                   style: theme.textTheme.bodySmall,
                   textAlign: need > 0.5 ? TextAlign.end : TextAlign.start,
                 ),

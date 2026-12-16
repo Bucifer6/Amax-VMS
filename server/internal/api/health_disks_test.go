@@ -499,6 +499,71 @@ func TestHealthUpgradeKeepsRetentionUntilTheDiskIsCounted(t *testing.T) {
 	}
 }
 
+// A raised storage.retention stays as it was, keeping when it began,
+// while the disk in use can't be counted for a moment: not connected for
+// less than the minute before that is raised, not answering, or its space
+// not known. Neither health.resolved nor health.problem is published.
+func TestHealthRetentionStaysThroughADiskDropOut(t *testing.T) {
+	ht := newHealthTest(t)
+	ctx := context.Background()
+	reserve := int64(45 << 30)
+	now := time.Now()
+	fd := &fakeDisks{list: []media.DiskStatus{{ID: 1, Label: "Disk 1", Path: "/nowhere/1", State: media.DiskOK, InUse: true,
+		SpaceKnown: true, Total: 1 << 40, Free: 50 << 30, Reserve: &reserve, ScannedAt: now,
+		Paths: []store.DiskPath{{Path: media.PathName(ht.camA, "hi"), Files: 100, Bytes: 10 << 30,
+			Oldest: now.Add(-10 * 24 * time.Hour), Newest: now, ScannedAt: now}}}}}
+	ht.api.Disks = fd
+	t0 := time.Now()
+	ht.api.healthTick(ctx, t0)
+	ht.api.healthTick(ctx, t0.Add(2*time.Minute))
+	if got := storageEvents(ht); len(got) != 1 || got[0] != HealthProblemRaised+" storage.retention" {
+		t.Fatalf("raised: %v", got)
+	}
+	since := func() *time.Time {
+		for _, p := range ht.overview(t, ht.op).Problems {
+			if p.Key == "storage.retention" {
+				return p.Since
+			}
+		}
+		return nil
+	}
+	began := since()
+	if began == nil {
+		t.Fatal("storage.retention not listed")
+	}
+	good := fd.list[0]
+	at := 3 * time.Minute
+	for _, c := range []struct {
+		name   string
+		change func(d *media.DiskStatus)
+	}{
+		{"not connected", func(d *media.DiskStatus) {
+			d.State, d.Reason, d.OfflineSince = media.DiskOffline, media.ReasonMissingMarker, t0.Add(at)
+		}},
+		{"not answering", func(d *media.DiskStatus) {
+			d.State, d.Reason, d.OfflineSince = media.DiskError, media.ReasonNotAnswering, t0.Add(at)
+		}},
+		{"space not known", func(d *media.DiskStatus) { d.SpaceKnown = false }},
+	} {
+		d := good
+		c.change(&d)
+		fd.list[0] = d
+		ht.api.healthTick(ctx, t0.Add(at))
+		at += 30 * time.Second
+		fd.list[0] = good
+		ht.api.healthTick(ctx, t0.Add(at))
+		at += 30 * time.Second
+		for _, e := range storageEvents(ht) {
+			if strings.HasSuffix(e, " storage.retention") {
+				t.Errorf("%s for a moment: %s", c.name, e)
+			}
+		}
+		if s := since(); s == nil || !s.Equal(*began) {
+			t.Errorf("%s for a moment: since %v, want %v", c.name, s, began)
+		}
+	}
+}
+
 // The admin's "The new time is right" goes to the disks, which watch the
 // clock with or without MediaMTX.
 func TestAcceptClockOnTheDisks(t *testing.T) {

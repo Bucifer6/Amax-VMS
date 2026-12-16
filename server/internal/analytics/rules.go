@@ -48,10 +48,19 @@ type follower struct {
 
 // ruleGroup follows the objects found at or above one floor.
 type ruleGroup struct {
-	floor  float64
-	tracks []*ftrack
-	bags   []*bag
+	floor float64
+	// ownerFloor is how sure a person must be to count as by a bag: the
+	// group's floor, or the default floor when that is stricter. A
+	// stricter floor asks to be surer of the bag, not of its owner,
+	// so it never raises more left objects (ownerFloor).
+	ownerFloor float64
+	tracks     []*ftrack
+	bags       []*bag
 }
+
+// ownerFloor is how sure a person must be to count as by a bag for a
+// rule at floor.
+func ownerFloor(floor float64) float64 { return min(floor, store.DefaultDetectFloor) }
 
 // ftrack is one object followed for the rules.
 type ftrack struct {
@@ -95,7 +104,7 @@ func newFollower(a *store.Analytics) *follower {
 		g := slices.IndexFunc(f.groups, func(g *ruleGroup) bool { return g.floor == floor })
 		if g < 0 {
 			g = len(f.groups)
-			f.groups = append(f.groups, &ruleGroup{floor: floor})
+			f.groups = append(f.groups, &ruleGroup{floor: floor, ownerFloor: ownerFloor(floor)})
 		}
 		f.group = append(f.group, g)
 		if r.Colour != "" {
@@ -111,12 +120,17 @@ func newFollower(a *store.Analytics) *follower {
 }
 
 // RulesFloor is the lowest confidence any of the camera's rules that are
-// on asks for; the camera's own floor when none asks for less. The
+// on asks for, with the people a left object rule counts as by a bag
+// (ownerFloor); the camera's own floor when none asks for less. The
 // follower needs what the detector finds down to this.
 func RulesFloor(a *store.Analytics) float64 {
 	floor := a.Floor()
 	for _, r := range a.Rules {
-		if !r.Off {
+		switch {
+		case r.Off:
+		case r.Type == store.RuleLeft:
+			floor = min(floor, ownerFloor(r.Floor(a.Floor())))
+		default:
 			floor = min(floor, r.Floor(a.Floor()))
 		}
 	}
@@ -181,14 +195,17 @@ func (f *follower) feed(dets []Detection, img image.Image, now time.Time) []rule
 	}
 	for _, g := range f.groups {
 		var mains, bags, people []Detection
-		for _, d := range AboveFloor(dets, g.floor) {
+		for _, d := range AboveFloor(dets, g.ownerFloor) {
+			sure := d.Score >= g.floor
 			switch {
 			case d.Kind != "" || d.Custom:
-				mains = append(mains, d)
+				if sure {
+					mains = append(mains, d)
+				}
 				if d.Kind == "person" {
 					people = append(people, d)
 				}
-			case slices.Contains(bagClasses, d.Class):
+			case slices.Contains(bagClasses, d.Class) && sure:
 				bags = append(bags, d)
 			}
 		}

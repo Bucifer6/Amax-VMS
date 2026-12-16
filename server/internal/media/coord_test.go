@@ -259,6 +259,40 @@ func TestPlannerOneDisk(t *testing.T) {
 	}
 }
 
+// A disk that is slow to answer one probe (an fsync over 5 seconds on a
+// busy disk or a NAS) is not answering, but while no other disk can take
+// its streams they keep recording on it: MediaMTX may well be writing
+// through it, and telling it not to would only lose video.
+func TestPlannerKeepsStreamsOnASlowDisk(t *testing.T) {
+	short := probeWait
+	probeWait = 100 * time.Millisecond
+	t.Cleanup(func() { probeWait = short })
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	pt := newPlanTest(t, a)
+	pt.d.UseMedia(context.Background(), pt.media)
+	pt.homeIs("cam1_hi", a.ID, a.ID, MoveNew)
+
+	release := make(chan struct{})
+	pt.fs.set(a.Path, func(fd *fakeDisk) { fd.hang = release })
+	pt.probe(10 * time.Second)
+	pt.stateIs(a.ID, DiskError, ReasonNotAnswering)
+	pt.fs.set(a.Path, func(fd *fakeDisk) { fd.hang = nil })
+	close(release)
+	pt.pass(0)
+	for _, p := range []string{"cam1_hi", "cam1_lo", "cam2_hi"} {
+		pt.homeIs(p, a.ID, a.ID, MoveNew)
+	}
+	if got := pt.media.last(); len(got) != 3 || got["cam1_hi"] != a.Path {
+		t.Errorf("homes told = %v, want every stream still on %s", got, a.Path)
+	}
+	if st := pt.d.PlanStatus(); len(st.NoHome) != 0 {
+		t.Errorf("status %+v, want every stream homed", st)
+	}
+	if ds := pt.status(a.ID); ds.Streams != 3 || ds.Stopped != 0 {
+		t.Errorf("status %+v", ds)
+	}
+}
+
 // A folder in use that is no listed disk (disk 0) records every stream
 // there, as before recording disks: the planner tells the manager nil.
 func TestPlannerOffWithoutADiskInUse(t *testing.T) {
@@ -394,6 +428,67 @@ func TestPlannerRecordingsFolderChangedAfterTheUpgrade(t *testing.T) {
 	pt.probe(10 * time.Second)
 	pt.pass(0)
 	pt.homeIs("cam1_hi", 0, inUse.ID, MoveOffline)
+}
+
+// With one disk, a stream MediaMTX keeps failing to write, and a disk
+// barred for it, have nowhere else to go: the log says they stay rather
+// than move.
+func TestPlannerRecorderErrorsOnTheOnlyDisk(t *testing.T) {
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	pt := newPlanTest(t, a)
+	pt.d.UseMedia(context.Background(), pt.media)
+	for _, path := range []string{"cam1_hi", "cam2_hi"} {
+		for range errCount {
+			pt.advance(time.Second)
+			pt.d.RecorderError(path, "open "+filepath.Join(a.Path, path, "x.mp4")+": operation not permitted")
+		}
+	}
+	if ds := pt.status(a.ID); ds.Reason != ReasonWriteErrors {
+		t.Fatalf("disk %+v, want it barred", ds)
+	}
+	pt.pass(0)
+	pt.homeIs("cam1_hi", a.ID, a.ID, MoveNew)
+	pt.homeIs("cam2_hi", a.ID, a.ID, MoveNew)
+	logs := pt.logs.b.String()
+	if pt.logs.count("moves to another disk") != 0 || pt.logs.count("takes no new recordings") != 0 ||
+		pt.logs.count("no other disk can take it, so it keeps recording there") != 2 ||
+		pt.logs.count("no other disk can take its recordings, so they stay on it") != 1 {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// A write MediaMTX could not make for want of space or quota says the
+// disk is full, not that it fails: the disk is full for a minute, as when
+// the probe's write is refused, and neither the stream is marked nor the
+// disk barred.
+func TestPlannerRecorderErrorsForWantOfSpace(t *testing.T) {
+	a := &store.RecordingDisk{Origin: store.DiskFirst}
+	pt := newPlanTest(t, a)
+	pt.d.UseMedia(context.Background(), pt.media)
+	for _, c := range []struct{ path, msg, reason string }{
+		{"cam1_hi", "write " + filepath.Join(a.Path, "cam1_hi", "x.mp4") + ": no space left on device", ReasonNoSpace},
+		{"cam2_hi", "write " + filepath.Join(a.Path, "cam2_hi", "x.mp4") + ": disk quota exceeded", ReasonQuota},
+		{"cam1_lo", `open C:\video\cam1_lo\x.mp4: There is not enough space on the disk.`, ReasonNoSpace},
+	} {
+		for range 2 * errCount {
+			pt.advance(time.Second)
+			pt.d.RecorderError(c.path, c.msg)
+		}
+		if ds := pt.status(a.ID); ds.State != DiskFull || ds.Reason != c.reason || !ds.BarredUntil.IsZero() {
+			t.Errorf("%s: disk %+v, want it full (%s) and not barred", c.msg, ds, c.reason)
+		}
+	}
+	pt.d.mu.Lock()
+	marked := len(pt.d.plan.writeErr) + len(pt.d.plan.marks[a.ID])
+	pt.d.mu.Unlock()
+	if marked != 0 {
+		t.Errorf("%d marks for want of space", marked)
+	}
+	pt.advance(fullFor + time.Second)
+	pt.probe(0)
+	if ds := pt.status(a.ID); ds.State != DiskOK {
+		t.Errorf("a minute on, with room: %+v", ds)
+	}
 }
 
 // MediaMTX's recorder logs a camera's or codec's faults as errors too,

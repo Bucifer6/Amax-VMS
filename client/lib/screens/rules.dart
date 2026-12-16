@@ -786,6 +786,9 @@ class _RuleDialogState extends State<RuleDialog> {
     final seen = <String, AlarmName>{};
     for (final n in _seenSources ?? const <AlarmName>[]) {
       if (n.source.isEmpty || n.source == 'server') continue;
+      // An operator's alarm names who raised it and their note: no
+      // source another alarm would have.
+      if (n.origin == 'manual' || n.kind == 'manual') continue;
       if (_kinds.isNotEmpty && !_kinds.contains(n.kind)) continue;
       seen.putIfAbsent(n.source.toLowerCase(), () => n);
     }

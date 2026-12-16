@@ -50,3 +50,24 @@ var fileOpError = regexp.MustCompile(`^(?:open|mkdir|write|read|seek|close|sync|
 func WriteFailure(msg string) bool {
 	return fileOpError.MatchString(msg)
 }
+
+// spaceFailure reports whether msg, a write failure MediaMTX's recorder
+// logged (WriteFailure), was refused for want of space or quota, and
+// which: ReasonNoSpace or ReasonQuota. Those say the disk is full, not
+// that it fails (section 4.1 maps ENOSPC and EDQUOT to full), so they
+// neither mark the stream nor bar the disk. The texts are Go's for
+// ENOSPC and EDQUOT, and Windows's for ERROR_DISK_FULL,
+// ERROR_HANDLE_DISK_FULL and ERROR_DISK_QUOTA_EXCEEDED.
+func spaceFailure(msg string) (string, bool) {
+	m := strings.ToLower(msg)
+	switch {
+	case strings.Contains(m, "no space left on device"),
+		strings.Contains(m, "not enough space on the disk"),
+		strings.Contains(m, "the disk is full"):
+		return ReasonNoSpace, true
+	case strings.Contains(m, "disk quota exceeded"),
+		strings.Contains(m, "quota was exceeded"):
+		return ReasonQuota, true
+	}
+	return "", false
+}

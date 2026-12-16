@@ -275,6 +275,48 @@ func TestKeenRuleLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+// A stricter left object rule, or a stricter camera, needs to be surer
+// of the bag, not of its owner: a person by the bag found as sure as the
+// default sensitivity asks still counts, so a stricter floor never
+// raises more left objects. A person found less sure than that does not.
+func TestStrictBagRuleSeesTheOwner(t *testing.T) {
+	bagAt := Detection{Class: "backpack", Score: 0.8, Box: [4]float64{0.5, 0.7, 0.54, 0.76}}
+	owner := unsure(person(0.56, 0.76), 0.6)
+	run := func(camera int, rule store.AnalyticsRule, dets ...Detection) map[string]bool {
+		t.Helper()
+		a := store.Analytics{Objects: true, DetectSensitivity: camera, Rules: []store.AnalyticsRule{rule}}
+		s := newRuleSteps(t, a)
+		for range 30 {
+			// As objects.feed passes them on: down to the lowest floor.
+			s.step(AboveFloor(dets, RulesFloor(&a))...)
+		}
+		return s.on
+	}
+	bagRule := store.AnalyticsRule{Name: "Bag", Type: store.RuleLeft, Seconds: 5}
+	strict := bagRule
+	strict.Sensitivity = 1
+	for _, c := range []struct {
+		name   string
+		camera int
+		rule   store.AnalyticsRule
+	}{
+		{"the camera's default", 0, bagRule},
+		{"rule sensitivity 1", 0, strict},
+		{"camera sensitivity 1", 1, bagRule},
+	} {
+		if on := run(c.camera, c.rule, bagAt, owner); on["Bag"] {
+			t.Errorf("%s: bag with its owner beside it raised left object", c.name)
+		}
+		if on := run(c.camera, c.rule, bagAt, unsure(owner, 0.4)); !on["Bag"] {
+			t.Errorf("%s: a person found less sure than the default counts as its owner", c.name)
+		}
+	}
+	// The bag itself must be as sure as the rule asks.
+	if on := run(0, strict, unsure(bagAt, 0.6)); on["Bag"] {
+		t.Error("a bag less sure than the strict rule asks raised left object")
+	}
+}
+
 // The camera's floor still applies to its own events, the search and
 // live outlines, while rules get the less sure finds they ask for.
 func TestObjectsFeedSplitsByFloor(t *testing.T) {

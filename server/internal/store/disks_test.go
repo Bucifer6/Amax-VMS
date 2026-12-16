@@ -968,6 +968,53 @@ func TestExportsColumnsAddedToAnOldDatabase(t *testing.T) {
 	}
 }
 
+// A disk's drop-outs and its being unstable are saved, and read back, so
+// a restart keeps them; a v0.20.0 database gets the columns, with none.
+func TestDiskDropOutsSaved(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := RecordingDisk{Path: filepath.Join(t.TempDir(), "video"), Origin: DiskFirst}
+	if err := s.AddRecordingDisk(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	for _, col := range []string{"drop_outs", "unstable_until"} {
+		if _, err := s.db.Exec(`ALTER TABLE recording_disks DROP COLUMN ` + col); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.RecordingDisk(ctx, d.ID); err != nil || got.DropOuts != nil || got.UnstableUntil != nil {
+		t.Fatalf("after the upgrade: %+v %v", got, err)
+	}
+	at := time.Date(2026, 12, 16, 13, 40, 45, 0, time.UTC)
+	drops := []time.Time{at, at.Add(10 * time.Minute), at.Add(17 * time.Minute)}
+	until := drops[2].Add(time.Hour)
+	if err := s.SetDiskDropOuts(ctx, d.ID, drops, &until); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RecordingDisk(ctx, d.ID)
+	if err != nil || len(got.DropOuts) != 3 || !got.DropOuts[2].Equal(drops[2]) || got.UnstableUntil == nil || !got.UnstableUntil.Equal(until) {
+		t.Fatalf("saved: %+v %v", got, err)
+	}
+	if err := s.SetDiskDropOuts(ctx, d.ID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.RecordingDisk(ctx, d.ID); err != nil || got.DropOuts != nil || got.UnstableUntil != nil {
+		t.Errorf("cleared: %+v %v", got, err)
+	}
+	if err := s.SetDiskDropOuts(ctx, d.ID+1, drops, nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such disk: %v", err)
+	}
+}
+
 // The planner saves its moves and drops the paths no camera records any
 // more in one step; a refused save changes nothing.
 func TestSaveStreamHomes(t *testing.T) {

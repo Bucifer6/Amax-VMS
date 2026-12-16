@@ -290,6 +290,10 @@ func Open(dataDir string) (*Store, error) {
 		{"exports", "asked_start_ms", "INTEGER"},
 		{"exports", "asked_end_ms", "INTEGER"},
 		{"exports", "gaps", "TEXT NOT NULL DEFAULT ''"},
+		// A recording disk's drop-outs in the last hour, and until when it
+		// is unstable, kept across a restart.
+		{"recording_disks", "drop_outs", "TEXT NOT NULL DEFAULT ''"},
+		{"recording_disks", "unstable_until", "INTEGER"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()

@@ -20,8 +20,9 @@ Future<_Opened> _open(
   bool settings = true,
   List<String> names = const [],
   double text = 1,
+  Size size = const Size(1200, 2400),
 }) async {
-  tester.view.physicalSize = const Size(1200, 2400);
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final o = _Opened();
@@ -476,6 +477,24 @@ void main() {
     }
     semantics.dispose();
   });
+
+  for (final width in [320.0, 360.0, 412.0]) {
+    testWidgets('fits a phone $width wide at 200% text, with an area', (
+      tester,
+    ) async {
+      for (final type in ['intrusion', 'crowd', 'loitering', 'left_object']) {
+        await _open(
+          tester,
+          AnalyticsRule(type: type, name: 'Yard', area: _area),
+          text: 2,
+          size: Size(width, 900),
+        );
+        expect(tester.takeException(), isNull, reason: type);
+        expect(find.byKey(const ValueKey('rule-area')), findsOneWidget);
+        expect(find.text('Whole picture'), findsOneWidget);
+      }
+    });
+  }
 
   for (final newer in [true, false]) {
     testWidgets('camera settings pass on ${newer ? 'a newer' : 'an older'} '

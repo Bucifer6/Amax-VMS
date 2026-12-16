@@ -287,11 +287,14 @@ type diskWatch struct {
 	good          int
 	drops         []time.Time // drop-outs in the last dropWindow
 	unstableUntil time.Time
-	fullUntil     time.Time
-	fullReason    string
-	space         volumeSpace
-	spaceKnown    bool
-	checkedAt     time.Time
+	// dropsChanged: drops or unstableUntil changed since the store last
+	// saved them (the disk list keeps them across a restart).
+	dropsChanged bool
+	fullUntil    time.Time
+	fullReason   string
+	space        volumeSpace
+	spaceKnown   bool
+	checkedAt    time.Time
 	// goodSince is since when the disk can be written to without a
 	// break; zero while it can't.
 	goodSince time.Time
@@ -405,9 +408,14 @@ func (d *Disks) reload(ctx context.Context) error {
 		keep[r.ID] = true
 		w := d.watch[r.ID]
 		if w == nil {
-			w = &diskWatch{fresh: true}
+			w = &diskWatch{fresh: true, drops: slices.Clone(r.DropOuts)}
 			if r.OfflineSince != nil {
 				w.savedOffline = *r.OfflineSince
+			}
+			if r.UnstableUntil != nil {
+				// Drop-outs before a restart count, and an unstable disk
+				// stays so (section 4.1).
+				w.unstableUntil = *r.UnstableUntil
 			}
 			d.watch[r.ID] = w
 		} else if o, ok := old[r.ID]; ok && !store.SameDiskPath(o.Path, r.Path) {
@@ -619,6 +627,12 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 		since *time.Time
 	}
 	var saves []save
+	type dropSave struct {
+		id    int64
+		drops []time.Time
+		until *time.Time
+	}
+	var dropSaves []dropSave
 	changed := false
 	d.mu.Lock()
 	for i, j := range jobs {
@@ -637,6 +651,15 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 			saves = append(saves, save{j.id, since})
 			j.w.savedOffline = j.w.offlineSince
 		}
+		if j.id != 0 && j.w.dropsChanged {
+			ds := dropSave{id: j.id, drops: slices.Clone(j.w.drops)}
+			if !j.w.unstableUntil.IsZero() {
+				t := j.w.unstableUntil
+				ds.until = &t
+			}
+			dropSaves = append(dropSaves, ds)
+			j.w.dropsChanged = false
+		}
 	}
 	a, b := d.swapLocked()
 	down, tell, watchers := d.recordingsDownLocked()
@@ -645,6 +668,11 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 	for _, s := range saves {
 		if err := d.db.SetDiskOffline(ctx, s.id, s.since); err != nil && !errors.Is(err, store.ErrNotFound) {
 			d.log.Warn("cannot save since when a recording disk is not connected", "disk", s.id, "err", err)
+		}
+	}
+	for _, s := range dropSaves {
+		if err := d.db.SetDiskDropOuts(ctx, s.id, s.drops, s.until); err != nil && !errors.Is(err, store.ErrNotFound) {
+			d.log.Warn("cannot save when a recording disk dropped out", "disk", s.id, "err", err)
 		}
 	}
 	if tell {
@@ -1052,6 +1080,7 @@ func (w *diskWatch) dropOut(now time.Time) {
 	if len(w.drops) >= unstableDrops || now.Before(w.unstableUntil) {
 		w.unstableUntil = now.Add(dropWindow)
 	}
+	w.dropsChanged = true
 }
 
 // forgetDrops forgets the drop-outs more than dropWindow before now.

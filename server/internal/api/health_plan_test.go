@@ -130,3 +130,57 @@ func TestHealthProblemsWithThePlanner(t *testing.T) {
 		t.Errorf("recording again: %q", keys(ov.Problems))
 	}
 }
+
+// With one disk, nothing can take the cameras of a disk barred for write
+// errors or slow to answer, so they keep recording on it; health says so
+// and does not claim they moved. A disk that can't be written to, with no
+// other, stops them: the advice fits its problem.
+func TestHealthWithThePlannerOnOneDisk(t *testing.T) {
+	ht := newHealthTest(t)
+	dir := ht.api.Media.RecordingsDir()
+	gone := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	pd := &plannedDisks{fakeDisks: &fakeDisks{}, plan: media.PlanStatus{Planning: true}}
+	ht.api.Disks = pd
+	find := func(ov HealthOverview, key string) *HealthProblem {
+		for i, p := range ov.Problems {
+			if p.Key == key {
+				return &ov.Problems[i]
+			}
+		}
+		return nil
+	}
+	one := media.DiskStatus{ID: 1, Label: "Disk 1", Path: dir, State: media.DiskError, Reason: media.ReasonWriteErrors, InUse: true,
+		SpaceKnown: true, Total: 1 << 40, Free: 1 << 39, BarredUntil: time.Now().Add(time.Hour), Streams: 3, Cameras: 2}
+	pd.list = []media.DiskStatus{one}
+	ov := ht.overview(t, ht.op)
+	p := find(ov, "storage.write_errors:1")
+	want := "MediaMTX could not write recordings to it, though the server's own test passes. No other disk can take its cameras, so they keep recording on it."
+	if p == nil || p.Detail != want {
+		t.Fatalf("write errors on the only disk: %q %+v", keys(ov.Problems), p)
+	}
+
+	one.State, one.Reason, one.BarredUntil, one.OfflineSince = media.DiskError, media.ReasonNotAnswering, time.Time{}, gone
+	pd.list = []media.DiskStatus{one}
+	ov = ht.overview(t, ht.op)
+	p = find(ov, "storage.unreadable:1")
+	if p == nil || !strings.HasPrefix(p.Detail, "No other disk can take its cameras, so they keep recording on it.") {
+		t.Fatalf("slow disk: %q %+v", keys(ov.Problems), p)
+	}
+
+	for _, c := range []struct {
+		state, reason, key string
+	}{
+		{media.DiskError, media.ReasonReadOnly, "storage.unreadable:1"},
+		{media.DiskNoAccess, media.ReasonNoAccess, "storage.no_access:1"},
+	} {
+		one.State, one.Reason, one.Streams, one.Cameras, one.Stopped = c.state, c.reason, 0, 0, 2
+		pd.list = []media.DiskStatus{one}
+		pd.plan.NoHome = []string{"cam5_hi", "cam5_lo", "cam6_hi"}
+		ov = ht.overview(t, ht.op)
+		p = find(ov, "storage.no_disk")
+		if find(ov, c.key) == nil || p == nil || !strings.Contains(p.Detail, "so 2 cameras are not recording") ||
+			strings.Contains(p.Detail, "Connect the disk again") || strings.Contains(p.Detail, "free space") {
+			t.Errorf("%s: %q %+v", c.reason, keys(ov.Problems), p)
+		}
+	}
+}

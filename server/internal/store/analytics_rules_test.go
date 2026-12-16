@@ -153,6 +153,32 @@ func TestPatchKeepsRuleFields(t *testing.T) {
 	if got, err := PatchAnalytics(lines, b); err != nil || !got.Rules[0].Off || got.Rules[1].Off {
 		t.Errorf("new line in the place of one with the app's first line: %+v %v", got, err)
 	}
+	// Rules of one name, as both apps name a new rule after its type:
+	// each is matched to the stored rule with its drawing too. One
+	// removed in an older app leaves the other as it was, and a rule
+	// removed and another of that name added in its place is new.
+	twins := &Analytics{Objects: true, Rules: []AnalyticsRule{
+		{Name: "Area intrusion", Type: RuleIntrusion, Area: gate, Off: true, Sensitivity: 1, TimeoutSeconds: 30},
+		{Name: "Area intrusion", Type: RuleIntrusion, Area: yard},
+	}}
+	kept := old("Area intrusion", RuleIntrusion, 0)
+	kept["area"] = yard
+	b, _ = json.Marshal(map[string]any{"rules": []any{kept}})
+	if got, err := PatchAnalytics(twins, b); err != nil || len(got.Rules) != 1 || got.Rules[0].Off || got.Rules[0].Sensitivity != 0 || got.Rules[0].TimeoutSeconds != 0 {
+		t.Errorf("kept rule took the removed rule's settings: %+v %v", got, err)
+	}
+	kept["area"] = gate
+	b, _ = json.Marshal(map[string]any{"rules": []any{kept}})
+	if got, err := PatchAnalytics(twins, b); err != nil || len(got.Rules) != 1 || !got.Rules[0].Off || got.Rules[0].TimeoutSeconds != 30 {
+		t.Errorf("the other kept: %+v %v", got, err)
+	}
+	single := &Analytics{Objects: true, Rules: []AnalyticsRule{{Name: "Area intrusion", Type: RuleIntrusion, Area: gate, Off: true, Sensitivity: 1, TimeoutSeconds: 30}}}
+	added := old("Area intrusion", RuleIntrusion, 0)
+	added["area"] = door
+	b, _ = json.Marshal(map[string]any{"rules": []any{added}})
+	if got, err := PatchAnalytics(single, b); err != nil || got.Rules[0].Off || got.Rules[0].Sensitivity != 0 || got.Rules[0].TimeoutSeconds != 0 {
+		t.Errorf("new rule added in an older app is off: %+v %v", got, err)
+	}
 	// Sent fields change, whatever their case; what the older app does
 	// change (here, the count) changes too.
 	on := old("Gate", RuleIntrusion, 4)

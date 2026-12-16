@@ -277,18 +277,27 @@ class _RuleRow extends StatelessWidget {
         ? MergeSemantics(
             child: Semantics(
               label: '“$name”',
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+              // The switch goes under the word when a narrow phone with
+              // large text has no room beside it.
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Icon(
-                    on ? Icons.play_circle_outline : Icons.pause_circle_outline,
-                    size: 20,
-                    color: on
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.onSurfaceVariant,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        on
+                            ? Icons.play_circle_outline
+                            : Icons.pause_circle_outline,
+                        size: 20,
+                        color: on
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(on ? 'On' : 'Off'),
+                    ],
                   ),
-                  const SizedBox(width: 4),
-                  Text(on ? 'On' : 'Off'),
                   Switch(
                     key: ValueKey('rule-switch-$index'),
                     value: on,
@@ -839,27 +848,58 @@ class _AnalyticsRuleDialogState extends State<AnalyticsRuleDialog> {
                     _set(_r.copyWith(direction: v.first)),
               ),
             ] else
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.crop_free),
-                title: const Text('Area'),
-                subtitle: Text(
-                  r.area.length >= 3
-                      ? 'An area of ${r.area.length} corners'
-                      : 'The whole picture',
-                ),
-                trailing: Wrap(
-                  spacing: 8,
+              // The area, then its buttons, beside it when there is room
+              // and under it on a narrow phone with large text.
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Wrap(
+                  spacing: 16,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
                   children: [
-                    if (r.area.length >= 3)
-                      TextButton(
-                        onPressed: () => _set(_r.copyWith(area: const [])),
-                        child: const Text('Whole picture'),
-                      ),
-                    OutlinedButton(
-                      key: const ValueKey('rule-area'),
-                      onPressed: _drawArea,
-                      child: Text(r.area.length >= 3 ? 'Change' : 'Draw'),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.crop_free,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 16),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('Area', style: theme.textTheme.bodyLarge),
+                              Text(
+                                r.area.length >= 3
+                                    ? 'An area of ${r.area.length} corners'
+                                    : 'The whole picture',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        if (r.area.length >= 3)
+                          TextButton(
+                            onPressed: () => _set(_r.copyWith(area: const [])),
+                            child: const Text('Whole picture'),
+                          ),
+                        OutlinedButton(
+                          key: const ValueKey('rule-area'),
+                          onPressed: _drawArea,
+                          child: Text(r.area.length >= 3 ? 'Change' : 'Draw'),
+                        ),
+                      ],
                     ),
                   ],
                 ),

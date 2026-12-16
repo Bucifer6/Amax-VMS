@@ -690,7 +690,7 @@ Server:
 
 App:
 
-- A "Motion now" meter on a log scale, with a tick labelled "Counts as motion from here", and an icon and word: "Still" or "Motion". Text: "Motion now: 0.4% of the zones changed. Needs 0.8%." It updates once a second while the tab is open.
+- A "Motion now" meter on a log scale, with a tick labelled "Enough change from here", and an icon and word: "Still", "Changing" (enough changes, but movement has not lasted long enough yet) or "Motion" (the server's `active`: the settings would call it motion now). Text: "Motion now: 0.4% of the zones changed. Needs 0.8%." It updates once a second while the tab is open.
 - Two sliders: "Sensitivity: how much a spot must change" and "Threshold: how much of the zones must change".
 - Zone tools: "Whole picture", "Clear all" and "Add area to ignore". Ignored areas are hatched and labelled "Ignored".
 - "Restore defaults", after a confirm.
