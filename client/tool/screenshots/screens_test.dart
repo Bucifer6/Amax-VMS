@@ -1507,6 +1507,8 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final board = Board(source ?? _Source());
+    // The board's timers (such as the recording dot's) end with it.
+    addTearDown(board.dispose);
     await tester.runAsync(board.refresh);
     board.live = true;
     await tester.pumpWidget(
@@ -1742,7 +1744,7 @@ void main() {
       await tester.tap(find.byTooltip('Layout'));
       await tester.pumpAndSettle();
       await _shot(tester, 'desktop-layout-picker-${b.name}');
-      await tester.tap(find.textContaining('1 + 5  ·').last);
+      await tester.tap(find.text('6 tiles').last);
       await tester.pumpAndSettle();
       await _shot(tester, 'desktop-layout-1plus5-${b.name}');
       await tester.tap(find.byTooltip(RegExp('^Edit view')));
