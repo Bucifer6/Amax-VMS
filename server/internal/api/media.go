@@ -118,7 +118,7 @@ func (s *Server) serverZone() (name, posix string) {
 		return s.Clocks.ServerZone()
 	}
 	posix, _ = timesync.PosixTZ(time.Local, time.Now())
-	return time.Local.String(), posix
+	return timesync.ZoneName(time.Local), posix
 }
 
 func (s *Server) iceServers(ctx context.Context) []string {

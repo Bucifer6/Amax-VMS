@@ -442,6 +442,45 @@ func TestExportUnreadableEndsClipCleanly(t *testing.T) {
 	}
 }
 
+// An export whose time starts in a break (the camera was off) starts at
+// the first recording after it, as the list shows, instead of answering
+// that nothing was recorded. Before, it answered 404, as MediaMTX's /get
+// does when no recording covers the start. The clip's start says where it
+// begins, so the leading stretch is not among the gaps.
+func TestExportStartsInBreak(t *testing.T) {
+	et := newExportTest(t)
+	t0 := exportT0
+	et.put(t, et.diskA, t0, et.segment)
+	et.put(t, et.diskA, t0.Add(20*time.Second), et.segment)
+
+	// Asked from 10 s, in the break between 2.9 s and 20 s.
+	res, body := doAs(t, et.ts, et.op, "GET", exportPath(t0.Add(10*time.Second), t0.Add(40*time.Second), ""), nil)
+	if res.StatusCode != http.StatusOK || len(body) < len(et.segment)-2000 {
+		t.Fatalf("export: %d %s", res.StatusCode, body)
+	}
+	if got := res.Trailer.Get(ExportClipStartTrailer); got != "2026-12-10T09:00:20Z" {
+		t.Errorf("clip start %q, want the recording after the break", got)
+	}
+	if got := res.Trailer.Get(ExportClipEndTrailer); got != "2026-12-10T09:00:22.9Z" {
+		t.Errorf("clip end %q", got)
+	}
+	if got := res.Trailer.Get(ExportGapsTrailer); got != "" {
+		t.Errorf("gaps %q, want none", got)
+	}
+	sum := sha256.Sum256(body)
+	if rec := et.verified(t, hex.EncodeToString(sum[:])); !rec.Start.Equal(t0.Add(20*time.Second)) || !rec.AskedStart.Equal(t0.Add(10*time.Second)) {
+		t.Errorf("export record %+v", rec)
+	}
+	if e := auditOf(t, et.api, "export"); e == nil || !strings.HasSuffix(e.Target, "; asked 2026-12-10T09:00:10Z to 2026-12-10T09:00:40Z") {
+		t.Errorf("audit: %+v", e)
+	}
+
+	// A time with no recording at all is still 404.
+	if res, body := doAs(t, et.ts, et.op, "GET", exportPath(t0.Add(5*time.Second), t0.Add(15*time.Second), ""), nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("nothing recorded: %d %s", res.StatusCode, body)
+	}
+}
+
 // brokenConn stands for a client that goes away after the first bytes.
 type brokenConn struct {
 	header http.Header

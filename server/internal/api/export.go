@@ -158,10 +158,21 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A time asked for that starts in a break (the camera was off, or
+	// recording was) starts the clip at the first recording after it, as
+	// the list shows. The recordings reader, like MediaMTX's /get, needs a
+	// recording that covers the clip's start. The clip's start says where
+	// it begins; that stretch is not a gap, as time after a clip's end
+	// isn't.
+	from := start
+	if len(list.Spans) > 0 && list.Spans[0].Start.After(from) {
+		from = list.Spans[0].Start
+	}
+
 	user := who(r)
 	cw := &clipWriter{w: w, rc: http.NewResponseController(w), sum: sha256.New(),
 		name: fmt.Sprintf("%s_%s.mp4", fileSafe(cam.Name, id), start.Local().Format("2006-01-02_15-04-05"))}
-	rep, err := s.Recordings.WriteClip(ctx, cw, path, start, length, recordings.ClipOptions{Format: "fmp4", MaxJoinGap: exportJoinGap})
+	rep, err := s.Recordings.WriteClip(ctx, cw, path, from, end.Sub(from), recordings.ClipOptions{Format: "fmp4", MaxJoinGap: exportJoinGap})
 	if !cw.started {
 		// Nothing was sent, so the answer can still say why.
 		switch {
