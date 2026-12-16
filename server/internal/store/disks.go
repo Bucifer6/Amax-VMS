@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS recording_disks (
 	fs_type       TEXT NOT NULL DEFAULT '',
 	network       INTEGER NOT NULL DEFAULT 0,
 	space_checked INTEGER,
-	space_group   INTEGER
+	space_group   INTEGER,
+	drop_outs      TEXT NOT NULL DEFAULT '',
+	unstable_until INTEGER
 );
 CREATE TABLE IF NOT EXISTS recording_streams (
 	path              TEXT PRIMARY KEY,
@@ -104,7 +106,7 @@ const (
 
 // Why a stream has the home it has (StreamHome.Reason).
 var streamReasons = map[string]bool{"": true, "new": true, "full": true, "drain": true, "removed": true, "offline": true,
-	"no_access": true, "error": true, "write_error": true, "back": true, "balance": true, "admin": true}
+	"no_access": true, "error": true, "write_error": true, "back": true, "balance": true, "admin": true, "retired": true}
 
 // Recording disk errors.
 var (
@@ -117,6 +119,9 @@ var (
 	// the server has more than one recording disk, so setup may no longer
 	// replace its first disk.
 	ErrSetupDone = errors.New("the server is set up already, so its first recording disk can't be replaced")
+	// ErrDiskMoved means a recording disk is no longer at the folder
+	// given.
+	ErrDiskMoved = errors.New("the recording disk is at another folder now")
 )
 
 // RecordingDisk is one folder recordings go on.
@@ -147,6 +152,11 @@ type RecordingDisk struct {
 	// SpaceGroup is the lowest id of the disks it shares its space with;
 	// nil when it shares it with none.
 	SpaceGroup *int64
+	// DropOuts are when it dropped out in the last hour, and
+	// UnstableUntil until when it is unstable (nil: it is not), as the
+	// probes last saved them (SetDiskDropOuts), so a restart keeps them.
+	DropOuts      []time.Time
+	UnstableUntil *time.Time
 }
 
 // DiskPatch changes a recording disk; nil fields stay as they are.
@@ -297,15 +307,28 @@ func idOrNull(id int64) any {
 	return id
 }
 
-const diskColumns = `id, uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group`
+const diskColumns = `id, uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group, drop_outs, unstable_until`
 
 func scanDisk(row scanner) (RecordingDisk, error) {
 	var d RecordingDisk
-	var reserve, offline, checked, group sql.NullInt64
+	var reserve, offline, checked, group, unstable sql.NullInt64
 	var added int64
-	if err := row.Scan(&d.ID, &d.UID, &d.Path, &d.Label, &d.Mode, &reserve, &d.Origin, &added, &d.AddedBy, &offline, &d.FSType, &d.Network, &checked, &group); err != nil {
+	var drops string
+	if err := row.Scan(&d.ID, &d.UID, &d.Path, &d.Label, &d.Mode, &reserve, &d.Origin, &added, &d.AddedBy, &offline, &d.FSType, &d.Network, &checked, &group,
+		&drops, &unstable); err != nil {
 		return RecordingDisk{}, err
 	}
+	if drops != "" {
+		var ms []int64
+		// What can't be read counts as no drop-out: it only keeps a disk
+		// from new streams for a while.
+		if json.Unmarshal([]byte(drops), &ms) == nil {
+			for _, t := range ms {
+				d.DropOuts = append(d.DropOuts, time.UnixMilli(t).UTC())
+			}
+		}
+	}
+	d.UnstableUntil = timeOrNil(unstable)
 	d.AddedAt = time.UnixMilli(added).UTC()
 	if reserve.Valid {
 		d.Reserve = &reserve.Int64
@@ -558,6 +581,25 @@ func (s *Store) SetDiskOffline(ctx context.Context, id int64, since *time.Time) 
 	return s.updateDisk(ctx, `UPDATE recording_disks SET offline_since = ? WHERE id = ?`, msOrNull(since), id)
 }
 
+// SetDiskDropOuts saves when a disk dropped out in the last hour, and
+// until when it is unstable (nil: it is not), so that a restart keeps
+// them.
+func (s *Store) SetDiskDropOuts(ctx context.Context, id int64, drops []time.Time, unstableUntil *time.Time) error {
+	ms := make([]int64, 0, len(drops))
+	for _, t := range drops {
+		ms = append(ms, t.UnixMilli())
+	}
+	text := ""
+	if len(ms) > 0 {
+		b, err := json.Marshal(ms)
+		if err != nil {
+			return err
+		}
+		text = string(b)
+	}
+	return s.updateDisk(ctx, `UPDATE recording_disks SET drop_outs = ?, unstable_until = ? WHERE id = ?`, text, msOrNull(unstableUntil), id)
+}
+
 // SetDiskSpaceGroup saves the lowest id of the disks a disk shares its
 // space with; nil when it shares it with none.
 func (s *Store) SetDiskSpaceGroup(ctx context.Context, id int64, group *int64) error {
@@ -565,7 +607,8 @@ func (s *Store) SetDiskSpaceGroup(ctx context.Context, id int64, group *int64) e
 }
 
 // SwapDiskPaths swaps the folders of two disks, in one step: two USB
-// disks or drive letters that changed places.
+// disks or drive letters that changed places. The audit log says so
+// (recording_disk.swap, by the server).
 func (s *Store) SwapDiskPaths(ctx context.Context, a, b int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -589,6 +632,76 @@ func (s *Store) SwapDiskPaths(ctx context.Context, a, b int64) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET path = ? WHERE id = ?`, st.path, st.id); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, 'server', 'recording_disk.swap', ?, '')`,
+		time.Now().UTC().Unix(), fmt.Sprintf("%s and %s changed places: %s is now at %s, and %s at %s",
+			diskA.Label, diskB.Label, diskA.Label, diskB.Path, diskB.Label, diskA.Path)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RelocateRecordingDisk moves a disk to the folder p, where it is now
+// connected (a drive letter or mount point that changed), and returns it
+// as saved. The audit log says so (recording_disk.relocate) by actor,
+// from ip. ErrNotFound for no such disk; ErrDiskTaken when another disk
+// has the folder.
+func (s *Store) RelocateRecordingDisk(ctx context.Context, id int64, p, actor, ip string) (RecordingDisk, error) {
+	if err := checkDiskPath(p); err != nil {
+		return RecordingDisk{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RecordingDisk{}, err
+	}
+	defer tx.Rollback()
+	old, err := recordingDisk(ctx, tx, id)
+	if err != nil {
+		return RecordingDisk{}, err
+	}
+	if taken, err := pathTaken(ctx, tx, p, id); err != nil {
+		return RecordingDisk{}, err
+	} else if taken {
+		return RecordingDisk{}, ErrDiskTaken
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET path = ? WHERE id = ?`, p, id); err != nil {
+		return RecordingDisk{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, 'recording_disk.relocate', ?, ?)`,
+		time.Now().UTC().Unix(), actor, fmt.Sprintf("%s moved from %s to %s", old.Label, old.Path, p), ip); err != nil {
+		return RecordingDisk{}, err
+	}
+	d, err := recordingDisk(ctx, tx, id)
+	if err != nil {
+		return RecordingDisk{}, err
+	}
+	return d, tx.Commit()
+}
+
+// NoteUseFound notes, in one step, that actor (from ip) chose to use disk
+// d's folder as it is, with the marker found there: the audit log says so
+// (recording_disk.use_found), and adopted, another server's id found in
+// that marker (or ""), joins the servers whose recordings this server
+// took over.
+func (s *Store) NoteUseFound(ctx context.Context, d RecordingDisk, adopted, actor, ip string) error {
+	if adopted != "" && !validServerID(adopted) {
+		return fmt.Errorf("%w: server id %q", ErrBadDisk, adopted)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	target := fmt.Sprintf("%s at %s: the folder is used as it is", d.Label, d.Path)
+	if adopted != "" {
+		if err := addAdopted(ctx, tx, adopted); err != nil {
+			return err
+		}
+		target += fmt.Sprintf(", and its recordings from server %s taken over", adopted)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, 'recording_disk.use_found', ?, ?)`,
+		time.Now().UTC().Unix(), actor, target, ip); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -626,6 +739,27 @@ func (s *Store) SetStreamHomes(ctx context.Context, homes []StreamHome) error {
 	defer tx.Rollback()
 	if err := setHomes(ctx, tx, homes, time.Now()); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// SaveStreamHomes saves the homes of the streams given and deletes those
+// of the paths gone (streams no camera records any more), in one step,
+// as the planner does after each pass (section 3.4 of
+// docs/product/recording-disks-design.md).
+func (s *Store) SaveStreamHomes(ctx context.Context, homes []StreamHome, gone []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := setHomes(ctx, tx, homes, time.Now()); err != nil {
+		return err
+	}
+	for _, p := range gone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recording_streams WHERE path = ?`, p); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -685,14 +819,28 @@ func (s *Store) DiskPaths(ctx context.Context) ([]DiskPath, error) {
 	return out, rows.Err()
 }
 
-// SetDiskPaths replaces what a disk's scan found with paths, scanned at
-// scannedAt. Their DiskID and ScannedAt are not read.
-func (s *Store) SetDiskPaths(ctx context.Context, diskID int64, paths []DiskPath, scannedAt time.Time) error {
+// SetDiskPaths replaces what a disk's scan of its folder dir found with
+// paths, scanned at scannedAt. Their DiskID and ScannedAt are not read.
+// It saves nothing when the disk is no longer at dir (ErrDiskMoved: a
+// swap or a move while the scan ran, so what it found is another disk's)
+// or is not listed (ErrNotFound).
+func (s *Store) SetDiskPaths(ctx context.Context, diskID int64, dir string, paths []DiskPath, scannedAt time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var at string
+	err = tx.QueryRowContext(ctx, `SELECT path FROM recording_disks WHERE id = ?`, diskID).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !SameDiskPath(at, dir) {
+		return ErrDiskMoved
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recording_disk_paths WHERE disk_id = ?`, diskID); err != nil {
 		return err
 	}
@@ -894,7 +1042,8 @@ func firstDisk(ctx context.Context, tx *sql.Tx, d *RecordingDisk, f FirstDisk, r
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET uid = ?, path = ?, mode = ?, reserve = NULL, origin = ?, added_at = ?,
-			added_by = '', offline_since = NULL, fs_type = '', network = 0, space_checked = NULL, space_group = NULL WHERE id = ?`,
+			added_by = '', offline_since = NULL, fs_type = '', network = 0, space_checked = NULL, space_group = NULL,
+			drop_outs = '', unstable_until = NULL WHERE id = ?`,
 			d.UID, d.Path, DiskRecord, d.Origin, now.UTC().UnixMilli(), id); err != nil {
 			return err
 		}

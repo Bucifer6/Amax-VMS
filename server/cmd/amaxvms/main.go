@@ -288,6 +288,7 @@ func serve(ctx context.Context, args []string) error {
 		apiServer.Site = site
 	}
 	apiServer.Live = liveBoxes
+	apiServer.AnalyticsInterval = engine.Interval
 	apiServer.SetupCode = setupCode
 	apiServer.RecentLog = recent.Tail
 	// Outputs a pulse left on when the server stopped are switched off.
@@ -347,14 +348,46 @@ func serve(ctx context.Context, args []string) error {
 	// the recordings through it too. It runs whether or not MediaMTX is
 	// installed, so recordings play and export without it, and it starts
 	// before MediaMTX, which no longer listens there.
-	var noteSkipped atomic.Pointer[media.Manager]
-	recorded, recordedFolder, err := newRecordedVideo(ctx, db, mediaSet.RecordingsDir, recordingsDisk, apiServer.AllowVideo, &noteSkipped, log)
+	//
+	// The recording disks are probed every 10 seconds: whether each is
+	// connected, the right disk, readable and writable. The first round
+	// runs now, so health and recorded video start from what is there.
+	//
+	// Each disk is also looked after by itself, whether or not MediaMTX
+	// runs (build step 5): the server deletes recordings past each
+	// camera's retention, keeping bookmarked ones, on every disk it can
+	// write to; when the disk the cameras record onto is nearly full, the
+	// oldest go first; recordings that can't be played are deleted or
+	// set aside; and each disk is scanned for what it holds. A disk that
+	// hangs holds up only its own upkeep.
+	//
+	// The planner gives each camera stream a recording disk (build step
+	// 6): it moves the streams of a disk that fails, fills or is drained
+	// to another, and back once the disk they prefer works again. Busy
+	// cameras (an open alarm or a recent event) move only when they must.
+	busy := newBusyCameras()
+	go busy.run(ctx, bus)
+	disks, err := media.NewDisks(ctx, media.DisksConfig{Store: db, DataDir: dataAbs, InUse: mediaSet.RecordingsDir,
+		ServerID: install, MinFree: apiServer.MinFree, Log: log,
+		Retention: retentionPolicy(db, *retention),
+		Cameras:   db.Cameras, Busy: busy.busy,
+		Pruned: func(p media.DiskPruned) {
+			bus.Publish(events.New(api.StoragePruned, 0, map[string]any{"files": p.Files, "bytes": p.Bytes, "free": p.Disk.Free, "total": p.Disk.Total,
+				"disk_id": p.DiskID, "disk": p.Label}))
+		}})
+	if err != nil {
+		return fmt.Errorf("read the recording disks: %w", err)
+	}
+	disks.Start(ctx)
+	apiServer.Disks = disks
+	apiServer.RetentionDays = *retention
+	recorded, err := newRecordedVideo(ctx, db, disks, apiServer.AllowVideo, log)
 	if err != nil {
 		return err
 	}
 	apiServer.Recordings = recorded
 	apiServer.PlaybackPort = mediaSet.PlaybackPort
-	apiServer.CamerasChanged = recordedFolder.SetCameras
+	apiServer.CamerasChanged = disks.SetCameras
 	// It keeps trying while it can't listen; System health says so.
 	recordedAddr, recordedTLS := fmt.Sprintf(":%d", mediaSet.PlaybackPort), tlsutil.ServerConfig(cert)
 	go serveRecordedVideo(ctx, func(ctx context.Context) error {
@@ -363,10 +396,11 @@ func serve(ctx context.Context, args []string) error {
 
 	// Live view and recording run in MediaMTX. Without it the API, and
 	// the recordings already made, still work.
-	// clockHeld reports whether deleting by age is paused because the
-	// clock jumped ahead (media.Manager.RetentionPaused); without the
-	// media server nothing watches the clock, so nothing is held.
-	clockHeld := func() bool { return false }
+	//
+	// Event history and the audit log wait, like video, while the clock
+	// has jumped ahead and nobody has said the new time is right. The
+	// disks watch the clock, with or without MediaMTX.
+	clockHeld := func() bool { return disks.RetentionPaused().Paused }
 	if bin, err := media.FindBinary(*mediamtxPath); err != nil {
 		log.Warn("live view and recording are off; recordings already made still play and export", "reason", err)
 	} else {
@@ -417,27 +451,24 @@ func serve(ctx context.Context, args []string) error {
 		} else {
 			log.Warn("cannot read the recordings started on demand", "err", err)
 		}
+		// Each stream records onto the disk the planner gives it, and
+		// stops only while no disk can take it. MediaMTX's recorder errors
+		// have the disk checked at once, and a change of cameras, schedule
+		// or Record now has the planner run. (While the folder in use is no
+		// recording disk, recording stops while it can't take it, and
+		// starts again by itself once it can, as before.)
+		mgr.OnRecorderError(disks.RecorderError)
+		mgr.OnSync(disks.Replan)
+		disks.UseMedia(ctx, mgr)
+		disks.OnRecordingsDown(mgr.SetRecordingsDown)
 		if err := mgr.Sync(cams); err != nil {
 			return err
 		}
 		apiServer.Media = mgr
 		ruleEngine.SetRecorder(mgr)
-		// A recording the recorded-video service can't read shows in
-		// System health until the storage guard can read it.
-		noteSkipped.Store(mgr)
 		go mgr.Run(ctx)
 		// Recording schedules start and stop recording on the minute.
 		go mgr.RunSchedule(ctx, 20*time.Second, db.Cameras)
-		// The server deletes recordings past each camera's retention, keeping
-		// bookmarked ones; when the disk is nearly full, the oldest go first.
-		policy := retentionPolicy(db, *retention)
-		go mgr.RunRetention(ctx, 5*time.Minute, policy)
-		// Event history and the audit log wait, like video, while the
-		// clock has jumped ahead and nobody has said the new time is right.
-		clockHeld = func() bool { return mgr.RetentionPaused().Paused }
-		go mgr.RunStorageGuard(ctx, time.Minute, apiServer.MinFree, policy, func(files int, bytes int64, d media.Disk) {
-			bus.Publish(events.New(api.StoragePruned, 0, map[string]any{"files": files, "bytes": bytes, "free": d.Free, "total": d.Total}))
-		})
 
 		// Watch MediaMTX for cameras going on or offline and recording stopping.
 		// It also measures live video traffic, for the viewer limits.
@@ -445,6 +476,17 @@ func serve(ctx context.Context, args []string) error {
 			APIUser: apiServer.MediaAPIUser, APIPass: apiServer.MediaAPIPass}
 		apiServer.Monitor = mon
 		go mon.Run(ctx, 3*time.Second)
+		// A stream whose camera sends video but whose disk gets none is
+		// found by the disks' freshness check and watchdog.
+		disks.SetSourceReady(func() map[string]bool {
+			ready := map[string]bool{}
+			for _, st := range mon.Status() {
+				if st.Online {
+					ready[st.Path] = true
+				}
+			}
+			return ready
+		})
 		// Open video whose viewer was signed out, disabled, removed or
 		// had the camera taken away closes.
 		go apiServer.RunVideoRevocation(ctx, 30*time.Second)

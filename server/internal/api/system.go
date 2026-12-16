@@ -98,6 +98,13 @@ func cameraStorage(cams []store.Camera, usage map[string]media.PathUsage) ([]Cam
 
 // systemInfo answers GET /api/v1/system: version, disk space and what
 // each camera's recordings take up.
+//
+// With the recording disks (build step 5), every figure comes from what
+// the disks' probes and scans last found, so a disk that hangs can't hold
+// the page up: disk and min_free are the disk the cameras record onto,
+// and the recordings are added up over every disk that can be read.
+// They are given whether or not MediaMTX runs, as the recordings play
+// and are kept either way.
 func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"version":         Version,
@@ -112,8 +119,29 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	out["cameras_total"] = len(cams)
 	if s.Media != nil {
-		dir := s.Media.RecordingsDir()
 		out["retention_days"] = s.Media.Settings().RetentionDays
+	} else if s.RetentionDays > 0 {
+		out["retention_days"] = s.RetentionDays
+	}
+	if s.Disks != nil {
+		disks := s.Disks.DiskStatuses()
+		for _, d := range disks {
+			if d.InUse && d.SpaceKnown {
+				out["disk"] = media.Disk{Total: d.Total, Free: d.Free}
+				out["min_free"] = s.diskReserve(d)
+			}
+		}
+		usage, _ := diskUsage(disks)
+		perCam, removed := cameraStorage(cams, usage)
+		var total int64
+		for _, u := range usage {
+			total += u.Bytes
+		}
+		out["recordings_bytes"] = total
+		out["removed_cameras_bytes"] = removed
+		out["cameras"] = perCam
+	} else if s.Media != nil {
+		dir := s.Media.RecordingsDir()
 		if d, err := media.DiskSpace(dir); err == nil {
 			minFree := s.MinFree
 			if minFree == 0 {
@@ -159,14 +187,26 @@ func (s *Server) acceptClock(w http.ResponseWriter, r *http.Request) {
 	notPaused := func() {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Deleting is not paused for the clock."})
 	}
-	if s.Media == nil || !s.Media.RetentionPaused().Paused {
+	// The recording disks watch the clock, with or without MediaMTX
+	// (build step 5); without them, the media manager does.
+	var clock interface {
+		RetentionPaused() media.ClockJump
+		AcceptClock() (time.Duration, bool)
+	}
+	switch {
+	case s.Disks != nil:
+		clock = s.Disks
+	case s.Media != nil:
+		clock = s.Media
+	}
+	if clock == nil || !clock.RetentionPaused().Paused {
 		notPaused()
 		return
 	}
 	if !s.confirmIdentity(w, r, req.Password, req.Code, "say the new time is right") {
 		return
 	}
-	by, ok := s.Media.AcceptClock()
+	by, ok := clock.AcceptClock()
 	if !ok {
 		notPaused() // set right meanwhile, or another admin was first
 		return

@@ -44,8 +44,9 @@ func (s *Server) syncMedia(ctx context.Context) {
 // installed (build step 3c of docs/product/recording-disks-design.md).
 // live_available says whether MediaMTX runs; available keeps meaning
 // that MediaMTX is installed, as older apps read it, and the live ports
-// and retention_days (the -retention-days the media server was given)
-// are given only then.
+// are given only then. retention_days, the server's -retention-days, is
+// given either way, as the disks delete by age with or without MediaMTX
+// (build step 5).
 func (s *Server) mediaInfo(w http.ResponseWriter, r *http.Request) {
 	cams, err := s.Store.Cameras(r.Context())
 	if err != nil {
@@ -66,12 +67,20 @@ func (s *Server) mediaInfo(w http.ResponseWriter, r *http.Request) {
 		"streams":              paths,
 		// Whether cameras can look for people and vehicles on the server.
 		"object_detection": s.ObjectDetection,
+		// The time between the pictures the analytics look at, which a
+		// camera's motion_seconds is counted in. Servers up to 0.20.0
+		// leave it out, and don't know motion_seconds or
+		// detect_sensitivity either.
+		"analytics_interval_ms": s.analyticsInterval().Milliseconds(),
 		// The server's time zone, by name and as a POSIX TZ string, so
 		// apps read recorded times on the server's clock.
 		"time_zone": zone,
 		"posix_tz":  posix,
 	}
 	if s.Media == nil {
+		if s.RetentionDays > 0 {
+			info["retention_days"] = s.RetentionDays
+		}
 		info["reason"] = "mediamtx is not installed beside the server"
 		writeJSON(w, http.StatusOK, info)
 		return
@@ -130,4 +139,13 @@ func (s *Server) iceServers(ctx context.Context) []string {
 		return u
 	}
 	return []string{}
+}
+
+// analyticsInterval is the time between the pictures the server's
+// analytics look at.
+func (s *Server) analyticsInterval() time.Duration {
+	if s.AnalyticsInterval > 0 {
+		return s.AnalyticsInterval
+	}
+	return time.Second
 }

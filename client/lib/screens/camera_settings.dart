@@ -92,6 +92,9 @@ class CameraSettingsPage extends StatefulWidget {
 
 class _CameraSettingsPageState extends State<CameraSettingsPage> {
   late CameraSettingsTab _tab = widget.initialTab;
+
+  /// The tab last shown, to see when the Motion and AI tab is shown again.
+  CameraSettingsTab? _shownTab;
   CameraDraft? _draft;
   bool _saving = false;
 
@@ -132,12 +135,26 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
         ? null
         : () => widget.actions.snapshot!(c),
     objectDetection: board.media.objectDetection,
+    analyticsTuning: board.media.analyticsIntervalMs > 0,
+    analyticsIntervalMs: board.media.analyticsIntervalMs,
     defaultRetentionDays: board.media.retentionDays,
     others: [
       for (final o in board.cameras)
         if (o.id != c.id) o,
     ],
     templates: widget.templates,
+    ownEvents: switch (board.source) {
+      final AlarmNameSource names => () => names.alarmNames(cameraId: c.id),
+      _ => null,
+    },
+    motionPreview: switch (board.source) {
+      final MotionPreviewSource m => (
+        start: (a) => m.startMotionPreview(c.id, a),
+        read: () => m.motionPreview(c.id),
+        stop: () => m.stopMotionPreview(c.id),
+      ),
+      _ => null,
+    },
   );
 
   @override
@@ -247,6 +264,13 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
       ],
     );
     final others = draft.others.isNotEmpty;
+    // Shown again, the Motion and AI tab's zone preview takes a new
+    // picture: the camera may have turned its picture on the Image and
+    // rotation tab meanwhile.
+    if (_tab != _shownTab) {
+      _shownTab = _tab;
+      if (_tab == CameraSettingsTab.analytics) draft.forgetPicture();
+    }
     return switch (_tab) {
       CameraSettingsTab.general => form([
         _DeviceSummary(
@@ -299,7 +323,12 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
         ],
       ]),
       CameraSettingsTab.analytics => form([
-        CameraAnalyticsFields(draft: draft),
+        CameraAnalyticsFields(
+          draft: draft,
+          onOpenRecording: _tabs.contains(CameraSettingsTab.recording)
+              ? () => setState(() => _tab = CameraSettingsTab.recording)
+              : null,
+        ),
         if (others) ...[
           const SizedBox(height: 16),
           Align(

@@ -158,7 +158,7 @@ void main() {
     expect(rule.line[0], const Offset(0.2, 0.6));
     expect(rule.line[1].dy, lessThan(0.5));
     expect(find.text('Gate'), findsWidgets);
-    expect(find.textContaining('the way of the arrow'), findsOneWidget);
+    expect(find.textContaining('way of the arrow'), findsOneWidget);
   });
 
   testWidgets('a crowd rule sets its count', (tester) async {

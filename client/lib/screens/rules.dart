@@ -58,6 +58,9 @@ String describeRule(
           : [for (final d in days) _dayNames[d]].join(', '),
     );
   }
+  if (r.isAlarm && r.sourceNames.isNotEmpty) {
+    parts.add('only from ${r.sourceNames.map((n) => '“$n”').join(', ')}');
+  }
   if (r.isData && r.sources.isNotEmpty) {
     parts.add(
       'from ${[for (final id in r.sources) integrations.where((i) => i.id == id).map((i) => i.name).firstOrNull ?? 'source $id'].join(', ')}',
@@ -651,6 +654,31 @@ class _ActionDraft {
   }
 }
 
+/// Each server's alarm names, kept for ten minutes so that opening one
+/// rule after another asks once: counting them can take seconds on a busy
+/// site. Not for the session, so a rule just set up on a camera shows up.
+final _keptAlarmNames =
+    Expando<({DateTime at, Future<List<AlarmName>> names})>();
+
+/// The alarm names [src] has seen in the last 30 days, asked once in ten
+/// minutes; a failure is not kept.
+Future<List<AlarmName>> keptAlarmNames(AlarmNameSource src) {
+  final now = DateTime.now();
+  final had = _keptAlarmNames[src];
+  if (had != null && now.difference(had.at) < const Duration(minutes: 10)) {
+    return had.names;
+  }
+  final names = src.alarmNames();
+  _keptAlarmNames[src] = (at: now, names: names);
+  names.then(
+    (_) {},
+    onError: (_) {
+      if (_keptAlarmNames[src]?.names == names) _keptAlarmNames[src] = null;
+    },
+  );
+  return names;
+}
+
 class _RuleDialogState extends State<RuleDialog> {
   late final _name = TextEditingController(text: widget.rule?.name ?? '');
   late final _description = TextEditingController(
@@ -696,6 +724,146 @@ class _RuleDialogState extends State<RuleDialog> {
   );
   late final Set<int> _days = {...?widget.rule?.schedule?.days};
   late final Set<int> _sources = {...?widget.rule?.sources};
+
+  /// For alarm rules: the alarm sources that count; empty for any.
+  late final List<String> _sourceNames = [...?widget.rule?.sourceNames];
+  final _sourceName = TextEditingController();
+
+  /// The alarm sources seen in the last 30 days, offered for "Only from";
+  /// null while loading or when the app can't ask.
+  List<AlarmName>? _seenSources;
+
+  /// True once the server says it is too old for source names: it would
+  /// ignore them, so they are not offered.
+  bool _noSourceNames = false;
+
+  /// True once the alarm names are asked for.
+  bool _askedSources = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _maybeLoadSources();
+  }
+
+  /// Asks for the alarm names the first time an alarm event is picked:
+  /// only "Only from" uses them.
+  void _maybeLoadSources() {
+    final src = widget.source;
+    if (_askedSources ||
+        !_event.startsWith('alarm.') ||
+        src is! AlarmNameSource) {
+      return;
+    }
+    _askedSources = true;
+    _loadSources(src as AlarmNameSource);
+  }
+
+  Future<void> _loadSources(AlarmNameSource src) async {
+    try {
+      final got = await keptAlarmNames(src);
+      if (mounted) setState(() => _seenSources = got);
+    } catch (e) {
+      if (mounted && olderServer(e)) setState(() => _noSourceNames = true);
+    }
+  }
+
+  void _addSourceName(String name) {
+    final n = name.trim().split(RegExp(r'\s+')).join(' ');
+    _sourceName.clear();
+    if (n.isEmpty ||
+        _sourceNames.any((o) => o.toLowerCase() == n.toLowerCase())) {
+      setState(() {});
+      return;
+    }
+    setState(() => _sourceNames.add(n));
+  }
+
+  /// "Only from": the alarm sources the rule acts on, picked from those
+  /// seen in the last 30 days or typed, such as a camera's own analytics
+  /// rule "Day activity".
+  List<Widget> _onlyFrom(ThemeData theme) {
+    final seen = <String, AlarmName>{};
+    for (final n in _seenSources ?? const <AlarmName>[]) {
+      if (n.source.isEmpty || n.source == 'server') continue;
+      // An operator's alarm names who raised it and their note: no
+      // source another alarm would have.
+      if (n.origin == 'manual' || n.kind == 'manual') continue;
+      if (_kinds.isNotEmpty && !_kinds.contains(n.kind)) continue;
+      seen.putIfAbsent(n.source.toLowerCase(), () => n);
+    }
+    bool picked(String n) =>
+        _sourceNames.any((o) => o.toLowerCase() == n.toLowerCase());
+    final offered = seen.values.take(30).toList();
+    return [
+      _section('Only from'),
+      Text(
+        _sourceNames.isEmpty
+            ? 'Any source. Pick sources, such as a rule set up on the '
+                  'camera, to narrow it.'
+            : 'Only alarms from these sources:',
+        style: theme.textTheme.bodySmall,
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (final n in offered)
+            FilterChip(
+              key: ValueKey('source-${n.source}'),
+              avatar: Icon(alarmKindIcon(n.kind), size: 18),
+              label: Text(n.source),
+              tooltip:
+                  '${alarmKindLabel(n.kind)}: ${n.count == 1 ? '1 event' : '${n.count} events'} in 30 days',
+              selected: picked(n.source),
+              onSelected: (v) => setState(
+                () => v
+                    ? _sourceNames.add(n.source)
+                    : _sourceNames.removeWhere(
+                        (o) => o.toLowerCase() == n.source.toLowerCase(),
+                      ),
+              ),
+            ),
+          for (final n in _sourceNames)
+            if (!offered.any((o) => o.source.toLowerCase() == n.toLowerCase()))
+              InputChip(
+                key: ValueKey('picked-source-$n'),
+                label: Text(n),
+                selected: true,
+                showCheckmark: true,
+                onDeleted: () => setState(() => _sourceNames.remove(n)),
+                deleteButtonTooltipMessage: 'Remove “$n”',
+              ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      TextField(
+        key: const ValueKey('rule-source-name'),
+        controller: _sourceName,
+        maxLength: 100,
+        decoration: InputDecoration(
+          labelText: 'Add a source name',
+          helperText: _seenSources == null
+              ? 'As the camera or system names it, such as Day activity'
+              : offered.isEmpty
+              ? 'None seen in the last 30 days. Type the name as the camera '
+                    'or system sends it, such as Day activity.'
+              : 'Shown above: sources seen in the last 30 days. Type another '
+                    'if it is not there.',
+          helperMaxLines: 3,
+          counterText: '',
+          suffixIcon: IconButton(
+            tooltip: 'Add the source name',
+            icon: const Icon(Icons.add),
+            onPressed: () => _addSourceName(_sourceName.text),
+          ),
+        ),
+        onSubmitted: _addSourceName,
+      ),
+    ];
+  }
+
   late final _match = TextEditingController(text: widget.rule?.match ?? '');
   String? _timesError;
   late final List<_ActionDraft> _actions = [
@@ -712,6 +880,7 @@ class _RuleDialogState extends State<RuleDialog> {
     _plan.dispose();
     _times.dispose();
     _match.dispose();
+    _sourceName.dispose();
     for (final a in _actions) {
       a.dispose();
     }
@@ -809,6 +978,10 @@ class _RuleDialogState extends State<RuleDialog> {
         : const [],
     sources: _sources.toList()..sort(),
     match: _match.text.trim(),
+    sourceNames: _event.startsWith('alarm.') && !_noSourceNames
+        ? ([..._sourceNames]
+            ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase())))
+        : const [],
     whenJson: _keepsUnknown ? widget.rule!.whenJson : null,
     actions: [for (final a in _actions) a.action],
     cooldown: _cooldown,
@@ -961,6 +1134,7 @@ class _RuleDialogState extends State<RuleDialog> {
                   _kinds.clear();
                 }
                 _event = v;
+                _maybeLoadSources();
               }),
             ),
             if (keep) ...[
@@ -1020,6 +1194,7 @@ class _RuleDialogState extends State<RuleDialog> {
                 ],
               ),
             ],
+            if (isAlarm && !keep && !_noSourceNames) ..._onlyFrom(theme),
             if (probe.isButton) ...[
               const SizedBox(height: 8),
               Text(

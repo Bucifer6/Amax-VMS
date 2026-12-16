@@ -28,15 +28,39 @@ type ruleEvent struct {
 type follower struct {
 	rules   []store.AnalyticsRule
 	targets []string
-	tracks  []*ftrack
-	bags    []*bag
+	// groups follow the objects for the rules that share a floor, each
+	// from only what was found sure enough for them. So a rule with its
+	// own sensitivity can't change how the others follow an object, or
+	// whether a person is by a bag. group is, per rule, its group.
+	groups []*ruleGroup
+	group  []int
 	// on and off are, per rule, whether its alarm is on and how many
 	// looks in a row found it over.
 	on  []bool
 	off []int
+	// since is, per rule, when its alarm came on; ended is true once its
+	// timeout ended it, until what it watches for stops.
+	since []time.Time
+	ended []bool
 	// colours is true when a rule filters on colour.
 	colours bool
 }
+
+// ruleGroup follows the objects found at or above one floor.
+type ruleGroup struct {
+	floor float64
+	// ownerFloor is how sure a person must be to count as by a bag: the
+	// group's floor, or the default floor when that is stricter. A
+	// stricter floor asks to be surer of the bag, not of its owner,
+	// so it never raises more left objects (ownerFloor).
+	ownerFloor float64
+	tracks     []*ftrack
+	bags       []*bag
+}
+
+// ownerFloor is how sure a person must be to count as by a bag for a
+// rule at floor.
+func ownerFloor(floor float64) float64 { return min(floor, store.DefaultDetectFloor) }
 
 // ftrack is one object followed for the rules.
 type ftrack struct {
@@ -64,17 +88,53 @@ type bag struct {
 // end its alarm.
 const offAfter = 3
 
+// newFollower follows the objects for a camera's rules that are on; nil
+// when none is.
 func newFollower(a *store.Analytics) *follower {
-	if a == nil || len(a.Rules) == 0 {
+	if a == nil {
 		return nil
 	}
-	f := &follower{rules: a.Rules, targets: a.Targets, on: make([]bool, len(a.Rules)), off: make([]int, len(a.Rules))}
+	f := &follower{targets: a.Targets}
 	for _, r := range a.Rules {
+		if r.Off {
+			continue
+		}
+		f.rules = append(f.rules, r)
+		floor := r.Floor(a.Floor())
+		g := slices.IndexFunc(f.groups, func(g *ruleGroup) bool { return g.floor == floor })
+		if g < 0 {
+			g = len(f.groups)
+			f.groups = append(f.groups, &ruleGroup{floor: floor, ownerFloor: ownerFloor(floor)})
+		}
+		f.group = append(f.group, g)
 		if r.Colour != "" {
 			f.colours = true
 		}
 	}
+	if len(f.rules) == 0 {
+		return nil
+	}
+	n := len(f.rules)
+	f.on, f.off, f.since, f.ended = make([]bool, n), make([]int, n), make([]time.Time, n), make([]bool, n)
 	return f
+}
+
+// RulesFloor is the lowest confidence any of the camera's rules that are
+// on asks for, with the people a left object rule counts as by a bag
+// (ownerFloor); the camera's own floor when none asks for less. The
+// follower needs what the detector finds down to this.
+func RulesFloor(a *store.Analytics) float64 {
+	floor := a.Floor()
+	for _, r := range a.Rules {
+		switch {
+		case r.Off:
+		case r.Type == store.RuleLeft:
+			floor = min(floor, ownerFloor(r.Floor(a.Floor())))
+		default:
+			floor = min(floor, r.Floor(a.Floor()))
+		}
+	}
+	return floor
 }
 
 // busy reports whether the follower wants pictures looked at even with
@@ -84,15 +144,32 @@ func (f *follower) busy(tick int) bool {
 	if f == nil {
 		return false
 	}
-	if len(f.tracks) > 0 || slices.Contains(f.on, true) {
+	if f.following() || slices.Contains(f.on, true) {
 		return true
 	}
-	return len(f.bags) > 0 && tick%5 == 0
+	// A rule its timeout ended looks until what it watches for stops,
+	// so the next one starts an event; a bag only every few pictures.
+	for i, e := range f.ended {
+		if e && f.rules[i].Type != store.RuleLeft {
+			return true
+		}
+	}
+	return (f.hasBags() || slices.Contains(f.ended, true)) && tick%5 == 0
 }
 
 // idle reports whether the follower follows nothing; nil is idle.
 func (f *follower) idle() bool {
-	return f == nil || (len(f.tracks) == 0 && len(f.bags) == 0 && !slices.Contains(f.on, true))
+	return f == nil || (!f.following() && !f.hasBags() && !slices.Contains(f.on, true) && !slices.Contains(f.ended, true))
+}
+
+// following reports whether any group follows an object.
+func (f *follower) following() bool {
+	return slices.ContainsFunc(f.groups, func(g *ruleGroup) bool { return len(g.tracks) > 0 })
+}
+
+// hasBags reports whether any group watches a bag or case.
+func (f *follower) hasBags() bool {
+	return slices.ContainsFunc(f.groups, func(g *ruleGroup) bool { return len(g.bags) > 0 })
 }
 
 // active lists the alarms on, to end them when the analytics stop.
@@ -116,24 +193,29 @@ func (f *follower) feed(dets []Detection, img image.Image, now time.Time) []rule
 	if f == nil {
 		return nil
 	}
-	var mains, bags, people []Detection
-	for _, d := range dets {
-		switch {
-		case d.Kind != "" || d.Custom:
-			mains = append(mains, d)
-			if d.Kind == "person" {
-				people = append(people, d)
+	for _, g := range f.groups {
+		var mains, bags, people []Detection
+		for _, d := range AboveFloor(dets, g.ownerFloor) {
+			sure := d.Score >= g.floor
+			switch {
+			case d.Kind != "" || d.Custom:
+				if sure {
+					mains = append(mains, d)
+				}
+				if d.Kind == "person" {
+					people = append(people, d)
+				}
+			case slices.Contains(bagClasses, d.Class) && sure:
+				bags = append(bags, d)
 			}
-		case slices.Contains(bagClasses, d.Class):
-			bags = append(bags, d)
 		}
+		g.follow(mains, img, now, f.colours)
+		g.watchBags(bags, people, now)
 	}
-	f.follow(mains, img, now)
-	f.watchBags(bags, people, now)
 	var out []ruleEvent
 	for i, r := range f.rules {
 		if r.Type == store.RuleLine {
-			for _, t := range f.tracks {
+			for _, t := range f.groups[f.group[i]].tracks {
 				if t.misses == 0 && t.moved && f.wants(r, t) && crosses(r, t.prev, t.foot) {
 					out = append(out, ruleEvent{kind: r.Type, source: r.Name, active: true, pulse: true})
 				}
@@ -141,11 +223,23 @@ func (f *follower) feed(dets []Detection, img image.Image, now time.Time) []rule
 			continue
 		}
 		is := f.holds(i, r, now)
+		if to := r.Timeout(); f.on[i] && to > 0 && now.Sub(f.since[i]) >= to {
+			// The timeout ends the event; the next starts only once
+			// what the rule watches for has stopped.
+			f.on[i], f.ended[i] = false, true
+			out = append(out, ruleEvent{kind: r.Type, source: r.Name})
+		}
 		switch {
+		case f.ended[i]:
+			if is {
+				f.off[i] = 0
+			} else if f.off[i]++; f.off[i] >= offAfter {
+				f.ended[i], f.off[i] = false, 0
+			}
 		case is:
 			f.off[i] = 0
 			if !f.on[i] {
-				f.on[i] = true
+				f.on[i], f.since[i] = true, now
 				out = append(out, ruleEvent{kind: r.Type, source: r.Name, active: true})
 			}
 		case f.on[i]:
@@ -160,9 +254,10 @@ func (f *follower) feed(dets []Detection, img image.Image, now time.Time) []rule
 
 // holds reports whether what rule i watches for is happening now.
 func (f *follower) holds(i int, r store.AnalyticsRule, now time.Time) bool {
+	g := f.groups[f.group[i]]
 	switch r.Type {
 	case store.RuleLeft:
-		for _, b := range f.bags {
+		for _, b := range g.bags {
 			p := footOf(b.box)
 			if b.misses == 0 && !b.alone.IsZero() && now.Sub(b.alone) >= r.Wait() && r.InArea(p[0], p[1]) {
 				return true
@@ -170,8 +265,18 @@ func (f *follower) holds(i int, r store.AnalyticsRule, now time.Time) bool {
 		}
 		return false
 	}
+	// need objects must each have been in the area for wait.
+	need, wait := 1, time.Duration(0)
+	switch r.Type {
+	case store.RuleIntrusion:
+		need, wait = r.Objects(), r.Dwell()
+	case store.RuleLoitering:
+		wait = r.Wait()
+	case store.RuleCrowd:
+		need = r.Crowd()
+	}
 	n := 0
-	for _, t := range f.tracks {
+	for _, t := range g.tracks {
 		in := t.misses == 0 && f.wants(r, t) && r.InArea(t.foot[0], t.foot[1])
 		if !in {
 			if t.misses == 0 {
@@ -182,18 +287,11 @@ func (f *follower) holds(i int, r store.AnalyticsRule, now time.Time) bool {
 		if _, ok := t.entered[i]; !ok {
 			t.entered[i] = now
 		}
-		switch r.Type {
-		case store.RuleIntrusion:
-			return true
-		case store.RuleLoitering:
-			if now.Sub(t.entered[i]) >= r.Wait() {
-				return true
-			}
-		case store.RuleCrowd:
+		if now.Sub(t.entered[i]) >= wait {
 			n++
 		}
 	}
-	return r.Type == store.RuleCrowd && n >= r.Crowd()
+	return n >= need
 }
 
 // wants reports whether a rule applies to an object: its targets (or the
@@ -210,7 +308,7 @@ func (f *follower) wants(r store.AnalyticsRule, t *ftrack) bool {
 }
 
 // follow matches detections to the objects followed, nearest first.
-func (f *follower) follow(dets []Detection, img image.Image, now time.Time) {
+func (g *ruleGroup) follow(dets []Detection, img image.Image, now time.Time, colours bool) {
 	type pair struct {
 		ti, di int
 		score  float64
@@ -222,7 +320,7 @@ func (f *follower) follow(dets []Detection, img image.Image, now time.Time) {
 		return d.Kind
 	}
 	var pairs []pair
-	for ti, t := range f.tracks {
+	for ti, t := range g.tracks {
 		for di, d := range dets {
 			if keyOf(d) != t.key {
 				continue
@@ -241,23 +339,23 @@ func (f *follower) follow(dets []Detection, img image.Image, now time.Time) {
 		}
 		return 0
 	})
-	usedT := make([]bool, len(f.tracks))
+	usedT := make([]bool, len(g.tracks))
 	usedD := make([]bool, len(dets))
 	for _, p := range pairs {
 		if usedT[p.ti] || usedD[p.di] {
 			continue
 		}
 		usedT[p.ti], usedD[p.di] = true, true
-		t, d := f.tracks[p.ti], dets[p.di]
+		t, d := g.tracks[p.ti], dets[p.di]
 		t.prev, t.moved = t.foot, t.misses == 0
 		t.box, t.foot, t.last, t.misses = d.Box, footOf(d.Box), now, 0
 		if d.Kind == "vehicle" {
 			t.class = d.Class // the latest guess of the kind of vehicle
 		}
-		f.colour(t, img)
+		colour(t, img, colours)
 	}
-	keep := f.tracks[:0]
-	for ti, t := range f.tracks {
+	keep := g.tracks[:0]
+	for ti, t := range g.tracks {
 		if !usedT[ti] {
 			t.misses++
 			t.moved = false
@@ -266,20 +364,20 @@ func (f *follower) follow(dets []Detection, img image.Image, now time.Time) {
 			keep = append(keep, t)
 		}
 	}
-	f.tracks = keep
+	g.tracks = keep
 	for di, d := range dets {
 		if usedD[di] {
 			continue
 		}
 		t := &ftrack{key: keyOf(d), kind: d.Kind, class: d.Class, custom: d.Custom, box: d.Box, foot: footOf(d.Box), last: now, entered: map[int]time.Time{}}
-		f.colour(t, img)
-		f.tracks = append(f.tracks, t)
+		colour(t, img, colours)
+		g.tracks = append(g.tracks, t)
 	}
 }
 
 // colour names an object's colours once, when a rule filters on them.
-func (f *follower) colour(t *ftrack, img image.Image) {
-	if !f.colours || len(t.colours) > 0 || img == nil {
+func colour(t *ftrack, img image.Image, colours bool) {
+	if !colours || len(t.colours) > 0 || img == nil {
 		return
 	}
 	b := img.Bounds()
@@ -300,9 +398,9 @@ func (f *follower) colour(t *ftrack, img image.Image) {
 
 // watchBags follows bags and cases that stay put, and since when no
 // person has been by each.
-func (f *follower) watchBags(dets, people []Detection, now time.Time) {
+func (g *ruleGroup) watchBags(dets, people []Detection, now time.Time) {
 	used := make([]bool, len(dets))
-	for _, b := range f.bags {
+	for _, b := range g.bags {
 		best, bi := 0.3, -1
 		for di, d := range dets {
 			if v := iou(b.box, d.Box); !used[di] && v > best {
@@ -316,19 +414,19 @@ func (f *follower) watchBags(dets, people []Detection, now time.Time) {
 		used[bi] = true
 		b.misses, b.last = 0, now
 	}
-	keep := f.bags[:0]
-	for _, b := range f.bags {
+	keep := g.bags[:0]
+	for _, b := range g.bags {
 		if b.misses < 5 {
 			keep = append(keep, b)
 		}
 	}
-	f.bags = keep
+	g.bags = keep
 	for di, d := range dets {
-		if !used[di] && len(f.bags) < 50 {
-			f.bags = append(f.bags, &bag{box: d.Box, last: now})
+		if !used[di] && len(g.bags) < 50 {
+			g.bags = append(g.bags, &bag{box: d.Box, last: now})
 		}
 	}
-	for _, b := range f.bags {
+	for _, b := range g.bags {
 		if b.misses > 0 {
 			continue
 		}

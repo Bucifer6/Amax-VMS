@@ -93,6 +93,9 @@ func TestRecordingFolders(t *testing.T) {
 // check, which waits until MediaMTX has finished writing the file.
 func TestNoteSkipped(t *testing.T) {
 	data, rec := t.TempDir(), filepath.Join(t.TempDir(), "video")
+	if err := MarkRecordingsDir(rec); err != nil {
+		t.Fatal(err)
+	}
 	m, err := NewManager(Settings{DataDir: data, RecordingsDir: rec}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)

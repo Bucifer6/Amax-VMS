@@ -98,6 +98,18 @@ func TestMarker(t *testing.T) {
 			t.Errorf("%q: %v, want ErrBadMarker", text, err)
 		}
 	}
+	// The good lines of a marker with a bad one are still read.
+	for text, want := range map[string]Marker{
+		"server: nas 1\ndisk: " + oldDisk + "\n":                              {Disk: oldDisk},
+		"server: " + thisServer + "\ndisk: 6c1e\n":                            {Server: thisServer},
+		"disk: " + oldDisk + "\ndisk: " + oldDisk + "\nserver: " + thisServer: {Server: thisServer},
+		"server: a\nserver: b\nserver: c\n":                                   {},
+	} {
+		writeFile(t, filepath.Join(dir, RecordingsMarker), text)
+		if m, err := ReadMarker(dir); !errors.Is(err, ErrBadMarker) || m != want {
+			t.Errorf("%q: %+v %v, want %+v", text, m, err, want)
+		}
+	}
 	// Only the first 4 KiB are read.
 	writeFile(t, filepath.Join(dir, RecordingsMarker), strings.Repeat("x", maxMarker)+"\ndisk: "+oldDisk+"\n")
 	if m, err := ReadMarker(dir); err != nil || m.Disk != "" {
@@ -385,6 +397,47 @@ func TestStartRecordingDisksAddsTheRecordingsFlagFolder(t *testing.T) {
 	}
 	if disks, _ := s.RecordingDisks(ctx); len(disks) != 2 {
 		t.Errorf("disks %+v", disks)
+	}
+}
+
+// A -recordings folder whose marker names a listed disk that is no
+// longer at its own folder is that disk, connected somewhere else now (a
+// drive letter or mount point that changed): the disk moves there, and
+// the move is audited.
+func TestStartRecordingDisksMovesADiskToTheRecordingsFlagFolder(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	was := filepath.Join(t.TempDir(), "video")
+	if err := os.Mkdir(was, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteMarker(was, Marker{Server: thisServer, Disk: oldDisk}); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := StartRecordingDisks(ctx, s, RecordingsInUse{DataDir: t.TempDir(), Dir: was, Fixed: true, ServerID: thisServer}, twoCameras(), quiet()); err != nil || id != 1 {
+		t.Fatal(id, err)
+	}
+	// The disk is now mounted somewhere else, and the old folder is gone.
+	now := t.TempDir()
+	if err := os.Rename(filepath.Join(was, RecordingsMarker), filepath.Join(now, RecordingsMarker)); err != nil {
+		t.Fatal(err)
+	}
+	id, err := StartRecordingDisks(ctx, s, RecordingsInUse{DataDir: t.TempDir(), Dir: now, Fixed: true, ServerID: thisServer}, nil, quiet())
+	if err != nil || id != 1 {
+		t.Fatalf("moved disk: %d %v", id, err)
+	}
+	d, _ := s.RecordingDisk(ctx, 1)
+	if !store.SameDiskPath(d.Path, now) || d.UID != oldDisk {
+		t.Errorf("disk %+v, want it at %s", d, now)
+	}
+	if disks, _ := s.RecordingDisks(ctx); len(disks) != 1 {
+		t.Errorf("disks %+v", disks)
+	}
+	if log, _ := s.AuditLog(ctx, 5); len(log) == 0 || log[0].Action != "recording_disk.relocate" || !strings.Contains(log[0].Target, "moved from "+was) {
+		t.Errorf("audit %+v", log)
+	}
+	if m, _ := ReadMarker(now); m != (Marker{Server: thisServer, Disk: oldDisk}) {
+		t.Errorf("marker %+v", m)
 	}
 }
 

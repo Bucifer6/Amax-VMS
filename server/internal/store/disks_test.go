@@ -129,6 +129,72 @@ func TestRecordingDisks(t *testing.T) {
 	if da.Path != moved || db.Path != a.Path || da.UID != a.UID {
 		t.Errorf("after the swap: %+v %+v", da, db)
 	}
+	log, _ := s.AuditLog(ctx, 10)
+	if len(log) != 1 || log[0].Actor != "server" || log[0].Action != "recording_disk.swap" ||
+		log[0].Target != "Disk 1 and Disk 2 changed places: Disk 1 is now at "+moved+", and Disk 2 at "+a.Path {
+		t.Errorf("audit %+v", log)
+	}
+}
+
+// A disk connected at another folder moves there, and the audit log
+// says so; a folder another disk has is refused.
+func TestRelocateRecordingDisk(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	a := RecordingDisk{Path: diskDir(t, "a"), Origin: DiskFlag}
+	b := RecordingDisk{Path: diskDir(t, "b"), Origin: DiskApp}
+	for _, d := range []*RecordingDisk{&a, &b} {
+		if err := s.AddRecordingDisk(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to := diskDir(t, "e")
+	d, err := s.RelocateRecordingDisk(ctx, a.ID, to, "server", "")
+	if err != nil || d.Path != to || d.UID != a.UID {
+		t.Fatalf("relocated %+v %v", d, err)
+	}
+	if _, err := s.RelocateRecordingDisk(ctx, a.ID, b.Path, "server", ""); !errors.Is(err, ErrDiskTaken) {
+		t.Errorf("onto another disk's folder: %v", err)
+	}
+	if _, err := s.RelocateRecordingDisk(ctx, 99, diskDir(t, "f"), "server", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such disk: %v", err)
+	}
+	if _, err := s.RelocateRecordingDisk(ctx, a.ID, "relative", "server", ""); !errors.Is(err, ErrBadDisk) {
+		t.Errorf("relative folder: %v", err)
+	}
+	log, _ := s.AuditLog(ctx, 10)
+	if len(log) != 1 || log[0].Actor != "server" || log[0].Action != "recording_disk.relocate" || log[0].Target != "Disk 1 moved from "+a.Path+" to "+to {
+		t.Errorf("audit %+v", log)
+	}
+}
+
+// Using a disk's folder as it is is audited by who chose it, and takes
+// over the recordings of a server named in its marker.
+func TestNoteUseFound(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	d := RecordingDisk{Path: diskDir(t, "a"), Origin: DiskApp}
+	if err := s.AddRecordingDisk(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.NoteUseFound(ctx, d, "", "amy", "10.0.0.5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.NoteUseFound(ctx, d, "0123456789abcdef", "amy", "10.0.0.5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.NoteUseFound(ctx, d, "bad id", "amy", ""); !errors.Is(err, ErrBadDisk) {
+		t.Errorf("bad server id: %v", err)
+	}
+	if l, _ := s.AdoptedServers(ctx); !slices.Equal(l, []string{"0123456789abcdef"}) {
+		t.Errorf("adopted %v", l)
+	}
+	log, _ := s.AuditLog(ctx, 10)
+	if len(log) != 2 || log[1].Actor != "amy" || log[1].Action != "recording_disk.use_found" || log[1].IP != "10.0.0.5" ||
+		log[1].Target != "Disk 1 at "+d.Path+": the folder is used as it is" ||
+		log[0].Target != "Disk 1 at "+d.Path+": the folder is used as it is, and its recordings from server 0123456789abcdef taken over" {
+		t.Errorf("audit %+v", log)
+	}
 }
 
 // Removing a disk leaves its streams without a home or preference for
@@ -150,7 +216,7 @@ func TestRemoveRecordingDisk(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDiskPaths(ctx, b.ID, []DiskPath{{Path: "cam1_hi", Files: 2, Bytes: 100}}, time.Now()); err != nil {
+	if err := s.SetDiskPaths(ctx, b.ID, b.Path, []DiskPath{{Path: "cam1_hi", Files: 2, Bytes: 100}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RemoveRecordingDisk(ctx, b.ID); err != nil {
@@ -229,13 +295,13 @@ func TestStreamHomesAndScans(t *testing.T) {
 
 	// A scan replaces the disk's rows.
 	scanned := time.Now().UTC().Truncate(time.Millisecond)
-	if err := s.SetDiskPaths(ctx, a.ID, []DiskPath{
+	if err := s.SetDiskPaths(ctx, a.ID, a.Path, []DiskPath{
 		{Path: "cam2_hi", Files: 3, Bytes: 3000, ProtectedBytes: 1000, Oldest: t0, Newest: t1, DayBytes: 1000},
 		{Path: "cam3_lo", Files: 0},
 	}, scanned); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDiskPaths(ctx, a.ID, []DiskPath{{Path: "cam2_hi", Files: 4, Bytes: 4000, ProtectedBytes: 1000, Oldest: t0, Newest: t1, DayBytes: 2000}}, scanned); err != nil {
+	if err := s.SetDiskPaths(ctx, a.ID, a.Path, []DiskPath{{Path: "cam2_hi", Files: 4, Bytes: 4000, ProtectedBytes: 1000, Oldest: t0, Newest: t1, DayBytes: 2000}}, scanned); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := s.DiskPaths(ctx)
@@ -246,11 +312,22 @@ func TestStreamHomesAndScans(t *testing.T) {
 		p.DayBytes != 2000 || !p.ScannedAt.Equal(scanned) {
 		t.Errorf("scan %+v", p)
 	}
-	if err := s.SetDiskPaths(ctx, a.ID, []DiskPath{{Path: "cam9_lo"}}, scanned); err != nil {
+	if err := s.SetDiskPaths(ctx, a.ID, a.Path, []DiskPath{{Path: "cam9_lo"}}, scanned); err != nil {
 		t.Fatal(err)
 	}
 	if paths, _ := s.DiskPaths(ctx); len(paths) != 1 || !paths[0].Oldest.IsZero() || !paths[0].Newest.IsZero() {
 		t.Errorf("an empty folder's scan %+v", paths)
+	}
+	// A scan of a folder the disk has left (a swap or a move while it
+	// ran) found another disk's recordings: nothing is saved.
+	if err := s.SetDiskPaths(ctx, a.ID, diskDir(t, "elsewhere"), []DiskPath{{Path: "cam7_hi", Files: 9}}, scanned.Add(time.Minute)); !errors.Is(err, ErrDiskMoved) {
+		t.Errorf("another folder's scan: %v", err)
+	}
+	if err := s.SetDiskPaths(ctx, 999, a.Path, nil, scanned); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a disk that isn't there: %v", err)
+	}
+	if paths, _ := s.DiskPaths(ctx); len(paths) != 1 || paths[0].Path != "cam9_lo" || !paths[0].ScannedAt.Equal(scanned) {
+		t.Errorf("a refused scan changed something: %+v", paths)
 	}
 }
 
@@ -509,7 +586,7 @@ func TestSetFirstDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDiskPaths(ctx, first.ID, []DiskPath{{Path: "cam1_hi", Files: 1}}, time.Now()); err != nil {
+	if err := s.SetDiskPaths(ctx, first.ID, first.Path, []DiskPath{{Path: "cam1_hi", Files: 1}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetDiskOffline(ctx, first.ID, ptrTime(time.Now())); err != nil {
@@ -572,7 +649,7 @@ func diskState(t *testing.T, s *Store, name string) RecordingDisk {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDiskPaths(ctx, d.ID, []DiskPath{{Path: "cam1_hi", Files: 1, Bytes: 10}}, time.Now()); err != nil {
+	if err := s.SetDiskPaths(ctx, d.ID, d.Path, []DiskPath{{Path: "cam1_hi", Files: 1, Bytes: 10}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.AddAdoptedServer(ctx, name+"0000"); err != nil {
@@ -888,5 +965,91 @@ func TestExportsColumnsAddedToAnOldDatabase(t *testing.T) {
 	}
 	if got, err := s.ExportsWithHash(ctx, strings.Repeat("ab", 32)); err != nil || len(got) != 1 {
 		t.Errorf("exports %+v %v", got, err)
+	}
+}
+
+// A disk's drop-outs and its being unstable are saved, and read back, so
+// a restart keeps them; a v0.20.0 database gets the columns, with none.
+func TestDiskDropOutsSaved(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := RecordingDisk{Path: filepath.Join(t.TempDir(), "video"), Origin: DiskFirst}
+	if err := s.AddRecordingDisk(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	for _, col := range []string{"drop_outs", "unstable_until"} {
+		if _, err := s.db.Exec(`ALTER TABLE recording_disks DROP COLUMN ` + col); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.RecordingDisk(ctx, d.ID); err != nil || got.DropOuts != nil || got.UnstableUntil != nil {
+		t.Fatalf("after the upgrade: %+v %v", got, err)
+	}
+	at := time.Date(2026, 12, 16, 13, 40, 45, 0, time.UTC)
+	drops := []time.Time{at, at.Add(10 * time.Minute), at.Add(17 * time.Minute)}
+	until := drops[2].Add(time.Hour)
+	if err := s.SetDiskDropOuts(ctx, d.ID, drops, &until); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RecordingDisk(ctx, d.ID)
+	if err != nil || len(got.DropOuts) != 3 || !got.DropOuts[2].Equal(drops[2]) || got.UnstableUntil == nil || !got.UnstableUntil.Equal(until) {
+		t.Fatalf("saved: %+v %v", got, err)
+	}
+	if err := s.SetDiskDropOuts(ctx, d.ID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.RecordingDisk(ctx, d.ID); err != nil || got.DropOuts != nil || got.UnstableUntil != nil {
+		t.Errorf("cleared: %+v %v", got, err)
+	}
+	if err := s.SetDiskDropOuts(ctx, d.ID+1, drops, nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such disk: %v", err)
+	}
+}
+
+// The planner saves its moves and drops the paths no camera records any
+// more in one step; a refused save changes nothing.
+func TestSaveStreamHomes(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	a := RecordingDisk{Path: diskDir(t, "a"), Origin: DiskApp}
+	b := RecordingDisk{Path: diskDir(t, "b"), Origin: DiskApp}
+	for _, d := range []*RecordingDisk{&a, &b} {
+		if err := s.AddRecordingDisk(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t0 := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
+	if err := s.SaveStreamHomes(ctx, []StreamHome{
+		{Path: "cam1_hi", DiskID: a.ID, PreferredID: a.ID, Since: t0, Reason: "new"},
+		{Path: "cam2_hi", DiskID: a.ID, PreferredID: a.ID, Since: t0, Reason: "new"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	t1 := t0.Add(time.Minute)
+	if err := s.SaveStreamHomes(ctx, []StreamHome{{Path: "cam1_hi", DiskID: b.ID, PreferredID: a.ID, Since: t1, Reason: "offline"}}, []string{"cam2_hi", "cam9_lo"}); err != nil {
+		t.Fatal(err)
+	}
+	homes, err := s.StreamHomes(ctx)
+	if err != nil || len(homes) != 1 {
+		t.Fatalf("homes %+v %v", homes, err)
+	}
+	if h := homes[0]; h.Path != "cam1_hi" || h.DiskID != b.ID || h.PreferredID != a.ID || !h.Since.Equal(t1) || !h.FirstHomed.Equal(t0) || h.Reason != "offline" {
+		t.Errorf("moved %+v", h)
+	}
+	// A bad row: the paths are not dropped either.
+	if err := s.SaveStreamHomes(ctx, []StreamHome{{Path: "cam1_hi", DiskID: a.ID, Reason: "whim"}}, []string{"cam1_hi"}); !errors.Is(err, ErrBadDisk) {
+		t.Fatalf("bad reason: %v", err)
+	}
+	if homes, _ := s.StreamHomes(ctx); len(homes) != 1 || homes[0].DiskID != b.ID {
+		t.Errorf("a refused save changed something: %+v", homes)
 	}
 }

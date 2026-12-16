@@ -195,7 +195,9 @@ class FleetSource
         BookmarkSource,
         ObjectSource,
         ActivitySource,
-        AlarmPictureSource {
+        AlarmPictureSource,
+        AlarmNameSource,
+        MotionPreviewSource {
   FleetSource(this.sites, {this.retryAfter = const Duration(seconds: 30)})
     : assert(sites.isNotEmpty),
       assert(sites.first.offset == 0);
@@ -310,6 +312,12 @@ class FleetSource
       // server's cameras go by that server's own.
       timeZone: h.timeZone,
       posixTz: h.posixTz,
+      // 0 while any server is older and can't set how long movement must
+      // last or how sure detection must be; a camera's own analytics say
+      // so too (Analytics.tuning).
+      analyticsIntervalMs: all.every((r) => r.$2.analyticsIntervalMs > 0)
+          ? h.analyticsIntervalMs
+          : 0,
       streams: [
         for (final (s, m) in all)
           for (final x in m.streams) s.stream(x),
@@ -431,6 +439,59 @@ class FleetSource
       onCancel: stop,
     );
     return out.stream;
+  }
+
+  /// One camera's alarm names come from its server; without a camera,
+  /// every server's are merged, with app-wide camera ids. A server too
+  /// old for them adds none; when all are, it throws as they do.
+  @override
+  Future<List<AlarmName>> alarmNames({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+  }) async {
+    Future<List<AlarmName>> on(FleetSite s, int? id) async {
+      final src = s.source;
+      if (src is! AlarmNameSource) {
+        throw const NotOnServer(404, 'This server is older.');
+      }
+      return [
+        for (final n in await (src as AlarmNameSource).alarmNames(
+          cameraId: id,
+          after: after,
+          before: before,
+        ))
+          AlarmName(
+            kind: n.kind,
+            source: n.source,
+            cameraIds: [for (final c in n.cameraIds) s.global(c)],
+            count: n.count,
+            origin: n.origin,
+          ),
+      ];
+    }
+
+    if (cameraId != null) {
+      final s = siteOf(cameraId);
+      return on(s, s.local(cameraId));
+    }
+    final merged = <(String, String, String?), AlarmName>{};
+    for (final (_, list) in await _all((s) => on(s, null))) {
+      for (final n in list) {
+        final k = (n.kind, n.source, n.origin);
+        final had = merged[k];
+        merged[k] = had == null
+            ? n
+            : AlarmName(
+                kind: n.kind,
+                source: n.source,
+                cameraIds: [...had.cameraIds, ...n.cameraIds]..sort(),
+                count: had.count + n.count,
+                origin: n.origin,
+              );
+      }
+    }
+    return merged.values.toList()..sort((a, b) => b.count - a.count);
   }
 
   @override
@@ -775,6 +836,36 @@ class FleetSource
       confirmPassword: confirmPassword,
       confirmCode: confirmCode,
     );
+  }
+
+  // ---- MotionPreviewSource ----
+
+  /// The camera's server's previews; an older server's is [NotOnServer].
+  (MotionPreviewSource, int) _preview(int cameraId) {
+    final s = siteOf(cameraId);
+    final src = s.source;
+    if (src is! MotionPreviewSource) {
+      throw const NotOnServer(404, 'This server is older.');
+    }
+    return (src as MotionPreviewSource, s.local(cameraId));
+  }
+
+  @override
+  Future<MotionLevel> startMotionPreview(int cameraId, Analytics draft) {
+    final (src, id) = _preview(cameraId);
+    return src.startMotionPreview(id, draft);
+  }
+
+  @override
+  Future<MotionLevel> motionPreview(int cameraId) {
+    final (src, id) = _preview(cameraId);
+    return src.motionPreview(id);
+  }
+
+  @override
+  Future<void> stopMotionPreview(int cameraId) {
+    final (src, id) = _preview(cameraId);
+    return src.stopMotionPreview(id);
   }
 
   // ---- LiveBoxSource ----

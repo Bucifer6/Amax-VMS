@@ -317,6 +317,12 @@ func (e *Engine) Handle(ctx context.Context, ev events.Event) {
 				continue
 			}
 		}
+		if store.IsAlarmRuleEvent(typ) {
+			source, _ := ev.Data["source"].(string)
+			if !r.MatchesSource(source) {
+				continue
+			}
+		}
 		if !loadedOK {
 			for _, id := range cams {
 				if c, err := e.Store.Camera(ctx, id); err == nil {

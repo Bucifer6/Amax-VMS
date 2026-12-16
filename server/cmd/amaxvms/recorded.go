@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync/atomic"
 	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/media"
@@ -18,39 +17,35 @@ import (
 var playbackPort int
 
 // newRecordedVideo builds the server's recorded-video service, which
-// serves and exports the recordings in dir (recording disk diskID; 0
-// when it is not one) whether or not MediaMTX is installed (build step 3c
-// of docs/product/recording-disks-design.md). It knows the cameras of
-// the store now and every 20 seconds after; the API tells the returned
-// folder of each change at once (api.Server.CamerasChanged).
+// serves and exports the recordings on the recording disks whether or
+// not MediaMTX is installed (build step 3c of
+// docs/product/recording-disks-design.md). The disks find each stream's
+// recordings, and say which disks that may hold some can't be read now
+// (media.Disks.Lookup). They know the cameras of the store now and
+// every 20 seconds after; the API tells them of each change at once
+// (api.Server.CamerasChanged).
 //
-// A recording it can't open or read is noted by the media manager in
-// noter, once there is one, so System health lists it and the storage
-// guard checks it again; without MediaMTX it is only logged, by the
-// service itself.
-func newRecordedVideo(ctx context.Context, db *store.Store, dir string, diskID int64, authorize recordings.Authorizer, noter *atomic.Pointer[media.Manager], log *slog.Logger) (*recordings.Server, *media.RecordingsFolder, error) {
-	folder := media.NewRecordingsFolder(dir, diskID)
+// A recording it can't open or read is noted by the disks
+// (media.Disks.NoteSkipped), so System health lists it and the
+// unreadable check of its disk tries it again, whether or not MediaMTX
+// runs (build step 5).
+func newRecordedVideo(ctx context.Context, db *store.Store, disks *media.Disks, authorize recordings.Authorizer, log *slog.Logger) (*recordings.Server, error) {
 	cams, err := db.Cameras(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the cameras for recorded video: %w", err)
+		return nil, fmt.Errorf("read the cameras for recorded video: %w", err)
 	}
-	folder.SetCameras(cams)
-	go folder.Follow(ctx, 20*time.Second, db.Cameras)
+	disks.SetCameras(cams)
+	go disks.Follow(ctx, 20*time.Second, db.Cameras)
 	rs, err := recordings.New(recordings.Config{
-		Folders:   folder.Lookup,
+		Folders:   disks.Lookup,
 		Authorize: authorize,
 		Log:       log,
-		OnSkipped: func(sk recordings.Skipped) {
-			// NoteSkipped waits for the Manager's lock: not in the request.
-			if m := noter.Load(); m != nil {
-				go m.NoteSkipped(sk)
-			}
-		},
+		OnSkipped: disks.NoteSkipped,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return rs, folder, nil
+	return rs, nil
 }
 
 // relayPorts are the local addresses remote access reaches through the

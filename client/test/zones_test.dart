@@ -50,13 +50,17 @@ void main() {
       find.text('Movement anywhere in the picture is a motion event'),
       findsOneWidget,
     );
+    // The card's preview asked for the picture; the editor asks again,
+    // as that failed.
+    expect(pictures, 1);
+    expect(find.text('No picture'), findsOneWidget);
     await tester.tap(find.text('Draw zones'));
     await tester.pumpAndSettle();
-    expect(pictures, 1);
+    expect(pictures, 2);
     expect(find.textContaining('zones can still be drawn'), findsOneWidget);
 
     // Three taps make a triangle; Done is off until then.
-    final area = tester.getRect(find.byType(AspectRatio));
+    final area = tester.getRect(find.byKey(const ValueKey('zone-area')));
     Future<void> tapAt(double x, double y) async {
       await tester.tapAt(
         Offset(area.left + area.width * x, area.top + area.height * y),

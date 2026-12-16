@@ -15,7 +15,8 @@ func TestSystemdUnit(t *testing.T) {
 		"Restart=on-failure",
 		"WantedBy=multi-user.target",
 		// Started once the clock is set, where the system says when that is.
-		"After=network-online.target time-sync.target",
+		"Wants=network-online.target time-sync.target\n",
+		"After=network-online.target time-sync.target local-fs.target remote-fs.target\n",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)
@@ -25,8 +26,15 @@ func TestSystemdUnit(t *testing.T) {
 
 func TestSystemdUnitRecordingsDisk(t *testing.T) {
 	unit := systemdUnit("/opt/amaxvms/amaxvms", "/var/lib/amaxvms", nil, "/mnt/video")
-	if !strings.Contains(unit, "ReadWritePaths=/var/lib/amaxvms /mnt/video\n") {
+	// A missing disk must not stop the service: "-" makes the entry optional.
+	if !strings.Contains(unit, "ReadWritePaths=/var/lib/amaxvms -/mnt/video\n") {
 		t.Errorf("recordings disk not writable:\n%s", unit)
+	}
+	// With a space, the prefix goes inside the quotes, where systemd
+	// reads it; the data directory must exist, so it has none.
+	unit = systemdUnit("/opt/amaxvms/amaxvms", "/srv/amax data", nil, "/mnt/video 2")
+	if !strings.Contains(unit, `ReadWritePaths="/srv/amax data" "-/mnt/video 2"`+"\n") {
+		t.Errorf("recordings disk with a space:\n%s", unit)
 	}
 }
 

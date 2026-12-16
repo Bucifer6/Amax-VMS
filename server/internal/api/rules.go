@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -27,10 +29,16 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 }
 
 // saveRule adds a rule (POST) or replaces one (PUT /api/v1/rules/{id}),
-// after checking the cameras, doors and other things it names exist.
+// after checking the cameras, doors and other things it names exist. A
+// replacement that leaves out when.source_names, as apps before 0.21 do,
+// keeps the rule's saved source names.
 func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	var rule store.Rule
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&rule); err != nil {
+	if err == nil {
+		err = json.NewDecoder(bytes.NewReader(body)).Decode(&rule)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -42,12 +50,26 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rule.ID, status, action = id, http.StatusOK, "rule.update"
+		var sent struct {
+			When struct {
+				SourceNames json.RawMessage `json:"source_names"`
+			} `json:"when"`
+		}
+		_ = json.NewDecoder(bytes.NewReader(body)).Decode(&sent)
+		if sent.When.SourceNames == nil {
+			old, err := s.Store.Rule(r.Context(), id)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.internalError(w, "save rule", err)
+				return
+			}
+			rule.When.SourceNames = old.When.SourceNames
+		}
 	}
 	if msg := s.checkRuleLinks(r, rule); msg != "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 		return
 	}
-	err := s.Store.SaveRule(r.Context(), &rule)
+	err = s.Store.SaveRule(r.Context(), &rule)
 	switch {
 	case errors.Is(err, store.ErrBadRule):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimPrefix(err.Error(), store.ErrBadRule.Error()+": ")})

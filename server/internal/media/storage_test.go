@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/recordings"
 )
 
 func writeSegments(t *testing.T, dir, path string, starts ...string) {
@@ -54,7 +56,7 @@ func TestFreeUpDeletesOldestFirstAndKeepsNewest(t *testing.T) {
 		}
 		return Disk{Total: 400, Free: 400 - used}, nil
 	}
-	freed, err := FreeUp(dir, 250, space, Retention{}, time.Now())
+	freed, err := FreeUp(oneFolder(dir), 250, space, Retention{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +73,7 @@ func TestFreeUpDeletesOldestFirstAndKeepsNewest(t *testing.T) {
 	}
 
 	// Enough space already: nothing is touched.
-	if freed, _ := FreeUp(dir, 100, space, Retention{}, time.Now()); freed.Files != 0 {
+	if freed, _ := FreeUp(oneFolder(dir), 100, space, Retention{}, time.Now()); freed.Files != 0 {
 		t.Errorf("deleted %d with space to spare", freed.Files)
 	}
 }
@@ -112,7 +114,7 @@ func TestFreeUpKeepsBookmarkedRecordings(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 5, 0, 0, time.Local)
 	keep := Retention{Protected: map[int64][][2]time.Time{1: {{at, at.Add(time.Minute)}}}}
 	// Asking for all 300 bytes: only the unmarked middle segment can go.
-	freed, _ := FreeUp(dir, 300, space, keep, time.Now())
+	freed, _ := FreeUp(oneFolder(dir), 300, space, keep, time.Now())
 	if freed.Files != 1 {
 		t.Errorf("deleted %d files, want 1", freed.Files)
 	}
@@ -121,20 +123,73 @@ func TestFreeUpKeepsBookmarkedRecordings(t *testing.T) {
 	}
 }
 
+// oneFolder is the roots of FreeUp for one folder every stream records
+// into, as before recording disks.
+func oneFolder(dir string) []FreeRoot { return []FreeRoot{{Dir: dir, Home: EveryStream}} }
+
+// FreeUp over several folders deletes in one order across them, oldest
+// first (section 3.7). The newest segment of a stream is kept only in
+// the folder it records into, its home: elsewhere it may go, unless it
+// changed in the last minutes, as one being moved there would.
+func TestFreeUpOverTwoFolders(t *testing.T) {
+	home, other := t.TempDir(), t.TempDir()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
+	a5, a3, a1 := writeAged(t, home, "cam1_hi", now, 5), writeAged(t, home, "cam1_hi", now, 3), writeAged(t, home, "cam1_hi", now, 1)
+	b4, b2 := writeAged(t, other, "cam1_hi", now, 4), writeAged(t, other, "cam1_hi", now, 2)
+	b6 := writeAged(t, other, "cam2_hi", now, 6)
+	fresh := writeAged(t, other, "cam3_hi", now, 0)
+	os.Chtimes(fresh, now.Add(-time.Minute), now.Add(-time.Minute))
+	space := func() (Disk, error) {
+		var used uint64
+		for _, dir := range []string{home, other} {
+			u, _ := Usage(dir)
+			for _, p := range u {
+				used += uint64(p.Bytes)
+			}
+		}
+		return Disk{Total: 1000, Free: 1000 - used}, nil
+	}
+	roots := []FreeRoot{{Dir: home, Home: EveryStream}, {Dir: other, Home: func(string) bool { return false }}}
+	// 300 free of 1000; asking for 600 deletes three, the oldest of both.
+	freed, err := FreeUp(roots, 600, space, Retention{}, now)
+	if err != nil || freed.Files != 3 {
+		t.Fatalf("freed %+v, %v", freed, err)
+	}
+	for p, kept := range map[string]bool{b6: false, a5: false, b4: false, a3: true, b2: true, a1: true, fresh: true} {
+		if _, err := os.Stat(p); (err == nil) != kept {
+			t.Errorf("%s kept %t, want %t", p, err == nil, kept)
+		}
+	}
+	// Asking for all of it: cam1_hi's newest in the other folder goes,
+	// its newest at home and the segment just changed are kept.
+	freed, err = FreeUp(roots, 1000, space, Retention{}, now)
+	if err != nil || freed.Files != 2 {
+		t.Fatalf("freed %+v, %v", freed, err)
+	}
+	for p, kept := range map[string]bool{a3: false, b2: false, a1: true, fresh: true} {
+		if _, err := os.Stat(p); (err == nil) != kept {
+			t.Errorf("%s kept %t, want %t", p, err == nil, kept)
+		}
+	}
+}
+
+// The storage guard and retention read segment names as the recorded-video
+// server does (recordings.SegmentStart), to the microsecond.
 func TestSegmentStartReadsTimeZone(t *testing.T) {
+	segmentStart := recordings.SegmentStart
 	got, ok := segmentStart("2026-03-29_01-30-00-000123+0100.mp4")
-	if !ok || !got.Equal(time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC)) {
+	if !ok || !got.Equal(time.Date(2026, 3, 29, 0, 30, 0, 123000, time.UTC)) {
 		t.Fatalf("with zone: %v %v", got, ok)
 	}
 	// MediaMTX writes Z, not +0000, when the server's time is UTC, as it
 	// is in the UK in winter: those names were not read, so retention and
 	// the storage guard left the recordings to fill the disk.
 	got, ok = segmentStart("2026-12-15_07-20-56-410508Z.mp4")
-	if !ok || !got.Equal(time.Date(2026, 12, 15, 7, 20, 56, 0, time.UTC)) {
+	if !ok || !got.Equal(time.Date(2026, 12, 15, 7, 20, 56, 410508000, time.UTC)) {
 		t.Fatalf("UTC: %v %v", got, ok)
 	}
 	got, ok = segmentStart("2026-03-29_01-30-00-000123.mp4")
-	if !ok || !got.Equal(time.Date(2026, 3, 29, 1, 30, 0, 0, time.Local)) {
+	if !ok || !got.Equal(time.Date(2026, 3, 29, 1, 30, 0, 123000, time.Local)) {
 		t.Fatalf("old name: %v %v", got, ok)
 	}
 	if _, ok := segmentStart("2026-03-29_01-30-00.mp4"); ok {
@@ -181,7 +236,7 @@ func TestFreeUpSharesTheShortfallByRetention(t *testing.T) {
 		return Disk{Total: 600, Free: 600 - used}, nil
 	}
 	keep := Retention{DefaultDays: 30, CameraDays: map[int64]int{1: 90, 2: 14}}
-	freed, err := FreeUp(dir, 200, space, keep, now)
+	freed, err := FreeUp(oneFolder(dir), 200, space, keep, now)
 	if err != nil || freed.Files != 2 {
 		t.Fatalf("freed %+v, %v", freed, err)
 	}
@@ -211,13 +266,13 @@ func TestStorageGuardFreesAMargin(t *testing.T) {
 		writeAged(t, dir, "cam1_hi", now, d)
 	}
 	m, err := NewManager(Settings{DataDir: t.TempDir(), RecordingsDir: dir}, slog.New(slog.DiscardHandler))
-	if err == nil {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.CheckRecordingsDisk() {
 		t.Fatal("a recordings folder of its own without a marker was taken")
 	}
 	os.WriteFile(filepath.Join(dir, RecordingsMarker), nil, 0o600)
-	if m, err = NewManager(Settings{DataDir: t.TempDir(), RecordingsDir: dir}, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
 	// 10 segments of 100 bytes on a disk of 20,000: 1% is 200 bytes.
 	m.diskSpace = func(string) (Disk, error) {
 		u, _ := Usage(dir)

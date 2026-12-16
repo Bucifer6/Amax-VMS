@@ -322,6 +322,9 @@ void main() {
       'doors': <int>[],
       'points': <int>[],
       'conditions': <Map<String, dynamic>>[],
+      // Sent for alarm rules, so a newer server can tell none from left
+      // out.
+      'source_names': <String>[],
     });
     expect(j['actions'], [
       {'type': 'ptz_preset', 'camera_id': 2, 'preset': '1'},

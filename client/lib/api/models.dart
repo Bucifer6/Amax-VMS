@@ -341,7 +341,39 @@ class Analytics {
     this.objects = false,
     this.targets = const [],
     this.rules = const [],
+    this.motionSeconds = 0,
+    this.detectSensitivity = 0,
+    this.tuning = false,
+    this.threshold = 0,
+    this.ignoreZones = const [],
   });
+
+  /// How much of the zones must change at once for motion, 1 (a small
+  /// part) to 10 (a large part), apart from how much each spot must
+  /// change ([sensitivity]); 0 follows [sensitivity] (see
+  /// [effectiveThreshold]).
+  final int threshold;
+
+  /// Areas to ignore, even inside a zone: nothing in them is motion, and
+  /// a person or vehicle standing in one raises no event.
+  final List<Zone> ignoreZones;
+
+  /// The threshold in use: [threshold], or with 0 the one that follows
+  /// [sensitivity], 11 minus it.
+  int get effectiveThreshold => followedThreshold(threshold, sensitivity);
+
+  /// How long movement must last before it is a motion event, 1 to 10
+  /// seconds; 0 is the server's default of 2 pictures in a row (2 s at
+  /// its usual pace).
+  final int motionSeconds;
+
+  /// How sure detection must be, 1 (only clear people and vehicles) to
+  /// 10 (more finds, and more false ones); 0 is the default, as 5.
+  final int detectSensitivity;
+
+  /// True when the server sent [motionSeconds] and [detectSensitivity],
+  /// so it knows them: servers up to 0.20.0 don't.
+  final bool tuning;
 
   /// What object detection looks for: "person", "vehicle", a kind of
   /// vehicle ("car", "truck", "bus", "motorcycle", "bicycle"), "site"
@@ -368,6 +400,14 @@ class Analytics {
   factory Analytics.fromJson(Map<String, dynamic> j) => Analytics(
     motion: j['motion'] as bool? ?? false,
     sensitivity: (j['sensitivity'] as num?)?.toInt() ?? 5,
+    motionSeconds: (j['motion_seconds'] as num?)?.toInt() ?? 0,
+    detectSensitivity: (j['detect_sensitivity'] as num?)?.toInt() ?? 0,
+    tuning: j.containsKey('detect_sensitivity'),
+    threshold: (j['threshold'] as num?)?.toInt() ?? 0,
+    ignoreZones: [
+      for (final z in (j['ignore_zones'] as List? ?? const []))
+        Zone.fromJson((z as Map).cast<String, dynamic>()),
+    ],
     objects: j['objects'] as bool? ?? false,
     zones: [
       for (final z in (j['zones'] as List? ?? const []))
@@ -383,11 +423,82 @@ class Analytics {
   Map<String, dynamic> toJson() => {
     'motion': motion,
     'sensitivity': sensitivity,
+    'motion_seconds': motionSeconds,
+    'detect_sensitivity': detectSensitivity,
+    'threshold': threshold,
     'objects': objects,
     'zones': [for (final z in zones) z.toJson()],
+    'ignore_zones': [for (final z in ignoreZones) z.toJson()],
     'targets': targets,
     'rules': [for (final r in rules) r.toJson()],
   };
+}
+
+/// The motion threshold in use for [threshold] (0 follows [sensitivity],
+/// as 11 minus it) and [sensitivity] (1 to 10; anything else is 5).
+int followedThreshold(int threshold, int sensitivity) {
+  if (threshold >= 1 && threshold <= 10) return threshold;
+  final s = sensitivity >= 1 && sensitivity <= 10 ? sensitivity : 5;
+  return 11 - s;
+}
+
+/// How much of a camera's watched picture changed in its latest picture,
+/// against how much must change for motion: from a motion preview with
+/// draft settings.
+class MotionLevel {
+  const MotionLevel({
+    this.level = 0,
+    this.need = 0,
+    this.active = false,
+    this.box = Rect.zero,
+    this.running = false,
+    this.pictures = 0,
+    this.until,
+    this.error,
+  });
+
+  /// The share of the watched picture that changed, 0 to 1, and the
+  /// share that must.
+  final double level, need;
+
+  /// Whether the settings would call it motion now.
+  final bool active;
+
+  /// Where it changed, as fractions of the picture; empty when nowhere.
+  final Rect box;
+
+  /// False once the preview has stopped (after 2 minutes, or stopped).
+  final bool running;
+
+  /// How many pictures the preview has looked at.
+  final int pictures;
+
+  /// When the preview stops.
+  final DateTime? until;
+
+  /// Why the camera's pictures can't be had, while they can't.
+  final String? error;
+
+  /// True while the level reaches the need.
+  bool get moving => need > 0 && level >= need;
+
+  factory MotionLevel.fromJson(Map<String, dynamic> j) {
+    final b = [
+      for (final v in (j['box'] as List? ?? const [])) (v as num).toDouble(),
+    ];
+    final until = j['until'];
+    final error = j['error'];
+    return MotionLevel(
+      level: (j['level'] as num?)?.toDouble() ?? 0,
+      need: (j['need'] as num?)?.toDouble() ?? 0,
+      active: j['active'] as bool? ?? false,
+      box: b.length == 4 ? Rect.fromLTRB(b[0], b[1], b[2], b[3]) : Rect.zero,
+      running: j['running'] as bool? ?? false,
+      pictures: (j['pictures'] as num?)?.toInt() ?? 0,
+      until: until is String ? DateTime.tryParse(until)?.toLocal() : null,
+      error: error is String && error.isNotEmpty ? error : null,
+    );
+  }
 }
 
 /// Detection targets the server knows, with how the app names them.
@@ -423,6 +534,9 @@ class AnalyticsRule {
     this.seconds = 0,
     this.count = 0,
     this.colour = '',
+    this.off = false,
+    this.timeoutSeconds = 0,
+    this.sensitivity = 0,
   });
 
   /// One of [types]' keys; also the kind of the alarms it raises.
@@ -443,18 +557,30 @@ class AnalyticsRule {
   final List<Offset> area;
 
   /// Loitering: seconds before it counts (0: 30). Left object: seconds a
-  /// bag stays alone (0: 60).
+  /// bag stays alone (0: 60). Objects in area: seconds each must be in
+  /// the area (0: at once).
   final int seconds;
 
-  /// Crowd: how many at once (0: 5).
+  /// Crowd: how many at once (0: 5). Objects in area: how many must be
+  /// in the area (0: 1).
   final int count;
 
   /// Only objects of this colour; empty for any.
   final String colour;
 
+  /// True when the rule is switched off: kept, but raises nothing.
+  final bool off;
+
+  /// Ends the event this many seconds after it starts (10 to 86,400);
+  /// 0 when what it watches for stops. A line crossing ignores it.
+  final int timeoutSeconds;
+
+  /// The rule's own detection sensitivity, 1 to 10; 0 uses the camera's.
+  final int sensitivity;
+
   static const types = <String, String>{
     'line_crossing': 'Line crossing',
-    'intrusion': 'Area intrusion',
+    'intrusion': 'Objects in area',
     'loitering': 'Loitering',
     'crowd': 'Crowd',
     'left_object': 'Object left behind',
@@ -482,11 +608,39 @@ class AnalyticsRule {
 
   int get crowd => count > 0 ? count : 5;
 
+  /// Objects in area: how many must be in the area.
+  int get objects => count > 0 ? count : 1;
+
   String get typeLabel => types[type] ?? type;
+
+  /// The activity as the rule editor names it, with ACC's name for
+  /// objects in area.
+  String get activity =>
+      type == 'intrusion' ? 'Objects in area (area intrusion)' : typeLabel;
+
+  /// Whether the rule raises an event that lasts, so it can end after a
+  /// timeout. A line crossing raises a moment.
+  bool get lasts => type != 'line_crossing';
+
+  /// What the rule ends on, or starts again after its timeout on, once it
+  /// has stopped for a few looks: "fewer than 5 are in the area", "the
+  /// area is clear" or "the bag or case is gone".
+  String get stopsWhen {
+    if (type == 'left_object') return 'the bag or case is gone';
+    final need = switch (type) {
+      'crowd' => crowd,
+      'intrusion' => objects,
+      _ => 1,
+    };
+    if (need <= 1) return 'the area is clear';
+    return 'fewer than $need are ${area.length >= 3 ? 'in the area' : 'in view'}';
+  }
 
   /// One line saying what the rule does.
   String describe(List<String> cameraTargets) {
     final who = targetsText(targets.isEmpty ? cameraTargets : targets);
+    // After a number, in the middle of the line: "2 or more people".
+    final many = who.toLowerCase().replaceAll('any vehicle', 'vehicles');
     final col = colour.isEmpty ? '' : ' ($colour)';
     final where = area.length >= 3 ? 'the area' : 'view';
     return switch (type) {
@@ -497,12 +651,90 @@ class AnalyticsRule {
                 : direction == 'forward'
                 ? ' the way of the arrow'
                 : ' against the arrow'}',
+      'intrusion' when objects > 1 || seconds > 0 =>
+        '$objects or more $many$col in $where'
+            '${seconds > 0 ? ' for ${shortSecondsText(seconds)}' : ''}',
       'intrusion' => '$who$col entering $where',
       'loitering' => '$who$col staying in $where over ${wait}s',
-      'crowd' => '$crowd or more $who$col in $where at once',
+      'crowd' => '$crowd or more $many$col in $where at once',
       'left_object' => 'A bag or case left alone in $where over ${wait}s',
       _ => type,
     };
+  }
+
+  /// The rule's settings in a short line for the rule list, parts
+  /// joined by " · ": "People · Objects in area · 2 s · 1 or more · ends
+  /// after 2 min". With [settings] false (a server too old for them), it
+  /// leaves out what such a server ignores.
+  String detail(List<String> cameraTargets, {bool settings = true}) {
+    final parts = <String>[
+      (type == 'left_object'
+              ? 'Bag or case'
+              : targetsText(targets.isEmpty ? cameraTargets : targets)) +
+          (colour.isEmpty ? '' : ' in $colour'),
+      typeLabel,
+      ...switch (type) {
+        'line_crossing' => [
+          switch (direction) {
+            'forward' => 'way of the arrow',
+            'back' => 'against the arrow',
+            _ => 'either way',
+          },
+        ],
+        'intrusion' when settings => [
+          seconds > 0 ? shortSecondsText(seconds) : 'at once',
+          '$objects or more',
+        ],
+        'loitering' || 'left_object' => [shortSecondsText(wait)],
+        'crowd' => ['$crowd or more'],
+        _ => const <String>[],
+      },
+      if (settings && sensitivity > 0) 'sensitivity $sensitivity',
+      if (settings && lasts && timeoutSeconds > 0)
+        'ends after ${shortSecondsText(timeoutSeconds)}',
+    ];
+    return parts.join(' · ');
+  }
+
+  /// What the rule does, in a sentence: "Raises “Gate” when 1 or more
+  /// people are in the area for 2 s. Ends after 2 minutes." With
+  /// [settings] false (a server too old for them), it leaves out the
+  /// number of objects, the time in the area and the timeout.
+  String summary(List<String> cameraTargets, {bool settings = true}) {
+    if (settings && off) {
+      return 'Off. “$name” raises nothing until you switch it on.';
+    }
+    // "any vehicle" reads as "vehicles", so each sentence can say "are".
+    final who = targetsText(targets.isEmpty ? cameraTargets : targets)
+        .toLowerCase()
+        .replaceAll('any vehicle', 'vehicles');
+    final col = colour.isEmpty ? '' : ' in $colour';
+    final area = this.area.length >= 3;
+    final where = area ? 'in the area' : 'in view';
+    final what = switch (type) {
+      'line_crossing' =>
+        '$who$col cross the line'
+            '${direction == 'both'
+                ? ''
+                : direction == 'forward'
+                ? ' the way of the arrow'
+                : ' against the arrow'}',
+      'intrusion' when settings =>
+        '$objects or more $who$col are $where'
+            '${seconds > 0 ? ' for ${shortSecondsText(seconds)}' : ''}',
+      'intrusion' => '$who$col enter ${area ? 'the area' : 'view'}',
+      'loitering' => '$who$col stay $where for ${shortSecondsText(wait)}',
+      'crowd' => '$crowd or more $who$col are $where at once',
+      'left_object' =>
+        'a bag or case is left alone $where for ${shortSecondsText(wait)}',
+      _ => type,
+    };
+    final ends = !settings || !lasts
+        ? ''
+        : timeoutSeconds > 0
+        ? ' Ends after ${secondsText(timeoutSeconds)}.'
+        : ' Ends when $stopsWhen.';
+    return 'Raises “$name” when $what.$ends';
   }
 
   AnalyticsRule copyWith({
@@ -514,6 +746,9 @@ class AnalyticsRule {
     int? seconds,
     int? count,
     String? colour,
+    bool? off,
+    int? timeoutSeconds,
+    int? sensitivity,
   }) => AnalyticsRule(
     type: type,
     name: name ?? this.name,
@@ -524,6 +759,9 @@ class AnalyticsRule {
     seconds: seconds ?? this.seconds,
     count: count ?? this.count,
     colour: colour ?? this.colour,
+    off: off ?? this.off,
+    timeoutSeconds: timeoutSeconds ?? this.timeoutSeconds,
+    sensitivity: sensitivity ?? this.sensitivity,
   );
 
   static List<Offset> _points(Object? v) => [
@@ -547,6 +785,9 @@ class AnalyticsRule {
       seconds: (j['seconds'] as num?)?.toInt() ?? 0,
       count: (j['count'] as num?)?.toInt() ?? 0,
       colour: j['colour'] as String? ?? '',
+      off: j['off'] as bool? ?? false,
+      timeoutSeconds: (j['timeout_seconds'] as num?)?.toInt() ?? 0,
+      sensitivity: (j['sensitivity'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -566,7 +807,88 @@ class AnalyticsRule {
     'seconds': seconds,
     'count': count,
     'colour': colour,
+    'off': off,
+    'timeout_seconds': timeoutSeconds,
+    'sensitivity': sensitivity,
   };
+}
+
+/// "30 seconds", "2 minutes", "1 hour".
+String secondsText(int s) {
+  if (s < 60) return s == 1 ? '1 second' : '$s seconds';
+  if (s % 3600 == 0) return s == 3600 ? '1 hour' : '${s ~/ 3600} hours';
+  if (s % 60 == 0) return s == 60 ? '1 minute' : '${s ~/ 60} minutes';
+  return '${s ~/ 60} min ${s % 60} s';
+}
+
+/// One kind and source of alarm, with the cameras it came from and how
+/// many alarms there were, from `GET /api/v1/alarms/names`: such as the
+/// person alarms a camera's own "Day activity" rule raised.
+class AlarmName {
+  const AlarmName({
+    required this.kind,
+    this.source = '',
+    this.cameraIds = const [],
+    this.count = 0,
+    this.origin,
+  });
+
+  final String kind;
+
+  /// Empty for alarms that name no source.
+  final String source;
+
+  /// The cameras the alarms came from; empty for alarms with no camera.
+  final List<int> cameraIds;
+  final int count;
+
+  /// What raised the alarms, as the server says: "camera", "server",
+  /// "rule", "manual", "point", "door" or "other". Null from a server
+  /// that doesn't say.
+  final String? origin;
+
+  /// Whether the camera itself detected and sent these. The server says
+  /// so; without its word, by [cameraKinds] and a source other than
+  /// "server", which can't tell a tamper point linked to the camera.
+  bool get fromCamera => switch (origin) {
+    final o? => o == 'camera',
+    null => cameraKinds.contains(kind) && source != 'server',
+  };
+
+  /// What the camera itself detects and sends: motion, tamper, inputs
+  /// and its own analytics. The server's own analytics (source "server",
+  /// or the name of one of its rules) and alarms from rules and doors are
+  /// other kinds or sources; a tamper point linked to the camera only
+  /// [origin] tells apart.
+  static const cameraKinds = {
+    'motion',
+    'tamper',
+    'input',
+    'person',
+    'vehicle',
+    'object',
+  };
+
+  factory AlarmName.fromJson(Map<String, dynamic> j) => AlarmName(
+    kind: j['kind'] as String? ?? '',
+    source: j['source'] as String? ?? '',
+    cameraIds: [
+      for (final c in (j['camera_ids'] as List? ?? const []))
+        (c as num).toInt(),
+    ],
+    count: (j['count'] as num?)?.toInt() ?? 0,
+    origin: j['origin'] as String?,
+  );
+}
+
+/// "2 s", "1 min", "1 h 30 min".
+String shortSecondsText(int s) {
+  if (s < 60) return '$s s';
+  if (s % 3600 == 0) return '${s ~/ 3600} h';
+  if (s < 3600) {
+    return s % 60 == 0 ? '${s ~/ 60} min' : '${s ~/ 60} min ${s % 60} s';
+  }
+  return '${s ~/ 3600} h ${(s % 3600) ~/ 60} min';
 }
 
 /// The live state of one camera stream ("hi" is best quality, "lo" smallest).
@@ -716,9 +1038,15 @@ class MediaInfo {
     this.iceServers = const [],
     this.timeZone = '',
     this.posixTz = '',
+    this.analyticsIntervalMs = 0,
   });
 
   final bool available;
+
+  /// The time between the pictures the server's analytics look at. 0
+  /// from servers up to 0.20.0, which can't set how long movement must
+  /// last or how sure detection must be.
+  final int analyticsIntervalMs;
 
   /// The server's time zone, such as "Europe/London", and its POSIX TZ
   /// rule ("GMT0BST,M3.5.0/1,M10.5.0"), so recorded times read as the
@@ -795,6 +1123,7 @@ class MediaInfo {
         iceServers: iceServers,
         timeZone: timeZone,
         posixTz: posixTz,
+        analyticsIntervalMs: analyticsIntervalMs,
       );
 
   StreamPath? _pick(int cameraId, List<String> roles) {
@@ -815,6 +1144,7 @@ class MediaInfo {
     objectDetection: j['object_detection'] as bool? ?? false,
     timeZone: j['time_zone'] is String ? j['time_zone'] as String : '',
     posixTz: j['posix_tz'] is String ? j['posix_tz'] as String : '',
+    analyticsIntervalMs: (j['analytics_interval_ms'] as num?)?.toInt() ?? 0,
     iceServers: [
       for (final u in (j['ice_servers'] as List? ?? const [])) u as String,
     ],
@@ -2376,6 +2706,7 @@ class Rule {
     this.times = const [],
     this.sources = const [],
     this.match = '',
+    this.sourceNames = const [],
     this.broken = '',
     this.whenJson,
   });
@@ -2411,6 +2742,11 @@ class Rule {
   /// text the data must contain (empty: any).
   final List<int> sources;
   final String match;
+
+  /// For alarm rules: the alarm sources that count, such as a camera's
+  /// own "Day activity" rule, matched whatever their case; empty means
+  /// any. Servers before 0.21 ignore them.
+  final List<String> sourceNames;
 
   /// Response plan: steps shown to the operator on alarms this rule raises
   /// or handles.
@@ -2491,6 +2827,7 @@ class Rule {
     times: times,
     sources: sources,
     match: match,
+    sourceNames: sourceNames,
     broken: broken,
     whenJson: whenJson,
   );
@@ -2544,6 +2881,9 @@ class Rule {
           (s as num).toInt(),
       ],
       match: when['match'] as String? ?? '',
+      sourceNames: [
+        for (final n in (when['source_names'] as List? ?? const [])) '$n',
+      ],
       broken: j['broken'] as String? ?? '',
       whenJson: j['when'] is Map ? {...when} : null,
     );
@@ -2571,6 +2911,9 @@ class Rule {
             if (isTime) 'times': times,
             if (isData) 'sources': sources,
             if (isData) 'match': match,
+            // Always sent for alarms, so [] clears them; a server keeps
+            // the saved ones when an older app leaves them out.
+            if (isAlarm) 'source_names': sourceNames,
           },
     'actions': [for (final a in actions) a.toJson()],
   };
