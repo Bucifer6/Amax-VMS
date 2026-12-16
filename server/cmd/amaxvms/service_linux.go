@@ -95,7 +95,14 @@ func ensureUser(home string) error {
 }
 
 // systemdUnit is the service definition. The server runs as its own
-// account and writes only to its data directory.
+// account and writes only to its data directory and its recording disks.
+//
+// A recording disk's entry carries systemd's "-" prefix, so a disk that
+// is missing at boot does not stop the service starting: the server
+// starts, records nothing onto that disk and says so in System health
+// until it is back. For the same reason RequiresMountsFor= is not used.
+// After= local-fs.target and remote-fs.target starts it once the disks
+// in /etc/fstab are mounted, including network folders.
 func systemdUnit(exe, dataDir string, args []string, recDir ...string) string {
 	words := append([]string{exe}, args...)
 	for i, w := range words {
@@ -104,14 +111,14 @@ func systemdUnit(exe, dataDir string, args []string, recDir ...string) string {
 	rw := []string{systemdQuote(dataDir)}
 	for _, d := range recDir {
 		if d != "" {
-			rw = append(rw, systemdQuote(d))
+			rw = append(rw, systemdQuote("-"+d))
 		}
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Amax VMS server
 Documentation=https://github.com/Bucifer6/Amax-VMS
 Wants=network-online.target time-sync.target
-After=network-online.target time-sync.target
+After=network-online.target time-sync.target local-fs.target remote-fs.target
 
 [Service]
 Type=simple

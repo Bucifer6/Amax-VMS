@@ -60,8 +60,12 @@ type Server struct {
 	RecordingsFixed bool
 	// RecordingsDisk is the recording disk (store.RecordingDisk.ID) that
 	// RecordingsDir is, which keys its health problems; 0 when it is not
-	// one.
+	// one. Health uses it only while Disks is nil.
 	RecordingsDisk int64
+	// Disks is the recording disks and their probes; health raises each
+	// disk's problems from it. Nil in tests that leave it out, which
+	// check the recordings folder as before recording disks.
+	Disks DiskControl
 	// ChooseRecordings saves the recordings folder picked at setup; the
 	// server restarts to use it. Nil means it can't be picked.
 	ChooseRecordings func(dir string) error
@@ -117,6 +121,9 @@ type Server struct {
 	Integrations IntegrationRunner
 	// ObjectDetection tells clients the server can find people and vehicles.
 	ObjectDetection bool
+	// AnalyticsInterval is the time between the pictures the server's
+	// analytics look at (-analytics-interval); 0 means the default, 1 s.
+	AnalyticsInterval time.Duration
 	// Live keeps the analytics' latest outlines for drawing over live
 	// video; nil draws none.
 	Live *analytics.Live
@@ -147,6 +154,10 @@ type Server struct {
 	// MinFree is the free disk space the storage guard keeps; 0 picks it
 	// from the disk size.
 	MinFree uint64
+	// RetentionDays is the server's -retention-days, for the system and
+	// media pages while MediaMTX isn't running: the disks keep to it
+	// either way (build step 5). 0 leaves it out.
+	RetentionDays int
 	// CertExpires is when the server's TLS certificate expires, for the
 	// health page; zero when not known.
 	CertExpires time.Time
@@ -187,6 +198,8 @@ type Server struct {
 	// longer watch them (see CloseRevokedVideo).
 	video      videoStreams
 	ptzAudited sync.Map // "user/camera" -> time of last ptz.move audit
+	// previews runs motion previews with draft settings.
+	previews analytics.Previews
 	// videoAudited is when each user's live and recorded video was last
 	// audited, by camera.
 	videoAudited videoAudit
@@ -229,6 +242,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras/{id}/snapshot", s.require(viewer, s.snapshot))
 	mux.Handle("POST /api/v1/cameras/{id}/pictures", s.require(viewer, s.notePicture))
 	mux.Handle("GET /api/v1/cameras/{id}/activity", s.require(viewer, s.cameraActivity))
+	mux.Handle("POST /api/v1/cameras/{id}/motion/preview", s.require(admin, s.startMotionPreview))
+	mux.Handle("GET /api/v1/cameras/{id}/motion/preview", s.require(admin, s.motionPreview))
+	mux.Handle("DELETE /api/v1/cameras/{id}/motion/preview", s.require(admin, s.stopMotionPreview))
 	mux.Handle("GET /api/v1/cameras/{id}/settings", s.require(admin, s.getCameraSettings))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/picture", s.require(admin, s.setCameraPicture))
 	mux.Handle("PUT /api/v1/cameras/{id}/settings/streams/{token}", s.require(admin, s.setCameraStream))
@@ -259,6 +275,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/analytics/live", s.require(viewer, s.liveBoxes))
 	mux.Handle("GET /api/v1/events", s.require(viewer, s.eventStream))
 	mux.Handle("GET /api/v1/alarms", s.require(viewer, s.listAlarms))
+	mux.Handle("GET /api/v1/alarms/names", s.require(viewer, s.listAlarmNames))
 
 	mux.Handle("GET /api/v1/maps", s.require(viewer, s.listMaps))
 	mux.Handle("POST /api/v1/maps", s.require(admin, s.createMap))

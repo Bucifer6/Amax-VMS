@@ -219,8 +219,9 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	if req.Analytics != nil {
 		up.SetAnalytics = true
 		if string(req.Analytics) != "null" {
-			up.Analytics = &store.Analytics{}
-			if err := json.Unmarshal(req.Analytics, up.Analytics); err != nil {
+			// Fields left out keep their stored values, so an older app's
+			// save doesn't reset the ones it doesn't know.
+			if up.Analytics, err = store.PatchAnalytics(before.Analytics, req.Analytics); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": store.ErrBadAnalytics.Error()})
 				return
 			}
@@ -251,7 +252,13 @@ func (s *Server) updateCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	analytics := "off"
 	if a := cam.Analytics; a != nil {
-		analytics = fmt.Sprintf("motion %t sensitivity %d zones %d objects %t targets %v rules %d", a.Motion, a.Sensitivity, len(a.Zones), a.Objects, a.Targets, len(a.Rules))
+		off := 0
+		for _, r := range a.Rules {
+			if r.Off {
+				off++
+			}
+		}
+		analytics = fmt.Sprintf("motion %t sensitivity %d threshold %d motion seconds %d zones %d ignored %d objects %t detection sensitivity %d targets %v rules %d (%d off)", a.Motion, a.Sensitivity, a.Threshold, a.MotionSeconds, len(a.Zones), len(a.IgnoreZones), a.Objects, a.DetectSensitivity, a.Targets, len(a.Rules), off)
 	}
 	s.audit(r, "", "camera.update", fmt.Sprintf("camera %d: name %q, group %q, location %q, recording off %t, records %s, %s, schedule %s, retention %d days, keep all %d days, analytics %s",
 		cam.ID, cam.Name, cam.Group, cam.Location, cam.RecordingOff, recordStreamsText(cam.RecordStreams), recordModeText(cam), schedule, cam.RetentionDays, cam.KeepAllDays, analytics))

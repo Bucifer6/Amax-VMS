@@ -3,9 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -245,6 +243,10 @@ type HealthOverview struct {
 
 	// cams is each camera's state, to count a limited user's cameras.
 	cams []cameraHealth
+	// undecided are the keys of problems this check could not decide,
+	// such as storage.retention before the disk in use is first scanned:
+	// one raised stays raised, and one pending stays pending.
+	undecided []string
 }
 
 type cameraHealth struct {
@@ -289,6 +291,19 @@ func (s *Server) healthOverview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ov.Problems = kept
+		// One raised that this check could not decide is still raised.
+		for _, key := range ov.undecided {
+			raised, ok := s.watch.raised[key]
+			if !ok || slices.ContainsFunc(ov.Problems, func(p HealthProblem) bool { return p.Key == key }) {
+				continue
+			}
+			if raised.Detail == "" {
+				// Taken up from before a restart, which keeps no detail.
+				raised.Detail = "The server is counting the recordings again after a restart, so this is checked again in a few minutes."
+			}
+			ov.Problems = append(ov.Problems, raised)
+		}
+		sortProblems(ov.Problems)
 	} else {
 		// No monitor (yet): everything seen now.
 		for i := range ov.Problems {
@@ -423,6 +438,9 @@ func (s *Server) healthTick(ctx context.Context, now time.Time) {
 		p.Since = &since
 		h.raised[p.Key] = p
 		raise = append(raise, p)
+	}
+	for _, key := range ov.undecided {
+		seen[key] = true
 	}
 	for key := range h.pending {
 		if !seen[key] {
@@ -702,10 +720,23 @@ func (s *Server) checkCameras(ov *HealthOverview, cams []store.Camera, running b
 	if s.Media != nil {
 		skipped = s.Media.Skipped()
 	}
+	// The streams the recording disks' freshness check and watchdog found
+	// writing nothing, though MediaMTX says they record (build step 6).
+	var notRec map[string]media.NotRecording
+	if running {
+		notRec = s.planStatus().NotRecording
+	}
 	for _, c := range cams {
 		st := paths[media.PathName(c.ID, "hi")]
 		_, extra := manual[c.ID]
 		ch := cameraHealth{id: c.ID, online: st.Online, recording: st.Recording, mayRecord: extra || c.RecordingAt(now)}
+		nr, stale := notRec[media.PathName(c.ID, "hi")]
+		if !stale {
+			nr, stale = notRec[media.PathName(c.ID, "lo")]
+		}
+		if stale {
+			ch.recording = false
+		}
 		ov.cams = append(ov.cams, ch)
 		if !running {
 			continue
@@ -719,6 +750,15 @@ func (s *Server) checkCameras(ov *HealthOverview, cams []store.Camera, running b
 			add(HealthProblem{Key: fmt.Sprintf("camera.offline:%d", c.ID), Severity: SeverityCritical, Area: store.HealthCameras, CameraID: c.ID,
 				Title:  c.Name + " is offline",
 				Detail: "The server gets no video from this camera. Check its power and network cable."})
+		case ch.mayRecord && stale:
+			detail := fmt.Sprintf("MediaMTX says it records, but no new video has reached “%s” for %s. Check the disk and the server's log.",
+				nr.Disk, plainDuration(now.Sub(nr.Since)))
+			if nr.Stuck {
+				detail = fmt.Sprintf("It did not start recording on “%s” after moving there from a disk that failed, and the media server was restarted "+
+					"for another camera not long before. Check the disk and the server's log.", nr.Disk)
+			}
+			add(HealthProblem{Key: fmt.Sprintf("recording.stopped:%d", c.ID), Severity: SeverityCritical, Area: store.HealthRecording, CameraID: c.ID,
+				began: nr.Since, Title: c.Name + " is not recording", Detail: detail})
 		case ch.mayRecord && !ch.recording:
 			add(HealthProblem{Key: fmt.Sprintf("recording.stopped:%d", c.ID), Severity: SeverityCritical, Area: store.HealthRecording, CameraID: c.ID,
 				Title:  c.Name + " is not recording",
@@ -761,9 +801,17 @@ func (s *Server) checkRelays(add func(HealthProblem)) {
 	}
 }
 
-// checkStorage looks at the recordings disk: whether it can be read,
-// whether it is full, and whether it can hold every camera's retention.
+// checkStorage looks at the recording disks: whether they can be read
+// and written, whether they are full, and whether the disk in use can
+// hold every camera's retention. With the recording disks (Disks) it reads
+// only what their probes and scans last found (checkDiskStorage); without
+// them, in tests, it reads the one recordings folder of the media manager,
+// as before recording disks.
 func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(HealthProblem)) error {
+	if s.Disks != nil {
+		s.checkDiskStorage(ov, cams, add)
+		return nil
+	}
 	if s.Media == nil {
 		return nil
 	}
@@ -796,29 +844,13 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 	}
 	if jump := s.Media.RetentionPaused(); jump.Paused {
 		st.DeletingPausedSince = timePtr(jump.Since)
-		add(HealthProblem{Key: "storage.clock", Severity: SeverityCritical, Area: store.HealthStorage, began: jump.Since,
-			Title: "The server's clock jumped ahead", Actions: []string{ActionAcceptClock},
-			Detail: fmt.Sprintf("It moved %s further than the time that passed, so recordings would look older than they are. "+
-				"Old recordings are not deleted for now. Set the clock right. If the new time is right, "+
-				`an admin can choose "The new time is right" in System health, or restart the server.`, plainDuration(jump.By))})
+		add(clockProblem(jump))
 	}
 	if u := s.Media.UncheckedRecordings(); u.Count > 0 {
-		why := u.Err
-		var pe *fs.PathError
-		if errors.As(why, &pe) {
-			why = pe.Err
-		}
-		add(HealthProblem{Key: "storage.unchecked", Severity: SeverityWarning, Area: store.HealthStorage, began: u.Since,
-			Title: "Some recordings can't be read",
-			Detail: fmt.Sprintf("The server can't read %s, such as %s (%v), so it can't check that they play. They are kept, and checked again every minute. "+
-				"Check the disk, and that the server's account may read them.", plural(u.Count, "recording"), u.First, u.Err)})
+		add(uncheckedProblem(u))
 	}
 	if n, aside := s.Media.SetAsideRecordings(); n > 0 {
-		add(HealthProblem{Key: "storage.set_aside", Severity: SeverityWarning, Area: store.HealthStorage,
-			Title: "Recordings that can't be played were moved aside",
-			Detail: fmt.Sprintf("%s in a bookmark or an incident could not be played, and hid the recordings around them. "+
-				"They were moved to %s instead of being deleted, and are kept there. Keep them with the case if they are needed, then delete them.",
-				plural(n, "recording"), aside)})
+		add(setAsideProblem(n, aside))
 	}
 	dir := s.Media.RecordingsDir()
 	d, err := media.DiskSpace(dir)
@@ -843,15 +875,15 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 	early := s.Media.DeletedEarly()
 	for _, c := range cams {
 		days := retention(c)
-		end, ok := early[c.ID]
-		if !ok || days <= 0 || time.Since(end) >= time.Duration(days)*24*time.Hour {
+		e, ok := early[c.ID]
+		if !ok || days <= 0 || time.Since(e.To) >= time.Duration(days)*24*time.Hour {
 			continue
 		}
-		kept := int(time.Since(end).Hours()/24 + 0.5)
+		kept := int(time.Since(e.To).Hours()/24 + 0.5)
 		add(HealthProblem{Key: fmt.Sprintf("storage.short:%d", c.ID), Severity: SeverityWarning, Area: store.HealthStorage, CameraID: c.ID,
 			Title: fmt.Sprintf("%s keeps less than %s", c.Name, plainDays(days)),
 			Detail: fmt.Sprintf("The disk filled up, so its recordings from before %s were deleted early: it holds about %s. "+
-				"Add disk space or keep recordings for less time.", end.Local().Format("2 Jan 2006 15:04"), plainDays(kept))})
+				"Add disk space or keep recordings for less time.", e.To.Local().Format("2 Jan 2006 15:04"), plainDays(kept))})
 	}
 	if d.Free < st.MinFree/2 {
 		add(HealthProblem{Key: s.diskProblemKey("storage.full"), Severity: SeverityCritical, Area: store.HealthStorage,

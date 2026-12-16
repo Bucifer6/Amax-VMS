@@ -104,7 +104,7 @@ const (
 
 // Why a stream has the home it has (StreamHome.Reason).
 var streamReasons = map[string]bool{"": true, "new": true, "full": true, "drain": true, "removed": true, "offline": true,
-	"no_access": true, "error": true, "write_error": true, "back": true, "balance": true, "admin": true}
+	"no_access": true, "error": true, "write_error": true, "back": true, "balance": true, "admin": true, "retired": true}
 
 // Recording disk errors.
 var (
@@ -117,6 +117,9 @@ var (
 	// the server has more than one recording disk, so setup may no longer
 	// replace its first disk.
 	ErrSetupDone = errors.New("the server is set up already, so its first recording disk can't be replaced")
+	// ErrDiskMoved means a recording disk is no longer at the folder
+	// given.
+	ErrDiskMoved = errors.New("the recording disk is at another folder now")
 )
 
 // RecordingDisk is one folder recordings go on.
@@ -565,7 +568,8 @@ func (s *Store) SetDiskSpaceGroup(ctx context.Context, id int64, group *int64) e
 }
 
 // SwapDiskPaths swaps the folders of two disks, in one step: two USB
-// disks or drive letters that changed places.
+// disks or drive letters that changed places. The audit log says so
+// (recording_disk.swap, by the server).
 func (s *Store) SwapDiskPaths(ctx context.Context, a, b int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -589,6 +593,76 @@ func (s *Store) SwapDiskPaths(ctx context.Context, a, b int64) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET path = ? WHERE id = ?`, st.path, st.id); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, 'server', 'recording_disk.swap', ?, '')`,
+		time.Now().UTC().Unix(), fmt.Sprintf("%s and %s changed places: %s is now at %s, and %s at %s",
+			diskA.Label, diskB.Label, diskA.Label, diskB.Path, diskB.Label, diskA.Path)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RelocateRecordingDisk moves a disk to the folder p, where it is now
+// connected (a drive letter or mount point that changed), and returns it
+// as saved. The audit log says so (recording_disk.relocate) by actor,
+// from ip. ErrNotFound for no such disk; ErrDiskTaken when another disk
+// has the folder.
+func (s *Store) RelocateRecordingDisk(ctx context.Context, id int64, p, actor, ip string) (RecordingDisk, error) {
+	if err := checkDiskPath(p); err != nil {
+		return RecordingDisk{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RecordingDisk{}, err
+	}
+	defer tx.Rollback()
+	old, err := recordingDisk(ctx, tx, id)
+	if err != nil {
+		return RecordingDisk{}, err
+	}
+	if taken, err := pathTaken(ctx, tx, p, id); err != nil {
+		return RecordingDisk{}, err
+	} else if taken {
+		return RecordingDisk{}, ErrDiskTaken
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET path = ? WHERE id = ?`, p, id); err != nil {
+		return RecordingDisk{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, 'recording_disk.relocate', ?, ?)`,
+		time.Now().UTC().Unix(), actor, fmt.Sprintf("%s moved from %s to %s", old.Label, old.Path, p), ip); err != nil {
+		return RecordingDisk{}, err
+	}
+	d, err := recordingDisk(ctx, tx, id)
+	if err != nil {
+		return RecordingDisk{}, err
+	}
+	return d, tx.Commit()
+}
+
+// NoteUseFound notes, in one step, that actor (from ip) chose to use disk
+// d's folder as it is, with the marker found there: the audit log says so
+// (recording_disk.use_found), and adopted, another server's id found in
+// that marker (or ""), joins the servers whose recordings this server
+// took over.
+func (s *Store) NoteUseFound(ctx context.Context, d RecordingDisk, adopted, actor, ip string) error {
+	if adopted != "" && !validServerID(adopted) {
+		return fmt.Errorf("%w: server id %q", ErrBadDisk, adopted)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	target := fmt.Sprintf("%s at %s: the folder is used as it is", d.Label, d.Path)
+	if adopted != "" {
+		if err := addAdopted(ctx, tx, adopted); err != nil {
+			return err
+		}
+		target += fmt.Sprintf(", and its recordings from server %s taken over", adopted)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, 'recording_disk.use_found', ?, ?)`,
+		time.Now().UTC().Unix(), actor, target, ip); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -626,6 +700,27 @@ func (s *Store) SetStreamHomes(ctx context.Context, homes []StreamHome) error {
 	defer tx.Rollback()
 	if err := setHomes(ctx, tx, homes, time.Now()); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// SaveStreamHomes saves the homes of the streams given and deletes those
+// of the paths gone (streams no camera records any more), in one step,
+// as the planner does after each pass (section 3.4 of
+// docs/product/recording-disks-design.md).
+func (s *Store) SaveStreamHomes(ctx context.Context, homes []StreamHome, gone []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := setHomes(ctx, tx, homes, time.Now()); err != nil {
+		return err
+	}
+	for _, p := range gone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recording_streams WHERE path = ?`, p); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -685,14 +780,28 @@ func (s *Store) DiskPaths(ctx context.Context) ([]DiskPath, error) {
 	return out, rows.Err()
 }
 
-// SetDiskPaths replaces what a disk's scan found with paths, scanned at
-// scannedAt. Their DiskID and ScannedAt are not read.
-func (s *Store) SetDiskPaths(ctx context.Context, diskID int64, paths []DiskPath, scannedAt time.Time) error {
+// SetDiskPaths replaces what a disk's scan of its folder dir found with
+// paths, scanned at scannedAt. Their DiskID and ScannedAt are not read.
+// It saves nothing when the disk is no longer at dir (ErrDiskMoved: a
+// swap or a move while the scan ran, so what it found is another disk's)
+// or is not listed (ErrNotFound).
+func (s *Store) SetDiskPaths(ctx context.Context, diskID int64, dir string, paths []DiskPath, scannedAt time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var at string
+	err = tx.QueryRowContext(ctx, `SELECT path FROM recording_disks WHERE id = ?`, diskID).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !SameDiskPath(at, dir) {
+		return ErrDiskMoved
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recording_disk_paths WHERE disk_id = ?`, diskID); err != nil {
 		return err
 	}

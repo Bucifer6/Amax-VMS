@@ -235,6 +235,25 @@ type RuleTrigger struct {
 	// integrations and to records whose text contains Match (any case).
 	Sources []int64 `json:"sources,omitempty"`
 	Match   string  `json:"match,omitempty"`
+	// SourceNames limits alarm events (started, ended and escalated) to
+	// alarms from these sources, such as a camera's own "Day activity"
+	// rule: an alarm's source matches one of them whatever its case.
+	// Empty means any source. Kept on save when a request leaves it out,
+	// so an older app can't clear it.
+	SourceNames []string `json:"source_names,omitempty"`
+}
+
+// MaxSourceNames is the most source names a rule can pick, and
+// MaxSourceName the longest one.
+const (
+	MaxSourceNames = 50
+	MaxSourceName  = 100
+)
+
+// IsAlarmRuleEvent says whether a rule event is about an alarm, so its
+// kinds and source names count.
+func IsAlarmRuleEvent(event string) bool {
+	return event == RuleAlarmStarts || event == RuleAlarmEnds || event == RuleAlarmEscalated
 }
 
 // RuleCondition is something that must be true for a rule to run.
@@ -671,6 +690,9 @@ func (w *RuleTrigger) validateExtra() error {
 		slices.Sort(w.Times)
 		w.Times = slices.Compact(w.Times)
 	}
+	if err := w.cleanSourceNames(); err != nil {
+		return err
+	}
 	if w.Event != RuleData {
 		w.Sources, w.Match = nil, ""
 		return nil
@@ -682,6 +704,48 @@ func (w *RuleTrigger) validateExtra() error {
 	slices.Sort(w.Sources)
 	w.Sources = slices.Compact(w.Sources)
 	return nil
+}
+
+// cleanSourceNames checks an alarm rule's source names: each trimmed,
+// with its spaces made single, once whatever its case, in A to Z order.
+// Other events have none.
+func (w *RuleTrigger) cleanSourceNames() error {
+	if !IsAlarmRuleEvent(w.Event) {
+		w.SourceNames = nil
+		return nil
+	}
+	if len(w.SourceNames) > MaxSourceNames {
+		return badRule("a rule takes at most %d source names", MaxSourceNames)
+	}
+	names := []string{}
+	for _, n := range w.SourceNames {
+		n = strings.Join(strings.Fields(n), " ")
+		if n == "" || len([]rune(n)) > MaxSourceName {
+			return badRule("a source name is 1 to %d characters", MaxSourceName)
+		}
+		if !slices.ContainsFunc(names, func(o string) bool { return strings.EqualFold(o, n) }) {
+			names = append(names, n)
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
+	if len(names) == 0 {
+		names = nil
+	}
+	w.SourceNames = names
+	return nil
+}
+
+// MatchesSource reports whether an alarm from source starts the rule: it
+// does when the rule picks no source names, or when source is one of
+// them, whatever its case and spacing.
+func (r *Rule) MatchesSource(source string) bool {
+	if len(r.When.SourceNames) == 0 {
+		return true
+	}
+	source = strings.Join(strings.Fields(source), " ")
+	return slices.ContainsFunc(r.When.SourceNames, func(n string) bool { return strings.EqualFold(n, source) })
 }
 
 // AtTime reports whether a time.of_day rule is due at t (to the minute,

@@ -91,7 +91,8 @@ var (
 // ReadMarker reads the marker file in dir (at most 4 KiB of it). It
 // returns an error that is os.ErrNotExist when there is none, and
 // ErrBadMarker when a server: or disk: line is not one the server
-// writes, or comes twice.
+// writes, or comes twice. With ErrBadMarker the Marker still holds each
+// field whose line is good and comes once; the other is empty.
 func ReadMarker(dir string) (Marker, error) {
 	f, err := os.Open(filepath.Join(dir, RecordingsMarker))
 	if err != nil {
@@ -103,22 +104,29 @@ func ReadMarker(dir string) (Marker, error) {
 		return Marker{}, err
 	}
 	var m Marker
+	var seen, spoilt [2]bool // server, disk
 	for line := range strings.SplitSeq(string(b), "\n") {
 		line = strings.TrimSpace(line)
-		var field *string
+		var i int
 		var re *regexp.Regexp
 		switch {
 		case strings.HasPrefix(line, "server:"):
-			field, re, line = &m.Server, reMarkerServer, strings.TrimSpace(strings.TrimPrefix(line, "server:"))
+			i, re, line = 0, reMarkerServer, strings.TrimSpace(strings.TrimPrefix(line, "server:"))
 		case strings.HasPrefix(line, "disk:"):
-			field, re, line = &m.Disk, reMarkerDisk, strings.TrimSpace(strings.TrimPrefix(line, "disk:"))
+			i, re, line = 1, reMarkerDisk, strings.TrimSpace(strings.TrimPrefix(line, "disk:"))
 		default:
 			continue
 		}
-		if !re.MatchString(line) || *field != "" {
-			return Marker{}, fmt.Errorf("%w (%s)", ErrBadMarker, filepath.Join(dir, RecordingsMarker))
+		field := [2]*string{&m.Server, &m.Disk}[i]
+		if !re.MatchString(line) || seen[i] {
+			spoilt[i], *field = true, ""
+		} else if !spoilt[i] {
+			*field = line
 		}
-		*field = line
+		seen[i] = true
+	}
+	if spoilt[0] || spoilt[1] {
+		return m, fmt.Errorf("%w (%s)", ErrBadMarker, filepath.Join(dir, RecordingsMarker))
 	}
 	return m, nil
 }

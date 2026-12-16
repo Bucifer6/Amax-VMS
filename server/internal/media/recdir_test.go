@@ -58,17 +58,28 @@ func TestRecordingsDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(data, "recordings")); err == nil {
 		t.Fatal("made a recordings folder in the data directory too")
 	}
-	b, skipped := RenderConfig(Settings{DataDir: data, RecordingsDir: fresh}, []store.Camera{{ID: 1, Streams: []store.Stream{{Name: "Main", RTSPURL: "rtsp://10.0.0.1/a"}}}})
+	b, skipped := RenderConfig(Settings{DataDir: data, RecordingsDir: fresh}, []store.Camera{{ID: 1, Streams: []store.Stream{{Name: "Main", RTSPURL: "rtsp://10.0.0.1/a"}}}}, nil)
 	if len(skipped) > 0 {
 		t.Fatal(skipped)
 	}
 	if !strings.Contains(string(b), filepath.ToSlash(fresh)+"/%path") {
 		t.Fatal("recordPath does not use the recordings folder")
 	}
-	if _, err := NewManager(Settings{DataDir: data, RecordingsDir: mount + "x"}, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	// The manager no longer fails, nor makes the folder, when the folder
+	// is missing or unmarked (build step 4): it does not record there.
+	missing := mount + "x"
+	gone, err := NewManager(Settings{DataDir: data, RecordingsDir: missing}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewManager(Settings{DataDir: data, RecordingsDir: busy}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+	if _, err := os.Stat(missing); err == nil || gone.CheckRecordingsDisk() {
+		t.Fatalf("a missing recordings folder was made, or recorded into: %v", err)
+	}
+	unmarked, err := NewManager(Settings{DataDir: data, RecordingsDir: busy}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unmarked.CheckRecordingsDisk() {
 		t.Fatal("server recorded into an unmarked folder")
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/recordings"
 )
 
 // segmentIdle is how long a segment must go unchanged before the
@@ -221,7 +223,7 @@ func RemoveUnreadable(dir string, c UnreadableCheck) (UnreadableResult, error) {
 			return
 		}
 		for _, f := range files {
-			start, ok := segmentStart(f.Name())
+			start, ok := recordings.SegmentStart(f.Name())
 			if !ok || !f.Type().IsRegular() {
 				continue
 			}
@@ -257,7 +259,7 @@ func RemoveUnreadable(dir string, c UnreadableCheck) (UnreadableResult, error) {
 				scan(p, time.Time{})
 			}
 		case info.Mode().IsRegular():
-			start, ok := segmentStart(filepath.Base(p))
+			start, ok := recordings.SegmentStart(filepath.Base(p))
 			sub := filepath.Dir(p)
 			if ok && isStreamFolder(dir, sub) {
 				check(sub, filepath.Base(p), start, info.ModTime())
@@ -280,7 +282,7 @@ func RemoveUnreadable(dir string, c UnreadableCheck) (UnreadableResult, error) {
 		since = time.Time{}
 	}
 	for _, e := range entries {
-		if !e.IsDir() || !pathDir.MatchString(e.Name()) {
+		if !e.IsDir() || !recordings.IsStreamPath(e.Name()) {
 			continue
 		}
 		sub := filepath.Join(dir, e.Name())
@@ -302,7 +304,7 @@ func RemoveUnreadable(dir string, c UnreadableCheck) (UnreadableResult, error) {
 // which it leaves without one.
 func isStreamFolder(dir, folder string) bool {
 	name := filepath.Base(folder)
-	return pathDir.MatchString(name) && filepath.Join(dir, name) == filepath.Clean(folder)
+	return recordings.IsStreamPath(name) && filepath.Join(dir, name) == filepath.Clean(folder)
 }
 
 // UncheckedRecordings is what the storage guard could not read to check.
@@ -318,33 +320,25 @@ type UncheckedRecordings struct {
 
 // UncheckedRecordings returns the recordings the storage guard could not
 // read on its last pass, which it keeps (see RemoveUnreadable).
-func (m *Manager) UncheckedRecordings() UncheckedRecordings {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := UncheckedRecordings{Count: len(m.unchecked)}
-	for p, u := range m.unchecked {
-		if out.Since.IsZero() || u.since.Before(out.Since) || (u.since.Equal(out.Since) && p < out.First) {
-			out.First, out.Err, out.Since = p, u.err, u.since
-		}
-	}
-	return out
-}
+func (m *Manager) UncheckedRecordings() UncheckedRecordings { return m.up.uncheckedRecordings() }
 
 // NoteUncheckedForTests records path as a recording the storage guard
 // could not read since since, for other packages' tests.
 func (m *Manager) NoteUncheckedForTests(path string, err error, since time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.unchecked == nil {
-		m.unchecked = map[string]unchecked{}
-	}
-	m.unchecked[path] = unchecked{err: err, since: since}
+	m.up.note(path, err, since)
 }
 
 // SetAsideRecordings returns how many segments are in the recordings
 // folder's UnplayableFolder, and where that is.
 func (m *Manager) SetAsideRecordings() (int, string) {
 	aside := filepath.Join(m.RecordingsDir(), UnplayableFolder)
+	return countSetAside(m.RecordingsDir()), aside
+}
+
+// countSetAside counts the segments in the recordings folder dir's
+// UnplayableFolder.
+func countSetAside(dir string) int {
+	aside := filepath.Join(dir, UnplayableFolder)
 	subs, _ := os.ReadDir(aside)
 	n := 0
 	for _, s := range subs {
@@ -358,7 +352,7 @@ func (m *Manager) SetAsideRecordings() (int, string) {
 			}
 		}
 	}
-	return n, aside
+	return n
 }
 
 // unchecked is a recording the storage guard could not read.
@@ -367,81 +361,15 @@ type unchecked struct {
 	since time.Time
 }
 
-// removeUnreadable is the storage guard's unreadable check (see
-// RemoveUnreadable): it checks the segments that changed since the last
-// pass and have gone idle, and again those it could not read before. The
-// first pass after the server starts checks every segment. policy gives
-// the bookmarks, and so the incidents, that keep recordings: it is read
-// only when a segment turns out unplayable, and when it can't be read
-// every such segment is kept as if held.
+// removeUnreadable is the storage guard's unreadable check of the
+// Manager's one recordings folder (see upkeep.checkUnreadable): it checks
+// the segments that changed since the last pass and have gone idle, and
+// again those it could not read before. The first pass after the server
+// starts checks every segment.
 func (m *Manager) removeUnreadable(ctx context.Context, now time.Time, policy func(context.Context) (Retention, error)) {
 	if !m.CheckRecordingsDisk() {
 		return
 	}
-	idle := now.Add(-segmentIdle)
-	var keep *Retention
-	held := func(cam int64, start, end time.Time) bool {
-		if keep == nil {
-			r, err := policy(ctx)
-			if err != nil {
-				m.log.Warn("cannot read the bookmarks that keep recordings; unplayable recordings are moved aside, not deleted", "err", err)
-				return true
-			}
-			keep = &r
-		}
-		return keep.protected(cam, start, end)
-	}
-	m.mu.Lock()
-	retry := make([]string, 0, len(m.unchecked))
-	for p := range m.unchecked {
-		retry = append(retry, p)
-	}
-	m.mu.Unlock()
-	slices.Sort(retry)
-	res, err := RemoveUnreadable(m.RecordingsDir(), UnreadableCheck{Since: m.unreadableTo, Idle: idle, Retry: retry, Held: held})
-	if len(res.Removed) > 0 {
-		m.log.Warn("deleted recordings that MediaMTX could not play (cut off, or with no video in them), so they do not hide the recordings around them",
-			"files", len(res.Removed), "first", res.Removed[0])
-	}
-	if len(res.SetAside) > 0 {
-		m.log.Warn("moved recordings that MediaMTX could not play out of its folders: a bookmark or an incident keeps them, so they are not deleted",
-			"files", len(res.SetAside), "first", res.SetAside[0], "folder", filepath.Join(m.RecordingsDir(), UnplayableFolder))
-	}
-	if err != nil {
-		m.log.Warn("cannot move unplayable recordings aside; they are kept where they are", "err", err)
-	}
-	m.mu.Lock()
-	was := m.unchecked
-	m.unchecked = make(map[string]unchecked, len(res.Unchecked))
-	var fresh []string
-	for p, err := range res.Unchecked {
-		u, ok := was[p]
-		if !ok {
-			u.since = now
-			fresh = append(fresh, p)
-		}
-		u.err = err
-		m.unchecked[p] = u
-	}
-	// What the recorded-video server noted while this pass ran (see
-	// NoteSkipped) was not in retry, so the pass may not have looked at
-	// it: it is kept, with when it was found, for the next pass. The
-	// server tells of a file only once every 10 minutes.
-	for p, u := range was {
-		if _, ok := m.unchecked[p]; ok {
-			continue
-		}
-		if _, tried := slices.BinarySearch(retry, p); !tried {
-			m.unchecked[p] = u
-		}
-	}
-	m.mu.Unlock()
-	if len(fresh) > 0 {
-		slices.Sort(fresh)
-		m.log.Warn("cannot read recordings to check them; they are kept, and checked again on the next pass",
-			"files", len(fresh), "first", fresh[0], "err", res.Unchecked[fresh[0]])
-	}
-	// On: what could not be read is in m.unchecked and tried again, and
-	// every pass would otherwise read every recording again.
-	m.unreadableTo = idle
+	// Only the guard's goroutine uses unreadableTo.
+	m.unreadableTo = m.up.checkUnreadable(ctx, m.RecordingsDir(), m.unreadableTo, now, policy, m.log)
 }

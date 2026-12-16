@@ -97,9 +97,6 @@ func (f *RecordingsFolder) Lookup(_ context.Context, path string, _, _ time.Time
 // has stopped writing it: the newest segment of a stream has no video in
 // it for its first second. A folder that stopped answering ("stalled") is
 // not a fault of the file. A file deleted since it was listed is gone.
-//
-// It waits for the Manager's lock: call it in a goroutine of its own
-// from a request.
 func (m *Manager) NoteSkipped(sk recordings.Skipped) {
 	if sk.Reason != "open" || sk.File == "" || errors.Is(sk.Err, fs.ErrNotExist) {
 		return
@@ -110,15 +107,5 @@ func (m *Manager) NoteSkipped(sk recordings.Skipped) {
 	if !isStreamFolder(m.RecordingsDir(), filepath.Dir(file)) {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.unchecked == nil {
-		m.unchecked = map[string]unchecked{}
-	}
-	u, ok := m.unchecked[file]
-	if !ok {
-		u.since = time.Now()
-	}
-	u.err = sk.Err
-	m.unchecked[file] = u
+	m.up.note(file, sk.Err, time.Now())
 }

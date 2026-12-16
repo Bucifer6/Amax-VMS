@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -232,14 +233,29 @@ func q(s string) string {
 	return string(b)
 }
 
+// recordPath is MediaMTX's recordPath for recordings in the folder dir.
+func recordPath(dir string) string {
+	return filepath.ToSlash(dir) + "/%path/%Y-%m-%d_%H-%M-%S-%f%z"
+}
+
 // RenderConfig returns the MediaMTX configuration for the cameras.
 // Every viewer is checked by the server at set.AuthURL. A stream whose
 // address MediaMTX can't pull is left out, rather than failing the whole
 // file, so one bad camera doesn't stop every other camera's changes;
 // skipped says why, by camera ID.
-func RenderConfig(set Settings, cams []store.Camera) (cfg []byte, skipped map[int64]string) {
+//
+// homes gives the recording disk folder each recorded stream records
+// into, by path (section 7.1 of docs/product/recording-disks-design.md):
+// each gets a recordPath of its own, and a stream with none records
+// nowhere. Nil records every stream into set.RecordingsDir, as before
+// recording disks.
+func RenderConfig(set Settings, cams []store.Camera, homes map[string]string) (cfg []byte, skipped map[int64]string) {
 	set.defaults()
-	rec := filepath.ToSlash(set.RecordingsDir) + "/%path/%Y-%m-%d_%H-%M-%S-%f%z"
+	rec := recordPath(set.RecordingsDir)
+	if homes != nil {
+		// No recorded stream uses it: each has its own, or records nowhere.
+		rec = recordPath(filepath.Join(set.DataDir, "recordings"))
+	}
 	cert, key := filepath.ToSlash(set.CertFile), filepath.ToSlash(set.KeyFile)
 
 	var b bytes.Buffer
@@ -330,7 +346,21 @@ func RenderConfig(set Settings, cams []store.Camera) (cfg []byte, skipped map[in
 				w("    record: false")
 			} else {
 				w("    sourceOnDemand: false")
-				w("    record: %t", !set.noRecording && Recorded(c, role) && c.RecordingAt(clock()))
+				switch home, ok := homes[PathName(c.ID, role)]; {
+				case homes == nil:
+					w("    record: %t", !set.noRecording && Recorded(c, role) && c.RecordingAt(clock()))
+				case !ok && Recorded(c, role):
+					w("    # no recording disk can take this stream")
+					w("    record: false")
+				case !ok:
+					w("    record: false")
+				default:
+					// The homes are the planner's last pass: a stream the
+					// camera no longer records may still have one until the
+					// next.
+					w("    record: %t", Recorded(c, role) && c.RecordingAt(clock()))
+					w("    recordPath: %s", q(recordPath(home)))
+				}
 				if c.OnEvents() {
 					// Short segments, so that the video kept around events
 					// is not much more than the events need.
@@ -374,21 +404,34 @@ type Manager struct {
 	// proc is what Run knows of the MediaMTX process.
 	proc procState
 	// ownDir is true when the recordings folder is one of its own, which
-	// must hold RecordingsMarker; offlineSince is set while it doesn't.
+	// must hold RecordingsMarker; offlineSince is set while recordings
+	// can't be written to it. gated is true once the recording disks
+	// (Disks.OnRecordingsDown) say so; until then the marker is looked for
+	// here, as before recording disks.
 	ownDir       bool
 	offlineSince time.Time
-	// clock watches the wall clock between retention sweeps.
-	clock clockWatch
-	// early is, by camera, the end of the newest recording the storage
-	// guard deleted before its retention was up.
-	early map[int64]time.Time
+	gated        bool
+	// stopRun ends the MediaMTX process Run started last; restart is why
+	// Restart ended it, so Run starts it again at once.
+	stopRun context.CancelFunc
+	restart string
+	// homes is the folder each recorded stream records into, as the
+	// recording disks' planner last said (SetHomes); nil records every
+	// stream into the recordings folder, as before recording disks.
+	homes map[string]string
+	// onSync is told when the configuration changed; onRecorderError of
+	// each recorder error MediaMTX logs.
+	onSync          func()
+	onRecorderError func(path, msg string)
+	// up is what the storage guard and the retention sweep of the one
+	// recordings folder keep between passes (RunStorageGuard,
+	// RunRetention): the server runs those of the recording disks in
+	// Disks instead.
+	up upkeep
 	// unreadableTo is how far the storage guard has checked recordings for
 	// files MediaMTX cannot read (see removeUnreadable). Only the guard's
 	// goroutine uses it.
 	unreadableTo time.Time
-	// unchecked are the recordings the storage guard could not read on its
-	// last pass, by path (see removeUnreadable).
-	unchecked map[string]unchecked
 	// diskSpace reads free space; nil uses DiskSpace. Tests replace it.
 	diskSpace func(dir string) (Disk, error)
 }
@@ -589,19 +632,24 @@ func (m *Manager) withExtra(cams []store.Camera) []store.Camera {
 // reloading it (one second in v1.22, plus a margin).
 var reloadGap = 1500 * time.Millisecond
 
-// NewManager prepares the media and recordings folders.
+// NewManager prepares the media folder. It does not fail because of the
+// recordings folder: a recordings disk that is not connected, or has
+// lost its marker file, only stops recording until it is back (the
+// recording disks say so, see SetRecordingsDown), and the server starts
+// anyway. It makes no folder of its own for recordings, which could be
+// the empty mount point of a disk that is not connected; MediaMTX makes
+// each stream's folder as it records, and the recording disks make and
+// mark recordings in the data folder.
 func NewManager(set Settings, log *slog.Logger) (*Manager, error) {
 	own := set.RecordingsDir != ""
 	set.defaults()
 	if err := os.MkdirAll(filepath.Join(set.DataDir, "media"), 0o700); err != nil {
 		return nil, err
 	}
-	if own {
-		if err := PrepareRecordingsDir(set.RecordingsDir); err != nil {
-			return nil, err
+	if !own {
+		if err := os.MkdirAll(set.RecordingsDir, 0o700); err != nil {
+			log.Warn("cannot make the recordings folder in the data folder", "dir", set.RecordingsDir, "err", err)
 		}
-	} else if err := os.MkdirAll(set.RecordingsDir, 0o700); err != nil {
-		return nil, err
 	}
 	return &Manager{set: set, log: log, ownDir: own}, nil
 }
@@ -645,8 +693,8 @@ func (m *Manager) Sync(cams []store.Camera) error {
 func (m *Manager) syncLocked(cams []store.Camera) error {
 	m.cams = cams
 	set := m.set
-	set.noRecording = !m.offlineSince.IsZero()
-	cfg, skipped := RenderConfig(set, m.withExtra(cams))
+	set.noRecording = m.homes == nil && !m.offlineSince.IsZero()
+	cfg, skipped := RenderConfig(set, m.withExtra(cams), m.homes)
 	for id, why := range skipped {
 		if m.skipped[id] != why {
 			m.log.Warn("camera left out of live video and recording: its stream address can't be used", "camera", id, "err", why)
@@ -660,9 +708,52 @@ func (m *Manager) syncLocked(cams []store.Camera) error {
 		return err
 	}
 	m.written = cfg
-	m.makeRecordingFolders(cams)
 	m.log.Info("media configuration updated", "streams", len(Paths(cams)))
+	if m.onSync != nil {
+		// Cameras, schedules or Record now changed: the recording disks'
+		// planner gives new streams a disk (it only signals here).
+		m.onSync()
+	}
 	return nil
+}
+
+// SetHomes makes each recorded stream record into the folder homes gives
+// it, by path, and a stream with none record nowhere (section 7.1 of
+// docs/product/recording-disks-design.md). The recording disks' planner
+// calls it with the homes it committed to the database, without holding
+// its own lock. From then on the recordings folder's own state no longer
+// switches every camera's recording off (SetRecordingsDown): each stream
+// records while its disk can take it. Nil goes back to recording every
+// stream into the recordings folder.
+func (m *Manager) SetHomes(homes map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if homes == nil && m.homes == nil {
+		return
+	}
+	m.homes = maps.Clone(homes)
+	if m.cams != nil {
+		if err := m.syncLocked(m.cams); err != nil {
+			m.log.Error("cannot update the media configuration", "err", err)
+		}
+	}
+}
+
+// OnSync has f called whenever the configuration changes (a camera, a
+// schedule or Record now), so the recording disks' planner gives new
+// streams a disk at once. f must not block.
+func (m *Manager) OnSync(f func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onSync = f
+}
+
+// OnRecorderError has f told of each error MediaMTX's recorder logs for
+// a path (section 4.3 of docs/product/recording-disks-design.md).
+func (m *Manager) OnRecorderError(f func(path, msg string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onRecorderError = f
 }
 
 // Skipped lists the cameras left out of live video and recording because
@@ -677,16 +768,23 @@ func (m *Manager) Skipped() map[int64]string {
 	return out
 }
 
-// CheckRecordingsDisk looks for RecordingsMarker in a recordings folder
-// of its own. A disk that drops out (a USB, iSCSI or network disk that
-// unmounts) leaves an empty folder where it was mounted; recording on
-// into it would fill the system disk and hide the video under the disk
-// once it is back. So while the marker is missing every camera's
-// recording is switched off, and switched on again when it is back. It
-// reports whether recordings can be written.
+// CheckRecordingsDisk reports whether recordings can be written to the
+// recordings folder. Once the recording disks tell the manager
+// (SetRecordingsDown), it is what they last said: their probes check the
+// folder, its marker file and a small write every 10 seconds. Until then
+// it looks for RecordingsMarker in a recordings folder of its own, as
+// before recording disks. A disk that drops out (a USB, iSCSI or network
+// disk that unmounts) leaves an empty folder where it was mounted;
+// recording on into it would fill the system disk and hide the video
+// under the disk once it is back. So while the marker is missing every
+// camera's recording is switched off, and switched on again when it is
+// back.
 func (m *Manager) CheckRecordingsDisk() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.gated {
+		return m.offlineSince.IsZero()
+	}
 	if !m.ownDir {
 		return true
 	}
@@ -710,6 +808,31 @@ func (m *Manager) CheckRecordingsDisk() bool {
 	return online
 }
 
+// SetRecordingsDown is told by the recording disks (Disks.OnRecordingsDown)
+// since when the recordings folder can't take recordings: it is not
+// connected, has lost its marker file, is read-only, fails, does not
+// answer or the server may not write to it. Zero means it can again.
+// While it can't, every camera's recording is switched off.
+func (m *Manager) SetRecordingsDown(since time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gated = true
+	if since.IsZero() == m.offlineSince.IsZero() {
+		return
+	}
+	if since.IsZero() {
+		m.log.Info("the recordings disk works again; recording again", "dir", m.set.RecordingsDir)
+	} else {
+		m.log.Error("the recordings disk can't take recordings; recording stopped until it can", "dir", m.set.RecordingsDir)
+	}
+	m.offlineSince = since
+	if m.cams != nil {
+		if err := m.syncLocked(m.cams); err != nil {
+			m.log.Error("cannot update the media configuration", "err", err)
+		}
+	}
+}
+
 // RecordingsOffline reports since when the recordings disk has not been
 // connected; zero while it is (or the recordings are on the data disk).
 func (m *Manager) RecordingsOffline() time.Time {
@@ -730,26 +853,6 @@ func replaceFile(tmp, path string) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return err
-}
-
-// makeRecordingFolders creates each recorded stream's folder, so that the
-// app's recording timeline gets an empty list for a camera that has not
-// finished its first segment, rather than an error. Call with m.mu held.
-func (m *Manager) makeRecordingFolders(cams []store.Camera) {
-	set := m.set
-	set.defaults()
-	if _, err := os.Stat(set.RecordingsDir); err != nil || !m.offlineSince.IsZero() {
-		return // a disk that is not connected: don't make folders where it mounts
-	}
-	for _, p := range Paths(cams) {
-		if p.Role == "web" {
-			continue
-		}
-		dir := filepath.Join(set.RecordingsDir, p.Path)
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			m.log.Warn("cannot create recording folder", "dir", dir, "err", err)
-		}
-	}
 }
 
 // write replaces the file. MediaMTX ignores changes that come within a
@@ -803,6 +906,19 @@ func (m *Manager) Run(ctx context.Context) error {
 			m.mu.Unlock()
 			return nil
 		}
+		m.mu.Lock()
+		why := m.restart
+		m.restart = ""
+		if why != "" {
+			m.proc.running = false
+		}
+		m.mu.Unlock()
+		if why != "" {
+			// Restart stopped it on purpose: start it again at once, and
+			// don't count it as stopping by itself.
+			m.log.Info("media server stopped to start again", "reason", why)
+			continue
+		}
 		m.exited(time.Now(), err)
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
@@ -819,7 +935,36 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 }
 
+// Restart stops the MediaMTX process Run started, which Run then starts
+// again at once (section 7.2 of docs/product/recording-disks-design.md):
+// for a process stuck on a recording disk that stopped answering. reason
+// is logged. It reports whether a process was running to stop.
+func (m *Manager) Restart(reason string) bool {
+	m.mu.Lock()
+	stop := m.stopRun
+	if stop != nil {
+		m.restart = reason
+	}
+	m.mu.Unlock()
+	if stop == nil {
+		return false
+	}
+	m.log.Warn("restarting the media server", "reason", reason)
+	stop()
+	return true
+}
+
 func (m *Manager) runOnce(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m.mu.Lock()
+	m.stopRun = cancel
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.stopRun = nil
+		m.mu.Unlock()
+	}()
 	cmd := exec.CommandContext(ctx, m.set.Binary, m.ConfigPath())
 	cmd.Dir = filepath.Join(m.set.DataDir, "media")
 	out, err := cmd.StdoutPipe()
@@ -832,7 +977,18 @@ func (m *Manager) runOnce(ctx context.Context) error {
 	}
 	m.started(time.Now())
 	m.log.Info("media server started", "pid", cmd.Process.Pid)
-	logLines(out, func(line string) { m.log.Info("mediamtx", "msg", redact(line)) }, m.log)
+	m.mu.Lock()
+	onErr := m.onRecorderError
+	m.mu.Unlock()
+	logLines(out, func(line string) {
+		m.log.Info("mediamtx", "msg", redact(line))
+		if onErr == nil {
+			return
+		}
+		if path, msg, ok := RecorderError(line); ok {
+			onErr(path, redact(msg))
+		}
+	}, m.log)
 	return cmd.Wait()
 }
 

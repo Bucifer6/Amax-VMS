@@ -228,6 +228,36 @@ abstract interface class VmsSource {
   Future<Alarm> acknowledge(int alarmId);
 }
 
+/// The kinds and sources of alarm seen, such as a camera's own "Day
+/// activity" rule. Servers up to 0.20 have none and throw [NotOnServer]
+/// (see [olderServer]).
+abstract interface class AlarmNameSource {
+  /// Each kind and source of alarm that started between [after] and
+  /// [before] (the server's last 30 days when [after] is null), on
+  /// [cameraId] or on every camera the user may see, most alarms first.
+  Future<List<AlarmName>> alarmNames({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+  });
+}
+
+/// A camera's pixel motion tried with draft settings on its own
+/// pictures, before they are saved (admins). Servers up to 0.20 have none
+/// and throw [NotOnServer] (see [olderServer]).
+abstract interface class MotionPreviewSource {
+  /// Starts a preview on [cameraId] with [draft], in place of any running
+  /// there. It stops by itself after 2 minutes.
+  Future<MotionLevel> startMotionPreview(int cameraId, Analytics draft);
+
+  /// What the camera's preview saw in its latest picture. An
+  /// [ApiException] with status 404 when it has none.
+  Future<MotionLevel> motionPreview(int cameraId);
+
+  /// Stops the camera's preview.
+  Future<void> stopMotionPreview(int cameraId);
+}
+
 /// The analytics' outlines over live video. Servers before 0.19 have none.
 abstract interface class LiveBoxSource {
   /// The latest outlines of each camera the user may see, by camera.
@@ -997,7 +1027,9 @@ class ApiClient
         EventPrefsSource,
         ActivitySource,
         AlarmPictureSource,
-        LiveBoxSource {
+        LiveBoxSource,
+        AlarmNameSource,
+        MotionPreviewSource {
   ApiClient(this.base, {this.pinnedFingerprint, this.tunnel})
     : tlsContext = pinnedFingerprint != null || tunnel != null
           // No trusted roots: every certificate goes to [trusts].
@@ -2123,6 +2155,60 @@ class ApiClient
     return [
       for (final a in (j['alarms'] as List? ?? const []))
         Alarm.fromJson(a as Map<String, dynamic>),
+    ];
+  }
+
+  @override
+  Future<MotionLevel> startMotionPreview(int cameraId, Analytics draft) async =>
+      MotionLevel.fromJson(
+        await _request(
+          'POST',
+          '/api/v1/cameras/$cameraId/motion/preview',
+          body: draft.toJson(),
+        ) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<MotionLevel> motionPreview(int cameraId) async => MotionLevel.fromJson(
+    await _request('GET', '/api/v1/cameras/$cameraId/motion/preview')
+        as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> stopMotionPreview(int cameraId) =>
+      _request('DELETE', '/api/v1/cameras/$cameraId/motion/preview');
+
+  @override
+  Future<List<AlarmName>> alarmNames({
+    int? cameraId,
+    DateTime? after,
+    DateTime? before,
+  }) async {
+    final q = {
+      if (cameraId != null) 'camera': '$cameraId',
+      if (after != null) 'after': after.toUtc().toIso8601String(),
+      if (before != null) 'before': before.toUtc().toIso8601String(),
+    };
+    final Object? j;
+    try {
+      j = await _request(
+        'GET',
+        Uri(
+          path: '/api/v1/alarms/names',
+          queryParameters: q.isEmpty ? null : q,
+        ).toString(),
+      );
+    } on ApiException catch (e) {
+      // Servers 0.19 and 0.20 read "names" as an alarm id.
+      if (e.statusCode == 400 && e.message == 'invalid alarm id') {
+        throw NotOnServer(404, e.message);
+      }
+      rethrow;
+    }
+    if (j is! Map) return const [];
+    return [
+      for (final n in (j['names'] as List? ?? const []))
+        AlarmName.fromJson((n as Map).cast<String, dynamic>()),
     ];
   }
 

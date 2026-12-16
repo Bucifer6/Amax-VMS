@@ -80,7 +80,7 @@ func TestRenderConfigShortSegmentsOnMotion(t *testing.T) {
 		{ID: 1, RecordMode: store.RecordMotion, Streams: []store.Stream{{Width: 1920, Height: 1080, Encoding: "H264", RTSPURL: "rtsp://10.0.0.5/a"}}},
 		{ID: 2, Streams: []store.Stream{{Width: 1920, Height: 1080, Encoding: "H264", RTSPURL: "rtsp://10.0.0.6/a"}}},
 	}
-	b, skipped := RenderConfig(Settings{DataDir: t.TempDir()}, cams)
+	b, skipped := RenderConfig(Settings{DataDir: t.TempDir()}, cams, nil)
 	if len(skipped) > 0 {
 		t.Fatal(skipped)
 	}

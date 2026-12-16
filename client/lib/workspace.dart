@@ -282,11 +282,15 @@ VmsActions workspaceActions(Workspace ws) {
           : Analytics(
               motion: a.motion,
               sensitivity: a.sensitivity,
+              motionSeconds: a.motionSeconds,
+              detectSensitivity: a.detectSensitivity,
+              threshold: a.threshold,
               objects: a.objects,
               targets: a.targets,
-              // Zones and rules are drawn on each camera's own picture,
-              // so each keeps its own.
+              // Zones, areas to ignore and rules are drawn on each
+              // camera's own picture, so each keeps its own.
               zones: other?.analytics?.zones ?? const [],
+              ignoreZones: other?.analytics?.ignoreZones ?? const [],
               rules: other?.analytics?.rules ?? const [],
             ),
     );

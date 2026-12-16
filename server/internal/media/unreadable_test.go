@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Bucifer6/amax-vms/server/internal/recordings"
 )
 
 // testdata/segment.mp4 is a segment MediaMTX v1.22.1 recorded from a
@@ -316,7 +318,7 @@ func TestRemoveUnreadableSetsAsideHeldSegments(t *testing.T) {
 	if b, err := os.ReadFile(aside); err != nil || string(b) != "cut off" {
 		t.Errorf("the held segment is not kept aside: %q %v", b, err)
 	}
-	if pathDir.MatchString(UnplayableFolder) {
+	if recordings.IsStreamPath(UnplayableFolder) {
 		t.Error("the folder for unplayable recordings is named like a camera's")
 	}
 }

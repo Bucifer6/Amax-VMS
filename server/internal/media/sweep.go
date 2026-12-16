@@ -6,11 +6,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/recordings"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
@@ -19,13 +19,6 @@ import (
 // for removed cameras, cameras that keep only the recording around their
 // events after a while, and bookmarks, which keep the recording they mark
 // until they are removed.
-
-var (
-	pathDir = regexp.MustCompile(`^cam\d+_(hi|lo)$`)
-	// Segments written before v0.16 have no time zone in their name.
-	// MediaMTX writes Z for UTC, not +0000.
-	segmentFile = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d+([+-]\d{4}|Z)?\.mp4$`)
-)
 
 // Retention says how long recordings are kept.
 type Retention struct {
@@ -155,7 +148,7 @@ func ApplyRetention(dir string, r Retention, now time.Time) (int, error) {
 	deleted := 0
 	var firstErr error
 	for _, e := range entries {
-		if !e.IsDir() || !pathDir.MatchString(e.Name()) {
+		if !e.IsDir() || !recordings.IsStreamPath(e.Name()) {
 			continue
 		}
 		cam := pathCamera(e.Name())
@@ -170,7 +163,7 @@ func ApplyRetention(dir string, r Retention, now time.Time) (int, error) {
 		}
 		left := 0
 		for _, f := range files {
-			start, ok := segmentStart(f.Name())
+			start, ok := recordings.SegmentStart(f.Name())
 			info, err := f.Info()
 			if !ok || err != nil || !f.Type().IsRegular() {
 				left++
@@ -241,17 +234,7 @@ func sinceStart() func() time.Duration {
 // sweep applies retention once, at wall clock time now; mono is the time
 // since sweeping began, on a clock that never jumps.
 func (m *Manager) sweep(ctx context.Context, policy func(context.Context) (Retention, error), now time.Time, mono time.Duration) {
-	m.mu.Lock()
-	jumped := m.clock.observe(now, mono)
-	paused, shift := m.clock.paused()
-	m.mu.Unlock()
-	if jumped {
-		if paused {
-			m.log.Error("the clock jumped forward; old recordings are not deleted until it is set right or the server restarts", "by", shift)
-		} else {
-			m.log.Warn("the clock is back; deleting old recordings again")
-		}
-	}
+	paused := m.up.observeClock(now, mono, m.log)
 	if paused || !m.RecordingsOffline().IsZero() {
 		return
 	}
@@ -358,15 +341,7 @@ type ClockJump struct {
 
 // RetentionPaused says whether deleting old recordings is paused because
 // the clock jumped forward.
-func (m *Manager) RetentionPaused() ClockJump {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p, by := m.clock.paused()
-	if !p {
-		return ClockJump{}
-	}
-	return ClockJump{Paused: true, By: by, Since: m.clock.since}
-}
+func (m *Manager) RetentionPaused() ClockJump { return m.up.retentionPaused() }
 
 // AcceptClock is an admin saying the server's clock is right after it
 // jumped forward, as when it had been wrong for a long time and was set
@@ -374,13 +349,4 @@ func (m *Manager) RetentionPaused() ClockJump {
 // deletes old recordings past their retention at the new time. It
 // returns how far the clock had jumped, and false when deleting was not
 // paused (nothing is changed then). It is safe while retention runs.
-func (m *Manager) AcceptClock() (time.Duration, bool) {
-	m.mu.Lock()
-	paused, by := m.clock.accept()
-	m.mu.Unlock()
-	if !paused {
-		return 0, false
-	}
-	m.log.Warn("the new time is taken as right; deleting old recordings again", "jumped", by)
-	return by, true
-}
+func (m *Manager) AcceptClock() (time.Duration, bool) { return m.up.acceptClock(m.log) }

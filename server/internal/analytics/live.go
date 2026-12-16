@@ -19,18 +19,40 @@ type LiveBox struct {
 type LiveFrame struct {
 	At    time.Time `json:"at"`
 	Boxes []LiveBox `json:"boxes"`
+	// Motion is the camera's pixel motion in its latest picture; nil
+	// when not known.
+	Motion *LiveMotion `json:"motion,omitempty"`
+}
+
+// LiveMotion is how much of a camera's picture changed in its latest
+// picture, against how much must change for motion.
+type LiveMotion struct {
+	// Level is the share of the watched picture that changed, 0 to 1;
+	// Need the share that must. See Motion.Level and Motion.Need.
+	Level float64 `json:"level"`
+	Need  float64 `json:"need"`
+	// Active is whether motion is going on.
+	Active bool `json:"active"`
+}
+
+// liveEntry keeps a camera's outlines and motion, each with its time, as
+// outlines can stay while pictures are skipped and motion can't.
+type liveEntry struct {
+	boxesAt, motionAt time.Time
+	boxes             []LiveBox
+	motion            *LiveMotion
 }
 
 // Live keeps the latest analytics outlines of each camera for a short
-// while, so apps can draw them over live video. It is memory only:
-// nothing here is recorded.
+// while, so apps can draw them over live video, with each camera's
+// motion level. It is memory only: nothing here is recorded.
 type Live struct {
 	// Keep is how long a frame's outlines stay; default 3 s.
 	Keep time.Duration
 	Now  func() time.Time
 
 	mu     sync.Mutex
-	frames map[int64]LiveFrame
+	frames map[int64]liveEntry
 }
 
 func (l *Live) now() time.Time {
@@ -49,23 +71,49 @@ func (l *Live) keep() time.Duration {
 
 // Put records a camera's latest outlines; none clears them.
 func (l *Live) Put(cam int64, boxes []LiveBox) {
+	l.change(cam, func(e *liveEntry, now time.Time) {
+		e.boxes, e.boxesAt = boxes, now
+	})
+}
+
+// PutMotion records a camera's latest motion level; nil clears it.
+func (l *Live) PutMotion(cam int64, m *LiveMotion) {
+	l.change(cam, func(e *liveEntry, now time.Time) {
+		e.motion, e.motionAt = m, now
+	})
+}
+
+// Clear forgets a camera's outlines and motion.
+func (l *Live) Clear(cam int64) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.frames, cam)
+}
+
+func (l *Live) change(cam int64, f func(e *liveEntry, now time.Time)) {
 	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.frames == nil {
-		l.frames = map[int64]LiveFrame{}
+		l.frames = map[int64]liveEntry{}
 	}
-	if len(boxes) == 0 {
+	e := l.frames[cam]
+	f(&e, l.now().UTC())
+	if len(e.boxes) == 0 && e.motion == nil {
 		delete(l.frames, cam)
 		return
 	}
-	l.frames[cam] = LiveFrame{At: l.now().UTC(), Boxes: boxes}
+	l.frames[cam] = e
 }
 
-// Frames returns the recent outlines of the cameras allow accepts (all
-// cameras when allow is nil), by camera.
+// Frames returns the recent outlines and motion of the cameras allow
+// accepts (all cameras when allow is nil), by camera. A camera with
+// motion but no outlines has a frame with no boxes.
 func (l *Live) Frames(allow func(cam int64) bool) map[int64]LiveFrame {
 	out := map[int64]LiveFrame{}
 	if l == nil {
@@ -74,14 +122,26 @@ func (l *Live) Frames(allow func(cam int64) bool) map[int64]LiveFrame {
 	cut := l.now().Add(-l.keep())
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for cam, f := range l.frames {
-		if f.At.Before(cut) {
+	for cam, e := range l.frames {
+		if len(e.boxes) > 0 && e.boxesAt.Before(cut) {
+			e.boxes = nil
+		}
+		if e.motion != nil && e.motionAt.Before(cut) {
+			e.motion = nil
+		}
+		if len(e.boxes) == 0 && e.motion == nil {
 			delete(l.frames, cam)
 			continue
 		}
-		if allow == nil || allow(cam) {
-			out[cam] = f
+		l.frames[cam] = e
+		if allow != nil && !allow(cam) {
+			continue
 		}
+		f := LiveFrame{At: e.boxesAt, Boxes: e.boxes, Motion: e.motion}
+		if len(e.boxes) == 0 {
+			f.At, f.Boxes = e.motionAt, []LiveBox{}
+		}
+		out[cam] = f
 	}
 	return out
 }

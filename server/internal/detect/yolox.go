@@ -12,6 +12,7 @@ import (
 
 	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
+	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
 
 // The YOLOX-nano model (Apache License 2.0, Megvii), trained on COCO,
@@ -48,7 +49,9 @@ var reported = map[int]bool{0: true, 1: true, 2: true, 3: true, 5: true, 7: true
 
 // YOLOX finds people and vehicles. It is safe for concurrent use.
 type YOLOX struct {
-	// MinScore is the lowest confidence reported; default 0.45.
+	// MinScore is the lowest confidence reported; default
+	// store.LowestDetectFloor (0.30). The analytics drop what is under
+	// each camera's own floor after detection (store.Analytics.Floor).
 	MinScore float64
 	// Engine says what runs the model: "onnxruntime 1.23.2 (cpu)" or
 	// "built-in".
@@ -179,7 +182,7 @@ func (y *YOLOX) Detect(ctx context.Context, img image.Image) ([]analytics.Detect
 	}
 	minScore := y.MinScore
 	if minScore == 0 {
-		minScore = 0.45
+		minScore = store.LowestDetectFloor
 	}
 	b := img.Bounds()
 	return y.decode(raw.f, raw.shape[1], scale, float64(b.Dx()), float64(b.Dy()), minScore), nil

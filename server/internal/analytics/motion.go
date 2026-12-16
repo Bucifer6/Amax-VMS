@@ -6,6 +6,7 @@ package analytics
 import (
 	"image"
 	"math"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -18,30 +19,81 @@ const gridWidth = 96
 // background, on a coarse grey grid, inside the zones.
 type Motion struct {
 	Sensitivity int
-	Zones       []store.Zone
+	// Threshold is how much of the zones must change, 1 to 10; 0 follows
+	// Sensitivity. See store.MotionArea.
+	Threshold int
+	Zones     []store.Zone
+	// Ignore are areas to ignore, even inside a zone.
+	Ignore []store.Zone
 	// Start is how many changed frames in a row start motion; Hold how many
-	// still frames end it. Defaults 2 and 5.
+	// still frames end it. Defaults 2 and 5. See StartFrames.
 	Start, Hold int
 
 	w, h      int
 	bg        []float32
 	mask      []bool
 	maskCells int
+	// lookMask is the zones without the areas to ignore taken out, where
+	// movement makes the server look for people and vehicles: areas to
+	// ignore are for pixel motion only, and the analytics rules keep
+	// their own areas. It is mask when there are no areas to ignore.
+	lookMask  []bool
+	lookCells int
 	on        bool
-	hits      int
-	misses    int
+	// seen is on and off like on, but starts after the default start and
+	// counts movement in lookMask, so people and vehicles are looked for
+	// while a longer Start runs, and in areas to ignore.
+	seen   bool
+	hits   int
+	misses int
+	// lookHits and lookMisses are hits and misses in lookMask.
+	lookHits, lookMisses int
 	// Box is the area that changed in the last frame, as fractions of the
 	// picture: x0, y0, x1, y1.
 	Box [4]float64
+	// Level is the share of the watched cells (in a zone, or anywhere
+	// without zones, and in no area to ignore) that changed in the last
+	// frame, 0 to 1. A frame where most of the picture changed at once,
+	// which is light rather than movement, counts as 0.
+	Level float64
+	// Need is the share of the watched cells that must change for the
+	// frame to count as moving: the threshold, but at least 2 cells.
+	Need float64
+}
+
+// NewMotion is pixel motion with a camera's settings, on pictures
+// interval apart.
+func NewMotion(a store.Analytics, interval time.Duration) *Motion {
+	return &Motion{Sensitivity: a.Sensitivity, Threshold: a.Threshold, Zones: a.Zones, Ignore: a.IgnoreZones, Start: StartFrames(a.MotionSeconds, interval)}
+}
+
+// defaultStart is how many changed frames in a row start motion when
+// Start is 0.
+const defaultStart = 2
+
+// StartFrames is Motion.Start for movement that must last seconds, with
+// pictures interval apart: the seconds divided by the interval, rounded
+// up. 0 seconds keeps the default of 2 pictures in a row.
+func StartFrames(seconds int, interval time.Duration) int {
+	if seconds <= 0 || interval <= 0 {
+		return 0
+	}
+	d := time.Duration(seconds) * time.Second
+	return max(1, int((d+interval-1)/interval))
+}
+
+func (m *Motion) start() int {
+	if m.Start <= 0 {
+		return defaultStart
+	}
+	return m.Start
 }
 
 // thresholds returns the grey difference a cell must change by, and the
-// share of the zone cells that must change, for a sensitivity.
-func thresholds(s int) (pixel float32, area float64) {
-	if s < 1 || s > 10 {
-		s = 5
-	}
-	return float32(45 - 3*s), 0.0015 * float64(11-s)
+// share of the zone cells that must change, for a sensitivity and
+// threshold.
+func thresholds(s, t int) (pixel float32, area float64) {
+	return store.MotionPixel(s), store.MotionArea(s, t)
 }
 
 // Feed takes the next frame and reports whether there is motion now.
@@ -56,13 +108,17 @@ func (m *Motion) Feed(img image.Image) bool {
 	if w != m.w || h != m.h {
 		m.reset(w, h)
 	}
+	pixel, area := thresholds(m.Sensitivity, m.Threshold)
+	m.Need = area
+	if m.maskCells > 0 {
+		m.Need = max(area, 2/float64(m.maskCells))
+	}
 	cells := grey(img, w, h)
 	if m.bg == nil {
 		m.bg = cells
 		return m.on
 	}
-	pixel, area := thresholds(m.Sensitivity)
-	changed, changedAll := 0, 0
+	changed, changedAll, changedLook := 0, 0, 0
 	x0, y0, x1, y1 := w, h, -1, -1
 	for i, v := range cells {
 		d := v - m.bg[i]
@@ -72,6 +128,9 @@ func (m *Motion) Feed(img image.Image) bool {
 		moved := d > pixel
 		if moved {
 			changedAll++
+			if m.lookMask[i] {
+				changedLook++
+			}
 			if m.mask[i] {
 				changed++
 				x, y := i%w, i/w
@@ -90,8 +149,13 @@ func (m *Motion) Feed(img image.Image) bool {
 	// on, the IR filter switching, a cloud. Start again from this frame.
 	if float64(changedAll) > 0.6*float64(len(cells)) {
 		copy(m.bg, cells)
-		m.hits = 0
+		m.hits, m.lookHits = 0, 0
+		m.Level = 0
 		return m.on
+	}
+	m.Level = 0
+	if m.maskCells > 0 {
+		m.Level = float64(changed) / float64(m.maskCells)
 	}
 	if m.maskCells > 0 && float64(changed) >= area*float64(m.maskCells) && changed >= 2 {
 		m.hits++
@@ -101,10 +165,14 @@ func (m *Motion) Feed(img image.Image) bool {
 		m.hits = 0
 		m.misses++
 	}
-	start, hold := m.Start, m.Hold
-	if start <= 0 {
-		start = 2
+	if m.lookCells > 0 && float64(changedLook) >= area*float64(m.lookCells) && changedLook >= 2 {
+		m.lookHits++
+		m.lookMisses = 0
+	} else {
+		m.lookHits = 0
+		m.lookMisses++
 	}
+	start, hold := m.start(), m.Hold
 	if hold <= 0 {
 		hold = 5
 	}
@@ -113,31 +181,52 @@ func (m *Motion) Feed(img image.Image) bool {
 	} else if m.on && m.misses >= hold {
 		m.on = false
 	}
+	if !m.seen && m.lookHits >= min(start, defaultStart) {
+		m.seen = true
+	} else if m.seen && m.lookMisses >= hold {
+		m.seen = false
+	}
 	return m.on
 }
 
 // Active reports whether motion is going on.
 func (m *Motion) Active() bool { return m.on }
 
+// Moving reports whether something has moved long enough to look for
+// people and vehicles: motion is on, or motion would be on with the
+// default start. It comes on after the default start's changed frames in
+// a row and, like motion, stays on until Hold still frames, even while a
+// longer Start has not yet passed. So a camera whose movement must last
+// 10 seconds still sees a person who walks through in 5, or who stops
+// now and then. Movement in an area to ignore counts here, as it does
+// not for Active, so a rule whose area lies in one still sees people.
+// With the default Start and no areas to ignore it is the same as
+// Active.
+func (m *Motion) Moving() bool { return m.on || m.seen }
+
 func (m *Motion) reset(w, h int) {
 	m.w, m.h, m.bg = w, h, nil
-	m.mask = make([]bool, w*h)
-	m.maskCells = 0
-	for i := range m.mask {
+	m.mask, m.maskCells = mask(w, h, m.Zones, m.Ignore)
+	m.lookMask, m.lookCells = m.mask, m.maskCells
+	if len(m.Ignore) > 0 {
+		m.lookMask, m.lookCells = mask(w, h, m.Zones, nil)
+	}
+}
+
+// mask marks the cells of a w by h grid that are watched, and counts
+// them.
+func mask(w, h int, zones, ignore []store.Zone) ([]bool, int) {
+	out := make([]bool, w*h)
+	n := 0
+	for i := range out {
 		x := (float64(i%w) + 0.5) / float64(w)
 		y := (float64(i/w) + 0.5) / float64(h)
-		in := len(m.Zones) == 0
-		for _, z := range m.Zones {
-			if z.Contains(x, y) {
-				in = true
-				break
-			}
-		}
-		m.mask[i] = in
-		if in {
-			m.maskCells++
+		if store.Watches(zones, ignore, x, y) {
+			out[i] = true
+			n++
 		}
 	}
+	return out, n
 }
 
 // grey shrinks a frame to w by h cells of average brightness, sampling up

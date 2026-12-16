@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func TestSelectStreams(t *testing.T) {
 }
 
 func TestRenderConfig(t *testing.T) {
-	cfg, skipped := RenderConfig(Settings{DataDir: "/var/amax", CertFile: "/var/amax/server.crt", KeyFile: "/var/amax/server.key", AuthURL: "http://127.0.0.1:7444/media-auth"}, cams())
+	cfg, skipped := RenderConfig(Settings{DataDir: "/var/amax", CertFile: "/var/amax/server.crt", KeyFile: "/var/amax/server.key", AuthURL: "http://127.0.0.1:7444/media-auth"}, cams(), nil)
 	if len(skipped) > 0 {
 		t.Fatal(skipped)
 	}
@@ -80,7 +81,7 @@ func TestRenderConfig(t *testing.T) {
 func TestRenderConfigSkipsAnUnusableStream(t *testing.T) {
 	c := append(cams(), store.Camera{ID: 9, Streams: []store.Stream{{RTSPURL: "http://10.0.0.9/stream"}}},
 		store.Camera{ID: 10, Streams: []store.Stream{{RTSPURL: "rtsp://%zz"}}})
-	cfg, skipped := RenderConfig(Settings{}, c)
+	cfg, skipped := RenderConfig(Settings{}, c, nil)
 	if len(skipped) != 2 || !strings.Contains(skipped[9], "rtsp://") || skipped[10] == "" {
 		t.Fatalf("skipped = %v", skipped)
 	}
@@ -311,7 +312,7 @@ func TestSelectStreamsForLiveVideo(t *testing.T) {
 		t.Errorf("avigilon: %+v", sel)
 	}
 
-	cfg, skipped := RenderConfig(Settings{DataDir: "/d", CertFile: "/c", KeyFile: "/k", AuthURL: "http://x"}, []store.Camera{axis})
+	cfg, skipped := RenderConfig(Settings{DataDir: "/d", CertFile: "/c", KeyFile: "/k", AuthURL: "http://x"}, []store.Camera{axis}, nil)
 	if len(skipped) > 0 {
 		t.Fatal(skipped)
 	}
@@ -332,7 +333,7 @@ func TestRenderConfigRecordSchedule(t *testing.T) {
 		RecordSchedule: &store.RuleSchedule{From: "18:00", To: "06:00"}}}
 	recording := func(at string) bool {
 		clock = func() time.Time { tm, _ := time.Parse("15:04", at); return tm }
-		cfg, skipped := RenderConfig(Settings{}, cam)
+		cfg, skipped := RenderConfig(Settings{}, cam, nil)
 		if len(skipped) > 0 {
 			t.Fatal(skipped)
 		}
@@ -349,7 +350,7 @@ func TestRenderConfigRecordSchedule(t *testing.T) {
 
 func TestRenderConfigICEServers(t *testing.T) {
 	set := Settings{DataDir: "/data", AuthURL: "http://127.0.0.1:1/media-auth"}
-	cfg, skipped := RenderConfig(set, nil)
+	cfg, skipped := RenderConfig(set, nil, nil)
 	if len(skipped) > 0 {
 		t.Fatal(skipped)
 	}
@@ -357,7 +358,7 @@ func TestRenderConfigICEServers(t *testing.T) {
 		t.Error("ICE servers without a relay")
 	}
 	set.ICEServers = []string{"stun:relay.example.com:3478"}
-	cfg, _ = RenderConfig(set, nil)
+	cfg, _ = RenderConfig(set, nil, nil)
 	if !strings.Contains(string(cfg), "webrtcICEServers2:\n  - url: \"stun:relay.example.com:3478\"\n") {
 		t.Errorf("config:\n%s", cfg)
 	}
@@ -471,7 +472,7 @@ func TestRenderConfigPinsRTSPSAndCapsReaders(t *testing.T) {
 		{Width: 3840, Height: 2160, RTSPURL: "rtsps://10.0.0.7:322/axis-media/media.amp", TLSFingerprint: "ab12"},
 		{Width: 640, Height: 360, RTSPURL: "rtsp://10.0.0.7/low", TLSFingerprint: "ignored"},
 	}}}
-	cfg, skipped := RenderConfig(Settings{DataDir: "/d", MaxReaders: 25}, c)
+	cfg, skipped := RenderConfig(Settings{DataDir: "/d", MaxReaders: 25}, c, nil)
 	if len(skipped) > 0 {
 		t.Fatal(skipped)
 	}
@@ -485,7 +486,7 @@ func TestRenderConfigPinsRTSPSAndCapsReaders(t *testing.T) {
 	if !strings.Contains(s, "  maxReaders: 25") {
 		t.Error("maxReaders missing")
 	}
-	cfg, _ = RenderConfig(Settings{DataDir: "/d"}, c)
+	cfg, _ = RenderConfig(Settings{DataDir: "/d"}, c, nil)
 	if strings.Contains(string(cfg), "maxReaders") {
 		t.Error("maxReaders written without a limit")
 	}
@@ -500,7 +501,7 @@ func TestRenderConfigRecordStreams(t *testing.T) {
 		mode   string
 		hi, lo bool
 	}{{"", true, true}, {"hi", true, false}} {
-		cfg, skipped := RenderConfig(Settings{}, []store.Camera{{ID: 4, Streams: two, RecordStreams: tc.mode}})
+		cfg, skipped := RenderConfig(Settings{}, []store.Camera{{ID: 4, Streams: two, RecordStreams: tc.mode}}, nil)
 		if len(skipped) > 0 {
 			t.Fatal(skipped)
 		}
@@ -548,4 +549,50 @@ func TestManagerCountsMediaMTXStopping(t *testing.T) {
 	if p := m.Process(); p.Restarts != 3 || p.LastError != "it stopped by itself" {
 		t.Fatalf("window: %+v", p)
 	}
+}
+
+// With recording disks, each recorded stream records into its disk's
+// folder; one no disk can take records nowhere (section 7.1).
+func TestRenderConfigHomes(t *testing.T) {
+	video2, unc := "/mnt/video2", "/mnt/nas/video"
+	wantUNC := "/mnt/nas/video"
+	if runtime.GOOS == "windows" {
+		video2, unc, wantUNC = `D:\video2`, `\\nas\video`, "//nas/video"
+	}
+	set := Settings{DataDir: "/var/amax", RecordingsDir: "/srv/old", AuthURL: "http://127.0.0.1:7444/media-auth"}
+	cs := append(cams(), store.Camera{ID: 4, Streams: []store.Stream{{Width: 1920, Height: 1080, RTSPURL: "rtsp://10.0.0.7/main"}}})
+	cfg, _ := RenderConfig(set, cs, map[string]string{"cam1_hi": video2, "cam2_hi": unc})
+	s := string(cfg)
+	want := func(block string) {
+		t.Helper()
+		if !strings.Contains(s, block) {
+			t.Errorf("config is missing:\n%s\nconfig:\n%s", block, s)
+		}
+	}
+	// The default is never used by a recorded stream; it is the data
+	// folder's, not the old folder's.
+	want(`  recordPath: "` + filepath.ToSlash(filepath.Join("/var/amax", "recordings")) + `/%path/%Y-%m-%d_%H-%M-%S-%f%z"`)
+	if strings.Contains(s, "/srv/old") {
+		t.Error("the old folder is still in the configuration")
+	}
+	want("  cam1_hi:\n    source: \"rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/high\"\n    sourceOnDemand: false\n    record: true\n    recordPath: \"" +
+		filepath.ToSlash(video2) + "/%path/%Y-%m-%d_%H-%M-%S-%f%z\"\n")
+	want("  cam1_lo:\n    source: \"rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/low\"\n    sourceOnDemand: false\n    # no recording disk can take this stream\n    record: false\n")
+	want("  cam2_hi:\n    source: \"rtsp://10.0.0.6/defaultPrimary\"\n    sourceOnDemand: false\n    record: true\n    recordPath: \"" + wantUNC + "/%path/%Y-%m-%d_%H-%M-%S-%f%z\"\n")
+	want("  cam4_hi:\n    source: \"rtsp://10.0.0.7/main\"\n    sourceOnDemand: false\n    # no recording disk can take this stream\n    record: false\n")
+
+	// A camera switched to record only its main stream: its lo stream
+	// still has a home until the planner's next pass, but records nothing.
+	cs[0].RecordStreams = "hi"
+	cfg, _ = RenderConfig(set, cs, map[string]string{"cam1_hi": video2, "cam1_lo": video2})
+	s = string(cfg)
+	want("  cam1_hi:\n    source: \"rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/high\"\n    sourceOnDemand: false\n    record: true\n")
+	want("  cam1_lo:\n    source: \"rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/low\"\n    sourceOnDemand: false\n    record: false\n")
+	cs[0].RecordStreams = ""
+
+	// Nil: every stream into the folder in use, as before.
+	cfg, _ = RenderConfig(set, cs, nil)
+	s = string(cfg)
+	want(`  recordPath: "/srv/old/%path/%Y-%m-%d_%H-%M-%S-%f%z"`)
+	want("  cam1_lo:\n    source: \"rtsp://admin:p%40ss%3Aw%2Frd@10.0.0.5:554/low\"\n    sourceOnDemand: false\n    record: true\n")
 }

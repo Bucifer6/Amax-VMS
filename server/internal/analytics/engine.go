@@ -171,7 +171,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 	}
 	// Motion always runs: with motion events off it still decides when
 	// to look for objects, which is the costly part.
-	m := &Motion{Sensitivity: a.Sensitivity, Zones: a.Zones}
+	m := NewMotion(*a, interval)
 	report := a.Motion
 	objects := newObjects(a, e.Detector)
 	var fl *follower
@@ -202,7 +202,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if tr != nil {
 			found(end, tr.flush())
 		}
-		e.Live.Put(cam.ID, nil)
+		e.Live.Clear(cam.ID)
 		e.Latest.Put(cam.ID, nil, time.Time{})
 	}()
 	backoff := 5 * time.Second
@@ -260,8 +260,9 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if is := m.Feed(img); is != was && report {
 			e.Emit(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: is, Time: now})
 		}
+		e.Live.PutMotion(cam.ID, &LiveMotion{Level: m.Level, Need: m.Need, Active: m.Active()})
 		tick++
-		look := objects != nil && (m.Active() || objects.anyActive() || fl.busy(tick))
+		look := objects != nil && (m.Moving() || objects.anyActive() || fl.busy(tick))
 		var dets []Detection
 		if look && empty >= quietAfter && !objects.anyActive() && tr.idle() && fl.idle() {
 			// Something keeps moving but no one is there, such as trees
@@ -271,9 +272,14 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		}
 		if look {
 			// Only look for objects while something moves, which keeps the
-			// detector's work to the moments that matter.
+			// detector's work to the moments that matter. What the camera's
+			// detection sensitivity counts as too unsure is dropped here,
+			// before object events, rules, the search and live outlines.
+			// Rules with a sensitivity of their own may want less sure
+			// finds; each keeps what is sure enough for it.
 			var changes []change
-			changes, dets = objects.feed(ctx, img, e.Log, cam.ID)
+			var forRules []Detection
+			changes, dets, forRules = objects.feed(ctx, img, e.Log, cam.ID)
 			if len(dets) == 0 {
 				empty++
 			} else {
@@ -282,7 +288,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 			for _, ch := range changes {
 				e.Emit(ctx, cam.ID, onvif.Alarm{Kind: ch.kind, Source: Source, Active: ch.active, Time: now})
 			}
-			for _, ev := range fl.feed(dets, img, now) {
+			for _, ev := range fl.feed(forRules, img, now) {
 				e.Emit(ctx, cam.ID, onvif.Alarm{Kind: ev.kind, Source: ev.source, Active: ev.active, Pulse: ev.pulse, Time: now})
 			}
 			if tr != nil {

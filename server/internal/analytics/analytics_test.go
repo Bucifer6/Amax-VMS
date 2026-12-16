@@ -270,7 +270,7 @@ func TestSiteModelKinds(t *testing.T) {
 	img := image.NewGray(image.Rect(0, 0, 8, 8))
 	var got []change
 	for range 5 {
-		ch, _ := o.feed(context.Background(), img, log, 1)
+		ch, _, _ := o.feed(context.Background(), img, log, 1)
 		got = append(got, ch...)
 	}
 	if len(got) != 2 || got[0] != (change{"forklift", true}) || got[1] != (change{"forklift", false}) {

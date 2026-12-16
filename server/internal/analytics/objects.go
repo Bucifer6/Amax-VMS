@@ -18,6 +18,8 @@ var objectKinds = []string{onvif.AlarmPerson, onvif.AlarmVehicle}
 type objects struct {
 	det   Detector
 	zones []store.Zone
+	// ignore are the areas to ignore, even inside a zone.
+	ignore []store.Zone
 	// targets are what raises alarms; see store.Analytics.Targets.
 	targets []string
 	on      map[string]bool
@@ -27,6 +29,10 @@ type objects struct {
 	// Hold is how many frames without a kind end it; default 3.
 	hold   int
 	failed bool
+	// floor is the lowest confidence that counts on this camera; see
+	// store.Analytics.Floor. rulesFloor is the lowest the camera's rules
+	// ask for; see RulesFloor.
+	floor, rulesFloor float64
 }
 
 type change struct {
@@ -38,7 +44,7 @@ func newObjects(a *store.Analytics, det Detector) *objects {
 	if det == nil || !a.Objects {
 		return nil
 	}
-	return &objects{det: det, zones: a.Zones, targets: a.Targets, on: map[string]bool{}, misses: map[string]int{}, hold: 3}
+	return &objects{det: det, zones: a.Zones, ignore: a.IgnoreZones, targets: a.Targets, on: map[string]bool{}, misses: map[string]int{}, hold: 3, floor: a.Floor(), rulesFloor: RulesFloor(a)}
 }
 
 func (o *objects) active() []string {
@@ -61,32 +67,28 @@ func (o *objects) kinds() []string {
 func (o *objects) anyActive() bool { return len(o.active()) > 0 }
 
 // inZones reports whether a box's bottom middle, where an object stands,
-// is in a zone; with no zones, everywhere counts.
+// is in a zone (with no zones, everywhere counts) and in no area to
+// ignore.
 func (o *objects) inZones(box [4]float64) bool {
-	if len(o.zones) == 0 {
-		return true
-	}
-	x, y := (box[0]+box[2])/2, box[3]
-	for _, z := range o.zones {
-		if z.Contains(x, y) {
-			return true
-		}
-	}
-	return false
+	return store.Watches(o.zones, o.ignore, (box[0]+box[2])/2, box[3])
 }
 
-// feed looks for objects in a picture and returns the alarm changes and
-// everything the detector found.
-func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, cam int64) ([]change, []Detection) {
+// feed looks for objects in a picture and returns the alarm changes,
+// everything the detector found that is sure enough for this camera, and
+// everything sure enough for any of its rules (each rule then keeps what
+// is sure enough for it).
+func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, cam int64) ([]change, []Detection, []Detection) {
 	found, err := o.det.Detect(ctx, img)
 	if err != nil {
 		if !o.failed {
 			log.Warn("analytics: object detection failed", "camera", cam, "err", err)
 			o.failed = true
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	o.failed = false
+	forRules := AboveFloor(found, min(o.floor, o.rulesFloor))
+	found = AboveFloor(forRules, o.floor)
 	seen := map[string]bool{}
 	for _, d := range found {
 		kind := d.Kind
@@ -117,5 +119,18 @@ func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, c
 			}
 		}
 	}
-	return out, found
+	return out, found, forRules
+}
+
+// AboveFloor keeps the detections at or above floor, in order. The
+// shared detector reports down to store.LowestDetectFloor so that each
+// camera can ask for its own floor.
+func AboveFloor(dets []Detection, floor float64) []Detection {
+	out := dets[:0:0]
+	for _, d := range dets {
+		if d.Score >= floor {
+			out = append(out, d)
+		}
+	}
+	return out
 }

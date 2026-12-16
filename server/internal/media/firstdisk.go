@@ -203,10 +203,14 @@ func (r RecordingsInUse) writeClaim(ctx context.Context, dir string, c claim, d 
 //     was not a disk, are taken up under the disk's key
 //     (store.RenameDiskProblems), so they are neither resolved nor raised
 //     again.
+//   - A -recordings folder whose marker names a listed disk that is not
+//     connected at its own folder now is that disk, moved: the disk list
+//     says so from now on, and the audit log too (recording_disk.relocate).
 //
 // It returns 0 when the folder is not a disk: one named by the
 // recordings-folder file while the list has others (the list changed
-// since), or a -recordings folder whose marker names another disk.
+// since), or a -recordings folder whose marker names another disk that
+// is still connected at its own folder.
 func StartRecordingDisks(ctx context.Context, db *store.Store, in RecordingsInUse, cams []store.Camera, log *slog.Logger) (int64, error) {
 	id, err := startRecordingDisks(ctx, db, in, cams, log)
 	if err != nil || id == 0 {
@@ -263,10 +267,24 @@ func startRecordingDisks(ctx context.Context, db *store.Store, in RecordingsInUs
 	// disk too.
 	c := in.readClaim(ctx, dir, log)
 	for _, d := range disks {
-		if c.marker.Disk != "" && d.UID == c.marker.Disk {
-			log.Warn("the -recordings folder's marker file names another recording disk, so it is not added", "dir", dir, "disk", d.Label, "disk_dir", d.Path)
+		if c.marker.Disk == "" || d.UID != c.marker.Disk {
+			continue
+		}
+		// That disk was connected somewhere else before. If it is not
+		// there now, it moved here (a drive letter or mount point that
+		// changed): it is this folder from now on.
+		if at := in.readClaim(ctx, d.Path, log); at.state == markerRead && at.marker.Disk == d.UID {
+			log.Warn("the -recordings folder's marker file names another recording disk, which is still connected at its own folder, so it is not added",
+				"dir", dir, "disk", d.Label, "disk_dir", d.Path)
 			return 0, nil
 		}
+		moved, err := db.RelocateRecordingDisk(ctx, d.ID, dir, "server", "")
+		if err != nil {
+			return 0, err
+		}
+		log.Warn("a recording disk is now connected at the -recordings folder; it is used there", "disk", d.Label, "dir", dir, "was_at", d.Path)
+		in.fillMarker(ctx, db, dir, moved, log)
+		return moved.ID, nil
 	}
 	// The disk, the server it came from and the audit entry are saved in
 	// one step, before the marker's server line is rewritten: the old id
