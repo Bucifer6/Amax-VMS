@@ -4,6 +4,8 @@ go 1.26.12
 
 require (
 	fyne.io/systray v1.12.2
+	github.com/abema/go-mp4 v1.7.4
+	github.com/bluenviron/mediacommon/v2 v2.10.1
 	github.com/ebitengine/purego v0.11.3
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.49.0
