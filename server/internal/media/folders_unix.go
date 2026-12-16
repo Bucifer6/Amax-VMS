@@ -54,3 +54,6 @@ func isMountRoot(dir string) bool {
 
 // MappedDrive is for Windows' drive letters.
 func MappedDrive(string) bool { return false }
+
+// longPath is dir: only Windows has short names.
+func longPath(dir string) string { return dir }

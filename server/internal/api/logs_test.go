@@ -295,6 +295,36 @@ func TestSiteLogMergesRepeats(t *testing.T) {
 	}
 }
 
+// Events the clock gives the same time (it is coarse on Windows) still
+// end their held repeats in the order they came.
+func TestSiteLogMergesRepeatsAtTheSameTime(t *testing.T) {
+	at := newAlarmTest(t)
+	s := at.api
+	s.RetentionDays = 30
+	log := s.StartSystemLog()
+	cam := at.camA
+	same := time.Now().Truncate(time.Second)
+	const cycles = 50
+	for range cycles {
+		for _, typ := range []string{events.CameraOffline, events.RecordingStop, events.CameraOnline, events.RecordingStart} {
+			ev := events.New(typ, cam, map[string]any{"path": "cam1_hi", "role": "hi"})
+			ev.At = same
+			s.Bus.Publish(ev)
+		}
+	}
+	log.Stop(10 * time.Second)
+	entries := sysLog(t, s, store.LogFilter{Sources: []store.LogSource{{Kind: store.SourceCamera, ID: cam}}})
+	if len(entries) != 4*(logRepeatRows+1) {
+		t.Fatalf("%d entries: %s", len(entries), logCodes(entries))
+	}
+	want := []string{events.RecordingStart, events.CameraOnline, events.RecordingStop, events.CameraOffline}
+	for i, code := range want {
+		if entries[i].Code != code {
+			t.Fatalf("entry %d is %s, want %s: %s", i, entries[i].Code, code, logCodes(entries))
+		}
+	}
+}
+
 // When a window ends, what it held is written without waiting for the
 // next event, and the source logs afresh.
 func TestSiteLogRepeatWindowEnds(t *testing.T) {

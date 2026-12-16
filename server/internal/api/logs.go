@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -259,6 +260,9 @@ type SystemLog struct {
 	// repeats are the sources logging the same thing again and again,
 	// used only by run (see logRepeatWindow).
 	repeats map[repeatKey]*repeatRun
+	// seq counts the events written or held, so held ones end in the
+	// order they came even when the clock gives two the same time.
+	seq uint64
 }
 
 // The site logs merge repeats, so a camera that keeps dropping or a disk
@@ -289,6 +293,8 @@ type repeatRun struct {
 	rows, held int
 	first      time.Time
 	last       store.SystemEvent
+	// lastSeq is SystemLog.seq when last came.
+	lastSeq uint64
 	// files and bytes add up what the held storage.pruned deleted.
 	files, bytes float64
 }
@@ -372,6 +378,7 @@ func (l *SystemLog) write(e events.Event) {
 	if ev.At.IsZero() {
 		ev.At = time.Now()
 	}
+	l.seq++
 	key := repeatKey{code: ev.Code, kind: ev.SourceKind, id: ev.SourceID, sub: repeatSub(ev)}
 	r := l.repeats[key]
 	if r != nil && r.over(ev.At) {
@@ -391,7 +398,7 @@ func (l *SystemLog) write(e events.Event) {
 		r.first = ev.At
 	}
 	r.held++
-	r.last = ev
+	r.last, r.lastSeq = ev, l.seq
 	if ev.Code == StoragePruned {
 		files, _ := number(ev.Data["files"])
 		bytes, _ := number(ev.Data["bytes"])
@@ -422,8 +429,15 @@ func (l *SystemLog) endRepeats(done func(*repeatRun) bool) {
 		}
 	}
 	// In the order they happened, so that of two entries in the same
-	// second the later is listed first, as it would have been.
-	slices.SortFunc(ended, func(a, b *repeatRun) int { return a.last.At.Compare(b.last.At) })
+	// second the later is listed first, as it would have been. The
+	// clock can give two events the same time (it is coarse on
+	// Windows), so the order they came in decides.
+	slices.SortFunc(ended, func(a, b *repeatRun) int {
+		if c := a.last.At.Compare(b.last.At); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.lastSeq, b.lastSeq)
+	})
 	for _, r := range ended {
 		l.save(ctx, r.summary())
 	}

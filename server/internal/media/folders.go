@@ -359,7 +359,7 @@ func existing(dir string) string {
 // or "" when none is: a recording disk added by an admin is its real
 // folder, so that a link changed later can't send recordings elsewhere.
 func underLink(dir string) string {
-	at := existing(dir)
+	at := longPath(existing(dir))
 	real, err := filepath.EvalSymlinks(at)
 	if err != nil || store.SameDiskPath(real, at) {
 		return ""

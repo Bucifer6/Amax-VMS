@@ -71,3 +71,24 @@ func MappedDrive(dir string) bool {
 	}
 	return false
 }
+
+// longPath expands 8.3 short names (C:\PROGRA~1) to their long form, so
+// that a path is not taken for a link only because filepath.EvalSymlinks
+// gives the long form back. It returns dir as it is when that fails.
+func longPath(dir string) string {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return dir
+	}
+	buf := make([]uint16, 260)
+	for {
+		n, err := windows.GetLongPathName(p, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 {
+			return dir
+		}
+		if int(n) < len(buf) {
+			return windows.UTF16ToString(buf[:n])
+		}
+		buf = make([]uint16, n)
+	}
+}
