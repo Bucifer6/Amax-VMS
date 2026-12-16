@@ -830,9 +830,14 @@ class Board extends ChangeNotifier {
     try {
       final a = await change();
       final have = _alarms[a.id];
-      _alarms[a.id] = have == null || _events[id] == before
+      final kept = have == null || _events[id] == before
           ? a
           : _lasting(have, a);
+      // A picture, once taken, stays: its event may have come while the
+      // answer was on its way.
+      _alarms[a.id] = have != null && have.hasPicture && !kept.hasPicture
+          ? kept.copyWith(hasPicture: true)
+          : kept;
       _changed(a.id);
       _notify();
     } finally {
@@ -859,6 +864,8 @@ class Board extends ChangeNotifier {
     return have
         .withDetail(answer)
         .copyWith(
+          hasPicture: have.hasPicture || answer.hasPicture,
+          autoAcknowledged: have.autoAcknowledged || answer.autoAcknowledged,
           ended: have.ended ?? answer.ended,
           acked: acked ? answer.acked : null,
           ackedBy: acked ? answer.ackedBy : null,
@@ -1061,6 +1068,7 @@ class Board extends ChangeNotifier {
       case 'alarm.forwarded':
       case 'alarm.escalated':
       case 'alarm.note':
+      case 'alarm.picture':
         _alarmEvent(e, quiet: quiet);
       case 'media.down':
         // The media server stopped, so every stream did. The server sends
@@ -1162,10 +1170,14 @@ class Board extends ChangeNotifier {
     final id = (e.data['alarm_id'] as num?)?.toInt();
     if (id == null) return;
     final was = _alarms[id];
-    if (!quiet && _sending.containsKey(id)) {
+    // A picture changes nothing that is sent or kept in the history.
+    final picture = e.type == 'alarm.picture';
+    if (!quiet && !picture && _sending.containsKey(id)) {
       _events[id] = (_events[id] ?? 0) + 1;
     }
-    if (e.type != 'alarm.started' && e.type != 'alarm.ended') _changed(id);
+    if (e.type != 'alarm.started' && e.type != 'alarm.ended' && !picture) {
+      _changed(id);
+    }
     // Servers from 0.19 send each alarm's priority with its events.
     final priority = e.data['priority'] is num
         ? (e.data['priority'] as num).toInt()
@@ -1174,6 +1186,9 @@ class Board extends ChangeNotifier {
         e.data[key] is String ? e.data[key] as String : '';
     switch (e.type) {
       case 'alarm.started':
+        // Acknowledged by the server as it started, as the alarm settings
+        // ask for its kind: it never waits, so nothing brings it up.
+        final auto = e.data['auto_acknowledged'] == true;
         final a =
             was ??
             Alarm(
@@ -1185,6 +1200,9 @@ class Board extends ChangeNotifier {
               priority: priority,
               ruleId: (e.data['rule_id'] as num?)?.toInt() ?? 0,
               lifecycle: priority > 0,
+              acked: auto ? e.at.toLocal() : null,
+              ackedBy: auto ? text('acked_by') : '',
+              autoAcknowledged: auto,
             );
         _alarms[id] = a;
         if (quiet) break;
@@ -1247,7 +1265,14 @@ class Board extends ChangeNotifier {
             ackedBy: e.data['by'] as String? ?? '',
             // As on the server, acknowledging ends a snooze.
             snoozedUntil: () => null,
+            autoAcknowledged: e.data['automatic'] == true ? true : null,
           );
+        }
+      case 'alarm.picture':
+        // Taken a moment after the alarm started; older alarms than the
+        // board holds show theirs once read.
+        if (was != null && !was.hasPicture) {
+          _alarms[id] = was.copyWith(hasPicture: true);
         }
       case 'alarm.claimed':
         if (was != null) {

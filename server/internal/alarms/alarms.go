@@ -184,6 +184,10 @@ func (w *Watcher) handle(ctx context.Context, cameraID int64, a onvif.Alarm) {
 	if rec.Ended != nil {
 		data["started_at"] = rec.Started
 	}
+	if typ == Started {
+		w.Bus.PublishAlarmStarted(rec, a.Time, data)
+		return
+	}
 	e := events.New(typ, cameraID, data)
 	e.At = a.Time.UTC()
 	w.Bus.Publish(e)

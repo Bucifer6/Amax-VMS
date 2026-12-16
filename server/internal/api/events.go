@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/alarms"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -30,6 +31,13 @@ func (s *Server) publishAt(typ string, cameraID int64, at time.Time, data map[st
 		e.At = at.UTC()
 		s.Bus.Publish(e)
 	}
+}
+
+// announceStart announces that an alarm started, at at, with data, and
+// that the server acknowledged it too when it did as it started
+// (events.Bus.PublishAlarmStarted).
+func (s *Server) announceStart(a store.Alarm, at time.Time, data map[string]any) {
+	s.Bus.PublishAlarmStarted(a, at, data)
 }
 
 func newEvent(typ string, cameraID int64, data map[string]any) events.Event {
@@ -157,7 +165,7 @@ const (
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
+		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", alarms.Picture, AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
 		AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged,
 		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass,
 		IncidentCreated, IncidentChanged, IncidentClosed, events.Resync,

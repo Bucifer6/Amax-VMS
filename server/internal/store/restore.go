@@ -39,7 +39,7 @@ var keptTables = []struct{ table, same string }{
 // keptRefs are the columns that point at a kept table's rows. They
 // follow a backup's row that has to take a new id.
 var keptRefs = map[string][]struct{ table, column, where string }{
-	"alarms":    {{"alarm_notes", "alarm_id", ""}, {"incident_items", "ref_id", "type = 'alarm'"}},
+	"alarms":    {{"alarm_notes", "alarm_id", ""}, {"alarm_pictures", "alarm_id", ""}, {"incident_items", "ref_id", "type = 'alarm'"}},
 	"bookmarks": {{"incident_items", "ref_id", "type = 'bookmark'"}, {"incident_items", "bookmark_id", ""}},
 	"exports":   {{"incident_items", "ref_id", "type = 'export'"}},
 	"incidents": {{"incident_items", "incident_id", ""}},
@@ -119,6 +119,21 @@ func mergeRestore(stage, current string, info restoreInfo) error {
 				return fmt.Errorf("keep %s: %w", strings.ReplaceAll(k.table, "_", " "), err)
 			}
 		}
+		// The server's alarms keep their ids, and their pictures with
+		// them; a backup has none.
+		if has(cols, "event_pictures", "id", "camera_id", "taken_at", "bytes", "jpeg") && has(cols, "alarm_pictures", "alarm_id", "picture_id") {
+			for _, q := range []string{
+				`INSERT OR REPLACE INTO main.event_pictures (id, camera_id, taken_at, bytes, jpeg)
+					SELECT id, camera_id, taken_at, bytes, jpeg FROM old.event_pictures
+					WHERE id IN (SELECT picture_id FROM old.alarm_pictures WHERE alarm_id IN (SELECT id FROM main.alarms))`,
+				`INSERT OR REPLACE INTO main.alarm_pictures (alarm_id, picture_id)
+					SELECT alarm_id, picture_id FROM old.alarm_pictures WHERE alarm_id IN (SELECT id FROM main.alarms)`,
+			} {
+				if _, err := tx.ExecContext(ctx, q); err != nil {
+					return fmt.Errorf("keep alarm pictures: %w", err)
+				}
+			}
+		}
 		if err := keepState(ctx, tx, cols); err != nil {
 			return err
 		}
@@ -134,6 +149,8 @@ func mergeRestore(stage, current string, info restoreInfo) error {
 	// when the door is gone.
 	for _, q := range []string{
 		`DELETE FROM main.alarm_notes WHERE alarm_id NOT IN (SELECT id FROM main.alarms)`,
+		`DELETE FROM main.alarm_pictures WHERE alarm_id NOT IN (SELECT id FROM main.alarms)`,
+		`DELETE FROM main.event_pictures WHERE id NOT IN (SELECT picture_id FROM main.alarm_pictures)`,
 		`DELETE FROM main.incident_items WHERE incident_id NOT IN (SELECT id FROM main.incidents)`,
 		`UPDATE main.door_events SET door_id = NULL WHERE door_id IS NOT NULL AND door_id NOT IN (SELECT id FROM main.doors)`,
 	} {

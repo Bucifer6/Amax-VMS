@@ -192,17 +192,18 @@ func addFile(tw *tar.Writer, name, path string, mod time.Time) error {
 	return err
 }
 
-// trimSnapshot removes detection history from a database copy, which is
-// large and not a setting, and the health problems the server has raised
-// now, which a server restored from it must find again for itself, and
-// counts what is left for the manifest.
+// trimSnapshot removes detection history and alarm pictures from a
+// database copy, which are large and not settings, and the health
+// problems the server has raised now, which a server restored from it
+// must find again for itself, and counts what is left for the manifest.
 func trimSnapshot(ctx context.Context, path string, m *BackupManifest) error {
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	for _, q := range []string{`DELETE FROM objects`, `DELETE FROM settings WHERE key = '` + healthRaisedKey + `'`, `VACUUM`} {
+	for _, q := range []string{`DELETE FROM objects`, `DROP TABLE IF EXISTS alarm_pictures`, `DROP TABLE IF EXISTS event_pictures`,
+		`DELETE FROM settings WHERE key = '` + healthRaisedKey + `'`, `VACUUM`} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("trim backup: %w", err)
 		}

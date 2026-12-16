@@ -175,6 +175,8 @@ class _HomeShellState extends State<HomeShell> {
       webPage: source.webPage,
       removeCamera: source.removeCamera,
       addCamera: source.addCamera,
+      clipPlayer: source.clipPlayer,
+      exportClip: source.exportClip,
       recordings: (context, camera, stream, {at}) {
         if (ModalRoute.of(context)?.isFirst == false &&
             source.recordings != null) {
@@ -254,9 +256,10 @@ class _HomeShellState extends State<HomeShell> {
       (i) => _go(_pages[i.index]),
       enabled: (i) => i.index < _pages.length,
     ),
+    // Esc also puts an enlarged tile back.
     LeaveFieldIntent: KeyAction<LeaveFieldIntent>(
-      (_) => _keys.requestFocus(),
-      enabled: (_) => isTyping(),
+      (_) => isTyping() ? _keys.requestFocus() : widget.views.enlarge(null),
+      enabled: (_) => isTyping() || _onGrid && widget.views.enlarged != null,
     ),
     MoveTileIntent: KeyAction<MoveTileIntent>((i) {
       final views = widget.views;
@@ -273,6 +276,16 @@ class _HomeShellState extends State<HomeShell> {
       (_) => _openTile(),
       enabled: (_) => _onGrid,
     ),
+    EnlargeTileIntent: KeyAction<EnlargeTileIntent>(
+      (_) => widget.views.toggleEnlarged(widget.views.selectedCell),
+      enabled: (_) => _onGrid && widget.views.current.cells.length > 1,
+    ),
+    SwapTileIntent: KeyAction<SwapTileIntent>((i) {
+      final views = widget.views;
+      final from = views.selectedCell;
+      final to = nextTile(views.current.layout.tiles, from, i.direction);
+      swapTiles(context, views: views, board: widget.board, from: from, to: to);
+    }, enabled: (_) => _onGrid),
     FullScreenIntent: KeyAction<FullScreenIntent>(
       (_) => _live.fullScreen(),
       enabled: (_) => _onGrid,

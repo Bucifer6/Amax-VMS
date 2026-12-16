@@ -281,6 +281,9 @@ func Open(dataDir string) (*Store, error) {
 		{"access_systems", "silent_minutes", "INTEGER NOT NULL DEFAULT 0"},
 		// How far apps turn a camera's picture (Camera.Turn).
 		{"cameras", "turn", "INTEGER NOT NULL DEFAULT 0"},
+		// Whether the server acknowledged an alarm as it started
+		// (AlarmSettings.AutoAcknowledge).
+		{"alarms", "acked_auto", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, col[0], col[1], col[2], ""); err != nil {
 			db.Close()
@@ -298,6 +301,10 @@ func Open(dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("upgrade schema: %w", err)
 	}
 	if err := keepDoorHistory(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
+	if err := upgradePictures(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("upgrade schema: %w", err)
 	}

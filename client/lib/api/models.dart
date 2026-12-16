@@ -1000,10 +1000,20 @@ class Alarm {
     this.history = const [],
     this.lifecycle = false,
     this.startedText = '',
+    this.hasPicture = false,
+    this.autoAcknowledged = false,
   });
 
   final int id;
   final int cameraId;
+
+  /// Whether the server kept a picture of the camera's view from when it
+  /// started (GET /api/v1/alarms/{id}/picture). Older servers keep none.
+  final bool hasPicture;
+
+  /// Whether the server acknowledged it as it started, as the alarm
+  /// settings ask for its kind; [ackedBy] then says "Automatic".
+  final bool autoAcknowledged;
 
   /// motion, tamper or input.
   final String kind;
@@ -1128,6 +1138,8 @@ class Alarm {
     forwardedTo: forwardedTo,
     history: history,
     lifecycle: lifecycle,
+    hasPicture: hasPicture,
+    autoAcknowledged: autoAcknowledged,
   );
 
   Alarm copyWith({
@@ -1150,6 +1162,8 @@ class Alarm {
     String? forwardedTo,
     List<AlarmNote>? history,
     bool? lifecycle,
+    bool? hasPicture,
+    bool? autoAcknowledged,
   }) => Alarm(
     id: id,
     cameraId: cameraId,
@@ -1176,6 +1190,8 @@ class Alarm {
     forwardedTo: forwardedTo ?? this.forwardedTo,
     history: history ?? this.history,
     lifecycle: lifecycle ?? this.lifecycle,
+    hasPicture: hasPicture ?? this.hasPicture,
+    autoAcknowledged: autoAcknowledged ?? this.autoAcknowledged,
   );
 
   /// This alarm's live state with the notes, history and plan of [detail],
@@ -1233,6 +1249,9 @@ class Alarm {
     history: _entries(j['history']),
     // Servers from 0.19 always send both; older ones neither.
     lifecycle: j['state'] is String || j['priority'] is num,
+    // Older servers send neither: no picture, acknowledged by a person.
+    hasPicture: j['has_picture'] == true,
+    autoAcknowledged: j['auto_acknowledged'] == true,
   );
 }
 
@@ -1385,10 +1404,24 @@ class AlarmSettings {
     this.escalation = defaultEscalation,
     this.defaultPriorities = const {},
     this.fallbackPriority = 2,
+    this.autoAcknowledge = const {},
+    this.canAutoAcknowledge = false,
   });
 
   /// The admin's own priority for some kinds, 1 to 4.
   final Map<String, int> priorities;
+
+  /// Kinds the server acknowledges as soon as they start: they are still
+  /// logged and listed, but never wait or escalate. Only kinds that need
+  /// acknowledging (not [activityKinds]).
+  final Set<String> autoAcknowledge;
+
+  /// Whether the server can acknowledge kinds automatically: it sent
+  /// auto_acknowledge. Older servers can't.
+  final bool canAutoAcknowledge;
+
+  /// The most kinds the server acknowledges automatically.
+  static const maxAutoAcknowledge = 100;
 
   /// The outcomes, in the order operators see them.
   final List<Disposition> dispositions;
@@ -1466,6 +1499,20 @@ class AlarmSettings {
             'critical.';
       }
     }
+    if (autoAcknowledge.length > maxAutoAcknowledge) {
+      return 'Acknowledge at most $maxAutoAcknowledge kinds automatically.';
+    }
+    for (final k in autoAcknowledge) {
+      if (isActivityKind(k)) {
+        final words = k.replaceAll('_', ' ');
+        return '${words[0].toUpperCase()}${words.substring(1)} needs no '
+            'acknowledging, so it can\'t be acknowledged automatically.';
+      }
+      if (k.trim().isEmpty || k.length > 64) {
+        return 'A kind to acknowledge automatically needs 1 to 64 '
+            'characters.';
+      }
+    }
     return null;
   }
 
@@ -1477,6 +1524,7 @@ class AlarmSettings {
     List<Disposition>? dispositions,
     bool? requireDisposition,
     Map<int, int>? escalation,
+    Set<String>? autoAcknowledge,
   }) => AlarmSettings(
     priorities: priorities ?? this.priorities,
     dispositions: dispositions ?? this.dispositions,
@@ -1484,6 +1532,8 @@ class AlarmSettings {
     escalation: escalation ?? this.escalation,
     defaultPriorities: defaultPriorities,
     fallbackPriority: fallbackPriority,
+    autoAcknowledge: autoAcknowledge ?? this.autoAcknowledge,
+    canAutoAcknowledge: canAutoAcknowledge,
   );
 
   static Map<String, int> _priorities(Object? v) => {
@@ -1522,6 +1572,12 @@ class AlarmSettings {
         final num n when n >= 1 && n <= 4 => n.toInt(),
         _ => 2,
       },
+      autoAcknowledge: {
+        if (j['auto_acknowledge'] is List)
+          for (final k in j['auto_acknowledge'] as List)
+            if (k is String && k.trim().isNotEmpty) k.trim().toLowerCase(),
+      },
+      canAutoAcknowledge: j['auto_acknowledge'] is List,
     );
   }
 
@@ -1532,6 +1588,10 @@ class AlarmSettings {
     ],
     'require_disposition': requireDisposition,
     'escalation': {for (final e in escalation.entries) '${e.key}': e.value},
+    // Sent to servers that have it, which empty the list when it is left
+    // out; older servers get what they always did.
+    if (canAutoAcknowledge || autoAcknowledge.isNotEmpty)
+      'auto_acknowledge': autoAcknowledge.toList()..sort(),
   };
 
   @override
@@ -1540,7 +1600,9 @@ class AlarmSettings {
       other.requireDisposition == requireDisposition &&
       _sameMap(other.priorities, priorities) &&
       _sameMap(other.escalation, escalation) &&
-      _sameList(other.dispositions, dispositions);
+      _sameList(other.dispositions, dispositions) &&
+      other.autoAcknowledge.length == autoAcknowledge.length &&
+      other.autoAcknowledge.containsAll(autoAcknowledge);
 
   @override
   int get hashCode =>

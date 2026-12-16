@@ -4,6 +4,7 @@ import 'api/client.dart';
 import 'api/fleet.dart';
 import 'api/models.dart';
 import 'screens/add_camera.dart';
+import 'screens/event_replay.dart';
 import 'screens/playback.dart';
 import 'state/alarm_tiles.dart';
 import 'state/board.dart';
@@ -235,6 +236,14 @@ VmsActions workspaceActions(Workspace ws) {
           : null,
       loadAlarms: (from, to) =>
           r.client.alarms(cameraId: r.id, after: from, before: to, limit: 1000),
+      loadActivity: (from, to) => r.client.activity(r.id, from, to),
+      // The board's alarms carry the app's camera ids.
+      liveAlarms: () => [
+        for (final a in board.alarms)
+          if (a.cameraId == stream.cameraId) a,
+      ],
+      liveChanges: board,
+      recordMode: camera.recordMode,
     );
   }
 
@@ -290,6 +299,43 @@ VmsActions workspaceActions(Workspace ws) {
     },
     reviewPlayer: (camera, stream, at, onPosition) =>
         player(camera, stream, at, embedded: true, onPosition: onPosition),
+    clipPlayer: (camera, stream, from, length) {
+      final r = ws.route(stream.cameraId);
+      return ClipPlayer(
+        client: r.client,
+        playbackPort: r.media.playbackPort,
+        stream: ws.localStream(stream),
+        from: from,
+        length: length,
+        turn: camera.turn,
+        privacy: appPrivacyZones(camera),
+      );
+    },
+    // Exporting is for those who may export in Playback too.
+    exportClip: ws.home.user.canAcknowledge
+        ? (context, camera, stream, from, to) {
+            final r = ws.route(stream.cameraId);
+            if (!r.user.canAcknowledge) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('You may not export from this server.'),
+                ),
+              );
+              return Future.value();
+            }
+            return exportClipToFile(
+              context,
+              client: r.client,
+              cameraId: r.id,
+              title: camera.name.isEmpty ? 'Camera ${r.id}' : camera.name,
+              from: from,
+              to: to,
+              // Incidents are the home server's, so they hold only its
+              // cameras.
+              incidents: isHomeId(stream.cameraId) ? home : null,
+            );
+          }
+        : null,
     addCamera: (context) async {
       final added = await Navigator.of(context).push(
         MaterialPageRoute<Camera>(

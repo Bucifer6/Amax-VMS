@@ -1264,7 +1264,9 @@ List<Widget> alarmStatePills(
     else if (a.acked != null)
       _Pill(
         icon: Icons.check_circle,
-        text: 'Acknowledged by ${_who(a.ackedBy)}',
+        text: a.autoAcknowledged
+            ? 'Acknowledged automatically'
+            : 'Acknowledged by ${_who(a.ackedBy)}',
         color: colors.normal,
       )
     else if (a.snoozed)
@@ -2267,7 +2269,14 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
         for (final n in a.notes)
           (n.at, Icons.chat_bubble_outline, n.by, n.text),
         if (a.acked != null)
-          (a.acked!, Icons.task_alt, 'Acknowledged by ${_who(a.ackedBy)}', ''),
+          (
+            a.acked!,
+            Icons.task_alt,
+            a.autoAcknowledged
+                ? 'Acknowledged automatically'
+                : 'Acknowledged by ${_who(a.ackedBy)}',
+            '',
+          ),
       ]..sort((x, y) => x.$1.compareTo(y.$1));
     }
     return [start, for (final e in a.history) historyEntry(e, settings)];
@@ -2402,6 +2411,11 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
   final (icon, what) = switch (e.action) {
     'claimed' => (Icons.front_hand_outlined, '$who took it'),
     'released' => (Icons.person_remove_outlined, '$who let it go'),
+    // The server acknowledged it as it started (see Alarm.autoAcknowledged).
+    'acknowledged' when e.detail == 'automatic' => (
+      Icons.task_alt,
+      'Acknowledged automatically',
+    ),
     'acknowledged' => (Icons.task_alt, 'Acknowledged by ${_who(e.by)}'),
     'resolved' => (
       Icons.verified_outlined,

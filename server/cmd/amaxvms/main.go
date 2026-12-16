@@ -240,7 +240,11 @@ func serve(ctx context.Context, args []string) error {
 	// Alarms nobody acknowledges in time are escalated, every 30 s.
 	go (&alarms.Escalator{Store: db, Bus: bus, Log: log}).Run(ctx)
 	liveBoxes := &analytics.Live{}
-	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Live: liveBoxes, Interval: max(*analyticsEvery, 200*time.Millisecond)}
+	latest := &analytics.Latest{}
+	engine := &analytics.Engine{Store: db, Emit: watcher.Record, Log: log, Live: liveBoxes, Latest: latest, Interval: max(*analyticsEvery, 200*time.Millisecond)}
+	// Each alarm and event keeps a small picture of its camera's view as
+	// it starts: the analytics' own when fresh, else a snapshot.
+	go (&alarms.Pictures{Store: db, Bus: bus, Log: log, Frames: latest, Snapshot: api.ONVIFSnapshot}).Run(ctx)
 	ai := loadAI(*ortPath, *aiDevice, log)
 	var site *detect.Site
 	if *detectObjects {

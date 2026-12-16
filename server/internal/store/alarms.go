@@ -28,6 +28,13 @@ type Alarm struct {
 	// Acked is when someone acknowledged it, and AckedBy who.
 	Acked   *time.Time `json:"acked_at,omitempty"`
 	AckedBy string     `json:"acked_by,omitempty"`
+	// AutoAcknowledged says the server acknowledged it as it started,
+	// because the alarm settings ask for that for its kind
+	// (AlarmSettings.AutoAcknowledge). AckedBy is then AutoAckBy.
+	AutoAcknowledged bool `json:"auto_acknowledged"`
+	// HasPicture says the server kept a picture of the camera's view from
+	// when the alarm started (AlarmPicture).
+	HasPicture bool `json:"has_picture"`
 	// ClaimedBy is the operator dealing with it, since Claimed, so others
 	// know it is in hand before it is acknowledged.
 	Claimed   *time.Time `json:"claimed_at,omitempty"`
@@ -101,10 +108,21 @@ type AlarmNote struct {
 	// Text is what the user wrote, if anything.
 	Text string `json:"text"`
 	// Detail is the outcome code (resolved), minutes (snoozed, 0 when
-	// woken early), the user it went to (forwarded) or the count
-	// (escalated).
+	// woken early), the user it went to (forwarded), the count
+	// (escalated) or AutoAckDetail (acknowledged by the server as the
+	// alarm started).
 	Detail string `json:"detail,omitempty"`
 }
+
+// An alarm the server acknowledges as it starts, as the alarm settings
+// ask for its kind, has AutoAckBy as its acked_by, and its timeline
+// entry has AutoAckBy as by and AutoAckDetail as detail. AutoAckBy can
+// also be someone's username, so Alarm.AutoAcknowledged and the detail
+// are what tell it apart.
+const (
+	AutoAckBy     = "Automatic"
+	AutoAckDetail = "automatic"
+)
 
 // Timeline actions.
 const (
@@ -212,9 +230,11 @@ var stateIndex = map[string]string{
 // With more, walking every alarm in order finds theirs soon enough.
 const fewOnCameras = 10_000
 
-// alarmColumns are the columns scanAlarm reads, in order.
+// alarmColumns are the columns scanAlarm reads, in order, from the
+// alarms table (which must be called alarms in the query).
 const alarmColumns = `id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by, claimed_at, claimed_by, rule_id,
-	priority, resolved_at, resolved_by, disposition, snoozed_until, snoozed_by, escalated_at, escalations, forwarded_to`
+	priority, resolved_at, resolved_by, disposition, snoozed_until, snoozed_by, escalated_at, escalations, forwarded_to,
+	acked_auto, EXISTS (SELECT 1 FROM alarm_pictures WHERE alarm_pictures.alarm_id = alarms.id)`
 
 func scanAlarm(row scanner) (Alarm, error) { return scanAlarmAt(row, time.Now()) }
 
@@ -224,7 +244,8 @@ func scanAlarmAt(row scanner, now time.Time) (Alarm, error) {
 	var started int64
 	var ended, acked, claimed, resolved, snoozed, escalated sql.NullInt64
 	if err := row.Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended, &acked, &a.AckedBy, &claimed, &a.ClaimedBy, &a.RuleID,
-		&a.Priority, &resolved, &a.ResolvedBy, &a.Disposition, &snoozed, &a.SnoozedBy, &escalated, &a.Escalations, &a.ForwardedTo); err != nil {
+		&a.Priority, &resolved, &a.ResolvedBy, &a.Disposition, &snoozed, &a.SnoozedBy, &escalated, &a.Escalations, &a.ForwardedTo,
+		&a.AutoAcknowledged, &a.HasPicture); err != nil {
 		return Alarm{}, err
 	}
 	a.Started = time.UnixMilli(started).UTC()
@@ -413,6 +434,11 @@ func (s *Store) StartAlarm(ctx context.Context, cameraID int64, kind, source str
 
 // StartAlarmPriority is StartAlarm with a priority from 1 to 4; another
 // value means the kind's. An alarm already open keeps its own.
+//
+// An alarm of a kind the alarm settings acknowledge automatically
+// (AlarmSettings.AutoAcknowledge) is acknowledged in the same step, as
+// it starts, by AutoAckBy: it never waits or escalates, and its timeline
+// says so. The caller announces that as it would any acknowledgement.
 func (s *Store) StartAlarmPriority(ctx context.Context, cameraID int64, kind, source string, at time.Time, priority int) (Alarm, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -427,11 +453,11 @@ func (s *Store) StartAlarmPriority(ctx context.Context, cameraID int64, kind, so
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Alarm{}, false, err
 	}
+	set, err := alarmSettings(ctx, tx)
+	if err != nil {
+		return Alarm{}, false, err
+	}
 	if priority < PriorityLow || priority > PriorityCritical {
-		set, err := alarmSettings(ctx, tx)
-		if err != nil {
-			return Alarm{}, false, err
-		}
 		priority = set.PriorityFor(kind)
 	}
 	at = at.UTC().Truncate(time.Millisecond)
@@ -445,6 +471,15 @@ func (s *Store) StartAlarmPriority(ctx context.Context, cameraID int64, kind, so
 		return Alarm{}, false, err
 	}
 	a := Alarm{ID: id, CameraID: cameraID, Kind: kind, Source: source, Started: at, Priority: priority, State: AlarmWaiting}
+	if set.AutoAcknowledges(kind) {
+		if _, err := tx.ExecContext(ctx, `UPDATE alarms SET acked_at = ?, acked_by = ?, acked_auto = 1 WHERE id = ?`, at.UnixMilli(), AutoAckBy, id); err != nil {
+			return Alarm{}, false, err
+		}
+		if _, err := addAlarmEntry(ctx, tx, id, at, AutoAckBy, AlarmActionAcknowledged, "", AutoAckDetail); err != nil {
+			return Alarm{}, false, err
+		}
+		a.Acked, a.AckedBy, a.AutoAcknowledged, a.State = &at, AutoAckBy, true, AlarmAcknowledged
+	}
 	return a, true, tx.Commit()
 }
 
@@ -939,14 +974,21 @@ func (s *Store) EscalateAlarms(ctx context.Context, now time.Time) ([]Alarm, err
 }
 
 // PruneAlarms deletes alarms that started before 'before', except the
-// ones in an incident, which keeps them until it is deleted.
+// ones in an incident, which keeps them until it is deleted. Their notes
+// go with them, and so do their event pictures, unless an alarm kept
+// shares one.
 func (s *Store) PruneAlarms(ctx context.Context, before time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM alarms WHERE started_at < ? AND id NOT IN (SELECT ref_id FROM incident_items WHERE type = 'alarm')`,
 		before.UTC().UnixMilli())
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return n, err
+	}
+	_, err = s.dropUnusedPictures(ctx)
+	return n, err
 }
 
 // EventPadding is how much recording around an alarm counts as part of

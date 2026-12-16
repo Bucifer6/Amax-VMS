@@ -146,7 +146,7 @@ void main() {
     final at = tester.getCenter(find.byType(LiveCameraVideo).first);
     await tester.tapAt(at, buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
-    expect(find.text('Open full size'), findsOneWidget);
+    expect(find.text('Open camera page'), findsOneWidget);
     expect(find.text('Hide analytics outlines'), findsOneWidget);
     await tester.tap(find.text('Hide analytics outlines'));
     await tester.pumpAndSettle();

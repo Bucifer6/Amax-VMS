@@ -14,7 +14,8 @@ import '../state/board.dart';
 import 'theme.dart';
 
 /// Builds the video for a camera stream; the app uses a WebRTC player.
-/// [full] is true in the full-screen view.
+/// [full] is true where the whole picture shows rather than fill the
+/// space: on the camera page, and in a live tile enlarged over its view.
 typedef VideoBuilder = Widget Function(
   BuildContext context,
   StreamPath stream,
@@ -45,7 +46,32 @@ class VmsActions {
     this.recordTemplates,
     this.webPage,
     this.missingText,
+    this.clipPlayer,
+    this.exportClip,
   });
+
+  /// Plays a camera's recording from [from] for [length], once, turned
+  /// and with privacy zones covered as its live video is; null shows a
+  /// placeholder, as in tests.
+  final Widget Function(
+    Camera camera,
+    StreamPath stream,
+    DateTime from,
+    Duration length,
+  )?
+  clipPlayer;
+
+  /// Saves a camera's recording from [from] to [to] as a file, showing how
+  /// far it has got and its SHA-256, as Export clip in recordings does.
+  /// Offered to operators and admins.
+  final Future<void> Function(
+    BuildContext context,
+    Camera camera,
+    StreamPath stream,
+    DateTime from,
+    DateTime to,
+  )?
+  exportClip;
 
   /// Why a tile's camera can't be shown, when the app knows, such as its
   /// server not being signed in to; null says only that it isn't there.
@@ -179,6 +205,9 @@ class RecordingMark extends StatelessWidget {
   /// True when drawn over video, so it uses light text.
   final bool onVideo;
 
+  /// The word beside the dot.
+  static const word = 'Rec';
+
   @override
   Widget build(BuildContext context) => Semantics(
     label: 'Recording',
@@ -193,7 +222,7 @@ class RecordingMark extends StatelessWidget {
         const SizedBox(width: 4),
         ExcludeSemantics(
           child: Text(
-            'Rec',
+            word,
             style: Theme.of(context).textTheme.labelSmall
                 ?.copyWith(color: onVideo ? Colors.white : null),
           ),
@@ -310,6 +339,39 @@ class VideoTile extends StatefulWidget {
 
   /// Actions for this tile, shown while the pointer is over it.
   final Widget? menu;
+
+  /// How wide the bar over [tile]'s picture is without its name and
+  /// [menu], at the text size in use: the margin before the name, Rec
+  /// while the camera records, and its state while it needs attention.
+  /// Lets a tile leave a button out of [menu] where the bar has no room.
+  static double barWithoutName(BuildContext context, CameraTile tile) {
+    var style = DefaultTextStyle.of(context).style
+        .merge(Theme.of(context).textTheme.labelSmall);
+    if (MediaQuery.boldTextOf(context)) {
+      style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
+    }
+    final scaler = MediaQuery.textScalerOf(context);
+    double words(String text) {
+      final p = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      final width = p.width;
+      p.dispose();
+      return width;
+    }
+
+    var width = 8.0;
+    // A dot, a gap, the word and a gap, as RecordingMark draws them.
+    if (tile.recording) width += 12 + 4 + words(RecordingMark.word) + 8;
+    // An icon, a gap, the words and a gap, as _OverlayState draws them.
+    if (tile.attention != Attention.normal) {
+      width += 16 + 4 + words(_OverlayState.label(tile)) + 8;
+    }
+    return width;
+  }
 
   @override
   State<VideoTile> createState() => _VideoTileState();
@@ -512,6 +574,12 @@ class _OverlayState extends StatelessWidget {
 
   final CameraTile tile;
 
+  /// The words for [tile]'s state, such as "Offline" or "3 alarms".
+  static String label(CameraTile tile) =>
+      tile.attention == Attention.alarm && tile.alarms > 1
+      ? '${tile.alarms} alarms'
+      : attentionLabel(tile.attention);
+
   @override
   Widget build(BuildContext context) {
     final color = StateColors.video.of(tile.attention);
@@ -523,9 +591,7 @@ class _OverlayState extends StatelessWidget {
           Icon(attentionIcon(tile.attention), size: 16, color: color),
           const SizedBox(width: 4),
           Text(
-            tile.attention == Attention.alarm && tile.alarms > 1
-                ? '${tile.alarms} alarms'
-                : attentionLabel(tile.attention),
+            label(tile),
             style: Theme.of(context).textTheme.labelSmall
                 ?.copyWith(color: Colors.white),
           ),

@@ -2,10 +2,13 @@ import '../video/live_engine.dart';
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show SemanticsAnnotationsMixin;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../api/activity.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/board.dart';
@@ -468,11 +471,17 @@ class _LivePageState extends State<LivePage> {
   Widget _timeline(int id) {
     final stream = widget.board.media.fullStream(id);
     if (stream == null) return const SizedBox.shrink();
+    // The board's source routes the camera to its own server in a fleet.
+    final source = widget.board.source;
     return RecordingStrip(
       key: ValueKey(stream.path),
       stream: stream,
       load: widget.actions.recordedSpans!,
       alarms: widget.board.alarms.where((a) => a.cameraId == id).toList(),
+      activity: source is ActivitySource
+          ? (from, to) => (source as ActivitySource).activity(id, from, to)
+          : null,
+      recordMode: widget.board.tile(id)?.camera.recordMode ?? '',
       onSeek: (time) => widget.openReview?.call(id, time),
     );
   }
@@ -548,6 +557,8 @@ class _LivePageState extends State<LivePage> {
       PageRouteBuilder<void>(
         opaque: true,
         pageBuilder: (context, _, _) => _FullScreenWall(
+          views: widget.views,
+          board: widget.board,
           child: ViewGrid(
             board: widget.board,
             views: widget.views,
@@ -1243,6 +1254,10 @@ class ViewGrid extends StatelessWidget {
         padding: const EdgeInsets.all(2),
         child: LayoutGrid(
           layout: views.current.layout,
+          enlarged: views.enlarged,
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : enlargeDuration,
           builder: (context, index) => Padding(
             padding: const EdgeInsets.all(2),
             child: _Cell(
@@ -1347,29 +1362,104 @@ class _TileFocusState extends State<_TileFocus> {
   }
 }
 
+/// How long an enlarged tile takes to grow to the whole grid, or to go
+/// back to its place.
+const enlargeDuration = Duration(milliseconds: 220);
+
 /// Places a widget for each tile of a [TileLayout], sized to the squares
 /// the tile covers.
-class LayoutGrid extends StatelessWidget {
-  const LayoutGrid({super.key, required this.layout, required this.builder});
+///
+/// An [enlarged] tile covers the whole grid, over the others, growing from
+/// its place in [duration] and shrinking back to it the same way. Every
+/// tile keeps its widgets throughout, so live video plays on and a map
+/// keeps its zoom. The tiles under an enlarged one are out of reach of the
+/// keyboard and screen readers.
+class LayoutGrid extends StatefulWidget {
+  const LayoutGrid({
+    super.key,
+    required this.layout,
+    required this.builder,
+    this.enlarged,
+    this.duration = Duration.zero,
+  });
 
   final TileLayout layout;
   final Widget Function(BuildContext context, int index) builder;
 
+  /// The tile covering the whole grid, or null.
+  final int? enlarged;
+
+  /// How long a tile takes to grow or shrink; zero for no animation.
+  final Duration duration;
+
+  @override
+  State<LayoutGrid> createState() => _LayoutGridState();
+}
+
+class _LayoutGridState extends State<LayoutGrid> {
+  /// The tile drawn over the others: the enlarged one, and the one that
+  /// was until it is back in its place.
+  late int? _top = widget.enlarged;
+
+  /// How long the tiles take to reach where they are now going: the
+  /// animation only for a tile growing or shrinking, not when the window
+  /// or the layout changes.
+  Duration _move = Duration.zero;
+
+  @override
+  void didUpdateWidget(LayoutGrid old) {
+    super.didUpdateWidget(old);
+    final changed = widget.enlarged != old.enlarged;
+    _move = changed && widget.layout == old.layout
+        ? widget.duration
+        : Duration.zero;
+    if (widget.enlarged != null) {
+      _top = widget.enlarged;
+    } else if (widget.layout != old.layout) {
+      _top = null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
+      final layout = widget.layout;
+      final n = layout.tiles.length;
       final w = box.maxWidth / layout.cols;
       final h = box.maxHeight / layout.rows;
+      final big = widget.enlarged != null && widget.enlarged! < n
+          ? widget.enlarged
+          : null;
+      final top = _top != null && _top! < n ? _top : null;
+      Widget place(int i) {
+        final t = layout.tiles[i];
+        final whole = i == big;
+        final hidden = big != null && !whole;
+        // Keyed by tile, so a tile drawn on top keeps what it shows.
+        return AnimatedPositioned(
+          key: ValueKey(i),
+          duration: _move,
+          curve: Curves.easeOutCubic,
+          onEnd: () => _move = Duration.zero,
+          left: whole ? 0 : t.col * w,
+          top: whole ? 0 : t.row * h,
+          width: whole ? box.maxWidth : t.cols * w,
+          height: whole ? box.maxHeight : t.rows * h,
+          child: ExcludeFocus(
+            excluding: hidden,
+            child: ExcludeSemantics(
+              excluding: hidden,
+              child: widget.builder(context, i),
+            ),
+          ),
+        );
+      }
+
       return Stack(
         children: [
-          for (final (i, t) in layout.tiles.indexed)
-            Positioned(
-              left: t.col * w,
-              top: t.row * h,
-              width: t.cols * w,
-              height: t.rows * h,
-              child: builder(context, i),
-            ),
+          for (var i = 0; i < n; i++)
+            if (i != top) place(i),
+          if (top != null) place(top),
         ],
       );
     },
@@ -1431,9 +1521,33 @@ class _Cell extends StatelessWidget {
         selected,
         tour,
         badge: badge,
-        roomy: box.maxWidth >= 260,
+        width: box.maxWidth,
       ),
     );
+  }
+
+  /// Whether the bar of camera [tile], [width] wide, has room for Enlarge
+  /// as well as a short name, its marks and its other buttons, at the
+  /// text and button sizes in use. Where it hasn't, a double-click, Z,
+  /// the tile menu and screen readers still enlarge the tile.
+  bool _roomForEnlarge(
+    BuildContext context,
+    CameraTile tile,
+    double width, {
+    required bool quick,
+    required bool trigger,
+  }) {
+    // The tile menu's button, as Material sizes an icon button here.
+    final menu =
+        Theme.of(context).materialTapTargetSize == MaterialTapTargetSize.padded
+        ? kMinInteractiveDimension
+        : 40.0;
+    final buttons =
+        menu +
+        onVideoButtonSize(context, compact: true) +
+        (quick ? TileQuickActions.widthOf(context, tile, trigger: trigger) : 0);
+    final name = MediaQuery.textScalerOf(context).scale(48);
+    return VideoTile.barWithoutName(context, tile) + name + buttons <= width;
   }
 
   Widget _target(
@@ -1443,16 +1557,17 @@ class _Cell extends StatelessWidget {
     bool selected,
     CameraTour? tour, {
     Widget? badge,
-    required bool roomy,
+    required double width,
   }) {
-    return DragTarget<int>(
-      onAcceptWithDetails: (d) => views.place(index, d.data),
-      builder: (context, candidates, _) {
-        final hovering = candidates.isNotEmpty;
+    return _dropTarget(
+      context,
+      builder: (context, hovering, hint) {
         final quick = user.canAcknowledge && board.tileActions != null;
+        final roomy = width >= 260;
         final armed = views.current.armed.contains(index);
         final alarm = views.current.alarms[index];
         final menu = tile == null ? null : _menuFor(context, tile, tour, quick);
+        final big = views.enlarged == index;
         final Widget body;
         if (tile == null) {
           body = _EmptyCell(
@@ -1480,7 +1595,8 @@ class _Cell extends StatelessWidget {
                     cameraId: tile.camera.id,
                     controls: user.canAcknowledge ? actions.ptz : null,
                     compact: true,
-                    cover: true,
+                    // An enlarged tile shows the whole picture.
+                    cover: !big,
                     onReplay: onReplay == null
                         ? null
                         : () => onReplay!(tile.camera.id),
@@ -1489,6 +1605,7 @@ class _Cell extends StatelessWidget {
                       cameraId: tile.camera.id,
                       actions: actions,
                       single: views.current.cells.length == 1,
+                      enlarged: big,
                     ),
                   ),
             menu: Row(
@@ -1514,6 +1631,18 @@ class _Cell extends StatelessWidget {
                       tile.camera.id,
                     ),
                   ),
+                if (_canEnlarge &&
+                    _roomForEnlarge(
+                      context,
+                      tile,
+                      width,
+                      quick: quick && roomy,
+                      trigger: actions.buttons != null,
+                    ))
+                  _EnlargeButton(
+                    enlarged: big,
+                    onPressed: () => views.toggleEnlarged(index),
+                  ),
                 _TileMenu(menu!),
               ],
             ),
@@ -1523,6 +1652,7 @@ class _Cell extends StatelessWidget {
           button: true,
           selected: selected,
           label: tile == null ? 'Empty tile ${index + 1}' : tile.name,
+          customSemanticsActions: _tileActions(context),
           child: GestureDetector(
             onTap: () => views.selectCell(index),
             onSecondaryTapUp: menu == null
@@ -1534,38 +1664,158 @@ class _Cell extends StatelessWidget {
             onLongPressStart: menu == null
                 ? null
                 : (d) => menu.showAt(context, d.globalPosition),
-            onDoubleTap: tile == null
+            onDoubleTap: tile == null || !_canEnlarge
                 ? null
-                : () =>
-                      openCamera(context, board, user, actions, tile.camera.id),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  body,
-                  _items(tile?.camera.id ?? 0),
-                  if (badge != null)
-                    Positioned(left: 8, bottom: 8, child: badge),
-                  if (armed && tile != null && alarm == null)
-                    Positioned(
-                      left: 8,
-                      bottom: 8 + (badge == null ? 0 : 32),
-                      child: const ArmedBadge(),
-                    ),
-                  if (alarm != null)
-                    TileAlarmOverlay(
-                      board: board,
-                      alarm: alarm,
-                      canAcknowledge: user.canAcknowledge,
-                    ),
-                ],
+                : () => views.toggleEnlarged(index),
+            child: _dragSource(
+              context,
+              icon: tile == null ? Icons.crop_square : Icons.videocam,
+              onHold: menu == null ? null : (at) => menu.showAt(context, at),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    body,
+                    _items(tile?.camera.id ?? 0),
+                    if (badge != null)
+                      Positioned(left: 8, bottom: 8, child: badge),
+                    if (armed && tile != null && alarm == null)
+                      Positioned(
+                        left: 8,
+                        bottom: 8 + (badge == null ? 0 : 32),
+                        child: const ArmedBadge(),
+                      ),
+                    if (alarm != null)
+                      TileAlarmOverlay(
+                        board: board,
+                        alarm: alarm,
+                        canAcknowledge: user.canAcknowledge,
+                      ),
+                    ?hint,
+                  ],
+                ),
               ),
             ),
           ),
         );
       },
     );
+  }
+
+  /// Whether the view has other tiles for this one to cover.
+  bool get _canEnlarge => views.current.cells.length > 1;
+
+  /// Takes a camera dragged from the camera list, which shows here, or
+  /// another tile of the view, which swaps places with this one. [builder]
+  /// gets whether a camera is over the tile, and what to lay over the tile
+  /// while another tile is.
+  Widget _dropTarget(
+    BuildContext context, {
+    required Widget Function(BuildContext context, bool hovering, Widget? hint)
+    builder,
+  }) => DragTarget<Object>(
+    onWillAcceptWithDetails: (d) => switch (d.data) {
+      int() => true,
+      final TileDrag t => _fromHere(t),
+      _ => false,
+    },
+    onAcceptWithDetails: (d) {
+      switch (d.data) {
+        case final int id:
+          views.place(index, id);
+        case final TileDrag t:
+          swapTiles(
+            context,
+            views: views,
+            board: board,
+            from: t.cell,
+            to: index,
+          );
+      }
+    },
+    builder: (context, candidates, _) {
+      final tiles = candidates.whereType<TileDrag>();
+      Widget? hint;
+      if (tiles.isNotEmpty) {
+        final here = tileName(board, views.current, index);
+        hint = _DropHint(
+          swap: here != null,
+          text: here == null ? 'Move here' : 'Swap with $here',
+        );
+      }
+      return builder(context, candidates.whereType<int>().isNotEmpty, hint);
+    },
+  );
+
+  /// Whether [t] is another tile of the view open here, so it can swap
+  /// with this one.
+  bool _fromHere(TileDrag t) =>
+      identical(t.views, views) &&
+      identical(t.view, views.current) &&
+      t.cell != index &&
+      t.cell < views.current.cells.length;
+
+  /// Lets this tile be dragged onto another; [handle] limits where it can
+  /// be picked up, from the top, such as a panel's bar.
+  Widget _dragSource(
+    BuildContext context, {
+    required IconData icon,
+    required Widget child,
+    ValueChanged<Offset>? onHold,
+    VoidCallback? onDoubleTap,
+    double? handle,
+  }) {
+    final view = views.current;
+    return _TileDragSource(
+      data: TileDrag(
+        views: views,
+        view: view,
+        cell: index,
+        name: tileName(board, view, index) ?? 'Tile ${index + 1}',
+      ),
+      icon: icon,
+      enabled:
+          _canEnlarge &&
+          views.enlarged == null &&
+          views.placingItems == null &&
+          !view.isBare(index),
+      onStarted: () => views.selectCell(index),
+      onHold: onHold,
+      onDoubleTap: onDoubleTap,
+      handle: handle,
+      child: child,
+    );
+  }
+
+  /// What screen readers offer on the tile: enlarge or restore it, and
+  /// move it to the tile beside it.
+  Map<CustomSemanticsAction, VoidCallback> _tileActions(BuildContext context) {
+    if (!_canEnlarge) return const {};
+    final view = views.current;
+    final big = views.enlarged == index;
+    return {
+      if (big || !view.isFree(index))
+        CustomSemanticsAction(
+          label: big ? 'Restore tile' : 'Enlarge tile',
+        ): () =>
+            views.toggleEnlarged(index),
+      if (!view.isBare(index))
+        for (final (label, way) in const [
+          ('Move left', TraversalDirection.left),
+          ('Move right', TraversalDirection.right),
+          ('Move up', TraversalDirection.up),
+          ('Move down', TraversalDirection.down),
+        ])
+          if (nextTile(view.layout.tiles, index, way) != index)
+            CustomSemanticsAction(label: label): () => swapTiles(
+              context,
+              views: views,
+              board: board,
+              from: index,
+              to: nextTile(view.layout.tiles, index, way),
+            ),
+    };
   }
 
   /// The action buttons and input icons placed on this tile.
@@ -1579,64 +1829,103 @@ class _Cell extends StatelessWidget {
     cameraId: cameraId,
   );
 
-  /// A tile showing a web page, map or buttons.
+  /// A tile showing a web page, map or buttons. It is picked up, and
+  /// double-clicked to enlarge, by its bar, leaving the page, map or
+  /// buttons under it to work as usual.
   Widget _panel(BuildContext context, TilePanel panel) {
     final armed = views.current.armed.contains(index);
-    return DragTarget<int>(
-      onAcceptWithDetails: (d) => views.place(index, d.data),
-      builder: (context, candidates, _) => Semantics(
+    final big = views.enlarged == index;
+    final title = panelTitle(panel);
+    return _dropTarget(
+      context,
+      builder: (context, hovering, hint) => Semantics(
         selected: views.selectedCell == index,
-        label: '${panel.kind.label}: ${panelTitle(panel)}',
+        label: '${panel.kind.label}: $title',
+        customSemanticsActions: _tileActions(context),
         child: GestureDetector(
           onTap: () => views.selectCell(index),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                PanelTile(
-                  panel: panel,
-                  board: board,
-                  user: user,
-                  actions: actions,
-                  maps: maps,
-                  armed: armed,
-                  selected:
-                      views.selectedCell == index || candidates.isNotEmpty,
-                  menu: PopupMenuButton<String>(
-                    tooltip: 'Tile options for ${panelTitle(panel)}',
-                    iconSize: 18,
-                    onSelected: (v) => switch (v) {
-                      'change' => _pickPanel(context, current: panel),
-                      'items' => views.placeItems(index),
-                      'arm' => views.arm(index, !armed),
-                      'clear' => views.clear(index),
-                      _ => null,
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(
-                        value: 'change',
-                        child: Text('Change…'),
-                      ),
-                      const PopupMenuItem(
-                        value: 'items',
-                        child: Text('Buttons and input icons…'),
-                      ),
-                      PopupMenuItem(
-                        value: 'arm',
-                        child: Text(
-                          armed ? 'Disarm for alarms' : 'Arm for alarms',
+          child: _dragSource(
+            context,
+            icon: panel.kind.icon,
+            handle: PanelTile.barHeight,
+            onDoubleTap: _canEnlarge ? () => views.toggleEnlarged(index) : null,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  PanelTile(
+                    panel: panel,
+                    board: board,
+                    user: user,
+                    actions: actions,
+                    maps: maps,
+                    armed: armed,
+                    selected: views.selectedCell == index || hovering,
+                    menu: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_canEnlarge)
+                          _EnlargeButton(
+                            enlarged: big,
+                            onVideo: false,
+                            onPressed: () => views.toggleEnlarged(index),
+                          ),
+                        PopupMenuButton<String>(
+                          tooltip: 'Tile options for $title',
+                          iconSize: 18,
+                          onSelected: (v) => switch (v) {
+                            'change' => _pickPanel(context, current: panel),
+                            'enlarge' => views.toggleEnlarged(index),
+                            'move' => moveTileTo(
+                              context,
+                              views: views,
+                              board: board,
+                              cell: index,
+                            ),
+                            'items' => views.placeItems(index),
+                            'arm' => views.arm(index, !armed),
+                            'clear' => views.clear(index),
+                            _ => null,
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
+                              value: 'change',
+                              child: Text('Change…'),
+                            ),
+                            if (_canEnlarge) ...[
+                              PopupMenuItem(
+                                value: 'enlarge',
+                                child: Text(big ? 'Restore' : 'Enlarge'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'move',
+                                child: Text('Move to tile…'),
+                              ),
+                            ],
+                            const PopupMenuItem(
+                              value: 'items',
+                              child: Text('Buttons and input icons…'),
+                            ),
+                            PopupMenuItem(
+                              value: 'arm',
+                              child: Text(
+                                armed ? 'Disarm for alarms' : 'Arm for alarms',
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'clear',
+                              child: Text('Take off this view'),
+                            ),
+                          ],
                         ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'clear',
-                        child: Text('Take off this view'),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                _items(0),
-              ],
+                  _items(0),
+                  ?hint,
+                ],
+              ),
             ),
           ),
         ),
@@ -1689,6 +1978,11 @@ class _Cell extends StatelessWidget {
       recordingNow: tile.recordingUntil != null,
       onClear: () => views.clear(index),
       onItems: () => views.placeItems(index),
+      onEnlarge: _canEnlarge ? () => views.toggleEnlarged(index) : null,
+      enlarged: views.enlarged == index,
+      onMove: _canEnlarge
+          ? () => moveTileTo(context, views: views, board: board, cell: index)
+          : null,
       armed: views.current.armed.contains(index),
       onArm: () => views.arm(index, !views.current.armed.contains(index)),
       onSettings: user.isAdmin && actions.editCamera != null
@@ -1722,6 +2016,565 @@ class _Cell extends StatelessWidget {
     );
     if (got == null) return;
     views.setTour(index, got.cameras.length < 2 ? null : got);
+  }
+}
+
+/// What a tile shows, in a few words, for messages about moving it: the
+/// camera's name, the page, map or buttons, or "Camera tour". Null for a
+/// tile with nothing on it.
+String? tileName(Board board, CameraView view, int cell) {
+  if (cell < 0 || cell >= view.cells.length) return null;
+  String camera(int id) => board.tile(id)?.name ?? 'Camera $id';
+  final alarm = view.alarms[cell];
+  if (alarm != null) return camera(alarm.cameraId);
+  final panel = view.panels[cell];
+  if (panel != null) return panelTitle(panel);
+  if (view.tours[cell] != null) return 'Camera tour';
+  final id = view.cells[cell];
+  if (id != null) return camera(id);
+  return view.isBare(cell) ? null : 'Tile ${cell + 1}';
+}
+
+/// Swaps tiles [from] and [to] of the open view, or moves one to an
+/// empty tile, then says what moved with Undo.
+void swapTiles(
+  BuildContext context, {
+  required Views views,
+  required Board board,
+  required int from,
+  required int to,
+}) {
+  final view = views.current;
+  final moved = tileName(board, view, from);
+  final other = tileName(board, view, to);
+  final done = views.swap(from, to);
+  if (done == null) return;
+  final text = switch ((moved, other)) {
+    (final a?, final b?) => 'Swapped $a and $b.',
+    (final a?, null) => 'Moved $a to tile ${to + 1}.',
+    (null, final b?) => 'Moved $b to tile ${from + 1}.',
+    _ => 'Swapped tiles ${from + 1} and ${to + 1}.',
+  };
+  ScaffoldMessenger.maybeOf(context)
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(text),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () => views.undoSwap(done),
+        ),
+      ),
+    );
+}
+
+/// Asks which tile to move tile [cell] of the open view to, then swaps
+/// the two: the keyboard and screen reader way to drag a tile.
+Future<void> moveTileTo(
+  BuildContext context, {
+  required Views views,
+  required Board board,
+  required int cell,
+}) async {
+  final view = views.current;
+  final layout = view.layout;
+  final name = tileName(board, view, cell) ?? 'tile ${cell + 1}';
+  final to = await showDialog<int>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('Move $name to'),
+      content: SizedBox(
+        width: 360,
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (var i = 0; i < view.cells.length; i++)
+              if (i != cell)
+                ListTile(
+                  leading: Icon(
+                    tileName(board, view, i) == null
+                        ? Icons.crop_square
+                        : Icons.swap_horiz,
+                  ),
+                  title: Text('Tile ${i + 1}'),
+                  subtitle: Text(switch (tileName(board, view, i)) {
+                    final other? => 'Swap with $other',
+                    null => 'Empty: move here',
+                  }),
+                  onTap: () => Navigator.pop(context, i),
+                ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+      ],
+    ),
+  );
+  if (to == null || !context.mounted) return;
+  // The view changed while the list was open: its tiles may be others.
+  if (!identical(views.current, view) || !identical(view.layout, layout)) {
+    return;
+  }
+  swapTiles(context, views: views, board: board, from: cell, to: to);
+}
+
+/// A tile of the open view being dragged onto another.
+@immutable
+class TileDrag {
+  const TileDrag({
+    required this.views,
+    required this.view,
+    required this.cell,
+    required this.name,
+  });
+
+  final Views views;
+  final CameraView view;
+  final int cell;
+
+  /// What the tile shows, on the copy that follows the pointer.
+  final String name;
+}
+
+/// How long a finger rests on a tile before the tile can be dragged
+/// onto another.
+const tileHoldToDrag = Duration(milliseconds: 400);
+
+/// Lets a tile be dragged onto another tile: as soon as the mouse moves
+/// with its button down, or after a finger rests on it for
+/// [tileHoldToDrag]. A drag never starts on a button, or on anything else
+/// with a pointer of its own such as a zoomed-in picture, so those work
+/// as before.
+class _TileDragSource extends StatefulWidget {
+  const _TileDragSource({
+    required this.data,
+    required this.icon,
+    required this.enabled,
+    required this.onStarted,
+    required this.child,
+    this.onHold,
+    this.onDoubleTap,
+    this.handle,
+  });
+
+  final TileDrag data;
+
+  /// Stands for the tile on the copy that follows the pointer.
+  final IconData icon;
+
+  /// Whether the tile can be dragged now. The tile keeps its widgets
+  /// either way, so its video plays on.
+  final bool enabled;
+  final VoidCallback onStarted;
+
+  /// A finger rested on the tile and lifted without dragging: opens the
+  /// tile's menu there, as a long press does on a tile that can't be
+  /// dragged.
+  final ValueChanged<Offset>? onHold;
+
+  /// A double click or double tap where the tile is picked up.
+  final VoidCallback? onDoubleTap;
+
+  /// How far down from its top the tile is picked up, such as a panel's
+  /// bar; null for anywhere on it.
+  final double? handle;
+  final Widget child;
+
+  @override
+  State<_TileDragSource> createState() => _TileDragSourceState();
+}
+
+class _TileDragSourceState extends State<_TileDragSource> {
+  PointerDownEvent? _down;
+
+  /// How far the pointer went from [_down] while dragging.
+  double _travel = 0;
+
+  /// Runs while a second press counts as a double click.
+  Timer? _second;
+  Offset? _firstAt;
+
+  @override
+  void dispose() {
+    _second?.cancel();
+    super.dispose();
+  }
+
+  /// Whether [event] presses the tile itself, not a control on it: a
+  /// button, slider or other control a screen reader can use, or an area
+  /// with a pointer of its own, such as a zoomed-in picture or the PTZ
+  /// pointing area.
+  bool _onTile(PointerDownEvent event) {
+    final tile = context.findRenderObject();
+    if (tile == null) return false;
+    final result = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(result, event.position, event.viewId);
+    for (final entry in result.path) {
+      final target = entry.target;
+      // The tile and what is around it come after what is on it.
+      if (identical(target, tile)) return true;
+      if (_isControl(target) && _inside(target as RenderObject, tile)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _inside(RenderObject o, RenderObject tile) {
+    for (RenderObject? p = o; p != null; p = p.parent) {
+      if (identical(p, tile)) return true;
+    }
+    return false;
+  }
+
+  static bool _isControl(HitTestTarget target) {
+    if (target is SemanticsAnnotationsMixin) {
+      final p = target.properties;
+      return p.button == true ||
+          p.link == true ||
+          p.slider == true ||
+          p.textField == true ||
+          p.toggled != null ||
+          p.checked != null ||
+          p.onTap != null ||
+          p.onIncrease != null;
+    }
+    if (target is MouseTrackerAnnotation && target is RenderObject) {
+      final cursor = (target as MouseTrackerAnnotation).cursor;
+      return cursor != MouseCursor.defer && cursor != SystemMouseCursors.basic;
+    }
+    return false;
+  }
+
+  void _pressed(PointerDownEvent event) {
+    _down = event;
+    _travel = 0;
+    final twice = widget.onDoubleTap;
+    if (twice == null || event.buttons != kPrimaryButton || !_onTile(event)) {
+      _second?.cancel();
+      return;
+    }
+    final first = _firstAt;
+    if ((_second?.isActive ?? false) &&
+        first != null &&
+        (event.position - first).distance <= kDoubleTapSlop) {
+      _second!.cancel();
+      twice();
+      return;
+    }
+    _firstAt = event.position;
+    _second?.cancel();
+    _second = Timer(kDoubleTapTimeout, () {});
+  }
+
+  void _ended() {
+    final down = _down;
+    final hold = widget.onHold;
+    if (down == null || hold == null || !mounted) return;
+    if (down.kind == PointerDeviceKind.mouse) return;
+    if (_travel < computeHitSlop(down.kind, null)) hold(down.position);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final handle = widget.handle;
+    final grip = Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _pressed,
+      child: _TileDraggable(
+        allowed: _onTile,
+        data: widget.data,
+        maxSimultaneousDrags: widget.enabled ? 1 : 0,
+        hitTestBehavior: HitTestBehavior.translucent,
+        // The copy sits below and right of the pointer, leaving the tile
+        // under it in sight.
+        dragAnchorStrategy: (_, _, _) => const Offset(-12, -12),
+        feedback: _TileDragFeedback(icon: widget.icon, name: widget.data.name),
+        childWhenDragging: const IgnorePointer(
+          child: ColoredBox(color: VideoColors.shade),
+        ),
+        onDragStarted: widget.onStarted,
+        onDragUpdate: (d) {
+          final down = _down;
+          if (down == null) return;
+          final far = (d.globalPosition - down.position).distance;
+          if (far > _travel) _travel = far;
+        },
+        onDraggableCanceled: (_, _) => _ended(),
+        child: const SizedBox.expand(),
+      ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        if (handle == null)
+          Positioned.fill(child: grip)
+        else
+          Positioned(left: 0, top: 0, right: 0, height: handle, child: grip),
+      ],
+    );
+  }
+}
+
+/// A [Draggable] that starts as [_TileDragRecognizer] decides.
+class _TileDraggable extends Draggable<TileDrag> {
+  const _TileDraggable({
+    required this.allowed,
+    required super.data,
+    required super.feedback,
+    required super.child,
+    super.childWhenDragging,
+    super.dragAnchorStrategy,
+    super.maxSimultaneousDrags,
+    super.hitTestBehavior,
+    super.onDragStarted,
+    super.onDragUpdate,
+    super.onDraggableCanceled,
+  });
+
+  final bool Function(PointerDownEvent event) allowed;
+
+  @override
+  MultiDragGestureRecognizer createRecognizer(
+    GestureMultiDragStartCallback onStart,
+  ) => _TileDragRecognizer(allowed: allowed)..onStart = onStart;
+}
+
+/// Starts a tile drag once a mouse moves the smallest step with its
+/// button down, before a zoomable picture takes the gesture, or once a
+/// finger has rested for [tileHoldToDrag], so a quick swipe still pans and
+/// zooms.
+class _TileDragRecognizer extends MultiDragGestureRecognizer {
+  _TileDragRecognizer({required this.allowed}) : super(debugOwner: null);
+
+  final bool Function(PointerDownEvent event) allowed;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      super.isPointerAllowed(event) && allowed(event);
+
+  @override
+  MultiDragPointerState createNewPointerState(PointerDownEvent event) =>
+      switch (event.kind) {
+        PointerDeviceKind.mouse || PointerDeviceKind.trackpad =>
+          _QuickPointerState(event.position, event.kind, gestureSettings),
+        _ => _HeldPointerState(event.position, event.kind, gestureSettings),
+      };
+
+  @override
+  String get debugDescription => 'tile drag';
+}
+
+class _QuickPointerState extends MultiDragPointerState {
+  _QuickPointerState(super.initialPosition, super.kind, super.gestureSettings);
+
+  /// Under the 2 pixels after which a picture starts to pan.
+  static const _slop = 1.5;
+
+  @override
+  void checkForResolutionAfterMove() {
+    if (pendingDelta!.distance > _slop) resolve(GestureDisposition.accepted);
+  }
+
+  @override
+  void accepted(GestureMultiDragStartCallback starter) =>
+      starter(initialPosition);
+}
+
+class _HeldPointerState extends MultiDragPointerState {
+  _HeldPointerState(super.initialPosition, super.kind, super.gestureSettings) {
+    _timer = Timer(tileHoldToDrag, _held);
+  }
+
+  Timer? _timer;
+  GestureMultiDragStartCallback? _starter;
+
+  void _held() {
+    _timer = null;
+    final starter = _starter;
+    if (starter != null) {
+      _starter = null;
+      starter(initialPosition);
+    } else {
+      resolve(GestureDisposition.accepted);
+    }
+  }
+
+  @override
+  void accepted(GestureMultiDragStartCallback starter) {
+    if (_timer == null) {
+      starter(initialPosition);
+    } else {
+      _starter = starter;
+    }
+  }
+
+  @override
+  void checkForResolutionAfterMove() {
+    if (_timer == null) return;
+    if (pendingDelta!.distance > computeHitSlop(kind, gestureSettings)) {
+      resolve(GestureDisposition.rejected);
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    super.dispose();
+  }
+}
+
+/// The small copy of a tile that follows the pointer while it is dragged.
+class _TileDragFeedback extends StatelessWidget {
+  const _TileDragFeedback({required this.icon, required this.name});
+
+  final IconData icon;
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    elevation: 8,
+    color: VideoColors.backdrop,
+    borderRadius: BorderRadius.circular(6),
+    clipBehavior: Clip.antiAlias,
+    child: SizedBox(
+      width: 160,
+      height: 90,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(
+            child: Icon(
+              icon,
+              size: 32,
+              color: VideoColors.text.withValues(alpha: 0.6),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: ColoredBox(
+              color: VideoColors.scrim,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(color: VideoColors.text),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Over a tile while another is dragged onto it: what dropping it there
+/// does, such as "Swap with Gate" or "Move here".
+class _DropHint extends StatelessWidget {
+  const _DropHint({required this.swap, required this.text});
+
+  final bool swap;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.primary.withValues(alpha: 0.2),
+          border: Border.all(color: scheme.primary, width: 3),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Material(
+                color: scheme.primary,
+                shape: const StadiumBorder(),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        swap ? Icons.swap_horiz : Icons.input,
+                        size: 18,
+                        color: scheme.onPrimary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        text,
+                        style: Theme.of(context).textTheme.labelLarge
+                            ?.copyWith(color: scheme.onPrimary),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Enlarges a tile over the whole grid, or puts it back. [onVideo] draws
+/// it for the picture's hover bar, otherwise for a panel's bar.
+class _EnlargeButton extends StatelessWidget {
+  const _EnlargeButton({
+    required this.enlarged,
+    required this.onPressed,
+    this.onVideo = true,
+  });
+
+  final bool enlarged;
+  final VoidCallback onPressed;
+  final bool onVideo;
+
+  @override
+  Widget build(BuildContext context) {
+    final tip = enlarged ? 'Restore (Esc)' : 'Enlarge (Z)';
+    final icon = Icon(enlarged ? Icons.close_fullscreen : Icons.open_in_full);
+    if (!onVideo) {
+      return IconButton(
+        tooltip: tip,
+        iconSize: 18,
+        onPressed: onPressed,
+        icon: icon,
+      );
+    }
+    final side = onVideoButtonSize(context, compact: true);
+    return IconButton(
+      tooltip: tip,
+      style: onVideoButtonStyle,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(width: side, height: side),
+      iconSize: 20,
+      color: VideoColors.text,
+      onPressed: onPressed,
+      icon: icon,
+    );
   }
 }
 
@@ -2143,10 +2996,21 @@ class TileMenuActions {
     this.armed = false,
     this.onArm,
     this.onItems,
+    this.onEnlarge,
+    this.enlarged = false,
+    this.onMove,
   });
 
   /// Places action buttons and input icons on the tile; null hides it.
   final VoidCallback? onItems;
+
+  /// Enlarges the tile over the whole grid, or puts it back when
+  /// [enlarged]; null hides it.
+  final VoidCallback? onEnlarge;
+  final bool enlarged;
+
+  /// Asks which tile to move this one to; null hides it.
+  final VoidCallback? onMove;
 
   /// True when the tile is armed for alarms; [onArm] switches it, and
   /// null hides the item.
@@ -2181,6 +3045,8 @@ class TileMenuActions {
 
   void handle(String? v) => switch (v) {
     'open' => onOpen(),
+    'enlarge' => onEnlarge?.call(),
+    'move' => onMove?.call(),
     'recordings' => onRecordings?.call(),
     'replay' => onReplay?.call(),
     'tour' => onTour(),
@@ -2196,7 +3062,14 @@ class TileMenuActions {
   };
 
   List<PopupMenuEntry<String>> items() => [
-    const PopupMenuItem(value: 'open', child: Text('Open full size')),
+    const PopupMenuItem(value: 'open', child: Text('Open camera page')),
+    if (onEnlarge != null)
+      PopupMenuItem(
+        value: 'enlarge',
+        child: Text(enlarged ? 'Restore' : 'Enlarge'),
+      ),
+    if (onMove != null)
+      const PopupMenuItem(value: 'move', child: Text('Move to tile…')),
     if (onRecord != null)
       PopupMenuItem(
         value: 'record',
@@ -2280,19 +3153,23 @@ class _TileMenu extends StatelessWidget {
 
 /// Adaptive Stream: plays the small stream while the tile is small enough
 /// for it to look sharp, and the best live stream when it is larger. A view
-/// with one tile always plays the best stream.
+/// with one tile, and an [enlarged] tile, always play the best stream. An
+/// enlarged tile shows the whole picture, as the camera page does, rather
+/// than fill the grid and cut off the edges of the scene.
 class _AdaptiveVideo extends StatelessWidget {
   const _AdaptiveVideo({
     required this.board,
     required this.cameraId,
     required this.actions,
     this.single = false,
+    this.enlarged = false,
   });
 
   final Board board;
   final int cameraId;
   final VmsActions actions;
   final bool single;
+  final bool enlarged;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -2306,22 +3183,131 @@ class _AdaptiveVideo extends StatelessWidget {
       final anyCodec = LiveEngineChoice.instance.startWithPlayer(
         board.media.rtspsPort,
       );
-      final stream = single
+      final stream = single || enlarged
           ? board.media.liveFull(cameraId, anyCodec: anyCodec)
           : board.media.liveFor(cameraId, px, anyCodec: anyCodec);
       if (stream == null) return const SizedBox.shrink();
-      return KeyedSubtree(
-        key: ValueKey(stream.path),
-        child: actions.video!(context, stream, false),
+      return _StreamHandOver(
+        stream: stream,
+        play: (s) => actions.video!(context, s, enlarged),
       );
     },
   );
 }
 
-/// The view's tiles alone, filling the window, for a video wall.
-class _FullScreenWall extends StatelessWidget {
-  const _FullScreenWall({required this.child});
+/// How long a camera's old stream plays on over the new one while the new
+/// one connects, as when a tile is enlarged.
+const streamHandOver = Duration(seconds: 3);
 
+/// Plays [stream]. When it changes to another stream of the same camera,
+/// the old one plays on over the new one for [streamHandOver], so the
+/// picture doesn't go black while the new one connects.
+class _StreamHandOver extends StatefulWidget {
+  const _StreamHandOver({required this.stream, required this.play});
+
+  final StreamPath stream;
+  final Widget Function(StreamPath stream) play;
+
+  @override
+  State<_StreamHandOver> createState() => _StreamHandOverState();
+}
+
+class _StreamHandOverState extends State<_StreamHandOver> {
+  StreamPath? _old;
+  Timer? _timer;
+
+  @override
+  void didUpdateWidget(_StreamHandOver old) {
+    super.didUpdateWidget(old);
+    final was = old.stream;
+    if (was.path == widget.stream.path) return;
+    _timer?.cancel();
+    if (was.cameraId != widget.stream.cameraId) {
+      _old = null;
+      return;
+    }
+    _old = was;
+    _timer = Timer(streamHandOver, () {
+      if (mounted) setState(() => _old = null);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = widget.stream;
+    final old = _old;
+    // Keyed by stream, so each keeps playing as the other comes and goes.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        KeyedSubtree(key: ValueKey(now.path), child: widget.play(now)),
+        if (old != null && old.path != now.path)
+          KeyedSubtree(key: ValueKey(old.path), child: widget.play(old)),
+      ],
+    );
+  }
+}
+
+/// The keys a wall of tiles takes on its own, away from the Live page: Z
+/// enlarges the selected tile or puts it back, Esc puts an enlarged tile
+/// back (else runs [onEscape]), and Ctrl+Shift (⌘+Shift on a Mac) with an
+/// arrow swaps the selected tile with the next one that way. For the
+/// full-screen wall and the extra windows for other monitors.
+Map<ShortcutActivator, VoidCallback> wallKeys(
+  BuildContext context, {
+  required Views views,
+  required Board board,
+  VoidCallback? onEscape,
+}) {
+  void swap(TraversalDirection way) {
+    final from = views.selectedCell;
+    final to = nextTile(views.current.layout.tiles, from, way);
+    if (to == from) return;
+    swapTiles(context, views: views, board: board, from: from, to: to);
+  }
+
+  return {
+    const SingleActivator(LogicalKeyboardKey.escape): () {
+      if (views.enlarged != null) {
+        views.enlarge(null);
+      } else {
+        onEscape?.call();
+      }
+    },
+    const SingleActivator(LogicalKeyboardKey.keyZ): () {
+      if (views.current.cells.length > 1) {
+        views.toggleEnlarged(views.selectedCell);
+      }
+    },
+    for (final (key, way) in const [
+      (LogicalKeyboardKey.arrowLeft, TraversalDirection.left),
+      (LogicalKeyboardKey.arrowRight, TraversalDirection.right),
+      (LogicalKeyboardKey.arrowUp, TraversalDirection.up),
+      (LogicalKeyboardKey.arrowDown, TraversalDirection.down),
+    ]) ...{
+      SingleActivator(key, control: true, shift: true): () => swap(way),
+      SingleActivator(key, meta: true, shift: true): () => swap(way),
+    },
+  };
+}
+
+/// The view's tiles alone, filling the window, for a video wall, with the
+/// keys of [wallKeys]: Esc puts an enlarged tile back first, then leaves.
+class _FullScreenWall extends StatelessWidget {
+  const _FullScreenWall({
+    required this.views,
+    required this.board,
+    required this.child,
+  });
+
+  final Views views;
+  final Board board;
   final Widget child;
 
   @override
@@ -2329,7 +3315,7 @@ class _FullScreenWall extends StatelessWidget {
     void close() => Navigator.of(context).maybePop();
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): close,
+        ...wallKeys(context, views: views, board: board, onEscape: close),
         const SingleActivator(LogicalKeyboardKey.f11): close,
       },
       child: Focus(

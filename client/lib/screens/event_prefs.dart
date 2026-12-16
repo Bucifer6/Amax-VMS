@@ -21,22 +21,53 @@ IconData eventKindIcon(String kind) =>
     kind == 'offline' ? Icons.videocam_off_outlined : alarmKindIcon(kind);
 
 /// Opens the page where the signed-in user picks the events they see.
-Future<void> openEventPrefs(BuildContext context, Board board) => Navigator.of(
-  context,
-).push(MaterialPageRoute<void>(builder: (_) => MyEventPrefsPage(board: board)));
+/// With [show], that kind starts set to Show, ready to save.
+Future<void> openEventPrefs(
+  BuildContext context,
+  Board board, {
+  String? show,
+}) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => MyEventPrefsPage(board: board, show: show),
+  ),
+);
 
 /// The signed-in user's own choices of which events reach them.
 class MyEventPrefsPage extends StatefulWidget {
-  const MyEventPrefsPage({super.key, required this.board});
+  const MyEventPrefsPage({super.key, required this.board, this.show});
   final Board board;
+
+  /// A kind to start at Show (if it is only logged now), as when the
+  /// Focus page's Show motion opens this page.
+  final String? show;
 
   @override
   State<MyEventPrefsPage> createState() => _MyEventPrefsPageState();
 }
 
 class _MyEventPrefsPageState extends State<MyEventPrefsPage> {
-  late EventPrefs draft = widget.board.prefs;
+  late EventPrefs draft = _start();
   bool saving = false;
+
+  /// The kind this page was opened to show, while it is set to Show here
+  /// but not yet saved.
+  String? _shown() {
+    final k = widget.show;
+    if (k == null) return null;
+    return draft.levelFor(k).visible && !widget.board.prefs.levelFor(k).visible
+        ? k
+        : null;
+  }
+
+  EventPrefs _start() {
+    final p = widget.board.prefs, kind = widget.show;
+    if (kind == null ||
+        widget.board.eventPrefsSource == null ||
+        p.levelFor(kind).visible) {
+      return p;
+    }
+    return p.withKind(kind, EventLevel.show);
+  }
 
   bool get changed => draft != widget.board.prefs;
 
@@ -61,6 +92,7 @@ class _MyEventPrefsPageState extends State<MyEventPrefsPage> {
   Widget build(BuildContext context) {
     final board = widget.board;
     final canSave = board.eventPrefsSource != null;
+    final shown = _shown();
     return Scaffold(
       appBar: AppBar(
         title: const Text('Events I see'),
@@ -94,6 +126,8 @@ class _MyEventPrefsPageState extends State<MyEventPrefsPage> {
         intro: canSave
             ? 'Using: ${board.prefsOrigin.label}. Every event is still '
                   'recorded and can be found in Search and Alarms.'
+                  '${shown == null ? '' : ' ${eventKindName(shown)} is set to '
+                            'Show here: save to keep it.'}'
             : 'This server keeps no choices yet, so the standard default '
                   'applies. Update the server to change it.',
         onChanged: canSave ? (v) => setState(() => draft = v) : null,
@@ -193,6 +227,7 @@ class EventPrefsEditor extends StatelessWidget {
             ),
             section('Show at least'),
             DropdownButtonFormField<int>(
+              isExpanded: true,
               initialValue:
                   minPriorityChoices.any((c) => c.$1 == value.minPriority)
                   ? value.minPriority
@@ -268,7 +303,13 @@ class _LevelKey extends StatelessWidget {
             children: [
               Icon(eventLevelIcon(l), size: 16),
               const SizedBox(width: 4),
-              Text('${l.label}: ${l.about}', style: theme.textTheme.bodySmall),
+              // Wraps on a narrow screen rather than running off it.
+              Flexible(
+                child: Text(
+                  '${l.label}: ${l.about}',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
             ],
           ),
       ],

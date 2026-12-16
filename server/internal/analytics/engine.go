@@ -62,6 +62,9 @@ type Engine struct {
 	// Live, when set, keeps each picture's outlines (what moved, who and
 	// what was found) for drawing over live video.
 	Live *Live
+	// Latest, when set, keeps each camera's newest picture, privacy zones
+	// covered, for alarm pictures.
+	Latest *Latest
 	// Interval is the time between frames; default 1 s.
 	Interval time.Duration
 	// Reconcile is how often settings are read again; default 15 s.
@@ -200,6 +203,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 			found(end, tr.flush())
 		}
 		e.Live.Put(cam.ID, nil)
+		e.Latest.Put(cam.ID, nil, time.Time{})
 	}()
 	backoff := 5 * time.Second
 	var grab Grab
@@ -249,6 +253,9 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		// so nothing in them is detected or kept in an object's picture.
 		img = Mask(img, cam.Privacy)
 		now := e.Now()
+		// Before any alarm this picture starts, so the alarm's picture is
+		// the one that started it.
+		e.Latest.Put(cam.ID, img, now)
 		was := m.Active()
 		if is := m.Feed(img); is != was && report {
 			e.Emit(ctx, cam.ID, onvif.Alarm{Kind: onvif.AlarmMotion, Source: Source, Active: is, Time: now})

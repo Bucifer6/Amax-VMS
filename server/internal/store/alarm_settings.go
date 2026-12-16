@@ -89,6 +89,11 @@ type AlarmSettings struct {
 	// Escalation is, by priority ("1" to "4"), how many minutes an alarm
 	// may wait unacknowledged before it is escalated; 0 is never.
 	Escalation map[string]int `json:"escalation"`
+	// AutoAcknowledge lists the kinds the server acknowledges as soon as
+	// an alarm of theirs starts, as an operator would, so they never wait
+	// or escalate; they are still recorded and shown. Empty is none.
+	// Motion and detections need no acknowledging, so they can't be here.
+	AutoAcknowledge []string `json:"auto_acknowledge"`
 }
 
 // Limits on alarm settings.
@@ -97,6 +102,7 @@ const (
 	MaxDispositionLabel    = 100
 	MaxPriorityOverrides   = 300
 	MaxEscalationMinutes   = 24 * 60
+	MaxAutoAcknowledge     = 100
 	maxAlarmKindNameLength = 64
 )
 
@@ -119,7 +125,8 @@ func DefaultAlarmSettings() AlarmSettings {
 			{Code: "duplicate", Label: "Duplicate of another alarm"},
 			{Code: "other", Label: "Other, see note"},
 		},
-		Escalation: defaultEscalation(),
+		Escalation:      defaultEscalation(),
+		AutoAcknowledge: []string{},
 	}
 }
 
@@ -187,7 +194,32 @@ func (a *AlarmSettings) Check() error {
 		esc[k] = m
 	}
 	a.Escalation = esc
+	if len(a.AutoAcknowledge) > MaxAutoAcknowledge {
+		return bad("at most %d kinds can be acknowledged automatically", MaxAutoAcknowledge)
+	}
+	auto := make([]string, 0, len(a.AutoAcknowledge))
+	for _, k := range a.AutoAcknowledge {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" || len(k) > maxAlarmKindNameLength {
+			return bad("alarm kinds are 1 to %d characters", maxAlarmKindNameLength)
+		}
+		if !NeedsAcknowledging(k) {
+			return bad("%s needs no acknowledging, so it can't be acknowledged automatically", strings.ReplaceAll(k, "_", " "))
+		}
+		if slices.Contains(auto, k) {
+			return bad("%q is listed twice to acknowledge automatically", k)
+		}
+		auto = append(auto, k)
+	}
+	slices.Sort(auto)
+	a.AutoAcknowledge = auto
 	return nil
+}
+
+// AutoAcknowledges reports whether alarms of a kind are acknowledged
+// automatically as they start.
+func (a AlarmSettings) AutoAcknowledges(kind string) bool {
+	return slices.Contains(a.AutoAcknowledge, kind)
 }
 
 // PriorityFor is the priority a new alarm of this kind gets.

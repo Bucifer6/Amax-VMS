@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'activity.dart';
+import 'alarm_pictures.dart';
 import 'audit.dart';
 import 'clocks.dart';
 import 'event_prefs.dart';
@@ -989,6 +991,8 @@ class ApiClient
         ClockSource,
         CameraNetworkSource,
         EventPrefsSource,
+        ActivitySource,
+        AlarmPictureSource,
         LiveBoxSource {
   ApiClient(this.base, {this.pinnedFingerprint, this.tunnel})
     : tlsContext = pinnedFingerprint != null || tunnel != null
@@ -2381,6 +2385,10 @@ class ApiClient
       _bytes('/api/v1/objects/$id/picture');
 
   @override
+  Future<Uint8List> alarmPicture(int id) =>
+      _bytes('/api/v1/alarms/$id/picture');
+
+  @override
   Future<TrainingSet> trainingPictures() async {
     final j =
         await _request('GET', '/api/v1/ai/training') as Map<String, dynamic>;
@@ -3587,6 +3595,27 @@ class ApiClient
       }
       rethrow;
     }
+  }
+
+  /// What [cameraId]'s timeline shows between [from] and [to] (at most 7
+  /// days). Servers up to 0.19.1 answer with NotOnServer.
+  @override
+  Future<CameraActivity> activity(
+    int cameraId,
+    DateTime from,
+    DateTime to,
+  ) async {
+    final j = await _request(
+      'GET',
+      Uri(
+        path: '/api/v1/cameras/$cameraId/activity',
+        queryParameters: {
+          'from': from.toUtc().toIso8601String(),
+          'to': to.toUtc().toIso8601String(),
+        },
+      ).toString(),
+    );
+    return CameraActivity.fromJson(j as Map<String, dynamic>);
   }
 
   /// Lists recorded spans of [path] between [from] and [to].

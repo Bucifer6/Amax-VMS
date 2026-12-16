@@ -81,6 +81,9 @@ type ReportAlarm struct {
 	ResolvedBy  string
 	Disposition string
 	Escalations int
+	// AutoAcknowledged says the server acknowledged it as it started
+	// (AlarmSettings.AutoAcknowledge), not an operator.
+	AutoAcknowledged bool
 	// Waiting is true while nobody has acknowledged it and it isn't
 	// snoozed, at the filter's Now. Motion and detections, which need no
 	// acknowledgement, never wait.
@@ -178,7 +181,7 @@ func (s *Store) reportPage(ctx context.Context, where string, args []any, last *
 		args = append(args, at, at, last.ID)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.camera_id, COALESCE(c.name, ''), a.kind, a.priority, a.started_at, a.ended_at,
-		a.acked_at, a.acked_by, a.resolved_at, a.resolved_by, a.disposition, a.escalations, a.snoozed_until
+		a.acked_at, a.acked_by, a.resolved_at, a.resolved_by, a.disposition, a.escalations, a.snoozed_until, a.acked_auto
 		FROM alarms a LEFT JOIN cameras c ON c.id = a.camera_id
 		WHERE `+where+` ORDER BY a.started_at DESC, a.id DESC LIMIT ?`, append(args, size)...)
 	if err != nil {
@@ -191,7 +194,7 @@ func (s *Store) reportPage(ctx context.Context, where string, args []any, last *
 		var started int64
 		var ended, acked, resolved, snoozed sql.NullInt64
 		if err := rows.Scan(&a.ID, &a.CameraID, &a.CameraName, &a.Kind, &a.Priority, &started, &ended,
-			&acked, &a.AckedBy, &resolved, &a.ResolvedBy, &a.Disposition, &a.Escalations, &snoozed); err != nil {
+			&acked, &a.AckedBy, &resolved, &a.ResolvedBy, &a.Disposition, &a.Escalations, &snoozed, &a.AutoAcknowledged); err != nil {
 			return nil, err
 		}
 		a.Started = time.UnixMilli(started).UTC()
@@ -410,14 +413,18 @@ func (s *Store) AlarmReport(ctx context.Context, f ReportFilter) (AlarmReport, e
 				c.falseAlarms++
 			}
 		}
+		// An alarm the server acknowledged as it started had nobody
+		// respond to it, so it says nothing of how fast operators are.
 		if secs, ok := a.SecondsToAck(); ok {
 			rep.Totals.Acknowledged++
-			ack = append(ack, secs)
-			ackBy[p] = append(ackBy[p], secs)
-			if a.AckedBy != "" {
-				l := user(a.AckedBy)
-				l.acked++
-				l.ack = append(l.ack, secs)
+			if !a.AutoAcknowledged {
+				ack = append(ack, secs)
+				ackBy[p] = append(ackBy[p], secs)
+				if a.AckedBy != "" {
+					l := user(a.AckedBy)
+					l.acked++
+					l.ack = append(l.ack, secs)
+				}
 			}
 		}
 		if secs, ok := a.SecondsToResolve(); ok {

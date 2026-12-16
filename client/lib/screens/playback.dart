@@ -10,17 +10,20 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../api/activity.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/timeline.dart';
 import '../ui/bookmarks.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/incident_dialogs.dart';
-import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../ui/zoom.dart';
 import '../video/playback_proxy.dart';
 import '../ui/privacy.dart';
+import 'day_timeline.dart';
+
+export 'day_timeline.dart';
 
 /// Recorded video for one camera: pick a day, see what was recorded, and
 /// play from any moment.
@@ -35,6 +38,10 @@ class PlaybackPage extends StatefulWidget {
     this.embedded = false,
     this.onPosition,
     this.loadAlarms,
+    this.loadActivity,
+    this.liveAlarms,
+    this.liveChanges,
+    this.recordMode = '',
     this.canExport = false,
     this.bookmarks,
     this.userName = '',
@@ -76,8 +83,24 @@ class PlaybackPage extends StatefulWidget {
   final DateTime? startAt;
 
   /// Loads this camera's alarms in a time range, to mark them on the
-  /// timeline; null shows none.
+  /// timeline when [loadActivity] can't (servers up to 0.19.1); null
+  /// shows none.
   final Future<List<Alarm>> Function(DateTime from, DateTime to)? loadAlarms;
+
+  /// Loads the motion, detections and alarms the timeline shows for a
+  /// time range; null, or a server without it, uses [loadAlarms].
+  final Future<CameraActivity> Function(DateTime from, DateTime to)?
+  loadActivity;
+
+  /// This camera's alarms as the app hears of them, read again when
+  /// [liveChanges] says they changed, so today's timeline grows with
+  /// what happens while it is open.
+  final List<Alarm> Function()? liveAlarms;
+  final Listenable? liveChanges;
+
+  /// The camera's recording mode ([Camera.recordMode]), for the key while
+  /// the server doesn't say.
+  final String recordMode;
 
   @override
   State<PlaybackPage> createState() => _PlaybackPageState();
@@ -94,7 +117,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
   late DateTime _day = (widget.startAt ?? DateTime.now()).toLocal();
   late DateTime? _seek = widget.startAt;
   List<RecordingSpan> _spans = const [];
-  List<Alarm> _alarms = const [];
+  CameraActivity _activity = const CameraActivity();
+
+  /// The day's timeline, shared by the bar, the key and Previous and
+  /// Next event.
+  final _timeline = TimelineCache();
   List<Bookmark> _bookmarks = const [];
   TimelineZoom _zoom = TimelineZoom.day;
 
@@ -171,12 +198,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
         from,
         to,
       );
-      var alarms = const <Alarm>[];
-      try {
-        alarms = await widget.loadAlarms?.call(from, to) ?? const [];
-      } catch (_) {
-        // Markers are a help; recordings still play without them.
-      }
+      final activity = await loadTimelineActivity(
+        from,
+        to,
+        activity: widget.loadActivity,
+        alarms: widget.loadAlarms,
+        recordMode: widget.recordMode,
+      );
       var marks = const <Bookmark>[];
       try {
         marks =
@@ -191,7 +219,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (!mounted || run != _dayRun) return;
       setState(() {
         _spans = spans;
-        _alarms = alarms;
+        _activity = activity;
         _bookmarks = marks;
         _loading = false;
       });
@@ -219,6 +247,21 @@ class _PlaybackPageState extends State<PlaybackPage> {
         });
       }
     }
+  }
+
+  /// Loads the day's activity again after it couldn't be loaded, without
+  /// stopping what plays.
+  Future<void> _reloadActivity() async {
+    final run = _dayRun;
+    final (from, to) = dayBounds(_day);
+    final activity = await loadTimelineActivity(
+      from,
+      to,
+      activity: widget.loadActivity,
+      alarms: widget.loadAlarms,
+      recordMode: widget.recordMode,
+    );
+    if (mounted && run == _dayRun) setState(() => _activity = activity);
   }
 
   Future<void> _play(DateTime t) async {
@@ -350,167 +393,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
     title: b.note.isEmpty ? 'Bookmark on ${widget.title}' : b.note,
   );
 
-  Future<void> _exportToIncident(String sha256) => addToIncident(
+  Future<void> _export(DateTime from, DateTime to) => exportClipToFile(
     context,
-    source: widget.incidents!,
-    item: NewIncidentItem.export(sha256),
-    what: 'the exported clip',
-    title: 'Clip of ${widget.title}',
+    client: widget.client,
+    cameraId: widget.stream.cameraId,
+    title: widget.title,
+    from: from,
+    to: to,
+    incidents: widget.incidents,
   );
-
-  Future<void> _export(DateTime from, DateTime to) async {
-    if (to.difference(from) > const Duration(hours: 2)) {
-      _snack('A clip can be at most 2 hours long. Move the start or end.');
-      return;
-    }
-    String two(int n) => '$n'.padLeft(2, '0');
-    final l = from.toLocal();
-    final name =
-        '${widget.title.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}_'
-        '${l.year}-${two(l.month)}-${two(l.day)}_'
-        '${two(l.hour)}-${two(l.minute)}-${two(l.second)}.mp4';
-    // On Android the clip goes into the app's cache first. Once it is all
-    // in and checked, Android's own Save dialog copies it out to where the
-    // person picks, such as Downloads, where it can be opened and shared.
-    final android = defaultTargetPlatform == TargetPlatform.android;
-    String? path;
-    if (android) {
-      path = (await cacheFile(name)).path;
-    } else if (Platform.isIOS) {
-      final dir = await getApplicationDocumentsDirectory();
-      path = '${dir.path}/$name';
-    } else {
-      final loc = await getSaveLocation(
-        suggestedName: name,
-        acceptedTypeGroups: const [
-          XTypeGroup(label: 'MP4 video', extensions: ['mp4']),
-        ],
-      );
-      path = loc?.path;
-    }
-    if (path == null) return;
-    final file = File(path);
-    if (!mounted) {
-      if (android) await _deleteQuietly(file);
-      return;
-    }
-    final progress = ValueNotifier<ExportProgress>(const (0, Duration.zero));
-    final stop = Completer<void>();
-    BuildContext? dialog;
-    unawaited(
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) {
-          dialog = context;
-          return ExportProgressDialog(
-            length: to.difference(from),
-            progress: progress,
-            onCancel: () {
-              if (!stop.isCompleted) stop.complete();
-            },
-          );
-        },
-      ),
-    );
-    String? hash;
-    Object? error;
-    var received = 0;
-    final out = file.openWrite();
-    try {
-      hash = await widget.client.exportClip(
-        widget.stream.cameraId,
-        from,
-        to,
-        out,
-        onBytes: (n) => progress.value = (received = n, progress.value.$2),
-        onTime: (t) => progress.value = (progress.value.$1, t),
-        cancel: stop.future,
-      );
-    } catch (e) {
-      error = e;
-    }
-    try {
-      await out.close();
-    } catch (e) {
-      error ??= e;
-    }
-    // What arrived matched the server's SHA-256 and length; the file on
-    // disk must hold all of it too.
-    error ??= await checkSavedClip(file, received);
-    if (error != null) {
-      // A part of a clip is no evidence; don't leave it looking like one.
-      await _deleteQuietly(file);
-    }
-    // The dialog closes even when this page has gone meanwhile.
-    final shown = dialog;
-    if (shown != null && shown.mounted) Navigator.of(shown).pop();
-    progress.dispose();
-    if (!mounted) {
-      if (android) await _deleteQuietly(file);
-      return;
-    }
-    if (error is ExportCancelled) {
-      _snack('Export cancelled. The part already saved was deleted.');
-      return;
-    }
-    var notSaved = false;
-    if (android && error == null) {
-      try {
-        path = await saveCachedFile(file, name, mimeType: 'video/mp4');
-      } catch (e) {
-        error = e;
-        notSaved = true;
-      }
-      if (!mounted) return;
-      if (path == null && error == null) {
-        _snack('The clip was not saved.');
-        return;
-      }
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          error == null
-              ? 'Clip saved'
-              : notSaved
-              ? 'Could not save the clip'
-              : 'Could not export the clip',
-        ),
-        content: SelectableText(
-          error == null
-              ? 'Saved to $path\n\nSHA-256: $hash\n\n'
-                    'The server keeps the same fingerprint in its audit log, '
-                    'so this copy can be checked later.'
-              : notSaved
-              ? saveFailure(error)
-              : exportFailure(error, saved: received),
-        ),
-        actions: [
-          if (error == null && hash != null && widget.incidents != null)
-            TextButton.icon(
-              onPressed: () {
-                Navigator.pop(context);
-                _exportToIncident(hash!);
-              },
-              icon: const Icon(Icons.create_new_folder_outlined),
-              label: const Text('Add to incident'),
-            ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Done'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  static Future<void> _deleteQuietly(File file) async {
-    try {
-      await file.delete();
-    } catch (_) {}
-  }
 
   Future<void> _reloadBookmarks() async {
     final src = widget.bookmarks;
@@ -637,6 +528,90 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _loadDay();
   }
 
+  /// This camera's alarms as the app hears of them, while the day shown
+  /// is today; null for other days, which don't change.
+  List<Alarm>? _live() {
+    final live = widget.liveAlarms;
+    if (live == null) return null;
+    final (from, to) = dayBounds(_day);
+    final now = DateTime.now();
+    return now.isBefore(from) || !now.isBefore(to) ? null : live();
+  }
+
+  TimelineModel _model(List<Alarm>? live) {
+    final (from, to) = dayBounds(_day);
+    return _timeline.model(
+      from: from,
+      to: to,
+      recordings: _spans,
+      activity: _activity,
+      live: live,
+    );
+  }
+
+  /// The bar, Previous and Next event, the zoom and the key, built again
+  /// when the camera's alarms change.
+  Widget _timelineArea(BuildContext context) {
+    Widget build(BuildContext context) {
+      final live = _live();
+      final model = _model(live);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DayTimeline(
+            day: _day,
+            spans: _spans,
+            activity: _activity,
+            live: live,
+            cache: _timeline,
+            bookmarks: _bookmarks,
+            playhead: _now,
+            zoom: _zoom,
+            selection: (_markIn, _markOut),
+            onPick: _play,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              EventSteps(
+                model: () => _model(_live()),
+                position: () => _now,
+                onJump: _play,
+              ),
+              SegmentedButton<TimelineZoom>(
+                showSelectedIcon: false,
+                segments: [
+                  for (final z in TimelineZoom.values)
+                    ButtonSegment(value: z, label: Text(z.label)),
+                ],
+                selected: {_zoom},
+                onSelectionChanged: (s) => setState(() => _zoom = s.first),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TimelineKey(
+            model: model,
+            bookmarks: widget.bookmarks != null,
+            onRetry: _reloadActivity,
+          ),
+        ],
+      );
+    }
+
+    final changes = widget.liveChanges;
+    return changes == null
+        ? build(context)
+        : ListenableBuilder(
+            listenable: changes,
+            builder: (context, _) => build(context),
+          );
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = _now;
@@ -646,216 +621,145 @@ class _PlaybackPageState extends State<PlaybackPage> {
       appBar: widget.embedded
           ? null
           : AppBar(title: Text('${widget.title}: recordings')),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                ZoomableVideo(
-                  child: TurnedVideo(
-                    turn: widget.turn,
-                    width: widget.stream.width,
-                    height: widget.stream.height,
-                    zones: widget.privacy,
-                    video: Video(controller: _video, controls: NoVideoControls),
-                  ),
-                ),
-                if (_loading)
-                  const Center(child: CircularProgressIndicator())
-                else if (_error != null)
-                  _Message(_error!, onRetry: _loadDay)
-                else if (_spans.isEmpty)
-                  const _Message('Nothing was recorded on this day.'),
-              ],
-            ),
-          ),
-          Material(
-            color: Theme.of(context).colorScheme.surface,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-              child: Column(
+      body: LayoutBuilder(
+        builder: (context, box) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  Row(
-                    children: [
-                      IconButton(
-                        tooltip: 'Previous day',
-                        icon: const Icon(Icons.chevron_left),
-                        onPressed: () => _shiftDay(-1),
+                  ZoomableVideo(
+                    child: TurnedVideo(
+                      turn: widget.turn,
+                      width: widget.stream.width,
+                      height: widget.stream.height,
+                      zones: widget.privacy,
+                      video: Video(
+                        controller: _video,
+                        controls: NoVideoControls,
                       ),
-                      TextButton(
-                        onPressed: _pickDay,
-                        child: Text(loc.formatMediumDate(_day)),
-                      ),
-                      IconButton(
-                        tooltip: 'Next day',
-                        icon: const Icon(Icons.chevron_right),
-                        onPressed: () => _shiftDay(1),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        tooltip: 'Back 30 seconds',
-                        icon: const Icon(Icons.replay_30),
-                        onPressed: now == null
-                            ? null
-                            : () => _play(
-                                now.subtract(const Duration(seconds: 30)),
-                              ),
-                      ),
-                      IconButton.filled(
-                        tooltip: _playing ? 'Pause' : 'Play',
-                        icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
-                        onPressed: _clipStart == null
-                            ? null
-                            : _player.playOrPause,
-                      ),
-                      IconButton(
-                        tooltip: 'Forward 30 seconds',
-                        icon: const Icon(Icons.forward_30),
-                        onPressed: now == null
-                            ? null
-                            : () => _play(now.add(const Duration(seconds: 30))),
-                      ),
-                      const Spacer(),
-                      SizedBox(
-                        width: 90,
-                        child: Text(
-                          now == null ? '--:--:--' : clock(now),
-                          textAlign: TextAlign.end,
-                          style: const TextStyle(
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  DayTimeline(
-                    day: _day,
-                    spans: _spans,
-                    alarms: _alarms,
-                    bookmarks: _bookmarks,
-                    playhead: now,
-                    zoom: _zoom,
-                    selection: (_markIn, _markOut),
-                    onPick: _play,
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      runSpacing: 8,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _Key(
-                              color: Theme.of(context).colorScheme.primary,
-                              label: 'Recorded',
-                            ),
-                            const SizedBox(width: 16),
-                            _Key(
-                              color: StateColors.read(context).alarm,
-                              label: 'Alarm',
-                            ),
-                            const SizedBox(width: 16),
-                            _Key(
-                              color: StateColors.read(context).motion,
-                              label: 'Motion, detections',
-                            ),
-                            if (widget.bookmarks != null) ...[
-                              const SizedBox(width: 16),
-                              _Key(
-                                color: Theme.of(context).colorScheme.tertiary,
-                                label: 'Bookmark',
-                                icon: Icons.bookmark,
-                              ),
-                            ],
-                          ],
-                        ),
-                        SegmentedButton<TimelineZoom>(
-                          showSelectedIcon: false,
-                          segments: [
-                            for (final z in TimelineZoom.values)
-                              ButtonSegment(value: z, label: Text(z.label)),
-                          ],
-                          selected: {_zoom},
-                          onSelectionChanged: (s) =>
-                              setState(() => _zoom = s.first),
-                        ),
-                      ],
                     ),
                   ),
-                  if (widget.bookmarks != null) ...[
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        if (widget.canExport)
-                          OutlinedButton.icon(
-                            onPressed: now == null
-                                ? null
-                                : () => _addBookmark(now),
-                            icon: const Icon(Icons.bookmark_add_outlined),
-                            label: Text(
-                              _markIn != null && _markOut != null
-                                  ? 'Bookmark the clip'
-                                  : 'Add bookmark',
-                            ),
-                          ),
-                        TextButton.icon(
-                          onPressed: _showBookmarks,
-                          icon: const Icon(Icons.bookmarks_outlined),
-                          label: Text('Bookmarks (${_bookmarks.length})'),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (widget.canExport) ...[
-                    const SizedBox(height: 8),
-                    _exportBar(context, now),
-                  ],
+                  if (_loading)
+                    const Center(child: CircularProgressIndicator())
+                  else if (_error != null)
+                    _Message(_error!, onRetry: _loadDay)
+                  else if (_spans.isEmpty)
+                    const _Message('Nothing was recorded on this day.'),
                 ],
               ),
             ),
-          ),
-        ],
+            Material(
+              color: Theme.of(context).colorScheme.surface,
+              // At most 60% of the page, so large text and the timeline's key
+              // scroll rather than push the video out.
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: box.maxHeight * 0.6),
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            IconButton(
+                              tooltip: 'Previous day',
+                              icon: const Icon(Icons.chevron_left),
+                              onPressed: () => _shiftDay(-1),
+                            ),
+                            TextButton(
+                              onPressed: _pickDay,
+                              child: Text(loc.formatMediumDate(_day)),
+                            ),
+                            IconButton(
+                              tooltip: 'Next day',
+                              icon: const Icon(Icons.chevron_right),
+                              onPressed: () => _shiftDay(1),
+                            ),
+                            const Spacer(),
+                            IconButton(
+                              tooltip: 'Back 30 seconds',
+                              icon: const Icon(Icons.replay_30),
+                              onPressed: now == null
+                                  ? null
+                                  : () => _play(
+                                      now.subtract(const Duration(seconds: 30)),
+                                    ),
+                            ),
+                            IconButton.filled(
+                              tooltip: _playing ? 'Pause' : 'Play',
+                              icon: Icon(
+                                _playing ? Icons.pause : Icons.play_arrow,
+                              ),
+                              onPressed: _clipStart == null
+                                  ? null
+                                  : _player.playOrPause,
+                            ),
+                            IconButton(
+                              tooltip: 'Forward 30 seconds',
+                              icon: const Icon(Icons.forward_30),
+                              onPressed: now == null
+                                  ? null
+                                  : () => _play(
+                                      now.add(const Duration(seconds: 30)),
+                                    ),
+                            ),
+                            const Spacer(),
+                            SizedBox(
+                              width: 90,
+                              child: Text(
+                                now == null ? '--:--:--' : clock(now),
+                                textAlign: TextAlign.end,
+                                style: const TextStyle(
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        _timelineArea(context),
+                        if (widget.bookmarks != null) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              if (widget.canExport)
+                                OutlinedButton.icon(
+                                  onPressed: now == null
+                                      ? null
+                                      : () => _addBookmark(now),
+                                  icon: const Icon(Icons.bookmark_add_outlined),
+                                  label: Text(
+                                    _markIn != null && _markOut != null
+                                        ? 'Bookmark the clip'
+                                        : 'Add bookmark',
+                                  ),
+                                ),
+                              TextButton.icon(
+                                onPressed: _showBookmarks,
+                                icon: const Icon(Icons.bookmarks_outlined),
+                                label: Text('Bookmarks (${_bookmarks.length})'),
+                              ),
+                            ],
+                          ),
+                        ],
+                        if (widget.canExport) ...[
+                          const SizedBox(height: 8),
+                          _exportBar(context, now),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
-}
-
-class _Key extends StatelessWidget {
-  const _Key({required this.color, required this.label, this.icon});
-
-  final Color color;
-  final String label;
-
-  /// Drawn instead of a square, for markers that have a shape.
-  final IconData? icon;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      if (icon != null)
-        Icon(icon, size: 14, color: color)
-      else
-        Container(
-          width: 12,
-          height: 12,
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-      const SizedBox(width: 4),
-      Text(label, style: Theme.of(context).textTheme.labelSmall),
-    ],
-  );
 }
 
 class _Message extends StatelessWidget {
@@ -891,6 +795,181 @@ class _Message extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Saves the recording of camera [cameraId] on [client] from [from] to
+/// [to] as an MP4 file the user picks (on Android, through its own Save
+/// dialog), showing how far it has got with a way to stop it. Then it says
+/// where the clip went, with its SHA-256, and offers Add to incident when
+/// [incidents] is given. [title], the camera's name, names the file.
+Future<void> exportClipToFile(
+  BuildContext context, {
+  required ApiClient client,
+  required int cameraId,
+  required String title,
+  required DateTime from,
+  required DateTime to,
+  IncidentSource? incidents,
+}) async {
+  void snack(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  if (to.difference(from) > const Duration(hours: 2)) {
+    snack('A clip can be at most 2 hours long. Move the start or end.');
+    return;
+  }
+  String two(int n) => '$n'.padLeft(2, '0');
+  final l = from.toLocal();
+  final name =
+      '${title.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}_'
+      '${l.year}-${two(l.month)}-${two(l.day)}_'
+      '${two(l.hour)}-${two(l.minute)}-${two(l.second)}.mp4';
+  // On Android the clip goes into the app's cache first. Once it is all
+  // in and checked, Android's own Save dialog copies it out to where the
+  // person picks, such as Downloads, where it can be opened and shared.
+  final android = defaultTargetPlatform == TargetPlatform.android;
+  String? path;
+  if (android) {
+    path = (await cacheFile(name)).path;
+  } else if (Platform.isIOS) {
+    final dir = await getApplicationDocumentsDirectory();
+    path = '${dir.path}/$name';
+  } else {
+    final loc = await getSaveLocation(
+      suggestedName: name,
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'MP4 video', extensions: ['mp4']),
+      ],
+    );
+    path = loc?.path;
+  }
+  if (path == null) return;
+  final file = File(path);
+  if (!context.mounted) {
+    if (android) await _deleteQuietly(file);
+    return;
+  }
+  final progress = ValueNotifier<ExportProgress>(const (0, Duration.zero));
+  final stop = Completer<void>();
+  BuildContext? dialog;
+  unawaited(
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        dialog = context;
+        return ExportProgressDialog(
+          length: to.difference(from),
+          progress: progress,
+          onCancel: () {
+            if (!stop.isCompleted) stop.complete();
+          },
+        );
+      },
+    ),
+  );
+  String? hash;
+  Object? error;
+  var received = 0;
+  final out = file.openWrite();
+  try {
+    hash = await client.exportClip(
+      cameraId,
+      from,
+      to,
+      out,
+      onBytes: (n) => progress.value = (received = n, progress.value.$2),
+      onTime: (t) => progress.value = (progress.value.$1, t),
+      cancel: stop.future,
+    );
+  } catch (e) {
+    error = e;
+  }
+  try {
+    await out.close();
+  } catch (e) {
+    error ??= e;
+  }
+  // What arrived matched the server's SHA-256 and length; the file on
+  // disk must hold all of it too.
+  error ??= await checkSavedClip(file, received);
+  if (error != null) {
+    // A part of a clip is no evidence; don't leave it looking like one.
+    await _deleteQuietly(file);
+  }
+  // The dialog closes even when this page has gone meanwhile.
+  final shown = dialog;
+  if (shown != null && shown.mounted) Navigator.of(shown).pop();
+  progress.dispose();
+  if (!context.mounted) {
+    if (android) await _deleteQuietly(file);
+    return;
+  }
+  if (error is ExportCancelled) {
+    snack('Export cancelled. The part already saved was deleted.');
+    return;
+  }
+  var notSaved = false;
+  if (android && error == null) {
+    try {
+      path = await saveCachedFile(file, name, mimeType: 'video/mp4');
+    } catch (e) {
+      error = e;
+      notSaved = true;
+    }
+    if (!context.mounted) return;
+    if (path == null && error == null) {
+      snack('The clip was not saved.');
+      return;
+    }
+  }
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(
+        error == null
+            ? 'Clip saved'
+            : notSaved
+            ? 'Could not save the clip'
+            : 'Could not export the clip',
+      ),
+      content: SelectableText(
+        error == null
+            ? 'Saved to $path\n\nSHA-256: $hash\n\n'
+                  'The server keeps the same fingerprint in its audit log, '
+                  'so this copy can be checked later.'
+            : notSaved
+            ? saveFailure(error)
+            : exportFailure(error, saved: received),
+      ),
+      actions: [
+        if (error == null && hash != null && incidents != null)
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              addToIncident(
+                context,
+                source: incidents,
+                item: NewIncidentItem.export(hash!),
+                what: 'the exported clip',
+                title: 'Clip of $title',
+              );
+            },
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: const Text('Add to incident'),
+          ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext),
+          child: const Text('Done'),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _deleteQuietly(File file) async {
+  try {
+    await file.delete();
+  } catch (_) {}
 }
 
 /// Checks that [file] holds all [bytes] of an exported clip once closed:
@@ -998,232 +1077,4 @@ class _ExportProgressDialogState extends State<ExportProgressDialog> {
       ],
     ),
   );
-}
-
-/// A 24-hour bar showing recorded spans and the playhead. Tap or drag to
-/// pick a time.
-class DayTimeline extends StatelessWidget {
-  const DayTimeline({
-    super.key,
-    required this.day,
-    required this.spans,
-    required this.onPick,
-    this.alarms = const [],
-    this.bookmarks = const [],
-    this.playhead,
-    this.zoom = TimelineZoom.day,
-    this.selection = (null, null),
-  });
-
-  /// The start and end of a clip being chosen; either may be null.
-  final (DateTime?, DateTime?) selection;
-
-  final DateTime day;
-  final List<RecordingSpan> spans;
-  final List<Alarm> alarms;
-  final List<Bookmark> bookmarks;
-  final DateTime? playhead;
-  final TimelineZoom zoom;
-  final ValueChanged<DateTime> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final (start, end) = timelineWindow(day, zoom.span, playhead);
-    final colors = StateColors.read(context);
-    final scheme = Theme.of(context).colorScheme;
-    return LayoutBuilder(
-      builder: (context, box) {
-        void pick(double dx) {
-          final f = (dx / box.maxWidth).clamp(0.0, 1.0);
-          onPick(
-            start.add(
-              Duration(
-                milliseconds: (end.difference(start).inMilliseconds * f)
-                    .round(),
-              ),
-            ),
-          );
-        }
-
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => pick(d.localPosition.dx),
-          child: Semantics(
-            label:
-                'Recordings timeline. ${spans.length} recorded periods, '
-                '${alarms.length} alarms, ${bookmarks.length} bookmarks.',
-            child: CustomPaint(
-              size: Size(box.maxWidth, 54),
-              painter: _TimelinePainter(
-                start: start,
-                end: end,
-                spans: spans,
-                alarms: alarms,
-                bookmarks: bookmarks,
-                bookmark: scheme.tertiary,
-                selection: selection,
-                playhead: playhead,
-                labelEvery: zoom.labelEvery,
-                alarm: colors.alarm,
-                motion: colors.motion,
-                track: scheme.surfaceContainerHighest,
-                recorded: scheme.primary,
-                head: scheme.error,
-                text: scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _TimelinePainter extends CustomPainter {
-  _TimelinePainter({
-    required this.start,
-    required this.end,
-    required this.spans,
-    required this.alarms,
-    required this.bookmarks,
-    required this.bookmark,
-    required this.selection,
-    required this.playhead,
-    required this.labelEvery,
-    required this.alarm,
-    required this.motion,
-    required this.track,
-    required this.recorded,
-    required this.head,
-    required this.text,
-  });
-
-  final DateTime start, end;
-  final List<RecordingSpan> spans;
-  final List<Alarm> alarms;
-  final List<Bookmark> bookmarks;
-  final Color bookmark;
-  final (DateTime?, DateTime?) selection;
-  final DateTime? playhead;
-  final Duration labelEvery;
-  final Color track, recorded, head, text, alarm, motion;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // Bookmark flags sit above the bar.
-    const barTop = 12.0, barHeight = 16.0;
-    const laneTop = barTop + barHeight + 2, laneHeight = 6.0;
-    final bar = RRect.fromRectAndRadius(
-      Rect.fromLTWH(0, barTop, size.width, barHeight),
-      const Radius.circular(4),
-    );
-    canvas.drawRRect(bar, Paint()..color = track);
-    final fill = Paint()..color = recorded;
-    canvas.save();
-    canvas.clipRRect(bar);
-    for (final s in spans) {
-      final a = dayFraction(start, end, s.start) * size.width;
-      final b = dayFraction(start, end, s.end) * size.width;
-      canvas.drawRect(
-        Rect.fromLTRB(a, barTop, b < a + 1 ? a + 1 : b, barTop + barHeight),
-        fill,
-      );
-    }
-    canvas.restore();
-    // Alarms in a lane under the bar: motion first, so alarms that need
-    // attention are drawn on top.
-    for (final activity in const [true, false]) {
-      final paint = Paint()..color = activity ? motion : alarm;
-      for (final a in alarms) {
-        if (isActivityKind(a.kind) != activity) continue;
-        final from = a.started;
-        final to = a.ended ?? DateTime.now();
-        if (!to.isAfter(start) || !from.isBefore(end)) continue;
-        final x0 = dayFraction(start, end, from) * size.width;
-        final x1 = dayFraction(start, end, to) * size.width;
-        canvas.drawRect(
-          Rect.fromLTRB(
-            x0,
-            laneTop,
-            x1 < x0 + 3 ? x0 + 3 : x1,
-            laneTop + laneHeight,
-          ),
-          paint,
-        );
-      }
-    }
-    // Bookmarks: a flag pointing down at the start, and a line along a
-    // range, so they differ from alarms by shape as well as colour.
-    final flag = Paint()..color = bookmark;
-    for (final b in bookmarks) {
-      if (b.start.isBefore(start) || !b.start.isBefore(end)) continue;
-      final x = dayFraction(start, end, b.start) * size.width;
-      final e = b.end;
-      if (e != null) {
-        final x1 =
-            dayFraction(start, end, e.isBefore(end) ? e : end) * size.width;
-        canvas.drawRect(Rect.fromLTRB(x, 7, x1 < x + 2 ? x + 2 : x1, 10), flag);
-      }
-      canvas.drawPath(
-        Path()
-          ..moveTo(x - 5, 0)
-          ..lineTo(x + 5, 0)
-          ..lineTo(x, 10)
-          ..close(),
-        flag,
-      );
-    }
-    // Time labels.
-    for (final t in timelineLabels(start, end, labelEvery)) {
-      final x = dayFraction(start, end, t) * size.width;
-      String two(int n) => '$n'.padLeft(2, '0');
-      final label = labelEvery >= const Duration(hours: 1)
-          ? two(t.hour == 0 && t.isAtSameMomentAs(end) ? 24 : t.hour)
-          : '${two(t.hour)}:${two(t.minute)}';
-      final tp = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: TextStyle(color: text, fontSize: 10),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      final dx = (x - tp.width / 2).clamp(0.0, size.width - tp.width);
-      tp.paint(canvas, Offset(dx, laneTop + laneHeight + 2));
-    }
-    // The clip being chosen: a shaded band with solid edges.
-    final (a, b) = selection;
-    final edge = Paint()..color = text;
-    double? xa, xb;
-    if (a != null) xa = dayFraction(start, end, a) * size.width;
-    if (b != null) xb = dayFraction(start, end, b) * size.width;
-    if (xa != null && xb != null) {
-      canvas.drawRect(
-        Rect.fromLTRB(xa, barTop, xb, barTop + barHeight),
-        Paint()..color = text.withValues(alpha: 0.35),
-      );
-    }
-    for (final x in [xa, xb]) {
-      if (x != null) {
-        canvas.drawRect(Rect.fromLTWH(x - 1.5, barTop, 3, barHeight), edge);
-      }
-    }
-    final p = playhead;
-    if (p != null && !p.isBefore(start) && p.isBefore(end)) {
-      final x = dayFraction(start, end, p) * size.width;
-      canvas.drawRect(
-        Rect.fromLTWH(x - 1, 0, 2, laneTop + laneHeight),
-        Paint()..color = head,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(_TimelinePainter old) =>
-      old.spans != spans ||
-      old.alarms != alarms ||
-      old.bookmarks != bookmarks ||
-      old.playhead != playhead ||
-      old.start != start ||
-      old.end != end ||
-      old.selection != selection;
 }

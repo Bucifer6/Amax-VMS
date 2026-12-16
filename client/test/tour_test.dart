@@ -28,7 +28,7 @@ void main() {
 
     await hoverOver(tester, find.byTooltip('Tile options for Front'));
     await tester.tap(find.byTooltip('Tile options for Front'));
-    // A tile opens full size on a double tap, so a single tap waits.
+    // A double tap enlarges a tile, so a single tap waits.
     await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Camera tour'));
@@ -52,7 +52,7 @@ void main() {
 
     await hoverOver(tester, find.byTooltip('Tile options for Yard'));
     await tester.tap(find.byTooltip('Tile options for Yard'));
-    // A tile opens full size on a double tap, so a single tap waits.
+    // A double tap enlarges a tile, so a single tap waits.
     await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Replay last 30 seconds'));
@@ -61,7 +61,7 @@ void main() {
 
     await hoverOver(tester, find.byTooltip('Tile options for Yard'));
     await tester.tap(find.byTooltip('Tile options for Yard'));
-    // A tile opens full size on a double tap, so a single tap waits.
+    // A double tap enlarges a tile, so a single tap waits.
     await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Change camera tour'));

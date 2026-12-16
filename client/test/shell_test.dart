@@ -367,7 +367,13 @@ void main() {
     expect(find.bySemanticsLabel(RegExp('Front, Alarm')), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('Yard, Offline')), findsOneWidget);
     expect(find.text('Needs attention'), findsOneWidget);
-    expect(find.text('Tampering · Front'), findsOneWidget);
+    // The waiting alarm is pinned in the event feed beside the cameras.
+    expect(
+      find.bySemanticsLabel(
+        RegExp(r'^Tampering, High priority, Front, .*Waiting$'),
+      ),
+      findsOneWidget,
+    );
 
     await tester.tap(find.bySemanticsLabel(RegExp('Front, Alarm')));
     await tester.pumpAndSettle();

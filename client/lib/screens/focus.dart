@@ -8,13 +8,17 @@ import '../state/board.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'cameras.dart';
+import 'event_feed.dart';
 import 'event_prefs.dart';
 
 /// Focus: the whole site at a glance. Every camera is a status card,
 /// grouped by area and coloured by what needs attention, under
 /// a row of counts. Only the events the operator chose to see colour it.
-/// Beside it, what needs attention now; pointing at a cell previews its
-/// live video and selecting one keeps it there with its alarms.
+/// Beside it, the events with their pictures (see [EventFeed]): alarms
+/// waiting pinned at the top, then everything else. Pointing at a cell
+/// previews its live video and selecting one keeps it there with its
+/// alarms. Where there is no room beside, a switch flips between the
+/// cameras and the events.
 class FocusPage extends StatefulWidget {
   const FocusPage({
     super.key,
@@ -64,6 +68,10 @@ class _FocusPageState extends State<FocusPage> {
 
   /// Shows only cameras in this state; null shows all.
   Attention? _only;
+
+  /// Shows the events instead of the cameras where there is no room for
+  /// both.
+  bool _events = false;
   bool _byArea = true;
   bool _urgentFirst = true;
 
@@ -169,16 +177,61 @@ class _FocusPageState extends State<FocusPage> {
             ),
           ],
         );
-        if (!widget.wide) return map;
+        if (!widget.wide) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  segments: [
+                    const ButtonSegment(
+                      value: false,
+                      icon: Icon(Icons.grid_view),
+                      label: Text('Cameras'),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      icon: const Icon(Icons.notifications_outlined),
+                      label: Text(
+                        widget.board.shownWaiting.isEmpty
+                            ? 'Events'
+                            : 'Events (${widget.board.shownWaiting.length})',
+                      ),
+                    ),
+                  ],
+                  selected: {_events},
+                  onSelectionChanged: (s) => setState(() => _events = s.first),
+                ),
+              ),
+              Expanded(
+                child: _events
+                    ? EventFeed(
+                        board: widget.board,
+                        user: widget.user,
+                        actions: widget.actions,
+                        onPick: _open,
+                      )
+                    : map,
+              ),
+            ],
+          );
+        }
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(child: map),
             const VerticalDivider(width: 1),
             SizedBox(
-              width: 380,
+              width: 400,
               child: previewed == null
-                  ? _AttentionList(board: widget.board, onPick: _pick)
+                  ? EventFeed(
+                      board: widget.board,
+                      user: widget.user,
+                      actions: widget.actions,
+                      onPick: _pick,
+                    )
                   : _Preview(
                       tile: previewed,
                       board: widget.board,
@@ -652,101 +705,6 @@ class StatusCard extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// What needs attention now, newest first, as the operator chose to see
-/// it: alarms waiting, then recent activity.
-class _AttentionList extends StatelessWidget {
-  const _AttentionList({required this.board, required this.onPick});
-
-  final Board board;
-  final ValueChanged<int> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final waiting = board.shownWaiting;
-    final waitingIds = {for (final a in waiting) a.id};
-    final recent = board.shownAlarms
-        .where((a) => !waitingIds.contains(a.id))
-        .take(30)
-        .toList();
-    Widget heading(String text, int n) => Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              text.toUpperCase(),
-              style: theme.textTheme.labelSmall?.copyWith(
-                letterSpacing: 1.1,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          Text('$n', style: theme.textTheme.labelMedium),
-        ],
-      ),
-    );
-    Widget row(Alarm a) {
-      final color = priorityColor(context, a.priority);
-      final name = a.cameraId == 0
-          ? alarmSourceLabel(a.source)
-          : board.tile(a.cameraId)?.name ?? 'Camera ${a.cameraId}';
-      return ListTile(
-        dense: true,
-        leading: Icon(alarmKindIcon(a.kind), color: color),
-        title: Text(
-          name.isEmpty
-              ? alarmKindLabel(a.kind)
-              : '${alarmKindLabel(a.kind)} · $name',
-        ),
-        subtitle: Text(
-          '${formatWhen(context, a.started)}'
-          '${a.active ? ' · still active' : ''}'
-          '${a.claimedBy.isNotEmpty ? ' · ${a.claimedBy} has it' : ''}',
-        ),
-        onTap: a.cameraId == 0 ? null : () => onPick(a.cameraId),
-      );
-    }
-
-    return Material(
-      color: theme.colorScheme.surfaceContainerLow,
-      child: ListView(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            child: Text('Needs attention', style: theme.textTheme.titleMedium),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
-            child: Text(
-              'Point at a camera to preview it; select one to keep it here.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          heading('Waiting for acknowledgement', waiting.length),
-          if (waiting.isEmpty)
-            const ListTile(
-              dense: true,
-              leading: Icon(Icons.task_alt),
-              title: Text('Nothing waiting'),
-            ),
-          for (final a in waiting) row(a),
-          heading('Recent', recent.length),
-          if (recent.isEmpty)
-            const ListTile(
-              dense: true,
-              leading: Icon(Icons.hourglass_empty),
-              title: Text('Nothing you chose to see yet'),
-            ),
-          for (final a in recent) row(a),
-        ],
       ),
     );
   }

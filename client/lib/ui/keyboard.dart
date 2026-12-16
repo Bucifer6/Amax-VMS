@@ -77,6 +77,7 @@ class PageIntent extends AppKeyIntent {
 }
 
 /// Esc in a text box on a page: leaves the box, so the keys work again.
+/// On Live, it also puts an enlarged tile back in its place.
 class LeaveFieldIntent extends AppKeyIntent {
   const LeaveFieldIntent();
 
@@ -98,9 +99,23 @@ class SelectTileIntent extends AppKeyIntent {
   final int index;
 }
 
-/// Enter on Live: opens the selected tile's camera full size.
+/// Enter on Live: opens the selected tile's camera page.
 class OpenTileIntent extends AppKeyIntent {
   const OpenTileIntent() : super(plain: true);
+}
+
+/// Z on Live: enlarges the selected tile over the whole grid, or puts it
+/// back.
+class EnlargeTileIntent extends AppKeyIntent {
+  const EnlargeTileIntent();
+}
+
+/// Ctrl+Shift and an arrow on Live: swaps the selected tile with the next
+/// one that way.
+class SwapTileIntent extends AppKeyIntent {
+  const SwapTileIntent(this.direction);
+
+  final TraversalDirection direction;
 }
 
 /// F11 on Live: the full-screen video wall.
@@ -293,6 +308,16 @@ final Map<ShortcutActivator, Intent> liveShortcuts = {
   },
   const SingleActivator(LogicalKeyboardKey.keyR): const TileRecordingsIntent(),
   const CharacterActivator('/'): const FindCameraIntent(),
+  const SingleActivator(LogicalKeyboardKey.keyZ): const EnlargeTileIntent(),
+  for (final (key, way) in const [
+    (LogicalKeyboardKey.arrowUp, TraversalDirection.up),
+    (LogicalKeyboardKey.arrowDown, TraversalDirection.down),
+    (LogicalKeyboardKey.arrowLeft, TraversalDirection.left),
+    (LogicalKeyboardKey.arrowRight, TraversalDirection.right),
+  ]) ...{
+    SingleActivator(key, control: true, shift: true): SwapTileIntent(way),
+    SingleActivator(key, meta: true, shift: true): SwapTileIntent(way),
+  },
 };
 
 /// The letters that work on an open alarm, wherever it is open.
@@ -407,7 +432,19 @@ List<ShortcutArea> shortcutAreas({List<String> pages = const []}) {
       ),
       const ShortcutHelp([
         ['Enter'],
-      ], 'Open the selected tile\'s camera full size'),
+      ], 'Open the selected tile\'s camera page'),
+      const ShortcutHelp([
+        ['Z'],
+      ], 'Enlarge the selected tile, or put it back'),
+      const ShortcutHelp([
+        ['Esc'],
+      ], 'Put an enlarged tile back'),
+      ShortcutHelp([
+        [cmd, 'Shift', '↑'],
+        [cmd, 'Shift', '↓'],
+        [cmd, 'Shift', '←'],
+        [cmd, 'Shift', '→'],
+      ], 'Swap the selected tile with the next one that way'),
       const ShortcutHelp([
         ['F11'],
       ], 'Full-screen video wall (Esc to leave)'),
@@ -425,6 +462,14 @@ List<ShortcutArea> shortcutAreas({List<String> pages = const []}) {
       const ShortcutHelp([
         ['/'],
       ], 'Find a camera'),
+    ]),
+    ShortcutArea('Recordings', [
+      ShortcutHelp([
+        [pageKey, '←'],
+      ], 'Previous event: the start or end of motion, a detection or an alarm'),
+      ShortcutHelp([
+        [pageKey, '→'],
+      ], 'Next event'),
     ]),
     ShortcutArea('Alarms', [
       const ShortcutHelp([

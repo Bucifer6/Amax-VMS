@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:amax_vms/screens/day_timeline.dart' show playheadColours;
 import 'package:amax_vms/ui/priority.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +18,31 @@ void main() {
     'dark': buildTheme(Brightness.dark),
     'control room': buildTheme(Brightness.dark, controlRoom: true),
   };
+
+  /// How different two colours look: the distance between them in CIE
+  /// L*a*b* (CIE76), where about 2 is just noticeable and over 30 is
+  /// clearly another colour.
+  double colourDifference(Color a, Color b) {
+    List<double> lab(Color c) {
+      double lin(double v) => v <= 0.04045
+          ? v / 12.92
+          : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+      final r = lin(c.r), g = lin(c.g), bl = lin(c.b);
+      final x = (0.4124 * r + 0.3576 * g + 0.1805 * bl) / 0.95047;
+      final y = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+      final z = (0.0193 * r + 0.1192 * g + 0.9505 * bl) / 1.08883;
+      double f(double t) =>
+          t > 0.008856 ? math.pow(t, 1 / 3).toDouble() : 7.787 * t + 16 / 116;
+      return [116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))];
+    }
+
+    final p = lab(a), q = lab(b);
+    return math.sqrt(
+      math.pow(p[0] - q[0], 2) +
+          math.pow(p[1] - q[1], 2) +
+          math.pow(p[2] - q[2], 2),
+    );
+  }
 
   void atLeast(Color fg, Color bg, double ratio, String what) {
     expect(
@@ -83,6 +111,65 @@ void main() {
         }
         for (final where in ['page', 'card']) {
           atLeast(states.selected, surfaces[where]!, parts, 'selection');
+        }
+      });
+
+      test('timeline colours show on the track and differ from each other', () {
+        // The bar's grey track means not recorded; everything drawn on
+        // it, and the outline of activity with no recording, shows.
+        final track = scheme.surfaceContainerHighest;
+        final timeline = {
+          'recorded video': states.recordedVideo,
+          'motion': states.motionVideo,
+          'person': states.personVideo,
+          'vehicle': states.vehicleVideo,
+          'other analytics': states.analyticsVideo,
+        };
+        for (final MapEntry(key: what, value: c) in timeline.entries) {
+          atLeast(c, track, parts, '$what on the timeline track');
+          for (final where in ['page', 'card']) {
+            atLeast(c, surfaces[where]!, parts, '$what swatch, $where');
+          }
+        }
+        // Alarm markers sit under the bar, on the page.
+        atLeast(states.alarm, surfaces['page']!, parts, 'alarm marker');
+        // The playhead is a line edged each side: over everything the bar
+        // draws, the line or its edges stand out, and the line stands out
+        // from its edges and, above the bar, from the page.
+        final head = playheadColours(scheme);
+        atLeast(head.line, head.edge, parts, 'playhead line on its edges');
+        atLeast(head.line, surfaces['page']!, parts, 'playhead on the page');
+        for (final MapEntry(key: what, value: c) in {
+          'the track': track,
+          ...timeline,
+        }.entries) {
+          final best = math.max(
+            contrastRatio(head.line, c),
+            contrastRatio(head.edge, c),
+          );
+          expect(
+            best,
+            greaterThanOrEqualTo(parts),
+            reason:
+                'playhead over $what: ${best.toStringAsFixed(2)}:1, '
+                'needs $parts:1',
+          );
+        }
+        final names = timeline.keys.toList();
+        for (var i = 0; i < names.length; i++) {
+          for (var j = i + 1; j < names.length; j++) {
+            final d = colourDifference(
+              timeline[names[i]]!,
+              timeline[names[j]]!,
+            );
+            expect(
+              d,
+              greaterThanOrEqualTo(30),
+              reason:
+                  '${names[i]} and ${names[j]} look too alike: '
+                  '${d.toStringAsFixed(1)}',
+            );
+          }
         }
       });
 

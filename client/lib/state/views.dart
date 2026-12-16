@@ -859,6 +859,33 @@ class CameraView {
       !panels.containsKey(cell) &&
       !alarms.containsKey(cell);
 
+  /// True when the tile holds nothing at all: it [isFree], has no buttons
+  /// or input icons on it and is not armed for alarms.
+  bool isBare(int cell) =>
+      isFree(cell) && !armed.contains(cell) && (items[cell]?.isEmpty ?? true);
+
+  /// Swaps everything tiles [a] and [b] hold: camera, camera tour, web
+  /// page, map or buttons, buttons and input icons, a waiting alarm and
+  /// Arm for alarms. Swapping again puts them back.
+  void _swap(int a, int b) {
+    void swapIn<V>(Map<int, V> m) {
+      final x = m.remove(a), y = m.remove(b);
+      if (x != null) m[b] = x;
+      if (y != null) m[a] = y;
+    }
+
+    final cam = cells[a];
+    cells[a] = cells[b];
+    cells[b] = cam;
+    swapIn(tours);
+    swapIn(panels);
+    swapIn(alarms);
+    swapIn(items);
+    final armedA = armed.remove(a), armedB = armed.remove(b);
+    if (armedA) armed.add(b);
+    if (armedB) armed.add(a);
+  }
+
   String name;
   TileLayout layout;
 
@@ -1140,12 +1167,95 @@ class Views extends ChangeNotifier {
     _selected = index.clamp(0, views.length - 1);
     selectedCell = 0;
     placingItems = null;
+    _enlarged = null;
     _changed();
   }
 
+  /// Selects a tile of the open view. While a tile is enlarged, the
+  /// tile selected is the one enlarged, so it shows.
   void selectCell(int cell) {
     selectedCell = cell;
+    final e = _enlarged;
+    if (enlarged != null && e != null && cell != e.cell) {
+      if (cell >= 0 && cell < current.cells.length) {
+        _enlarged = (view: e.view, layout: e.layout, cell: cell);
+      }
+    }
     notifyListeners();
+  }
+
+  ({CameraView view, TileLayout layout, int cell})? _enlarged;
+
+  /// The open view's tile shown over the whole grid, or null. It is not
+  /// saved, and it clears when another view opens or the layout changes.
+  int? get enlarged {
+    final e = _enlarged;
+    if (e == null ||
+        !identical(e.view, current) ||
+        !identical(e.layout, current.layout) ||
+        e.cell >= current.cells.length) {
+      return null;
+    }
+    return e.cell;
+  }
+
+  /// Shows tile [cell] of the open view over the whole grid, and selects
+  /// it; null puts the tile back in its place. Not saved.
+  void enlarge(int? cell) {
+    if (cell != null && (cell < 0 || cell >= current.cells.length)) return;
+    if (cell == enlarged) return;
+    _enlarged = cell == null
+        ? null
+        : (view: current, layout: current.layout, cell: cell);
+    if (cell != null) selectedCell = cell;
+    notifyListeners();
+  }
+
+  /// Enlarges tile [cell], or puts it back when it is the one enlarged.
+  void toggleEnlarged(int cell) => enlarge(enlarged == cell ? null : cell);
+
+  /// Swaps everything tiles [from] and [to] of the open view hold: its
+  /// camera or camera tour, web page, map or buttons, the buttons and
+  /// input icons on it, an alarm waiting on it, and Arm for alarms. With
+  /// an empty tile, it moves there. The tile moved stays selected, an
+  /// enlarged tile goes back in its place, and the view is saved as after
+  /// any other change. Returns the swap, for [undoSwap]; null when there
+  /// was nothing to move.
+  TileSwap? swap(int from, int to) {
+    final view = current;
+    final n = view.cells.length;
+    if (from == to || from < 0 || to < 0 || from >= n || to >= n) return null;
+    if (view.isBare(from) && view.isBare(to)) return null;
+    view._swap(from, to);
+    selectedCell = to;
+    _swapped(from, to);
+    return TileSwap._(view, view.layout, from, to);
+  }
+
+  /// Puts back what [swap] did, while its view still has the same layout.
+  /// Returns false, changing nothing, when it can't.
+  bool undoSwap(TileSwap s) {
+    if (!views.any((v) => identical(v, s.view)) ||
+        !identical(s.view.layout, s.layout)) {
+      return false;
+    }
+    s.view._swap(s.from, s.to);
+    if (identical(s.view, current)) {
+      selectedCell = s.from;
+      _swapped(s.from, s.to);
+    } else {
+      _changed();
+    }
+    return true;
+  }
+
+  void _swapped(int a, int b) {
+    // The buttons and icons being placed went with their tile.
+    final placing = placingItems;
+    if (placing == a) placingItems = b;
+    if (placing == b) placingItems = a;
+    _enlarged = null;
+    _changed();
   }
 
   void setColumns(int columns, {bool spotlight = false}) {
@@ -1167,7 +1277,10 @@ class Views extends ChangeNotifier {
     target.relayout(layout, [
       for (var i = 0; i < n; i++) [i],
     ]);
-    if (identical(target, current)) _pointAtEmpty();
+    if (identical(target, current)) {
+      _pointAtEmpty();
+      _enlarged = null;
+    }
     _changed();
   }
 
@@ -1208,7 +1321,10 @@ class Views extends ChangeNotifier {
       ..panels = {...edited.panels}
       ..items = {for (final e in edited.items.entries) e.key: List.of(e.value)};
     target._fit();
-    if (i == selected) _pointAtEmpty();
+    if (i == selected) {
+      _pointAtEmpty();
+      _enlarged = null;
+    }
     _changed();
   }
 
@@ -1234,15 +1350,25 @@ class Views extends ChangeNotifier {
 
   /// Puts a camera in a tile. A camera may be in several tiles of a view,
   /// such as a wide shot beside a zoomed-in one.
+  ///
+  /// While a tile is enlarged, a camera put in it stays in sight: the
+  /// tile stays enlarged and selected, so the next camera picked replaces
+  /// it. A camera put in a tile under it puts the enlarged tile back, so
+  /// the change shows.
   void place(int cell, int cameraId) {
     final cells = current.cells;
     if (cell < 0 || cell >= cells.length) return;
     cells[cell] = cameraId;
     current.tours.remove(cell);
     current.panels.remove(cell);
-    // Move on to the next empty tile, so picking cameras fills the grid.
-    final next = cells.indexOf(null);
-    selectedCell = next >= 0 ? next : cell;
+    if (enlarged == cell) {
+      selectedCell = cell;
+    } else {
+      _enlarged = null;
+      // Move on to the next empty tile, so picking cameras fills the grid.
+      final next = cells.indexOf(null);
+      selectedCell = next >= 0 ? next : cell;
+    }
     _changed();
   }
 
@@ -1262,6 +1388,7 @@ class Views extends ChangeNotifier {
           i < cameraIds.length ? cameraIds[i] : null,
       ];
     _pointAtEmpty();
+    _enlarged = null;
     _changed();
   }
 
@@ -1271,6 +1398,8 @@ class Views extends ChangeNotifier {
     current.tours.remove(cell);
     current.panels.remove(cell);
     selectedCell = cell;
+    // The whole grid shows again, with the emptied tile selected.
+    _enlarged = null;
     _changed();
   }
 
@@ -1371,6 +1500,8 @@ class Views extends ChangeNotifier {
     var (cell, armed) = current._slotFor(cameraId, selectedCell);
     if (cell >= 0) {
       current.alarms[cell] = alarm;
+      // An enlarged tile would hide it: the view goes back to every tile.
+      if (enlarged != null && enlarged != cell) _enlarged = null;
       _changed();
       return AlarmPlace(open, cell, armed: armed);
     }
@@ -1402,6 +1533,9 @@ class Views extends ChangeNotifier {
       }
     }
     views[target].alarms[cell] = alarm;
+    // A tile left enlarged would come back over the selection when the
+    // alarm view closes, or would hide the alarm's tile in this one.
+    if (target != open || enlarged != cell) _enlarged = null;
     if (target != open) {
       if (!current.forAlarms) _beforeAlarms = open;
       _selected = target;
@@ -1438,6 +1572,7 @@ class Views extends ChangeNotifier {
         _selected = back != null && back < views.length ? back : 0;
         selectedCell = 0;
         _beforeAlarms = null;
+        _enlarged = null;
       } else {
         _selected = views.indexWhere((v) => v.name == openName);
         if (_selected < 0) _selected = 0;
@@ -1477,6 +1612,7 @@ class Views extends ChangeNotifier {
     if (open == index) {
       selectedCell = 0;
       placingItems = null;
+      _enlarged = null;
     }
     final back = _beforeAlarms;
     if (back != null) {
@@ -1552,6 +1688,19 @@ class Views extends ChangeNotifier {
 }
 
 typedef ViewSaver = void Function(String encoded);
+
+/// What [Views.swap] did, for [Views.undoSwap].
+@immutable
+class TileSwap {
+  const TileSwap._(this.view, this.layout, this.from, this.to);
+
+  /// The view and its layout when the tiles were swapped.
+  final CameraView view;
+  final TileLayout layout;
+
+  /// The tile moved, and the tile it went to.
+  final int from, to;
+}
 
 /// Stores views per server address on this device.
 class ViewStore {

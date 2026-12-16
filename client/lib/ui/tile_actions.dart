@@ -77,8 +77,7 @@ Future<int?> _pickMinutes(BuildContext context, CameraTile tile) =>
       ),
     );
 
-/// The buttons on a live tile: record now and trigger an action. A double
-/// click opens the camera full size.
+/// The buttons on a live tile: record now and trigger an action.
 class TileQuickActions extends StatelessWidget {
   const TileQuickActions({
     super.key,
@@ -94,6 +93,35 @@ class TileQuickActions extends StatelessWidget {
 
   /// Lists the action buttons for this camera to run one; null hides it.
   final VoidCallback? onTrigger;
+
+  /// The style of "REC till" beside the buttons, but for its colour.
+  static const _recStyle = TextStyle(fontSize: 11, fontWeight: FontWeight.w700);
+
+  /// How wide the buttons are for [tile], with Trigger action when
+  /// [trigger], at the button and text sizes in use.
+  static double widthOf(
+    BuildContext context,
+    CameraTile tile, {
+    required bool trigger,
+  }) {
+    var width = onVideoButtonSize(context, compact: true) * (trigger ? 2 : 1);
+    final until = tile.recordingUntil;
+    if (until != null) {
+      var style = DefaultTextStyle.of(context).style.merge(_recStyle);
+      if (MediaQuery.boldTextOf(context)) {
+        style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
+      }
+      final p = TextPainter(
+        text: TextSpan(text: 'REC till ${_clock(until)}', style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      width += p.width + 2;
+      p.dispose();
+    }
+    return width;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -126,11 +154,7 @@ class TileQuickActions extends StatelessWidget {
             padding: const EdgeInsets.only(right: 2),
             child: Text(
               'REC till ${_clock(until)}',
-              style: TextStyle(
-                color: alarm,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-              ),
+              style: _recStyle.copyWith(color: alarm),
             ),
           ),
         button(

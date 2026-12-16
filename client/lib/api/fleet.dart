@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'activity.dart';
+import 'alarm_pictures.dart';
 import 'client.dart';
 import 'event_prefs.dart';
 import 'models.dart';
@@ -191,7 +193,9 @@ class FleetSource
         CameraNetworkSource,
         SetupSource,
         BookmarkSource,
-        ObjectSource {
+        ObjectSource,
+        ActivitySource,
+        AlarmPictureSource {
   FleetSource(this.sites, {this.retryAfter = const Duration(seconds: 30)})
     : assert(sites.isNotEmpty),
       assert(sites.first.offset == 0);
@@ -679,6 +683,28 @@ class FleetSource
   Future<void> deleteClass(int id) {
     final s = siteOf(id);
     return _as<ObjectSource>(s).deleteClass(s.local(id));
+  }
+
+  // ---- ActivitySource: a camera's timeline comes from its own server ----
+
+  @override
+  Future<CameraActivity> activity(
+    int cameraId,
+    DateTime from,
+    DateTime to,
+  ) async {
+    final s = siteOf(cameraId);
+    final a = await _as<ActivitySource>(s)
+        .activity(s.local(cameraId), from, to);
+    return a.withAlarmIds(s.global);
+  }
+
+  // ---- AlarmPictureSource: an alarm's picture is on its own server ----
+
+  @override
+  Future<Uint8List> alarmPicture(int id) {
+    final s = siteOf(id);
+    return _as<AlarmPictureSource>(s).alarmPicture(s.local(id));
   }
 
   // ---- BookmarkSource: each server keeps its own cameras' bookmarks ----

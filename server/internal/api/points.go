@@ -474,7 +474,7 @@ func (s *Server) pointAlarm(ctx context.Context, cam int64, kind string, p store
 	if on {
 		a, isNew, err := s.Store.StartAlarm(ctx, cam, kind, p.Name, p.Changed)
 		if err == nil && isNew {
-			s.publishAt(alarmStarted, cam, p.Changed, alarmData(a, data))
+			s.announceStart(a, p.Changed, alarmData(a, data))
 		}
 		return err
 	}
