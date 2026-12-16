@@ -3,6 +3,7 @@ package media
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,11 @@ func TestGrantFor(t *testing.T) {
 	t.Cleanup(func() { byUUID = old })
 	byUUID = byID
 	linux := ServiceAccount{Name: "amaxvms", UID: "998", GID: "997"}
+	exfatSource := "UUID=1234-ABCD"
+	if runtime.GOOS == "windows" {
+		// /dev/disk/by-uuid holds Linux's links, which Windows can't follow.
+		exfatSource = "/dev/sdb1"
+	}
 	for _, c := range []struct {
 		name, goos, exe, dir string
 		v                    VolumeInfo
@@ -29,7 +35,7 @@ func TestGrantFor(t *testing.T) {
 		{"linux quote", "linux", "/usr/bin/amaxvms", "/mnt/it's", VolumeInfo{FSType: "xfs"}, linux, GrantCommand, "", `sudo /usr/bin/amaxvms add-disk '/mnt/it'\''s'`},
 		{"linux unknown file system", "linux", "/usr/bin/amaxvms", "/mnt/v", VolumeInfo{}, ServiceAccount{}, GrantCommand, "within a minute", "sudo /usr/bin/amaxvms add-disk /mnt/v"},
 		{"linux exfat", "linux", "/usr/bin/amaxvms", "/mnt/video2/amaxvms", VolumeInfo{FSType: "exfat", Source: "/dev/sdb1", Mount: "/mnt/video2"}, linux, GrantMount,
-			"file system (exFAT) has no owners", "UUID=1234-ABCD /mnt/video2 exfat uid=amaxvms,gid=amaxvms,umask=077,nofail 0 0"},
+			"file system (exFAT) has no owners", exfatSource + " /mnt/video2 exfat uid=amaxvms,gid=amaxvms,umask=077,nofail 0 0"},
 		{"linux ntfs-3g", "linux", "/usr/bin/amaxvms", "/mnt/usb disk/v", VolumeInfo{FSType: "fuseblk", Source: "/dev/sdc1", Mount: "/mnt/usb disk"}, linux, GrantMount,
 			"(NTFS)", `/dev/sdc1 /mnt/usb\040disk ntfs-3g uid=amaxvms`},
 		{"linux cifs", "linux", "/usr/bin/amaxvms", "/mnt/nas/v", VolumeInfo{FSType: "cifs", Network: true, Source: "//nas/video", Mount: "/mnt/nas"}, linux, GrantMount,

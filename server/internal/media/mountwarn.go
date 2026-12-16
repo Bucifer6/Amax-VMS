@@ -78,7 +78,7 @@ func udisksMounts(file string) map[string]bool {
 			}
 		}
 		if target != "" && udisks {
-			out[filepath.Clean(target)] = true
+			out[filepath.ToSlash(filepath.Clean(target))] = true
 		}
 	}
 	return out
@@ -114,7 +114,7 @@ func mountWarning(goos, path string, network bool, h mountHints) string {
 	switch {
 	case network:
 		return MountNetwork
-	case goos == "linux" && (strings.HasPrefix(p, "/media/") || strings.HasPrefix(p, "/run/media/") || h.udisks[filepath.Clean(path)]):
+	case goos == "linux" && (strings.HasPrefix(p, "/media/") || strings.HasPrefix(p, "/run/media/") || h.udisks[filepath.ToSlash(filepath.Clean(path))]):
 		return MountDesktop
 	case goos == "darwin" && strings.HasPrefix(p, "/Volumes/") && !h.macAutomount:
 		return MountMacOSLogin

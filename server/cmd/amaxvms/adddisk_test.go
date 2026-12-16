@@ -363,6 +363,9 @@ func TestListDisks(t *testing.T) {
 
 // shellWordForTest is a folder as the advice's command line quotes it.
 func shellWordForTest(p string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + p + `"`
+	}
 	if strings.ContainsAny(p, " '") {
 		return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 	}

@@ -29,7 +29,9 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - run: go vet ./...
-      - run: go test ./...
+      # Windows runners take about 9 minutes for internal/api alone, past
+      # go test's 10-minute default.
+      - run: go test -timeout 25m ./...
       - name: Test with ONNX Runtime
         if: runner.os == 'Linux'
         run: |
