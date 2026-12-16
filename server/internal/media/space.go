@@ -111,11 +111,11 @@ func (d *Disks) sampleSpace(ctx context.Context, now time.Time) {
 	sample := map[int64]uint64{}
 	in := d.inUseRowLocked()
 	for _, r := range d.rows {
-		// A retired disk (build step 6: an old folder recorded into before
-		// -recordings changed, often on the same disk as the folder in
-		// use) is left out: nothing records onto it, and until disks can
-		// be removed (step 7) the warning could never be cleared.
-		if retired := (in == nil || in.ID != r.ID) && known(r); retired {
+		// A retired disk (an old folder recorded into before -recordings
+		// changed, often on the same disk as the folder in use) is left
+		// out: nothing records onto it, and it may well share the folder
+		// in use's disk, which is no problem while it takes no recordings.
+		if retired(r, in != nil && in.ID == r.ID) {
 			continue
 		}
 		if w := d.watch[r.ID]; w != nil && w.spaceKnown && w.state != "" && !bad(w.state) {

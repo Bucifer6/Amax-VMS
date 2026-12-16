@@ -187,7 +187,16 @@ class HealthStorage {
     this.retentionTargetDays = 0,
     this.retentionMet = true,
     this.error = '',
+    this.disks,
+    this.notRecording = 0,
   });
+
+  /// Each recording disk, from servers from 0.22 (null before); the
+  /// figures above are then all the disks that take recordings, together.
+  final List<HealthDisk>? disks;
+
+  /// Cameras that should record but no disk can take.
+  final int notRecording;
 
   /// False when nothing records (no media server) or the disk can't be
   /// read; the numbers are then 0.
@@ -222,6 +231,53 @@ class HealthStorage {
     retentionTargetDays: _int(j['retention_target_days']),
     retentionMet: _bool(j['retention_met'], true),
     error: _text(j['error']),
+    disks: j['disks'] is List
+        ? [for (final d in _maps(j['disks'])) HealthDisk.fromJson(d)]
+        : null,
+    notRecording: _int(j['not_recording']),
+  );
+}
+
+/// One recording disk in System health.
+class HealthDisk {
+  const HealthDisk({
+    required this.id,
+    required this.label,
+    this.path = '',
+    this.state = '',
+    this.reason = '',
+    this.stateSince,
+    this.total,
+    this.free,
+    this.reserve = 0,
+    this.recordingsBytes = 0,
+  });
+
+  final int id;
+  final String label;
+
+  /// Its folder; given to admins only.
+  final String path;
+
+  /// `ok`, `full`, `draining`, `offline`, `no_access` or `error`, and why.
+  final String state, reason;
+  final DateTime? stateSince;
+
+  /// Null while it is not connected.
+  final int? total, free;
+  final int reserve, recordingsBytes;
+
+  factory HealthDisk.fromJson(Map<String, dynamic> j) => HealthDisk(
+    id: _int(j['id']),
+    label: _text(j['label']),
+    path: _text(j['path']),
+    state: _text(j['state']),
+    reason: _text(j['reason']),
+    stateSince: _time(j['state_since']),
+    total: _intOrNull(j['total']),
+    free: _intOrNull(j['free']),
+    reserve: _int(j['reserve']),
+    recordingsBytes: _int(j['recordings_bytes']),
   );
 }
 

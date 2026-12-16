@@ -1,14 +1,27 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart' show ApiClient, HealthSource;
 import '../api/finder.dart';
+import '../state/health.dart';
+import '../state/poll.dart';
 import '../state/saved.dart';
 import '../state/servers.dart';
+import '../state/site_health.dart';
 import '../state/sessions.dart';
 import 'connect.dart';
+import 'health.dart' show HealthPage;
+import 'site_health.dart';
 
-/// The servers the app knows: sign in to one, several or all of them,
-/// add, rename and remove them. Cameras from every server signed in to
-/// show together, grouped under each server's name.
+/// Site servers: the servers the app knows, each with its address, its
+/// version, its cameras online out of all and its state as an icon and a
+/// word ("Working", "2 warnings", "1 critical", "Not answering", "Signed
+/// out"), from each server's health overview, checked again every
+/// [refreshEvery] while the app is in front and the list shows: not in
+/// the background, and not under a server's System health, which checks
+/// that server itself. Selecting a server signed in to opens its System
+/// health. Sign in to one, several or all of them, add, rename and remove
+/// them. Cameras from every server signed in to show together, grouped
+/// under each server's name.
 class ServersScreen extends StatefulWidget {
   const ServersScreen({
     super.key,
@@ -16,7 +29,21 @@ class ServersScreen extends StatefulWidget {
     this.onOpen,
     this.onOpenOne,
     this.finder,
+    this.healthOf = defaultHealthOf,
+    this.refreshEvery = const Duration(seconds: 30),
   });
+
+  /// Where a signed-in server's health comes from: its own connection for
+  /// operators and admins; null for viewers, who can't see it.
+  static HealthSource? defaultHealthOf(Session s) =>
+      s.user.canAcknowledge ? s.client : null;
+
+  /// The health of a server signed in to; null when the user can't see it.
+  final HealthSource? Function(Session session) healthOf;
+
+  /// How often the servers' health is checked again while the list shows
+  /// and the app is in front.
+  final Duration refreshEvery;
 
   final Sessions sessions;
 
@@ -43,6 +70,11 @@ class _ServersScreenState extends State<ServersScreen> {
   /// Why servers did not sign in with "Sign in to all", by slot.
   Map<int, String> _failed = const {};
 
+  /// Each signed-in server's health, by slot, with the connection it
+  /// checks: a new sign-in to the same slot gets a new watch.
+  final Map<int, ({ApiClient client, HealthWatch watch})> _health = {};
+  late final PollWhileSeen _poll;
+
   Sessions get _s => widget.sessions;
 
   @override
@@ -52,18 +84,79 @@ class _ServersScreenState extends State<ServersScreen> {
     _username.text = _s.book.servers
         .map((e) => e.username)
         .firstWhere((u) => u.isNotEmpty, orElse: () => '');
+    _followHealth();
+    _poll = PollWhileSeen(widget.refreshEvery, () {
+      for (final h in _health.values) {
+        h.watch.refresh();
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Covered by a server's System health, or another page, the list stops
+    // checking; it checks again once it shows.
+    _poll.onScreen(TickerMode.valuesOf(context).enabled);
   }
 
   void _changed() {
+    _followHealth();
+    if (mounted) setState(() {});
+  }
+
+  /// Watches the health of each server signed in to, checking a new one
+  /// at once, and stops watching those signed out of.
+  void _followHealth() {
+    final now = {for (final s in _s.signedIn) s.entry.slot: s};
+    for (final slot in _health.keys.toList()) {
+      final s = now[slot];
+      if (s == null || s.client != _health[slot]!.client) _drop(slot);
+    }
+    for (final s in now.values) {
+      if (_health.containsKey(s.entry.slot)) continue;
+      final source = widget.healthOf(s);
+      if (source == null) continue;
+      final watch = HealthWatch(source, null)..addListener(_watchChanged);
+      _health[s.entry.slot] = (client: s.client, watch: watch);
+      watch.refresh();
+    }
+  }
+
+  void _drop(int slot) {
+    final h = _health.remove(slot);
+    if (h == null) return;
+    h.watch.removeListener(_watchChanged);
+    h.watch.dispose();
+  }
+
+  void _watchChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _poll.dispose();
     _s.removeListener(_changed);
+    for (final slot in _health.keys.toList()) {
+      _drop(slot);
+    }
     _username.dispose();
     _password.dispose();
     super.dispose();
+  }
+
+  /// Opens the System health of a server signed in to.
+  void _openHealth(ServerEntry e, HealthWatch watch) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => HealthPage(
+          watch: watch,
+          serverName: e.label,
+          refreshEvery: widget.refreshEvery,
+        ),
+      ),
+    );
   }
 
   Future<void> _signInAll() async {
@@ -148,17 +241,17 @@ class _ServersScreenState extends State<ServersScreen> {
     final waiting = servers.where((e) => _s.session(e.slot) == null).length;
     final signedIn = _s.signedIn.length;
     return Scaffold(
-      appBar: AppBar(title: const Text('Servers')),
+      appBar: AppBar(title: const Text('Site servers')),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
+          constraints: const BoxConstraints(maxWidth: 720),
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
               Text(
                 'Sign in to several servers to see all their cameras, '
                 'alarms and events together. Each server keeps its own '
-                'settings.',
+                'settings. Select a server to see its system health.',
                 style: theme.textTheme.bodyMedium,
               ),
               const SizedBox(height: 16),
@@ -252,24 +345,52 @@ class _ServersScreenState extends State<ServersScreen> {
   Widget _row(BuildContext context, ServerEntry e) {
     final theme = Theme.of(context);
     final s = _s.session(e.slot);
-    final failed = _failed[e.slot];
-    final status = s != null
-        ? 'Signed in as ${s.user.username} (${s.user.role})'
-        : failed ?? 'Not signed in';
+    final failed = s == null ? _failed[e.slot] : null;
+    final watch = s == null ? null : _health[e.slot]?.watch;
+    final status = siteStatus(signedIn: s != null, watch: watch);
+    final facts = siteFacts(watch);
+    final muted = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    // A server's problems, a check that failed and why the user can't see
+    // its health are said on the row; the rest only in the tooltip.
+    final say = switch (status.state) {
+      SiteState.notAnswering ||
+      SiteState.unknown ||
+      SiteState.older ||
+      SiteState.viewer => status.detail,
+      _ => '',
+    };
     return ListTile(
       key: ValueKey('server-${e.slot}'),
-      leading: Icon(
-        s != null ? Icons.check_circle : Icons.dns_outlined,
-        color: s != null ? theme.colorScheme.primary : null,
-      ),
+      leading: const Icon(Icons.dns_outlined),
       title: Text(e.label),
-      subtitle: Text(
-        e.label == e.address ? status : '${e.address}\n$status',
-        style: failed != null && s == null
-            ? TextStyle(color: theme.colorScheme.error)
-            : null,
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 2),
+          KeyedSubtree(
+            key: ValueKey('server-status-${e.slot}'),
+            child: SiteStatusLabel(status: status),
+          ),
+          if (say.isNotEmpty) Text(say, style: muted),
+          if (e.label != e.address) Text(e.address),
+          if (facts.isNotEmpty) Text(facts),
+          if (s != null)
+            Text('Signed in as ${s.user.username} (${s.user.role})')
+          else if (failed != null)
+            Text(failed, style: TextStyle(color: theme.colorScheme.error)),
+        ],
       ),
-      isThreeLine: e.label != e.address,
+      isThreeLine: true,
+      onTap: _busy
+          ? null
+          : s == null
+          ? () => _signIn(e)
+          : watch == null
+          ? null
+          : () => _openHealth(e, watch),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

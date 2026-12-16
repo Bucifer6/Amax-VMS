@@ -345,10 +345,10 @@ func TestRotationKeepsTheConfiguration(t *testing.T) {
 
 func TestShortReason(t *testing.T) {
 	for err, want := range map[error]string{
-		ErrUnauthorized:                           "the camera refused the saved username or password",
-		context.DeadlineExceeded:                  "the camera did not answer in time",
-		&FaultError{500, "secret thing"}:          "the camera answered with an error",
-		xml.Unmarshal([]byte("<a>"), &struct{}{}): "the camera's answer could not be read",
+		ErrUnauthorized:          "the camera refused the saved username or password",
+		context.DeadlineExceeded: "the camera did not answer in time",
+		&FaultError{Status: 500, Reason: "secret thing"}: "the camera answered with an error",
+		xml.Unmarshal([]byte("<a>"), &struct{}{}):        "the camera's answer could not be read",
 	} {
 		if got := shortReason(err); got != want {
 			t.Errorf("%v: %q", err, got)

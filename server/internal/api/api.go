@@ -204,6 +204,9 @@ type Server struct {
 	// audited, by camera.
 	videoAudited videoAudit
 	moves        sync.Map // camera id -> networkMove after a network change
+	// checks reads cameras' MAC addresses and ports for the devices
+	// table, once StartDeviceChecks runs.
+	checks deviceCheckRef
 }
 
 // Handler returns the API's HTTP handler.
@@ -232,6 +235,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/cameras/{id}", s.require(viewer, s.getCamera))
 	mux.Handle("POST /api/v1/cameras/discover", s.require(admin, s.discover))
 	mux.Handle("POST /api/v1/cameras/scan", s.require(admin, s.scan))
+	mux.Handle("GET /api/v1/devices", s.require(admin, s.listDevices))
+	mux.Handle("POST /api/v1/devices/initialise", s.require(admin, s.initialiseDevice))
 	mux.Handle("POST /api/v1/cameras", s.require(admin, s.addCamera))
 	mux.Handle("PATCH /api/v1/cameras/{id}", s.require(admin, s.updateCamera))
 	mux.Handle("POST /api/v1/cameras/recording-defaults", s.require(admin, s.applyRecordingDefaults))
@@ -338,13 +343,24 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PATCH /api/v1/users/{id}", s.require(admin, s.updateUser))
 	mux.Handle("DELETE /api/v1/users/{id}", s.require(admin, s.deleteUser))
 	mux.Handle("DELETE /api/v1/users/{id}/sessions", s.require(admin, s.endUserSessions))
+	mux.Handle("GET /api/v1/sessions", s.require(admin, s.listSessions))
+	mux.Handle("DELETE /api/v1/sessions/{id}", s.require(admin, s.endOneSession))
+	mux.Handle("POST /api/v1/sessions/end", s.require(admin, s.endSessionList))
 	mux.Handle("GET /api/v1/audit", s.require(admin, s.auditLog))
 	mux.Handle("GET /api/v1/audit.csv", s.require(admin, s.auditCSV))
+	mux.Handle("GET /api/v1/logs", s.require(operator, s.listLogs))
+	mux.Handle("GET /api/v1/logs.csv", s.require(operator, s.logsCSV))
 	mux.Handle("GET /api/v1/audit/settings", s.require(admin, s.getAuditSettings))
 	mux.Handle("PUT /api/v1/audit/settings", s.require(admin, s.putAuditSettings))
 	mux.Handle("GET /api/v1/history/settings", s.require(admin, s.getHistorySettings))
 	mux.Handle("PUT /api/v1/history/settings", s.require(admin, s.putHistorySettings))
 	mux.Handle("GET /api/v1/system", s.require(admin, s.systemInfo))
+	mux.Handle("GET /api/v1/recording-disks", s.require(admin, s.listRecordingDisks))
+	mux.Handle("GET /api/v1/recording-disks/volumes", s.require(admin, s.recordingDiskVolumes))
+	mux.Handle("GET /api/v1/recording-disks/{id}", s.require(admin, s.getRecordingDisk))
+	mux.Handle("POST /api/v1/recording-disks", s.require(admin, s.addRecordingDisk))
+	mux.Handle("PATCH /api/v1/recording-disks/{id}", s.require(admin, s.patchRecordingDisk))
+	mux.Handle("DELETE /api/v1/recording-disks/{id}", s.require(admin, s.deleteRecordingDisk))
 	mux.Handle("GET /api/v1/streaming", s.require(admin, s.streaming))
 	mux.Handle("PUT /api/v1/streaming", s.require(admin, s.setStreaming))
 	mux.Handle("GET /api/v1/system/log", s.require(admin, s.serverLog))
@@ -465,7 +481,7 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 // discover looks for ONVIF cameras on the local network for 3 seconds and
-// lists the ones that answered.
+// lists the ones that answered, marking those already added (markAdded).
 func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -475,7 +491,7 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "discovery failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.markAdded(r.Context(), devices)})
 }
 
 // scan looks for cameras in an address range, for cameras the network-wide
@@ -505,7 +521,7 @@ func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scan failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": devices, "scanned": len(hosts)})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.markAdded(r.Context(), devices), "scanned": len(hosts)})
 }
 
 func securityHeaders(next http.Handler) http.Handler {

@@ -423,7 +423,7 @@ void main() {
             'Rules',
             'Integrations',
             'Webhooks',
-            'Audit log',
+            'Logs',
           ])
             (
               'settings $tab',

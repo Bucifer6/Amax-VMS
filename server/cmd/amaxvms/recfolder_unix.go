@@ -14,21 +14,9 @@ import (
 	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
 
-// systemDirs are folders that install never gives the service's account,
-// nor anything in them, whatever the recordings-folder file says. A data
-// folder in one of them (/var/lib/amaxvms, /Library/Application Support)
-// may still hold the recordings folder.
-var systemDirs = []string{
-	"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
-	"/boot", "/efi", "/dev", "/proc", "/sys", "/run", "/var", "/tmp", "/opt",
-	"/root", "/snap", "/nix", "/private", "/System", "/Library", "/Applications",
-	"/cores", "/Network",
-}
-
-// holderDirs hold users' homes or other disks: they themselves are never
-// given, nor is a home in /home or /Users, nor its Library. A folder on a
-// disk in them, such as /mnt/video/amaxvms-recordings, may be.
-var holderDirs = []string{"/home", "/Users", "/mnt", "/media", "/Volumes"}
+// homeDirs hold users' homes: a home itself, and its Library, are never
+// given. A folder in a home may be.
+var homeDirs = []string{"/home", "/Users"}
 
 // chosenRecordings returns the recordings folder picked at first-run
 // setup (shown, "" for none), and the folder that install, run as root,
@@ -94,10 +82,14 @@ func ownerIs(info os.FileInfo, uid int) bool {
 }
 
 // checkGiveFolder refuses a recordings folder that root is not to give
-// the service's account: one that is or is in a system folder, holds the
-// data or program folder, is a home, is hidden, is reached through a
-// symbolic link, or holds files but no recordings marker. One that is
-// missing gives an error that is os.ErrNotExist.
+// the service's account. The rules are those of a recording disk added
+// in the app or with "amaxvms add-disk" (media.CheckRecordingFolder, New
+// mode): not reached through a symbolic link, not hidden, not a system
+// folder, not a disk's mount point or a folder that holds disks, not
+// holding the data or program folder, and empty unless it holds the
+// recordings marker (of any server: install takes over the folder the
+// server records into). A home is not given either. One that is missing
+// gives an error that is os.ErrNotExist.
 func checkGiveFolder(dir, dataDir string) error {
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -117,41 +109,26 @@ func checkGiveFolder(dir, dataDir string) error {
 		// In the data folder, which is the account's anyway.
 		return nil
 	}
-	if within(dataDir, dir) || within(dir, serviceBinDir()) || within(serviceBinDir(), dir) {
-		return errors.New("it holds the server's own folders")
-	}
-	for _, s := range systemDirs {
-		if within(dir, s) {
-			return errors.New("it is a system folder")
-		}
-	}
-	for _, h := range holderDirs {
-		if !within(dir, h) {
+	for _, h := range homeDirs {
+		if !within(dir, h) || dir == h {
 			continue
 		}
 		rest := strings.Split(strings.TrimPrefix(dir[len(h):], "/"), "/")
-		if dir == h || len(rest) < 2 || strings.EqualFold(rest[1], "Library") {
-			return errors.New("it is a home or a disk's mount point; pick a folder in it")
+		if len(rest) < 2 || strings.EqualFold(rest[1], "Library") {
+			return errors.New("it is a home; pick a folder in it")
 		}
 	}
-	for _, part := range strings.Split(dir, "/") {
-		if strings.HasPrefix(part, ".") {
-			return errors.New("it is in a hidden folder")
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, media.RecordingsMarker)); err == nil {
+	env := media.FolderEnv{DataDir: dataDir, ProgramDir: serviceBinDir(), Adopt: true, SystemFolders: systemDirs}
+	err = media.CheckRecordingFolder(dir, env, media.CheckNew)
+	var fe *media.FolderError
+	if errors.As(err, &fe) && fe.Code == media.FolderNotEmpty && fileExists(filepath.Join(dir, media.RecordingsMarker)) {
+		// The folder recorded into: its recordings come with it.
 		return nil
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+	if err != nil && fe != nil && fe.Code == media.FolderNotEmpty {
+		return fmt.Errorf("it holds other files and no %s file", media.RecordingsMarker)
 	}
-	for _, e := range entries {
-		if n := e.Name(); n != "lost+found" && !strings.HasPrefix(n, ".") {
-			return fmt.Errorf("it holds other files and no %s file", media.RecordingsMarker)
-		}
-	}
-	return nil
+	return err
 }
 
 // within reports whether path is dir or in it. Case is ignored, as

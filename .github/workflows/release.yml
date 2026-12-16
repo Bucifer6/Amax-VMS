@@ -140,7 +140,7 @@ jobs:
           flutter-version: 3.50.2
           cache: true
       - run: flutter pub get
-      - run: flutter build ${{ matrix.target }} --release ${{ matrix.args }}
+      - run: flutter build ${{ matrix.target }} --release ${{ matrix.args }} --dart-define=AMAX_VERSION=${{ env.TAG }}
       - name: Package
         shell: bash
         run: |

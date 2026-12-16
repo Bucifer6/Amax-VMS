@@ -29,6 +29,15 @@ type Sink interface {
 	DoorEvent(ctx context.Context, systemID int64, e Event)
 }
 
+// ConnectionSink is a Sink that is also told when the server connects to
+// a system and when it loses it, for the site logs. It hears of each
+// change once: of a first try that fails, then of each connection and
+// each loss of one, not of every retry while a system stays away.
+type ConnectionSink interface {
+	Connected(sys store.AccessSystem, info string)
+	Disconnected(sys store.AccessSystem, err error)
+}
+
 // Status is how a connected system is doing.
 type Status struct {
 	Connected bool      `json:"connected"`
@@ -43,6 +52,11 @@ type Status struct {
 
 // ErrNotConnected means the server is not connected to the system now.
 var ErrNotConnected = errors.New("the server is not connected to this access system now; see its status under Access systems")
+
+// reconnectAfter is how long the server waits before it tries a system
+// again, at first; it waits twice as long after each failure, up to two
+// minutes.
+var reconnectAfter = 5 * time.Second
 
 // doorRefresh is how often the server asks a system for its doors again.
 const doorRefresh = 10 * time.Minute
@@ -180,10 +194,11 @@ func (m *Manager) Test(ctx context.Context, sys store.AccessSystem) (string, []s
 
 func (m *Manager) run(ctx context.Context, sys store.AccessSystem) {
 	log := m.Log.With("access_system", sys.ID, "name", sys.Name, "kind", sys.Kind)
-	backoff := 5 * time.Second
+	backoff := reconnectAfter
 	// cursor is when the newest recorded event happened; each new session
 	// catches up on what happened after it.
 	cursor := sys.EventCursor
+	first := true
 	for ctx.Err() == nil {
 		start := time.Now()
 		err := m.session(ctx, sys, &cursor, log)
@@ -193,13 +208,18 @@ func (m *Manager) run(ctx context.Context, sys store.AccessSystem) {
 		if err == nil {
 			err = errors.New("the connection ended")
 		}
-		m.setStatus(sys.ID, func(s *Status) { s.Connected, s.Error = false, err.Error() })
+		was := false
+		m.setStatus(sys.ID, func(s *Status) { was, s.Connected, s.Error = s.Connected, false, err.Error() })
+		if cs, ok := m.Sink.(ConnectionSink); ok && (was || first) {
+			cs.Disconnected(sys, err)
+		}
+		first = false
 		m.mu.Lock()
 		delete(m.conns, sys.ID)
 		m.mu.Unlock()
 		log.Warn("access system: disconnected", "err", err)
 		if time.Since(start) > 2*time.Minute {
-			backoff = 5 * time.Second
+			backoff = reconnectAfter
 		}
 		if !sleep(ctx, backoff) {
 			return
@@ -245,6 +265,9 @@ func (m *Manager) session(ctx context.Context, sys store.AccessSystem, cursor *t
 		s.Connected, s.Since, s.Error, s.Info = true, time.Now().UTC(), "", info
 	})
 	log.Info("access system: connected", "info", info)
+	if cs, ok := m.Sink.(ConnectionSink); ok {
+		cs.Connected(sys, info)
+	}
 
 	evCtx, stop := context.WithCancel(ctx)
 	defer stop()

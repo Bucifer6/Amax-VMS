@@ -5,8 +5,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/clocks.dart';
+import '../api/disks.dart';
 import '../api/event_prefs.dart';
+import '../api/logs.dart';
 import '../api/models.dart';
+import '../api/sessions.dart';
 import '../state/board.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
@@ -16,21 +19,26 @@ import 'audit_log.dart';
 import 'camera_clocks.dart';
 import 'event_prefs.dart';
 import 'history_retention.dart';
+import 'recording_disks.dart';
 import 'integrations.dart';
 import 'rules.dart';
 import 'server_log.dart';
 import 'recording_templates.dart';
 import 'setup.dart';
+import 'signed_in.dart';
+import 'site_logs.dart';
 import 'streaming.dart';
 import 'training.dart';
 
 /// A tab Server settings can open on, for pages that send admins to fix
-/// something there.
-enum SettingsTab { setup, integrations, backup, audit }
+/// something there. [logs] opens Logs on the site logs, [audit] on the
+/// audit log under it. [storage] opens Recording disks, where the server
+/// has them.
+enum SettingsTab { setup, integrations, backup, logs, audit, storage }
 
 /// Server settings for admins: a Setup page of tiles, then devices,
 /// users, rules, alarm handling, email groups, integrations, webhooks,
-/// backups and the audit log.
+/// backups and the logs (the site logs, with the audit log under them).
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
@@ -43,7 +51,22 @@ class SettingsPage extends StatelessWidget {
     this.onCameraSettings,
     this.board,
     this.initialTab = SettingsTab.setup,
+    this.openRecording,
+    this.serverName = '',
+    this.deviceServers = const [],
   });
+
+  /// The server's name, when the app is signed in to several; else empty.
+  final String serverName;
+
+  /// The other servers the user is signed in to as an admin, for the
+  /// Devices tab's server choice.
+  final List<DeviceServer> deviceServers;
+
+  /// Opens a camera's recording at a time, from the site logs; null hides
+  /// "Open recording at this time".
+  final void Function(BuildContext context, Camera camera, DateTime at)?
+  openRecording;
 
   /// Live events, for tabs that follow changes other admins make; null
   /// leaves that out.
@@ -73,7 +96,10 @@ class SettingsPage extends StatelessWidget {
   final User me;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      RecordingDisksProbe(source: source, builder: _page);
+
+  Widget _page(BuildContext context) {
     final s = setup;
     final tabs = <(Tab, Widget)>[];
     int add(IconData icon, String text, Widget body) {
@@ -87,13 +113,28 @@ class SettingsPage extends StatelessWidget {
       const Tab(icon: Icon(Icons.apps), text: 'Setup'),
       const SizedBox(),
     ));
-    // Its body comes once the Audit log tab, which it points to, has a
+    // Its body comes once the Logs tab, which it points to, has a
     // place.
     final system = add(
       Icons.monitor_heart_outlined,
       'System',
       const SizedBox(),
     );
+    // Recording disks, beside System, where the server has them (not
+    // before 0.22: hidden once it answers that it has none).
+    final diskSource = source;
+    final disks =
+        diskSource is RecordingDiskSource &&
+            recordingDisksKnown(diskSource as RecordingDiskSource) != false
+        ? add(
+            Icons.storage,
+            'Recording disks',
+            RecordingDisksTab(
+              source: diskSource as RecordingDiskSource,
+              board: board,
+            ),
+          )
+        : null;
     final devices = s == null
         ? null
         : add(
@@ -103,6 +144,10 @@ class SettingsPage extends StatelessWidget {
               setup: s,
               cameras: cameras,
               online: online,
+              serverName: serverName,
+              others: deviceServers,
+              twoFactor: me.twoFactor,
+              onChanged: board == null ? null : () => board!.refresh(),
               onSettings: onCameraSettings == null
                   ? null
                   : (c) => onCameraSettings!(context, c),
@@ -126,7 +171,12 @@ class SettingsPage extends StatelessWidget {
     final users = add(
       Icons.people_outline,
       'Users',
-      UsersTab(source: source, me: me, cameras: cameras),
+      UsersAndSessions(
+        users: UsersTab(source: source, me: me, cameras: cameras),
+        sessions: source is SessionSource ? source as SessionSource : null,
+        twoFactor: me.twoFactor,
+        cameras: cameras,
+      ),
     );
     final eventSource = source;
     final eventDefaults = eventSource is EventPrefsSource
@@ -172,17 +222,51 @@ class SettingsPage extends StatelessWidget {
             'Backup',
             BackupTab(setup: s, twoFactor: me.twoFactor),
           );
+    // Logs: the site logs where the server keeps them, with the audit
+    // log under them.
     final auditSource = source;
+    final logSource = source;
+    final adminSource = source;
+    final doorSource = source;
+    // Which part of Logs shows: the Event history tile on the System tab
+    // opens the audit log. Made with the page; LogsTab carries over what
+    // shows when the page is built again.
+    final logsPart = ValueNotifier<int>(
+      initialTab == SettingsTab.audit ? 1 : 0,
+    );
     final audit = auditSource is AuditSource
-        ? add(
-            Icons.receipt_long_outlined,
-            'Audit log',
-            AuditLogTab(
+        ? add(Icons.receipt_long_outlined, 'Logs', () {
+            final auditLog = AuditLogTab(
               source: auditSource as AuditSource,
               board: board,
               historyTab: auditSource is HistorySource ? system : null,
-            ),
-          )
+            );
+            if (logSource is! SiteLogSource) return auditLog;
+            return LogsTab(
+              startWithAudit: initialTab == SettingsTab.audit,
+              part: logsPart,
+              auditLog: auditLog,
+              siteLogs: SiteLogsView(
+                source: logSource as SiteLogSource,
+                cameras: cameras,
+                openRecording: openRecording,
+                integrations: () async => [
+                  for (final i in await adminSource.integrations())
+                    (i.id, i.name),
+                ],
+                accessSystems: doorSource is DoorSource
+                    ? () async => [
+                        for (final a
+                            in await (doorSource as DoorSource).accessSystems())
+                          (a.id, a.name),
+                      ]
+                    : null,
+                users: () async => [
+                  for (final u in await adminSource.users()) u.username,
+                ],
+              ),
+            );
+          }())
         : null;
     tabs[system] = (
       tabs[system].$1,
@@ -191,6 +275,8 @@ class SettingsPage extends StatelessWidget {
         cameras: cameras,
         board: board,
         auditTab: audit,
+        openAudit: () => logsPart.value = 1,
+        disksTab: disks,
       ),
     );
 
@@ -199,8 +285,17 @@ class SettingsPage extends StatelessWidget {
         system,
         Icons.monitor_heart_outlined,
         'Server health',
-        'Storage, retention, email server and how the server is running',
+        disks == null
+            ? 'Storage, retention, email server and how the server is running'
+            : 'Retention, email server and how the server is running',
       ),
+      if (disks != null)
+        SetupTile(
+          disks,
+          Icons.storage,
+          'Recording disks',
+          'Where video is kept; add a disk when it fills up',
+        ),
       if (backup != null)
         SetupTile(
           backup,
@@ -212,8 +307,11 @@ class SettingsPage extends StatelessWidget {
         SetupTile(
           audit,
           Icons.receipt_long_outlined,
-          'Audit log',
-          'Who signed in, what they changed and what they watched',
+          'Logs',
+          logSource is SiteLogSource
+              ? 'What happened to cameras, the server and doors, and who '
+                    'did what'
+              : 'Who signed in, what they changed and what they watched',
         ),
     ];
     groups['Cameras'] = [
@@ -291,12 +389,16 @@ class SettingsPage extends StatelessWidget {
     tabs[0] = (tabs[0].$1, SetupHub(groups: groups));
 
     return DefaultTabController(
+      // Made again when Recording disks comes or goes, so the tabs keep
+      // their places.
+      key: ValueKey(disks != null),
       length: tabs.length,
       initialIndex: switch (initialTab) {
         SettingsTab.setup => 0,
         SettingsTab.integrations => integrations,
         SettingsTab.backup => backup ?? 0,
-        SettingsTab.audit => audit ?? 0,
+        SettingsTab.logs || SettingsTab.audit => audit ?? 0,
+        SettingsTab.storage => disks ?? system,
       },
       child: Scaffold(
         appBar: AppBar(
@@ -904,7 +1006,7 @@ const webhookFamilies = {
   'recording.*': 'Recording started or stopped',
   'security.*': 'Failed and blocked logins',
   'map.*': 'Site maps changed',
-  'storage.*': 'Disk nearly full, oldest recordings deleted',
+  'storage.*': 'A recording disk fills up or changes',
   'bookmark.*': 'Bookmarks added or removed',
   'health.*': 'System health: problems found and cleared',
   'media.*': 'Media server stopped or back',
@@ -1336,6 +1438,8 @@ class SystemTab extends StatefulWidget {
     this.cameras = const [],
     this.board,
     this.auditTab,
+    this.openAudit,
+    this.disksTab,
   });
 
   final AdminSource source;
@@ -1343,6 +1447,14 @@ class SystemTab extends StatefulWidget {
   /// The Audit log tab, which keeps its own setting for how long entries
   /// are kept; null leaves the pointer to it out.
   final int? auditTab;
+
+  /// The Recording disks tab, where disks are added and stopped; null
+  /// leaves the pointer to it out.
+  final int? disksTab;
+
+  /// Shows the audit log part of the Logs tab before the pointer opens
+  /// it; null opens the tab as it is.
+  final VoidCallback? openAudit;
 
   /// Live events, so settings other admins change show; null leaves that
   /// out.
@@ -1360,11 +1472,21 @@ class _SystemTabState extends State<SystemTab> {
   SearchModelStatus? _model;
   String? _error;
   Timer? _poll;
+  int _storageSeen = 0;
 
   @override
   void dispose() {
     _poll?.cancel();
+    widget.board?.removeListener(_onBoard);
     super.dispose();
+  }
+
+  /// A recording disk changed or filled up: read the figures again.
+  void _onBoard() {
+    final v = widget.board!.storageVersion;
+    if (v == _storageSeen) return;
+    _storageSeen = v;
+    _load();
   }
 
   Future<void> _loadModel() async {
@@ -1446,7 +1568,18 @@ class _SystemTabState extends State<SystemTab> {
   @override
   void initState() {
     super.initState();
+    _storageSeen = widget.board?.storageVersion ?? 0;
+    widget.board?.addListener(_onBoard);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(SystemTab old) {
+    super.didUpdateWidget(old);
+    if (old.board != widget.board) {
+      old.board?.removeListener(_onBoard);
+      widget.board?.addListener(_onBoard);
+    }
   }
 
   Future<void> _load() async {
@@ -1491,6 +1624,12 @@ class _SystemTabState extends State<SystemTab> {
     final loc = MaterialLocalizations.of(context);
     final cams = [...info.cameras]..sort((a, b) => b.bytes.compareTo(a.bytes));
     final days = info.daysOfSpace;
+    // Recording disks (servers from 0.22): the figures are the pool's.
+    final disks = info.disks;
+    final diskLabels = {
+      for (final d in disks ?? const <RecordingDisk>[]) d.id: d.label,
+    };
+    final several = (disks?.where((d) => d.takesRecordings).length ?? 0) > 1;
     return RefreshIndicator(
       onRefresh: _load,
       child: LayoutBuilder(
@@ -1538,6 +1677,7 @@ class _SystemTabState extends State<SystemTab> {
                 source: history,
                 board: widget.board,
                 auditTab: widget.auditTab,
+                openAudit: widget.openAudit,
               ),
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -1566,9 +1706,14 @@ class _SystemTabState extends State<SystemTab> {
                   'MediaMTX was not found beside the server, so there is no '
                   'live video or recording.',
                 ),
-              )
-            else ...[
-              Text('Recordings disk', style: theme.textTheme.titleMedium),
+              ),
+            // Recordings already made still play and are kept without
+            // MediaMTX on servers with recording disks.
+            if (info.mediaAvailable || disks != null) ...[
+              Text(
+                disks == null ? 'Recordings disk' : 'Recording disks',
+                style: theme.textTheme.titleMedium,
+              ),
               const SizedBox(height: 8),
               if (info.diskTotal > 0) ...[
                 ClipRRect(
@@ -1583,8 +1728,9 @@ class _SystemTabState extends State<SystemTab> {
                 const SizedBox(height: 8),
                 Text(
                   '${formatBytes(info.diskFree)} free of '
-                  '${formatBytes(info.diskTotal)}. Recordings use '
-                  '${formatBytes(info.recordingsBytes)}.',
+                  '${formatBytes(info.diskTotal)}'
+                  '${disks == null ? '' : ' on ${several ? '${disks.where((d) => d.takesRecordings).length} disks' : '1 disk'}'}. '
+                  'Recordings use ${formatBytes(info.recordingsBytes)}.',
                 ),
                 if (info.diskLow)
                   Padding(
@@ -1599,7 +1745,7 @@ class _SystemTabState extends State<SystemTab> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'The disk is nearly full. Below '
+                            '${several ? 'The disks are' : 'The disk is'} nearly full. Below '
                             '${formatBytes(info.minFree)} free, the oldest '
                             'recordings are deleted early.',
                             style: TextStyle(color: theme.colorScheme.error),
@@ -1617,7 +1763,7 @@ class _SystemTabState extends State<SystemTab> {
                       if (info.minFree > 0)
                         'at least ${formatBytes(info.minFree)} is kept free',
                       if (days != null)
-                        'at the current rate the disk holds '
+                        'at the current rate ${several ? 'the disks hold' : 'the disk holds'} '
                             '${diskDaysText(days)}'
                             '${info.retentionDays > 0 && days < info.retentionDays ? ', so the oldest are deleted before ${info.retentionDays} days' : ''}',
                     ]
@@ -1628,6 +1774,31 @@ class _SystemTabState extends State<SystemTab> {
                     ),
                 style: muted,
               ),
+              if (disks != null)
+                for (final l in diskProblemLines(disks))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber,
+                          color: theme.colorScheme.error,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(l)),
+                      ],
+                    ),
+                  ),
+              if (disks != null && widget.disksTab != null)
+                OtherTabLine(
+                  icon: Icons.storage,
+                  text:
+                      'Add a disk, or stop one taking recordings, in '
+                      'Recording disks.',
+                  action: 'Open recording disks',
+                  tab: widget.disksTab!,
+                ),
               const SizedBox(height: 24),
               Text('Recordings by camera', style: theme.textTheme.titleMedium),
               const SizedBox(height: 4),
@@ -1640,10 +1811,15 @@ class _SystemTabState extends State<SystemTab> {
                     c.bytes == 0
                         ? 'Nothing recorded yet'
                         : [
-                            'Since ${loc.formatMediumDate(c.oldest!)}',
-                            if (c.perDay > 0)
-                              'about ${formatBytes(c.perDay)} a day',
-                          ].join(', '),
+                                'Since ${loc.formatMediumDate(c.oldest!)}',
+                                if (c.perDay > 0)
+                                  'about ${formatBytes(c.perDay)} a day',
+                              ].join(', ') +
+                              switch (c.recordsOn['hi'] ?? c.recordsOn['lo']) {
+                                final int id when disks != null =>
+                                  ' · records on ${diskLabels[id] ?? 'Disk $id'}',
+                                _ => '',
+                              },
                   ),
                   trailing: Text(
                     formatBytes(c.bytes),

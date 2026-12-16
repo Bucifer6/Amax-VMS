@@ -100,8 +100,8 @@ func viewOf(c store.Camera) cameraView {
 // deleteCamera removes a camera, and the media server stops its streams.
 // Its recordings stay, for the server's retention. As that stops it
 // recording, it asks for the admin's password again, unless they signed
-// in moments ago (confirmIdentity), when the camera was recording or
-// kept its video longer than the server does.
+// in moments ago (confirmIdentity); a password the request carries is
+// always checked (confirmTyped), as the app asks for it every time.
 func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -117,7 +117,7 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := cam.Name
-	if store.KeepsLessVideo(cam, cam.Removed(), s.videoDays()) && !s.confirmIdentity(w, r, "", "", "remove a camera") {
+	if !s.confirmTyped(w, r, "remove a camera") {
 		return
 	}
 	err = s.Store.DeleteCamera(r.Context(), id)
@@ -299,10 +299,20 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
+	cam, status, msg := s.addCameraFrom(r, req)
+	if msg != "" {
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	writeJSON(w, http.StatusCreated, cam)
+}
+
+// addCameraFrom adds the camera req describes, as addCamera. When it
+// can't, it returns the HTTP status and why.
+func (s *Server) addCameraFrom(r *http.Request, req addCameraRequest) (store.Camera, int, string) {
 	req.Address = strings.TrimSpace(req.Address)
 	if req.Address == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "address is required"})
-		return
+		return store.Camera{}, http.StatusBadRequest, "address is required"
 	}
 	deviceURL := onvif.DeviceURLForHost(req.Address)
 
@@ -311,31 +321,27 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 		exists, err = s.Store.HasDeviceURL(r.Context(), otherScheme(deviceURL))
 	}
 	if err != nil {
-		s.internalError(w, "check camera", err)
-		return
+		s.Log.Error("check camera", "err", err)
+		return store.Camera{}, http.StatusInternalServerError, "check camera failed"
 	}
 	if exists {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "this camera has already been added"})
-		return
+		return store.Camera{}, http.StatusConflict, "this camera has already been added"
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	info, profiles, err := s.Probe(ctx, deviceURL, req.Username, req.Password)
 	if errors.Is(err, onvif.ErrUnauthorized) {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "the camera rejected the username or password"})
-		return
+		return store.Camera{}, http.StatusUnprocessableEntity, "the camera rejected the username or password"
 	}
 	if err != nil {
 		s.Log.Warn("cannot read camera", "device_url", deviceURL, "err", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "cannot read the camera over ONVIF: " + err.Error()})
-		return
+		return store.Camera{}, http.StatusBadGateway, "cannot read the camera over ONVIF: " + err.Error()
 	}
 
 	group, err := store.CleanGroup(req.Group)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+		return store.Camera{}, http.StatusBadRequest, err.Error()
 	}
 	deviceURL, fingerprint := reachedAt(deviceURL, info)
 	cam := store.Camera{
@@ -354,21 +360,22 @@ func (s *Server) addCamera(w http.ResponseWriter, r *http.Request) {
 		cam.Name = strings.TrimSpace(info.Manufacturer + " " + info.Model)
 	}
 	if cam.Streams, err = streamsFrom(profiles); err != nil {
-		badStreams(w, err)
-		return
+		return store.Camera{}, http.StatusBadGateway, noStreamsText(err)
 	}
 	// New cameras record on motion, at full resolution only.
 	store.NewCameraDefaults(&cam)
 	if err := s.Store.AddCamera(r.Context(), &cam); err != nil {
-		s.internalError(w, "save camera", err)
-		return
+		s.Log.Error("save camera", "err", err)
+		return store.Camera{}, http.StatusInternalServerError, "save camera failed"
 	}
 	cam.Secure = cam.Encryption()
 	s.Log.Info("camera added", "id", cam.ID, "model", cam.Model, "streams", len(cam.Streams), "control", cam.Secure.Control, "video", cam.Secure.Video)
 	s.audit(r, "", "camera.add", "camera "+strconv.FormatInt(cam.ID, 10)+" "+cam.Name)
 	s.publish(events.CameraAdded, cam.ID, map[string]any{"name": cam.Name, "model": cam.Model})
 	s.syncMedia(r.Context())
-	writeJSON(w, http.StatusCreated, cam)
+	// Its MAC address and ports, for the devices table.
+	s.checkDeviceSoon(cam.ID)
+	return cam, 0, ""
 }
 
 // pathID reads the {id} in the path. It answers 400 and returns false when

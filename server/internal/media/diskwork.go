@@ -157,10 +157,13 @@ func (d *Disks) upkeepTurn(ctx context.Context, wall time.Time, mono time.Durati
 		if guards == nil {
 			guarded = id == in && d.inUse != ""
 		}
+		// A shared-space test against the disk keeps its guard and
+		// retention from freeing space meanwhile.
+		held := d.paused[id] > 0
 		j := diskJob{id: id, row: row, work: wk, roots: roots,
-			guard:      writable && guarded,
+			guard:      writable && guarded && !held,
 			unreadable: writable,
-			retain:     writable && !paused && (!wk.retainedOK || mono-wk.retained >= retainEvery),
+			retain:     writable && !paused && !held && (!wk.retainedOK || mono-wk.retained >= retainEvery),
 			scan:       readable && (!wk.scannedOK || mono-wk.scanned >= scanEvery),
 		}
 		j.scanFirst = j.scan && !wk.scannedOK

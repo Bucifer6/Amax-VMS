@@ -1002,6 +1002,7 @@ class OtherTabLine extends StatelessWidget {
     required this.action,
     required this.tab,
     this.indent = false,
+    this.onOpen,
   });
 
   final IconData icon;
@@ -1010,6 +1011,10 @@ class OtherTabLine extends StatelessWidget {
   /// The button's words, naming the tab.
   final String action;
   final int tab;
+
+  /// Runs before the tab opens, such as to pick a part of it; null opens
+  /// it as it is.
+  final VoidCallback? onOpen;
 
   /// Lines up with a list tile's words rather than its icon.
   final bool indent;
@@ -1028,8 +1033,10 @@ class OtherTabLine extends StatelessWidget {
           const SizedBox(width: 6),
           Expanded(child: Text(text, style: muted)),
           TextButton(
-            onPressed: () =>
-                DefaultTabController.maybeOf(context)?.animateTo(tab),
+            onPressed: () {
+              onOpen?.call();
+              DefaultTabController.maybeOf(context)?.animateTo(tab);
+            },
             child: Text(action),
           ),
         ],

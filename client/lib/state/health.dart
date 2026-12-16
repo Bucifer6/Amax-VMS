@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
-import '../api/client.dart' show HealthSource, errorText, olderServer;
+import '../api/client.dart'
+    show ApiException, HealthSource, errorText, olderServer;
 import '../api/health.dart';
 import 'board.dart';
 
@@ -9,14 +10,18 @@ import 'board.dart';
 /// whenever the server says a problem started or cleared, or the media
 /// server stopped or came back, and after live events come back from a
 /// break. The overview is the truth; events only say when to ask again.
+/// Without a [board], as on the Site servers list before the app opens,
+/// it checks only when asked.
 class HealthWatch extends ChangeNotifier {
   HealthWatch(this.source, this.board) {
-    _seen = board.healthVersion;
-    board.addListener(_onBoard);
+    final b = board;
+    if (b == null) return;
+    _seen = b.healthVersion;
+    b.addListener(_onBoard);
   }
 
   final HealthSource source;
-  final Board board;
+  final Board? board;
 
   /// The latest overview; kept when checking again fails, so the page
   /// still shows what was last known.
@@ -28,6 +33,11 @@ class HealthWatch extends ChangeNotifier {
   /// The server is older than 0.19 and has no health overview.
   bool missing = false;
 
+  /// The last check got no answer at all: the server could not be
+  /// reached, or did not answer in time. False when it answered with an
+  /// error.
+  bool unreachable = false;
+
   /// True while a check runs.
   bool loading = false;
 
@@ -37,8 +47,9 @@ class HealthWatch extends ChangeNotifier {
   Future<void>? _again;
 
   void _onBoard() {
-    if (board.healthVersion == _seen) return;
-    _seen = board.healthVersion;
+    final b = board!;
+    if (b.healthVersion == _seen) return;
+    _seen = b.healthVersion;
     refresh();
   }
 
@@ -67,9 +78,11 @@ class HealthWatch extends ChangeNotifier {
       overview = got;
       error = null;
       missing = false;
+      unreachable = false;
     } catch (e) {
       if (_disposed) return;
       missing = olderServer(e);
+      unreachable = e is! ApiException && e is! FormatException;
       error = errorText(e);
     }
     loading = false;
@@ -79,7 +92,7 @@ class HealthWatch extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    board.removeListener(_onBoard);
+    board?.removeListener(_onBoard);
     super.dispose();
   }
 }

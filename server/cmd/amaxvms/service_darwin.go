@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
 
 const (
@@ -261,6 +263,30 @@ func (systemService) Own(path string) error {
 		owner += ":" + group
 	}
 	return runCmd("chown", "-R", owner, path)
+}
+
+// GiveFolder gives a recording disk's folder, and everything in it, to
+// the account the service runs as ("amaxvms add-disk", the Admin Tool's
+// Give access). A folder that is the account's already is left as it is,
+// as on Linux (chownTree): going through every recording of a large disk
+// again would hold the tool up for minutes.
+func (s systemService) GiveFolder(dir string) error {
+	if uid, err := strconv.Atoi(s.Account().UID); err == nil && uid != 0 && ownedBy(dir, uid) {
+		return nil
+	}
+	return s.Own(dir)
+}
+
+// Account is the account the service runs as, for the advice on disks
+// the tool can't give it.
+func (systemService) Account() media.ServiceAccount {
+	name := serviceUser
+	if b, err := os.ReadFile(plistPath); err == nil {
+		if u, _ := plistString(b, "UserName"); u != "" {
+			name = u
+		}
+	}
+	return unixAccount(name)
 }
 
 // plistString reads the string a launchd plist's top-level key has, or

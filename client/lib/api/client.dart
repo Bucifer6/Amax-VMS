@@ -10,13 +10,17 @@ import 'activity.dart';
 import 'alarm_pictures.dart';
 import 'audit.dart';
 import 'clocks.dart';
+import 'devices.dart';
+import 'disks.dart';
 import 'event_prefs.dart';
 import 'health.dart';
 import 'http_reader.dart';
+import 'logs.dart';
 import 'models.dart';
 import 'mp4_clock.dart';
 import 'reports.dart';
 import 'relay.dart';
+import 'sessions.dart';
 
 export 'relay.dart' show RelayAddress, RelayTunnel;
 import 'sse.dart';
@@ -1008,6 +1012,7 @@ class ApiClient
         ReportSource,
         HealthSource,
         AuditSource,
+        SiteLogSource,
         HistorySource,
         AdminSource,
         TwoFactorSource,
@@ -1029,7 +1034,10 @@ class ApiClient
         AlarmPictureSource,
         LiveBoxSource,
         AlarmNameSource,
-        MotionPreviewSource {
+        MotionPreviewSource,
+        DeviceListSource,
+        RecordingDiskSource,
+        SessionSource {
   ApiClient(this.base, {this.pinnedFingerprint, this.tunnel})
     : tlsContext = pinnedFingerprint != null || tunnel != null
           // No trusted roots: every certificate goes to [trusts].
@@ -1131,6 +1139,8 @@ class ApiClient
     String path, {
     Object? body,
     Map<String, String> headers = const {},
+    ApiException? Function(int status, Object? json)? refused,
+    void Function(int status)? onStatus,
   }) async {
     HttpClientRequest? sent;
     try {
@@ -1162,7 +1172,7 @@ class ApiClient
         if (status < 400) rethrow;
       }
       if (status >= 400) {
-        final err = apiError(status, json);
+        final err = refused?.call(status, json) ?? apiError(status, json);
         if (status == 401 &&
             err is! PasswordRequired &&
             err is! TwoFactorRequired) {
@@ -1170,6 +1180,7 @@ class ApiClient
         }
         throw err;
       }
+      onStatus?.call(status);
       return json;
     } on TimeoutException {
       // Close the connection, so a stalled answer doesn't linger.
@@ -1210,13 +1221,50 @@ class ApiClient
     if (code.trim().isNotEmpty) 'X-Confirm-Code': code.trim(),
   };
 
+  /// What the app calls itself when it signs in, in the X-Amax-Client
+  /// header, such as "Amax app 0.22; Windows", for the list of who is
+  /// signed in. Release builds are given their version
+  /// (`--dart-define=AMAX_VERSION=v0.22.0`); other builds leave it out.
+  static String clientName = appClientName(
+    const String.fromEnvironment('AMAX_VERSION'),
+    _platformName(),
+  );
+
+  /// The computer's name, sent at sign-in for the same list; empty where
+  /// the system gives none (phones say "localhost").
+  static String deviceName = _computerName();
+
+  static String _platformName() {
+    if (Platform.isWindows) return 'Windows';
+    if (Platform.isMacOS) return 'macOS';
+    if (Platform.isLinux) return 'Linux';
+    if (Platform.isAndroid) return 'Android';
+    if (Platform.isIOS) return 'iOS';
+    return Platform.operatingSystem;
+  }
+
+  static String _computerName() {
+    try {
+      final n = Platform.localHostname.trim();
+      return n.toLowerCase() == 'localhost' ? '' : n;
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// Logs in and keeps the session token for later calls. Throws
   /// [TwoFactorRequired] when the user also needs an authenticator [code].
   Future<User> login(String username, String password, {String? code}) async {
     final j = await _request(
       'POST',
       '/api/v1/auth/login',
-      body: {'username': username, 'password': password, 'code': ?code},
+      body: {
+        'username': username,
+        'password': password,
+        'code': ?code,
+        if (deviceName.isNotEmpty) 'device': deviceName,
+      },
+      headers: {'X-Amax-Client': clientName},
     );
     token = j['token'] as String;
     final user = User.fromJson(j['user'] as Map<String, dynamic>);
@@ -1255,7 +1303,9 @@ class ApiClient
         'password': password,
         'code': code,
         'recordings': recordings,
+        if (deviceName.isNotEmpty) 'device': deviceName,
       },
+      headers: {'X-Amax-Client': clientName},
     );
     token = j['token'] as String;
     final user = User.fromJson(j['user'] as Map<String, dynamic>);
@@ -1784,6 +1834,30 @@ class ApiClient
       j is Map && j['ended'] is num ? (j['ended'] as num).toInt() : 0;
 
   @override
+  Future<List<SignedInSession>> signedInSessions() async {
+    final j = await _request('GET', '/api/v1/sessions');
+    return [
+      for (final s in (j is Map ? j['sessions'] as List? : null) ?? const [])
+        if (s is Map) SignedInSession.fromJson(s.cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<int> endSessions({
+    List<String> ids = const [],
+    bool allButMe = false,
+    String password = '',
+    String code = '',
+  }) async => _sessionCount(
+    await _request(
+      'POST',
+      '/api/v1/sessions/end',
+      body: allButMe ? {'all_but_me': true} : {'ids': ids},
+      headers: _confirmHeaders(password, code),
+    ),
+  );
+
+  @override
   Future<List<Webhook>> webhooks() async {
     final j = await _request('GET', '/api/v1/webhooks');
     return [
@@ -1857,6 +1931,26 @@ class ApiClient
   @override
   Future<CsvFile> auditCsv(AuditQuery query) =>
       _csv('/api/v1/audit.csv', query.toQuery(), 'audit.csv');
+
+  @override
+  Future<LogPage> logsPage(
+    LogQuery query, {
+    String? beforeId,
+    int limit = 200,
+  }) async {
+    final j = await _request(
+      'GET',
+      Uri(
+        path: '/api/v1/logs',
+        queryParameters: query.toQuery(beforeId: beforeId, limit: limit),
+      ).toString(),
+    );
+    return LogPage.fromJson(j is Map ? j.cast<String, dynamic>() : const {});
+  }
+
+  @override
+  Future<CsvFile> logsCsv(LogQuery query) =>
+      _csv('/api/v1/logs.csv', query.toQuery(), 'logs.csv');
 
   @override
   Future<AuditSettings> auditSettings() async {
@@ -1994,6 +2088,125 @@ class ApiClient
   Future<SystemInfo> systemInfo() async => SystemInfo.fromJson(
     await _request('GET', '/api/v1/system') as Map<String, dynamic>,
   );
+
+  /// A recording disks request, with a refusal read as [DiskRefused].
+  Future<dynamic> _disks(
+    String method,
+    String path, {
+    Object? body,
+    Map<String, String> headers = const {},
+    void Function(int status)? onStatus,
+  }) => _request(
+    method,
+    path,
+    body: body,
+    headers: headers,
+    onStatus: onStatus,
+    refused: (status, json) {
+      // The step-up and an older server's 404 read as always.
+      final plain = apiError(status, json);
+      if (plain is PasswordRequired ||
+          plain is TwoFactorRequired ||
+          plain is NotOnServer) {
+        return plain;
+      }
+      return DiskRefused.fromJson(status, json);
+    },
+  );
+
+  @override
+  Future<RecordingDisks> recordingDisks() async => RecordingDisks.fromJson(
+    await _disks('GET', '/api/v1/recording-disks') as Map<String, dynamic>,
+  );
+
+  @override
+  Future<RecordingDiskDetail> recordingDisk(int id) async =>
+      RecordingDiskDetail.fromJson(
+        await _disks('GET', '/api/v1/recording-disks/$id')
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<List<DiskVolume>> recordingDiskVolumes() async {
+    final j = await _disks('GET', '/api/v1/recording-disks/volumes');
+    return [
+      if (j is Map && j['volumes'] is List)
+        for (final v in j['volumes'] as List)
+          if (v is Map) DiskVolume.fromJson(v.cast<String, dynamic>()),
+    ];
+  }
+
+  @override
+  Future<DiskAdded> addRecordingDisk(
+    String path, {
+    String label = '',
+    double? reserveGb,
+    bool adopt = false,
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
+    var status = 201;
+    final j = await _disks(
+      'POST',
+      '/api/v1/recording-disks',
+      body: {
+        'path': path,
+        if (label.trim().isNotEmpty) 'label': label.trim(),
+        'reserve_gb': ?reserveGb,
+        if (adopt) 'adopt': true,
+      },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
+      onStatus: (s) => status = s,
+    ) as Map<String, dynamic>;
+    return (status: status, disk: RecordingDisk.fromJson(j));
+  }
+
+  @override
+  Future<RecordingDisk> updateRecordingDisk(
+    int id, {
+    String? label,
+    String? mode,
+    bool setReserve = false,
+    double? reserveGb,
+    bool useFound = false,
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async => RecordingDisk.fromJson(
+    await _disks(
+      'PATCH',
+      '/api/v1/recording-disks/$id',
+      body: {
+        'label': ?label,
+        'mode': ?mode,
+        if (setReserve) 'reserve_gb': reserveGb,
+        if (useFound) 'use_found': true,
+      },
+      headers: _confirmHeaders(confirmPassword, confirmCode),
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<DiskRemoved> removeRecordingDisk(
+    int id, {
+    String confirmPassword = '',
+    String confirmCode = '',
+  }) async {
+    final j =
+        await _disks(
+          'DELETE',
+          '/api/v1/recording-disks/$id',
+          headers: _confirmHeaders(confirmPassword, confirmCode),
+        ) as Map<String, dynamic>? ??
+        const {};
+    return (
+      id: (j['id'] as num?)?.toInt() ?? id,
+      label: j['label'] as String? ?? '',
+      path: j['path'] as String? ?? '',
+      recordingsBytes: (j['recordings_bytes'] as num?)?.toInt() ?? 0,
+      oldest: DateTime.tryParse(j['oldest'] as String? ?? '')?.toLocal(),
+      newest: DateTime.tryParse(j['newest'] as String? ?? '')?.toLocal(),
+    );
+  }
 
   Future<void> logout() async {
     try {
@@ -2933,12 +3146,15 @@ class ApiClient
     void Function(int bytes)? onBytes,
     void Function(Duration received)? onTime,
     Future<void>? cancel,
+    bool partial = false,
+    void Function(ClipCoverage coverage)? onCoverage,
   }) async {
     final url = base.replace(
       path: '/api/v1/cameras/$cameraId/export',
       queryParameters: {
         'start': start.toUtc().toIso8601String(),
         'end': end.toUtc().toIso8601String(),
+        if (partial) 'partial': '1',
       },
     );
     // Read straight off the connection: Dart's HttpClient can't read
@@ -3055,7 +3271,8 @@ class ApiClient
       try {
         json = jsonDecode(utf8.decode(refusal.takeBytes()));
       } catch (_) {}
-      final err = apiError(status, json);
+      final err =
+          DiskUnavailable.fromJson(status, json) ?? apiError(status, json);
       if (status == HttpStatus.unauthorized) _refused(url.path);
       throw err;
     }
@@ -3063,6 +3280,7 @@ class ApiClient
     await out.flush();
     final sum = digest.value.toString();
     _checkClip(reader, whole: whole, sha256: sum, bytes: n);
+    onCoverage?.call(ClipCoverage.fromTrailers(reader.trailers));
     return sum;
   }
 
@@ -3416,6 +3634,35 @@ class ApiClient
     body: {'at': at.toUtc().toIso8601String()},
   );
 
+  @override
+  Future<DeviceList> devices() async {
+    final j = await _request('GET', '/api/v1/devices');
+    return DeviceList.fromJson(j is Map ? j.cast<String, dynamic>() : const {});
+  }
+
+  @override
+  Future<Camera> initialiseCamera({
+    required String address,
+    required String username,
+    required String password,
+    String name = '',
+  }) async => Camera.fromJson(
+    await _request(
+      'POST',
+      '/api/v1/devices/initialise',
+      body: {
+        'address': address,
+        'username': username,
+        'password': password,
+        'name': name,
+      },
+    ) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<void> removeCamera(int id, {String password = '', String code = ''}) =>
+      deleteCamera(id, confirmPassword: password, confirmCode: code);
+
   /// Removes a camera. Its recordings are kept until the retention period
   /// ends. Servers after 0.19.0 may want the admin's password again, as
   /// [confirmPassword] and [confirmCode]: [PasswordRequired] says so.
@@ -3725,6 +3972,17 @@ class ApiClient
     String path,
     DateTime from,
     DateTime to,
+  ) async => (await recordingList(port, path, from, to)).spans;
+
+  /// Lists recorded spans of [path] between [from] and [to], with the
+  /// disks that may hold more of them but are not connected (servers from
+  /// 0.21 say, in `Amax-Unavailable`), and how many recordings could not
+  /// be read (`Amax-Skipped`).
+  Future<RecordingList> recordingList(
+    int port,
+    String path,
+    DateTime from,
+    DateTime to,
   ) async {
     final url = base.replace(
       port: port,
@@ -3737,8 +3995,15 @@ class ApiClient
     );
     final res = await openPlayback(url);
     final text = utf8.decode(await _body(res));
+    final unavailable = parseUnavailable(res.headers.value('amax-unavailable'));
+    final skipped = int.tryParse(res.headers.value('amax-skipped') ?? '') ?? 0;
     if (res.statusCode == HttpStatus.notFound) {
-      return const []; // nothing recorded
+      // Nothing recorded, or nothing that can be read now.
+      return RecordingList(
+        const [],
+        unavailable: unavailable,
+        skipped: skipped,
+      );
     }
     if (res.statusCode != HttpStatus.ok) {
       throw ApiException(res.statusCode, switch (res.statusCode) {
@@ -3752,10 +4017,14 @@ class ApiClient
         _ => 'The recording server answered ${res.statusCode}.',
       });
     }
-    return [
-      for (final e in jsonDecode(text) as List)
-        RecordingSpan.fromJson(e as Map<String, dynamic>),
-    ]..sort((a, b) => a.start.compareTo(b.start));
+    return RecordingList(
+      [
+        for (final e in jsonDecode(text) as List)
+          RecordingSpan.fromJson(e as Map<String, dynamic>),
+      ]..sort((a, b) => a.start.compareTo(b.start)),
+      unavailable: unavailable,
+      skipped: skipped,
+    );
   }
 
   /// The URL of a recorded clip on the media server, as fragmented MP4.

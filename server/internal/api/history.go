@@ -22,6 +22,9 @@ type historySettingsView struct {
 	DefaultRetentionDays int `json:"default_retention_days"`
 	MinRetentionDays     int `json:"min_retention_days"`
 	MaxRetentionDays     int `json:"max_retention_days"`
+	// SiteLogs says the site logs' system events are part of event
+	// history (servers after 0.21), so apps can say they go with it.
+	SiteLogs bool `json:"site_logs"`
 }
 
 func (s *Server) historyView(r *http.Request, h store.HistorySettings) (historySettingsView, error) {
@@ -34,7 +37,7 @@ func (s *Server) historyView(r *http.Request, h store.HistorySettings) (historyS
 		video = s.Media.Settings().RetentionDays
 	}
 	return historySettingsView{HistorySettings: h, KeptDays: h.Days(video, cams), DefaultRetentionDays: store.DefaultHistoryDays,
-		MinRetentionDays: store.MinHistoryDays, MaxRetentionDays: store.MaxHistoryDays}, nil
+		MinRetentionDays: store.MinHistoryDays, MaxRetentionDays: store.MaxHistoryDays, SiteLogs: true}, nil
 }
 
 // getHistorySettings returns how long event history is kept, how many days
@@ -79,7 +82,7 @@ func (s *Server) putHistorySettings(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "read history settings", err)
 		return
 	}
-	if keepsLess(set.RetentionDays, old.RetentionDays) && !s.confirmIdentity(w, r, req.Password, req.Code, "keep event history for less time") {
+	if keepsLess(set.RetentionDays, old.RetentionDays) && !s.confirmIdentity(w, r, req.Password, req.Code, "keep event history, site log entries included, for less time") {
 		return
 	}
 	if err := s.Store.SetHistorySettings(r.Context(), set); err != nil {

@@ -8,6 +8,7 @@ import 'api/client.dart' show BookmarkSource, ObjectSource;
 import 'api/finder.dart';
 import 'screens/connect.dart';
 import 'screens/servers.dart';
+import 'screens/setup.dart' show DeviceServer;
 import 'screens/shell.dart';
 import 'state/data_saver.dart';
 import 'state/exit_sign_out.dart';
@@ -124,7 +125,13 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       );
     }
     final ws = _ws;
-    if (ws == null || ws.signature == _signature) return;
+    if (ws == null) return;
+    if (ws.signature == _signature) {
+      // Signing out of or removing a server the app does not show changes
+      // only the health pill's count of servers not signed in.
+      setState(() {});
+      return;
+    }
     if (_sessions.signedIn.isEmpty) {
       _close();
     } else {
@@ -227,6 +234,17 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
             ? () => Monitors.open(ws.sessions, view: ws.views.current.name)
             : null,
         serverName: ws.fleet == null ? null : ws.home.entry.label,
+        // Setup > Devices lists the other servers this user is an admin
+        // of too.
+        deviceServers: [
+          for (final s in ws.sessions.skip(1))
+            if (s.user.isAdmin)
+              DeviceServer(
+                name: s.entry.label,
+                setup: s.client,
+                twoFactor: s.user.twoFactor,
+              ),
+        ],
         actions: workspaceActions(ws),
         maps: client,
         bookmarks: bookmarks,
@@ -244,6 +262,20 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         reports: client,
         // System health is the home server's, like reports.
         health: client,
+        // The top bar's health pill adds up every server the user is an
+        // operator or admin of.
+        otherHealth: [
+          for (final s in ws.sessions.skip(1))
+            if (s.user.canAcknowledge) (name: s.entry.label, source: s.client),
+        ],
+        // It also counts the site's servers that are not signed in, such as
+        // one that was down at sign-in; not for one server opened on its
+        // own.
+        signedOutServers: [
+          if (onServers != null)
+            for (final e in _sessions.book.servers)
+              if (_sessions.session(e.slot) == null) e.label,
+        ],
       ),
     );
   }

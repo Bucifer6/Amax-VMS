@@ -422,6 +422,11 @@ class _FirstRunPageState extends State<FirstRunPage> {
           ),
         ),
       ],
+      const SizedBox(height: 12),
+      Text(
+        'You can add more disks later, in Server settings › Recording disks.',
+        style: theme.textTheme.bodyMedium,
+      ),
       const SizedBox(height: 20),
       if (_error != null) _errorText(theme),
       Row(

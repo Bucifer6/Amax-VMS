@@ -5,6 +5,8 @@ package main
 import (
 	"errors"
 	"path/filepath"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
 
 var errNoService = errors.New("installing as a service is supported on Linux (systemd), macOS and Windows; start amaxvms serve with your init system instead")
@@ -30,6 +32,8 @@ func (systemService) Apply(string, string, string, []string) error {
 }
 func (systemService) Logs(string, int) (string, error) { return "", errNoService }
 func (systemService) Own(string) error                 { return nil }
+func (systemService) GiveFolder(string) error          { return errNoService }
+func (systemService) Account() media.ServiceAccount    { return media.ServiceAccount{} }
 
 // grantFolderHint has nothing to add where the server is not a service.
 func grantFolderHint(string) string { return "" }

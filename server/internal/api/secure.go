@@ -128,8 +128,13 @@ func streamsFrom(profiles []onvif.Profile) (out []store.Stream, err error) {
 // badStreams answers that a camera gives no stream address the media
 // server can use.
 func badStreams(w http.ResponseWriter, err error) {
-	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the camera gives no video stream the server can record: " + err.Error() +
-		"; check its RTSP settings"})
+	writeJSON(w, http.StatusBadGateway, map[string]string{"error": noStreamsText(err)})
+}
+
+// noStreamsText says a camera gives no stream address the media server
+// can use, and why.
+func noStreamsText(err error) string {
+	return "the camera gives no video stream the server can record: " + err.Error() + "; check its RTSP settings"
 }
 
 // reachedAt is where a probe found the camera: the address it asked for,

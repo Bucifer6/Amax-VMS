@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS recording_disks (
 	space_checked INTEGER,
 	space_group   INTEGER,
 	drop_outs      TEXT NOT NULL DEFAULT '',
-	unstable_until INTEGER
+	unstable_until INTEGER,
+	await_access   INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS recording_streams (
 	path              TEXT PRIMARY KEY,
@@ -157,6 +158,12 @@ type RecordingDisk struct {
 	// probes last saved them (SetDiskDropOuts), so a restart keeps them.
 	DropOuts      []time.Time
 	UnstableUntil *time.Time
+	// AwaitAccess: the disk was added in the app, but the server could not
+	// make or mark its folder, so it waits for access (an administrator
+	// runs the grant's command or remounts it). While it waits, a folder or
+	// marker that is missing means the server may not write there yet, not
+	// that the disk is not connected.
+	AwaitAccess bool
 }
 
 // DiskPatch changes a recording disk; nil fields stay as they are.
@@ -173,6 +180,7 @@ type DiskPatch struct {
 	FSType       *string
 	Network      *bool
 	SpaceChecked *time.Time
+	AwaitAccess  *bool
 }
 
 // StreamHome is the disk a camera stream records onto.
@@ -307,7 +315,7 @@ func idOrNull(id int64) any {
 	return id
 }
 
-const diskColumns = `id, uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group, drop_outs, unstable_until`
+const diskColumns = `id, uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group, drop_outs, unstable_until, await_access`
 
 func scanDisk(row scanner) (RecordingDisk, error) {
 	var d RecordingDisk
@@ -315,7 +323,7 @@ func scanDisk(row scanner) (RecordingDisk, error) {
 	var added int64
 	var drops string
 	if err := row.Scan(&d.ID, &d.UID, &d.Path, &d.Label, &d.Mode, &reserve, &d.Origin, &added, &d.AddedBy, &offline, &d.FSType, &d.Network, &checked, &group,
-		&drops, &unstable); err != nil {
+		&drops, &unstable, &d.AwaitAccess); err != nil {
 		return RecordingDisk{}, err
 	}
 	if drops != "" {
@@ -453,10 +461,10 @@ func addDisk(ctx context.Context, tx *sql.Tx, d *RecordingDisk) error {
 	if d.Reserve != nil {
 		reserve = *d.Reserve
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO recording_disks (uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	res, err := tx.ExecContext(ctx, `INSERT INTO recording_disks (uid, path, label, mode, reserve, origin, added_at, added_by, offline_since, fs_type, network, space_checked, space_group, await_access)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.UID, d.Path, label, d.Mode, reserve, d.Origin, d.AddedAt.UnixMilli(), d.AddedBy, msOrNull(d.OfflineSince), d.FSType, d.Network,
-		msOrNull(d.SpaceChecked), d.SpaceGroup)
+		msOrNull(d.SpaceChecked), d.SpaceGroup, d.AwaitAccess)
 	if err != nil {
 		return err
 	}
@@ -536,6 +544,9 @@ func (s *Store) UpdateRecordingDisk(ctx context.Context, id int64, p DiskPatch) 
 	}
 	if p.SpaceChecked != nil {
 		set("space_checked", p.SpaceChecked.UnixMilli())
+	}
+	if p.AwaitAccess != nil {
+		set("await_access", *p.AwaitAccess)
 	}
 	if len(sets) > 0 {
 		if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET `+strings.Join(sets, ", ")+` WHERE id = ?`, append(args, id)...); err != nil {
@@ -895,6 +906,36 @@ func (s *Store) AddAdoptedServer(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
+// AdoptForDisk notes that the listed disk d holds the recordings of the
+// server id, which an admin (actor, from ip) chose to take over: the id
+// joins the adopted servers and, in the same step, the audit log says
+// so (recording_disk.adopt). Nothing is written when id is adopted
+// already.
+func (s *Store) AdoptForDisk(ctx context.Context, d RecordingDisk, id, actor, ip string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	list, err := adoptedServers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, have := range list {
+		if have == id {
+			return nil
+		}
+	}
+	if err := addAdopted(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, 'recording_disk.adopt', ?, ?)`,
+		time.Now().UTC().Unix(), actor, fmt.Sprintf("%s at %s: recordings from server %s taken over", d.Label, d.Path, id), ip); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func addAdopted(ctx context.Context, tx *sql.Tx, id string) error {
 	if !validServerID(id) {
 		return fmt.Errorf("%w: server id %q", ErrBadDisk, id)
@@ -1043,7 +1084,7 @@ func firstDisk(ctx context.Context, tx *sql.Tx, d *RecordingDisk, f FirstDisk, r
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE recording_disks SET uid = ?, path = ?, mode = ?, reserve = NULL, origin = ?, added_at = ?,
 			added_by = '', offline_since = NULL, fs_type = '', network = 0, space_checked = NULL, space_group = NULL,
-			drop_outs = '', unstable_until = NULL WHERE id = ?`,
+			drop_outs = '', unstable_until = NULL, await_access = 0 WHERE id = ?`,
 			d.UID, d.Path, DiskRecord, d.Origin, now.UTC().UnixMilli(), id); err != nil {
 			return err
 		}
@@ -1103,6 +1144,48 @@ func (s *Store) AddFlagDisk(ctx context.Context, d *RecordingDisk, adopted strin
 	}
 	if adopted != "" {
 		if err := adopt(ctx, tx, *d, adopted, d.AddedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AddAppDisk adds a disk an admin (actor, from ip) added in the app or
+// with a tool (d.Origin DiskApp or DiskTool), as AddRecordingDisk does, and
+// sets d's id. In the same step the audit log says so
+// (recording_disk.add), and adopted, another server's id found in the
+// folder's marker (or ""), joins the servers whose recordings this server
+// took over (recording_disk.adopt), so the disk is never saved without
+// the server it came from. ErrDiskTaken as AddRecordingDisk.
+func (s *Store) AddAppDisk(ctx context.Context, d *RecordingDisk, adopted, actor, ip string) error {
+	if d.Origin != DiskApp && d.Origin != DiskTool {
+		return fmt.Errorf("%w: a disk added by an admin has origin app or tool, not %q", ErrBadDisk, d.Origin)
+	}
+	if adopted != "" && !validServerID(adopted) {
+		return fmt.Errorf("%w: server id %q", ErrBadDisk, adopted)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if d.AddedBy == "" {
+		d.AddedBy = actor
+	}
+	if err := addDisk(ctx, tx, d); err != nil {
+		return err
+	}
+	at := time.Now().UTC().Unix()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, 'recording_disk.add', ?, ?)`,
+		at, actor, fmt.Sprintf("%s at %s", d.Label, d.Path), ip); err != nil {
+		return err
+	}
+	if adopted != "" {
+		if err := addAdopted(ctx, tx, adopted); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO audit (at, actor, action, target, ip) VALUES (?, ?, 'recording_disk.adopt', ?, ?)`,
+			at, actor, fmt.Sprintf("%s at %s: recordings from server %s taken over", d.Label, d.Path, adopted), ip); err != nil {
 			return err
 		}
 	}
@@ -1189,4 +1272,41 @@ func renameDiskProblems(ctx context.Context, tx *sql.Tx, diskID int64) error {
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE settings SET value = ? WHERE key = ?`, string(b), healthRaisedKey)
 	return err
+}
+
+// DiskIncident is an incident that keeps video through a bookmark.
+type DiskIncident struct {
+	ID     int64  `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+// IncidentsOfBookmarks lists the incidents that hold any of the bookmarks
+// ids, as an item or as the bookmark keeping an item's video, by id.
+func (s *Store) IncidentsOfBookmarks(ctx context.Context, ids []int64) ([]DiskIncident, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, 2*len(ids))
+	for range 2 {
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT i.id, i.title, i.status FROM incidents i JOIN incident_items it ON it.incident_id = i.id
+		WHERE it.bookmark_id IN (`+marks+`) OR (it.type = 'bookmark' AND it.ref_id IN (`+marks+`)) ORDER BY i.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DiskIncident
+	for rows.Next() {
+		var in DiskIncident
+		if err := rows.Scan(&in.ID, &in.Title, &in.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, in)
+	}
+	return out, rows.Err()
 }

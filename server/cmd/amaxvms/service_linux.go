@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/Bucifer6/amax-vms/server/internal/media"
 )
 
 const unitPath = "/etc/systemd/system/" + serviceName + ".service"
@@ -209,6 +211,15 @@ func (systemService) Logs(_ string, lines int) (string, error) {
 func (systemService) Own(path string) error {
 	return runCmd("chown", "-R", serviceUser+":"+serviceUser, path)
 }
+
+// GiveFolder gives a recording disk's folder, and everything in it, to
+// the service's account ("amaxvms add-disk", the Admin Tool's Give
+// access).
+func (systemService) GiveFolder(dir string) error { return giveTree(dir) }
+
+// Account is the account the service runs as, for the advice on disks
+// the tool can't give it.
+func (systemService) Account() media.ServiceAccount { return unixAccount(serviceUser) }
 
 // grantFolderHint says how to give a folder the server can't write to
 // the service's account.

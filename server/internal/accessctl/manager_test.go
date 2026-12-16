@@ -2,8 +2,10 @@ package accessctl
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -93,4 +95,83 @@ func TestManagerCatchesUpFromCursor(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Errorf("cursor not saved after the event")
+}
+
+// flakyConn fails to connect, then connects and loses the connection,
+// then connects for good.
+type flakyConn struct {
+	mu    sync.Mutex
+	tries int
+}
+
+func (c *flakyConn) Info(context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tries++
+	if c.tries <= 2 {
+		return "", errors.New("no answer")
+	}
+	return "2N IP Verso", nil
+}
+func (c *flakyConn) Doors(context.Context) ([]store.SystemDoor, error) { return nil, nil }
+func (c *flakyConn) Open(context.Context, string) error                { return nil }
+func (c *flakyConn) Events(ctx context.Context, _ time.Time, _ func(Event)) error {
+	c.mu.Lock()
+	tries := c.tries
+	c.mu.Unlock()
+	if tries == 3 {
+		return errors.New("connection reset")
+	}
+	<-ctx.Done()
+	return nil
+}
+
+// connSink records connections and losses.
+type connSink struct {
+	fakeSink
+	mu   sync.Mutex
+	seen []string
+}
+
+func (c *connSink) Connected(sys store.AccessSystem, info string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = append(c.seen, "connected "+sys.Name+": "+info)
+}
+func (c *connSink) Disconnected(sys store.AccessSystem, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = append(c.seen, "lost "+sys.Name+": "+err.Error())
+}
+
+// TestManagerTellsConnections checks that a sink hears of a first try
+// that fails, then of each connection and each loss, but not of every
+// retry.
+func TestManagerTellsConnections(t *testing.T) {
+	was := reconnectAfter
+	reconnectAfter = 10 * time.Millisecond
+	t.Cleanup(func() { reconnectAfter = was })
+	st := &fakeStore{sys: store.AccessSystem{ID: 4, Name: "Gate", Kind: store.Access2N}}
+	sink := &connSink{}
+	conn := &flakyConn{}
+	m := &Manager{Store: st, Sink: sink, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		New: func(store.AccessSystem) (Connector, *Pin, error) { return conn, &Pin{}, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx)
+	want := []string{"lost Gate: no answer", "connected Gate: 2N IP Verso", "lost Gate: connection reset", "connected Gate: 2N IP Verso"}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		sink.mu.Lock()
+		got := slices.Clone(sink.seen)
+		sink.mu.Unlock()
+		if len(got) >= len(want) {
+			if !slices.Equal(got, want) {
+				t.Fatalf("heard %q, want %q", got, want)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("heard too little")
 }

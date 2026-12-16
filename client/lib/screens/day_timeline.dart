@@ -292,6 +292,24 @@ String? timelineTip(
   return null;
 }
 
+/// The bubble at [t] inside [unavailable] time with no recording in
+/// [spans]: "Disk not connected 10:00 to 12:00". Null elsewhere.
+String? unavailableTip(
+  List<(DateTime, DateTime)> unavailable,
+  List<RecordingSpan> spans,
+  DateTime t, {
+  ClockZone zone = ClockZone.local,
+}) {
+  if (spans.any((s) => s.contains(t))) return null;
+  for (final (a, b) in unavailable) {
+    if (!t.isBefore(a) && t.isBefore(b)) {
+      return 'Disk not connected ${shortClock(a, zone: zone)} to '
+          '${shortClock(b, end: true, zone: zone)}';
+    }
+  }
+  return null;
+}
+
 /// The key's word for recorded video without activity: cameras that keep
 /// only the video around events record a little before and after them.
 String recordedLabel(CameraActivity info) =>
@@ -355,6 +373,7 @@ class DayTimeline extends StatefulWidget {
     this.onSelection,
     this.highlight,
     this.pins = const [],
+    this.unavailable = const [],
     this.onStep,
   });
 
@@ -409,6 +428,10 @@ class DayTimeline extends StatefulWidget {
 
   /// Lettered pins, such as a thumbnail search's results.
   final List<TimelinePin> pins;
+
+  /// Time a recording disk that is not connected may hold video of this
+  /// camera: shaded "Disk not connected" where nothing recorded shows.
+  final List<(DateTime, DateTime)> unavailable;
 
   /// Told the step between the ruler's marks each time it is laid out,
   /// for Page Up and Page Down. It is called while laying out, so it
@@ -618,13 +641,14 @@ class _DayTimelineState extends State<DayTimeline> {
               t.isBefore(kept) &&
               !widget.spans.any((s) => s.contains(t))
         ? 'Before the oldest recording kept'
-        : timelineTip(
-            _model(),
-            t,
-            pixel: pixel,
-            underBar: at.dy > _Rows.barBottom,
-            zone: zone,
-          );
+        : unavailableTip(widget.unavailable, widget.spans, t, zone: zone) ??
+              timelineTip(
+                _model(),
+                t,
+                pixel: pixel,
+                underBar: at.dy > _Rows.barBottom,
+                zone: zone,
+              );
     _hide?.cancel();
     setState(() {
       _tip = tip;
@@ -770,6 +794,7 @@ class _DayTimelineState extends State<DayTimeline> {
                             keptFrom: widget.keptFrom,
                             highlight: widget.highlight,
                             pins: widget.pins,
+                            unavailable: widget.unavailable,
                             scaler: scaler,
                             colours: (
                               track: scheme.surfaceContainerHighest,
@@ -1196,6 +1221,7 @@ class _TimelinePainter extends CustomPainter {
     required this.keptFrom,
     required this.highlight,
     required this.pins,
+    this.unavailable = const [],
     required this.scaler,
     required this.colours,
   });
@@ -1213,6 +1239,7 @@ class _TimelinePainter extends CustomPainter {
   final DateTime? keptFrom;
   final int? highlight;
   final List<TimelinePin> pins;
+  final List<(DateTime, DateTime)> unavailable;
   final TextScaler scaler;
   final _Colours colours;
 
@@ -1239,6 +1266,22 @@ class _TimelinePainter extends CustomPainter {
     if (kept != null && kept.isAfter(start)) {
       final b = math.min(size.width, x(kept));
       _paintHatch(canvas, Rect.fromLTRB(0, top, b, bottom), hatch);
+    }
+    // Time on a disk that is not connected: hatched in the alarm colour,
+    // under any recorded video drawn next.
+    final away = colours.alarm.withValues(alpha: 0.55);
+    for (final (a, b) in unavailable) {
+      if (!shows(a, b)) continue;
+      _paintHatch(
+        canvas,
+        Rect.fromLTRB(
+          math.max(0.0, x(a)),
+          top,
+          math.min(size.width, x(b)),
+          bottom,
+        ),
+        away,
+      );
     }
     // Recorded video: a little shorter than the bar, so activity over it
     // stands out.
@@ -1418,6 +1461,7 @@ class _TimelinePainter extends CustomPainter {
       old.keptFrom != keptFrom ||
       old.highlight != highlight ||
       old.pins != pins ||
+      !listEquals(old.unavailable, unavailable) ||
       old.scaler != scaler ||
       old.colours != colours;
 }

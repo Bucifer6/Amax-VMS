@@ -144,10 +144,17 @@ func deviceError(err error) string {
 		return "the camera rejected the saved username or password"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "the camera did not answer"
+		return deviceNoAnswer
 	}
-	return "cannot reach the camera over ONVIF"
+	return deviceUnreachable
 }
+
+// What deviceError says when a camera can't be reached; the devices
+// table shows a camera whose last check said so as not present.
+const (
+	deviceNoAnswer    = "the camera did not answer"
+	deviceUnreachable = "cannot reach the camera over ONVIF"
+)
 
 // rebootDevice asks a camera to restart.
 func (s *Server) rebootDevice(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +301,12 @@ func (s *Server) replaceDevice(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "replace camera", err)
 		return
 	}
+	// The devices table shows when, and reads the new device's MAC
+	// address and ports again.
+	if err := s.Store.NoteDeviceReplaced(r.Context(), cam.ID, time.Now()); err != nil {
+		s.Log.Warn("cannot note camera replaced", "camera", cam.ID, "err", err)
+	}
+	s.checkDeviceSoon(cam.ID)
 	oldAddr, _ := deviceAddress(old.DeviceURL)
 	newAddr, _ := deviceAddress(cam.DeviceURL)
 	s.audit(r, "", "camera.replace", fmt.Sprintf("camera %d (%s): %s %s at %s, now %s %s at %s",

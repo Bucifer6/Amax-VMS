@@ -17,7 +17,7 @@ func TestHistorySettingsAPI(t *testing.T) {
 	// Without a media server here, video counts as kept until the disk is
 	// full, so history follows it for the default year.
 	res, body := doAs(t, ts, admin, "GET", "/api/v1/history/settings", nil)
-	if res.StatusCode != http.StatusOK || string(body) != `{"retention_days":0,"kept_days":365,"default_retention_days":365,"min_retention_days":7,"max_retention_days":3660}`+"\n" {
+	if res.StatusCode != http.StatusOK || string(body) != `{"retention_days":0,"kept_days":365,"default_retention_days":365,"min_retention_days":7,"max_retention_days":3660,"site_logs":true}`+"\n" {
 		t.Fatalf("get: %d %s", res.StatusCode, body)
 	}
 	if res, _ := doAs(t, ts, at.op, "PUT", "/api/v1/history/settings", map[string]int{"retention_days": 400}); res.StatusCode != http.StatusForbidden {

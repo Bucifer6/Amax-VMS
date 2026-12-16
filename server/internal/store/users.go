@@ -131,9 +131,13 @@ const sessionTouch = time.Minute
 
 // Session is one sign-in on one device.
 type Session struct {
+	// ID names the session in the list of who is signed in; it is not
+	// the token and can't be used as one.
+	ID       string    `json:"id"`
 	Created  time.Time `json:"created_at"`
 	LastUsed time.Time `json:"last_used_at"`
 	Expires  time.Time `json:"expires_at"`
+	SessionFrom
 }
 
 // bcryptCost is a variable so tests can make hashing fast.
@@ -444,6 +448,11 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 // user with two-factor sign-in, and starts a session. It returns the
 // session token, which is shown once; only its hash is stored.
 func (s *Store) Login(ctx context.Context, username, password, code string) (string, User, time.Time, error) {
+	return s.LoginFrom(ctx, username, password, code, SessionFrom{})
+}
+
+// LoginFrom is Login for a sign-in from where from says.
+func (s *Store) LoginFrom(ctx context.Context, username, password, code string, from SessionFrom) (string, User, time.Time, error) {
 	u, err := s.CheckPassword(ctx, username, password)
 	if err != nil {
 		return "", User{}, time.Time{}, err
@@ -456,20 +465,31 @@ func (s *Store) Login(ctx context.Context, username, password, code string) (str
 			return "", User{}, time.Time{}, err
 		}
 	}
-	return s.NewSession(ctx, u.ID)
+	return s.NewSessionFrom(ctx, u.ID, from)
 }
 
 // NewSession starts a session for a user and returns its token.
 func (s *Store) NewSession(ctx context.Context, userID int64) (string, User, time.Time, error) {
+	return s.NewSessionFrom(ctx, userID, SessionFrom{})
+}
+
+// NewSessionFrom starts a session for a user, signed in from where from
+// says, and returns its token.
+func (s *Store) NewSessionFrom(ctx context.Context, userID int64, from SessionFrom) (string, User, time.Time, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", User{}, time.Time{}, err
 	}
 	token := hex.EncodeToString(raw[:])
+	id, err := newSessionID()
+	if err != nil {
+		return "", User{}, time.Time{}, err
+	}
+	from = from.Clean()
 	now := time.Now().UTC()
 	exp := now.Add(SessionLifetime).Truncate(time.Second)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen) VALUES (?, ?, ?, ?, ?)`,
-		hashToken(token), userID, now.Unix(), exp.Unix(), now.Unix()); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen, public_id, ip, client, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		hashToken(token), userID, now.Unix(), exp.Unix(), now.Unix(), id, from.IP, from.Client, from.Device); err != nil {
 		return "", User{}, time.Time{}, err
 	}
 	u, err := s.UserByID(ctx, userID)
@@ -502,7 +522,10 @@ func (s *Store) userForSession(ctx context.Context, token string, touch bool) (U
 		return User{}, Session{}, ErrNotFound
 	}
 	var id, created, exp, seen int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id, created_at, expires_at, last_seen FROM sessions WHERE token_hash = ?`, hashToken(token)).Scan(&id, &created, &exp, &seen)
+	var pub string
+	var from SessionFrom
+	err := s.db.QueryRowContext(ctx, `SELECT user_id, created_at, expires_at, last_seen, public_id, ip, client, device FROM sessions WHERE token_hash = ?`, hashToken(token)).
+		Scan(&id, &created, &exp, &seen, &pub, &from.IP, &from.Client, &from.Device)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, Session{}, ErrNotFound
 	}
@@ -510,7 +533,7 @@ func (s *Store) userForSession(ctx context.Context, token string, touch bool) (U
 		return User{}, Session{}, err
 	}
 	now := time.Now()
-	ses := Session{Created: time.Unix(created, 0).UTC(), Expires: time.Unix(exp, 0).UTC(), LastUsed: time.Unix(max(seen, created), 0).UTC()}
+	ses := Session{ID: pub, Created: time.Unix(created, 0).UTC(), Expires: time.Unix(exp, 0).UTC(), LastUsed: time.Unix(max(seen, created), 0).UTC(), SessionFrom: from}
 	if now.After(ses.Expires) || now.Sub(ses.LastUsed) > SessionIdle {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
 		return User{}, Session{}, ErrNotFound
@@ -538,12 +561,8 @@ func (s *Store) Logout(ctx context.Context, token string) error {
 // EndSessions signs a user out everywhere but the session keep (empty:
 // everywhere), and returns how many sessions ended.
 func (s *Store) EndSessions(ctx context.Context, userID int64, keep string) (int, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`, userID, hashToken(keep))
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
+	ended, err := s.EndUserSessions(ctx, userID, keep)
+	return len(ended), err
 }
 
 // PruneSessions deletes the sessions that have ended, past their lifetime

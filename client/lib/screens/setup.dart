@@ -7,9 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../api/client.dart';
+import '../api/devices.dart';
+import '../api/fleet.dart' show isHomeId;
 import '../api/models.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/theme.dart';
+import 'add_camera.dart';
 
 void _snack(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -108,11 +111,154 @@ class _Tile extends StatelessWidget {
   }
 }
 
-/// The server's cameras as devices: how each is reached, its make, model,
-/// firmware and MAC address, whether it is online and whether the server
-/// talks to it securely; and cameras found on the network not added yet.
-/// Admins replace a broken camera, change a camera's password or restart
-/// it here.
+/// Another server the user is signed in to as an admin, for the Devices
+/// tab's server choice.
+class DeviceServer {
+  const DeviceServer({
+    required this.name,
+    required this.setup,
+    this.twoFactor = false,
+    this.admin,
+  });
+
+  /// What the user calls the server.
+  final String name;
+
+  /// Its connection; an [ApiClient] in the app.
+  final SetupSource setup;
+
+  /// Whether the user signs in to it with an authenticator app, so
+  /// removing a camera also asks for a code.
+  final bool twoFactor;
+
+  /// Adds cameras to it; null takes it from [setup] when that is an
+  /// [ApiClient], else found cameras only offer Copy.
+  final CameraAdmin? admin;
+}
+
+/// A column of the devices table.
+enum DeviceColumn {
+  name('Name', 3),
+  address('Address', 2),
+  model('Model', 2),
+  mac('MAC', 2),
+  status('Status', 2),
+  security('Security', 3);
+
+  const DeviceColumn(this.label, this.flex);
+  final String label;
+  final int flex;
+}
+
+/// What security reads as in the table.
+String securityText(bool secure) =>
+    secure ? 'Encrypted (HTTPS)' : 'Not encrypted (HTTP)';
+
+/// [rows] sorted by [column], names breaking ties, as the devices table
+/// shows them.
+List<DeviceRow> sortDevices(
+  Iterable<DeviceRow> rows,
+  DeviceColumn column, {
+  bool ascending = true,
+}) {
+  String key(DeviceRow r) => switch (column) {
+    DeviceColumn.name => r.name.toLowerCase(),
+    DeviceColumn.address => _addressKey(r.address),
+    DeviceColumn.model => r.makeModel.toLowerCase(),
+    DeviceColumn.mac => r.mac.toLowerCase(),
+    DeviceColumn.status => '${r.status.index}',
+    DeviceColumn.security => r.secure ? '0' : '1',
+  };
+  final out = [...rows];
+  out.sort((a, b) {
+    var c = key(a).compareTo(key(b));
+    if (!ascending) c = -c;
+    if (c != 0) return c;
+    return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+  });
+  return out;
+}
+
+/// An address that sorts by number: 10.0.0.9 before 10.0.0.10.
+String _addressKey(String a) {
+  final parts = a.split('.');
+  if (parts.length == 4 && parts.every((p) => int.tryParse(p) != null)) {
+    return parts.map((p) => p.padLeft(3, '0')).join('.');
+  }
+  return a.toLowerCase();
+}
+
+const _months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/// "Replaced on 3 Dec 2026".
+String replacedText(DateTime at) {
+  final l = at.toLocal();
+  return 'Replaced on ${l.day} ${_months[l.month - 1]} ${l.year}';
+}
+
+/// One server's part of the Devices tab: its devices and what is found
+/// on its network.
+class _Site {
+  _Site({
+    required this.name,
+    required this.setup,
+    required this.home,
+    required this.twoFactor,
+    this.admin,
+  });
+
+  final String name;
+  final SetupSource setup;
+
+  /// The server the app signed in to first: [DevicesTab.cameras] and
+  /// [DevicesTab.online] are its.
+  final bool home;
+  final bool twoFactor;
+  final CameraAdmin? admin;
+
+  List<DeviceRow> rows = const [];
+  Map<int, Camera> cameras = {};
+  final Map<int, DeviceDetails> details = {};
+  final Set<int> reading = {};
+  bool loading = false;
+
+  /// The server answered 404 for the devices table: the app reads each
+  /// camera itself, as before 0.22.
+  bool older = false;
+  String? error;
+  List<DiscoveredDevice>? found;
+  bool scanning = false;
+
+  /// What the Add camera page needs for this server, or null.
+  CameraAdmin? get adder {
+    final a = admin;
+    if (a != null) return a;
+    final s = setup;
+    return s is ApiClient ? cameraAdmin(s) : null;
+  }
+}
+
+/// Setup > Devices: every camera as a device, in a sortable table on wide
+/// screens (name, address, model, MAC address, status and security), with
+/// a panel to replace, restart, change the password of or remove the one
+/// picked; and cameras found on the network, to add. With several servers
+/// signed in as admin, a Server choice shows one or all of them, each
+/// under its own heading. Servers from 0.22 keep each camera's details,
+/// so the table opens without asking the cameras; with older ones the
+/// app reads each camera itself.
 class DevicesTab extends StatefulWidget {
   const DevicesTab({
     super.key,
@@ -120,96 +266,273 @@ class DevicesTab extends StatefulWidget {
     this.cameras = const [],
     this.online,
     this.onSettings,
+    this.serverName = '',
+    this.others = const [],
+    this.twoFactor = false,
+    this.admin,
+    this.onChanged,
   });
 
   final SetupSource setup;
+
+  /// The home server's cameras, for servers that don't list their devices
+  /// and for the panel.
   final List<Camera> cameras;
 
-  /// Opens a camera's settings page; null hides the button.
+  /// Opens a home server camera's settings page; null hides the button.
   final void Function(Camera camera)? onSettings;
 
-  /// Whether a camera's video is coming in; null when unknown.
+  /// Whether a home server camera's video is coming in; null when unknown.
+  /// Used only with servers that don't list their devices.
   final bool? Function(int cameraId)? online;
+
+  /// The home server's name; empty reads "This server".
+  final String serverName;
+
+  /// The other servers the user is signed in to as an admin.
+  final List<DeviceServer> others;
+
+  /// Whether the user signs in to the home server with an authenticator
+  /// app.
+  final bool twoFactor;
+
+  /// Adds cameras to the home server; null takes it from [setup].
+  final CameraAdmin? admin;
+
+  /// Called after a camera is added or removed, so live view can follow.
+  final VoidCallback? onChanged;
 
   @override
   State<DevicesTab> createState() => _DevicesTabState();
 }
 
 class _DevicesTabState extends State<DevicesTab> {
-  late final List<Camera> _cameras = [...widget.cameras]
-    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-  final Map<int, DeviceDetails> _details = {};
-  final Set<int> _reading = {};
-  List<DiscoveredDevice>? _found;
-  bool _scanning = false;
-  int? _selected;
+  late final List<_Site> _sites = [
+    _Site(
+      name: widget.serverName.isEmpty ? 'This server' : widget.serverName,
+      setup: widget.setup,
+      home: true,
+      twoFactor: widget.twoFactor,
+      admin: widget.admin,
+    ),
+    for (final o in widget.others)
+      _Site(
+        name: o.name,
+        setup: o.setup,
+        home: false,
+        twoFactor: o.twoFactor,
+        admin: o.admin,
+      ),
+  ];
+
+  /// The server shown, by index in [_sites]; null shows all.
+  int? _server;
+  (_Site, int)? _selected;
   String _filter = '';
+  DeviceColumn _sort = DeviceColumn.name;
+  bool _ascending = true;
 
   @override
   void initState() {
     super.initState();
-    for (final c in _cameras) {
-      _read(c.id);
+    for (final s in _sites) {
+      _load(s);
     }
   }
 
-  Future<void> _read(int id) async {
-    setState(() => _reading.add(id));
+  List<_Site> get _shown =>
+      _server == null ? _sites : [_sites[_server!.clamp(0, _sites.length - 1)]];
+
+  /// The home server's own cameras: with several servers, the board's
+  /// list holds the others' too, under ids of their own.
+  List<Camera> get _homeCameras => [
+    for (final c in widget.cameras)
+      if (isHomeId(c.id)) c,
+  ];
+
+  Future<void> _load(_Site s) async {
+    setState(() {
+      s.loading = true;
+      s.error = null;
+    });
+    final src = s.setup;
     try {
-      final d = await widget.setup.deviceDetails(id);
-      if (mounted) setState(() => _details[id] = d);
+      var cams = s.home ? _homeCameras : const <Camera>[];
+      if (src is VmsSource && (!s.home || s.rows.isNotEmpty || s.older)) {
+        // A fresh list after an add or remove, and the cameras of the
+        // other servers.
+        cams = await (src as VmsSource).cameras();
+      }
+      s.cameras = {for (final c in cams) c.id: c};
+      if (src is DeviceListSource && !s.older) {
+        try {
+          final list = await (src as DeviceListSource).devices();
+          if (!mounted) return;
+          setState(() => s.rows = list.devices);
+        } catch (e) {
+          if (!olderServer(e)) rethrow;
+          s.older = true;
+        }
+      } else {
+        s.older = true;
+      }
+      if (s.older) {
+        if (!mounted) return;
+        setState(() => s.rows = [for (final c in cams) _rowOf(s, c)]);
+        for (final c in cams) {
+          _read(s, c.id);
+        }
+      }
+    } catch (e) {
+      if (mounted) setState(() => s.error = errorText(e));
+    }
+    if (mounted) setState(() => s.loading = false);
+  }
+
+  /// A row for a camera of a server that doesn't list its devices, from
+  /// what the app read.
+  DeviceRow _rowOf(_Site s, Camera c) {
+    final d = s.details[c.id];
+    final on = s.home ? widget.online?.call(c.id) : null;
+    return DeviceRow.ofCamera(
+      c,
+      mac: d?.mac ?? '',
+      secure: d?.secure,
+      status: switch (on) {
+        true => DeviceStatus.connected,
+        false => DeviceStatus.notPresent,
+        null => DeviceStatus.notChecked,
+      },
+    );
+  }
+
+  /// Reads one camera's network details from the camera itself.
+  Future<void> _read(_Site s, int id) async {
+    setState(() => s.reading.add(id));
+    try {
+      final d = await s.setup.deviceDetails(id);
+      if (mounted) setState(() => s.details[id] = d);
     } catch (e) {
       if (mounted) {
         setState(
-          () => _details[id] = DeviceDetails(cameraId: id, error: errorText(e)),
+          () =>
+              s.details[id] = DeviceDetails(cameraId: id, error: errorText(e)),
         );
       }
     }
-    if (mounted) setState(() => _reading.remove(id));
+    if (!mounted) return;
+    setState(() {
+      s.reading.remove(id);
+      if (s.older) {
+        s.rows = [
+          for (final r in s.rows)
+            r.cameraId == id && s.cameras[id] != null
+                ? _rowOf(s, s.cameras[id]!)
+                : r,
+        ];
+      }
+    });
   }
 
   Future<void> _scan() async {
-    setState(() => _scanning = true);
-    try {
-      final found = await widget.setup.discover();
-      if (mounted) setState(() => _found = found);
-    } catch (e) {
-      if (mounted) _snack(context, 'Scan failed: ${errorText(e)}');
-    }
-    if (mounted) setState(() => _scanning = false);
+    final sites = _shown;
+    setState(() {
+      for (final s in sites) {
+        s.scanning = true;
+      }
+    });
+    await Future.wait([
+      for (final s in sites)
+        s.setup
+            .discover()
+            .then((found) {
+              if (mounted) setState(() => s.found = [...found]);
+            })
+            .catchError((Object e) {
+              if (mounted) {
+                _snack(
+                  context,
+                  sites.length > 1
+                      ? 'Finding cameras on ${s.name} failed: ${errorText(e)}'
+                      : 'Finding cameras failed: ${errorText(e)}',
+                );
+              }
+            }),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      for (final s in sites) {
+        s.scanning = false;
+      }
+    });
   }
 
-  /// The camera's host, from its ONVIF address.
-  String _host(Camera c) => Uri.tryParse(c.deviceUrl)?.host ?? c.deviceUrl;
+  /// Whether a found device is one of [s]'s cameras: as the server says,
+  /// or, from servers that don't, by its address.
+  bool _added(_Site s, DiscoveredDevice d) =>
+      d.added ??
+      s.rows.any(
+        (r) =>
+            r.address.isNotEmpty &&
+            (r.address == d.host || r.address == d.address),
+      );
 
-  bool _connected(DiscoveredDevice d) =>
-      _cameras.any((c) => _host(c) == Uri.tryParse(d.address)?.host) ||
-      _cameras.any((c) => _host(c) == d.address);
+  Camera _cameraOf(_Site s, DeviceRow r) =>
+      s.cameras[r.cameraId] ??
+      Camera(
+        id: r.cameraId,
+        name: r.name,
+        manufacturer: r.manufacturer,
+        model: r.model,
+        streams: const [],
+        group: r.group,
+        firmware: r.firmware,
+        serial: r.serial,
+        deviceUrl:
+            '${r.secure ? 'https' : 'http'}://${r.address}/onvif/device_service',
+      );
 
-  Future<void> _replace(Camera c) async {
+  Future<void> _add(_Site s, DiscoveredDevice d) async {
+    final admin = s.adder;
+    if (admin == null) return;
+    final added = await Navigator.of(context).push(
+      MaterialPageRoute<Camera>(
+        builder: (_) => AddCameraPage(admin: admin, initial: d),
+      ),
+    );
+    if (added == null || !mounted) return;
+    setState(() => s.found?.remove(d));
+    _snack(context, 'Added ${added.name}.');
+    widget.onChanged?.call();
+    await _load(s);
+  }
+
+  Future<void> _replace(_Site s, Camera c) async {
     final updated = await showDialog<Camera>(
       context: context,
-      builder: (_) => ReplaceCameraDialog(setup: widget.setup, camera: c),
+      builder: (_) => ReplaceCameraDialog(setup: s.setup, camera: c),
     );
     if (updated == null || !mounted) return;
-    setState(() {
-      final i = _cameras.indexWhere((x) => x.id == c.id);
-      if (i >= 0) _cameras[i] = updated;
-    });
-    _read(c.id);
-    _snack(context, '${c.name} now uses ${_host(updated)}.');
+    setState(() => s.cameras[c.id] = updated);
+    _snack(
+      context,
+      '${c.name} now uses ${Uri.tryParse(updated.deviceUrl)?.host ?? updated.deviceUrl}.',
+    );
+    if (s.older) _read(s, c.id);
+    await _load(s);
   }
 
-  Future<void> _encryption(Camera c, CameraEncryptionSource src) async {
+  Future<void> _encryption(
+    _Site s,
+    Camera c,
+    CameraEncryptionSource src,
+  ) async {
     final video = c.plainVideo || c.videoEncryption != 'rtsps';
     try {
       final updated = await src.setCameraEncryption(c.id, video: video);
       if (!mounted) return;
-      setState(() {
-        final i = _cameras.indexWhere((x) => x.id == c.id);
-        if (i >= 0) _cameras[i] = updated;
-      });
-      _read(c.id);
+      setState(() => s.cameras[c.id] = updated);
+      if (s.older) _read(s, c.id);
       _snack(context, switch (updated.videoEncryption) {
         'rtsps' => '${c.name} now sends encrypted video (RTSPS).',
         'mixed' => '${c.name} sends some streams encrypted.',
@@ -218,22 +541,23 @@ class _DevicesTabState extends State<DevicesTab> {
               'Turn it on in the camera if it can, then try again.',
         _ => '${c.name} now sends plain video (RTSP).',
       });
+      if (!s.older) await _load(s);
     } catch (e) {
       if (mounted) _snack(context, errorText(e));
     }
   }
 
-  Future<void> _password(Camera c) async {
+  Future<void> _password(_Site s, Camera c) async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => CameraPasswordDialog(setup: widget.setup, camera: c),
+      builder: (_) => CameraPasswordDialog(setup: s.setup, camera: c),
     );
     if (ok == true && mounted) {
       _snack(context, 'Changed the password on ${c.name}.');
     }
   }
 
-  Future<void> _reboot(Camera c) async {
+  Future<void> _reboot(_Site s, Camera c) async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -256,8 +580,64 @@ class _DevicesTabState extends State<DevicesTab> {
     );
     if (yes != true) return;
     try {
-      await widget.setup.rebootCamera(c.id);
+      await s.setup.rebootCamera(c.id);
       if (mounted) _snack(context, '${c.name} is restarting.');
+    } catch (e) {
+      if (mounted) _snack(context, errorText(e));
+    }
+  }
+
+  /// Removes a camera from the server, after asking, with the user's
+  /// password asked again.
+  Future<void> _remove(_Site s, DeviceListSource src, Camera c) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove ${c.name}?'),
+        content: const Text(
+          'Its recordings stay until they expire. You can add it again '
+          'later.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('device-remove-yes'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove…'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    try {
+      final done = await withIdentityFirst<bool>(
+        context,
+        (password, code) async {
+          await src.removeCamera(c.id, password: password, code: code);
+          return true;
+        },
+        what: 'remove ${c.name}',
+        twoFactor: s.twoFactor,
+        action: 'Remove',
+        note:
+            'Removing a camera stops its recording, so the app asks '
+            'again.',
+      );
+      if (done != true || !mounted) return;
+      setState(() {
+        _selected = null;
+        s.rows = [
+          for (final r in s.rows)
+            if (r.cameraId != c.id) r,
+        ];
+        s.cameras.remove(c.id);
+      });
+      _snack(context, 'Removed ${c.name}.');
+      widget.onChanged?.call();
+      await _load(s);
     } catch (e) {
       if (mounted) _snack(context, errorText(e));
     }
@@ -267,130 +647,263 @@ class _DevicesTabState extends State<DevicesTab> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final q = _filter.toLowerCase();
-    final cams = [
-      for (final c in _cameras)
-        if (q.isEmpty ||
-            '${c.name} ${_host(c)} ${c.manufacturer} ${c.model} ${_details[c.id]?.mac ?? ''}'
-                .toLowerCase()
-                .contains(q))
-          c,
-    ];
-    final sel = _cameras.where((c) => c.id == _selected).firstOrNull;
-    final found = [
-      for (final d in _found ?? const <DiscoveredDevice>[])
-        if (!_connected(d)) d,
-    ];
+    final shown = _shown;
+    final many = shown.length > 1;
+    final sel = _selected;
+    final selSite = sel?.$1;
+    final selRow = sel == null
+        ? null
+        : selSite!.rows.where((r) => r.cameraId == sel.$2).firstOrNull;
+
+    bool matches(DeviceRow r) =>
+        q.isEmpty ||
+        '${r.name} ${r.address} ${r.makeModel} ${r.mac}'.toLowerCase().contains(
+          q,
+        );
+
     return LayoutBuilder(
       builder: (context, box) {
-        final list = ListView(
-          padding: const EdgeInsets.all(16),
+        final wide = box.maxWidth >= 900;
+        final searchBar = Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: 'Search name, address, model or MAC',
-                      isDense: true,
+            SizedBox(
+              width: wide ? 320 : box.maxWidth - 32,
+              child: TextField(
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Search name, address, model or MAC',
+                  isDense: true,
+                ),
+                onChanged: (v) => setState(() => _filter = v.trim()),
+              ),
+            ),
+            if (_sites.length > 1)
+              DropdownButton<int?>(
+                key: const ValueKey('device-server'),
+                value: _server,
+                hint: const Text('Server'),
+                items: [
+                  const DropdownMenuItem<int?>(
+                    value: null,
+                    child: Text('All servers'),
+                  ),
+                  for (var i = 0; i < _sites.length; i++)
+                    DropdownMenuItem<int?>(
+                      value: i,
+                      child: Text(_sites[i].name),
                     ),
-                    onChanged: (v) => setState(() => _filter = v.trim()),
+                ],
+                onChanged: (v) => setState(() {
+                  _server = v;
+                  _selected = null;
+                }),
+              ),
+            OutlinedButton.icon(
+              onPressed: shown.any((s) => s.scanning) ? null : _scan,
+              icon: shown.any((s) => s.scanning)
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.radar),
+              label: const Text('Find cameras'),
+            ),
+            IconButton(
+              tooltip: 'Refresh',
+              onPressed: () {
+                for (final s in shown) {
+                  _load(s);
+                }
+              },
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
+        );
+
+        Widget label(String text) => Semantics(
+          header: true,
+          child: Text(
+            text,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.primary,
+              letterSpacing: 1.2,
+            ),
+          ),
+        );
+
+        final children = <Widget>[searchBar, const SizedBox(height: 16)];
+        for (final s in shown) {
+          final rows = sortDevices(
+            s.rows.where(matches),
+            _sort,
+            ascending: _ascending,
+          );
+          if (many) {
+            children.add(
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 4),
+                child: Semantics(
+                  header: true,
+                  child: Text(s.name, style: theme.textTheme.titleMedium),
+                ),
+              ),
+            );
+          }
+          children.add(label('CONNECTED (${s.rows.length})'));
+          children.add(const SizedBox(height: 8));
+          if (s.loading && s.rows.isEmpty) {
+            children.add(const LinearProgressIndicator());
+          }
+          if (s.error != null) {
+            children.add(
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Could not read the devices: ${s.error}',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+            );
+          }
+          if (s.older && s.rows.isNotEmpty) {
+            children.add(
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'This server is older than 0.22, so the app asks each '
+                  'camera itself, which is slower. Update the server to '
+                  'see every camera at once.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            );
+          }
+          if (!s.loading && s.error == null && s.rows.isEmpty) {
+            children.add(
+              const Text('No cameras yet. Add one with Add camera.'),
+            );
+          }
+          if (rows.isNotEmpty && wide) {
+            children.add(
+              _DeviceTable(
+                rows: rows,
+                keyOf: (r) => _rowKey(s, r),
+                sort: _sort,
+                ascending: _ascending,
+                selected: selSite == s ? sel!.$2 : null,
+                reading: s.reading,
+                onSort: (c) => setState(() {
+                  _ascending = _sort == c ? !_ascending : true;
+                  _sort = c;
+                }),
+                onTap: (r) => setState(
+                  () => _selected = selSite == s && sel!.$2 == r.cameraId
+                      ? null
+                      : (s, r.cameraId),
+                ),
+              ),
+            );
+          } else {
+            for (final r in rows) {
+              children.add(
+                _DeviceRow(
+                  key: ValueKey(_rowKey(s, r)),
+                  row: r,
+                  reading: s.reading.contains(r.cameraId),
+                  error: s.older
+                      ? s.details[r.cameraId]?.error ?? ''
+                      : r.checkError,
+                  selected: selSite == s && sel!.$2 == r.cameraId,
+                  onTap: () => setState(
+                    () => _selected = selSite == s && sel!.$2 == r.cameraId
+                        ? null
+                        : (s, r.cameraId),
                   ),
                 ),
-                const SizedBox(width: 12),
-                OutlinedButton.icon(
-                  onPressed: _scanning ? null : _scan,
-                  icon: _scanning
-                      ? const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.radar),
-                  label: const Text('Find cameras'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'CONNECTED (${_cameras.length})',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.primary,
-                letterSpacing: 1.2,
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (_cameras.isEmpty)
-              const Text('No cameras yet. Add one with Add camera.'),
-            for (final c in cams)
-              _DeviceRow(
-                camera: c,
-                host: _host(c),
-                details: _details[c.id],
-                reading: _reading.contains(c.id),
-                online: widget.online?.call(c.id),
-                selected: c.id == _selected,
-                onTap: () =>
-                    setState(() => _selected = _selected == c.id ? null : c.id),
-              ),
-            if (_found != null) ...[
+              );
+            }
+          }
+          final found = s.found;
+          if (found != null) {
+            final fresh = [
+              for (final d in found)
+                if (!_added(s, d)) d,
+            ];
+            final admin = s.adder;
+            children.addAll([
               const SizedBox(height: 24),
-              Text(
-                'FOUND ON THE NETWORK, NOT ADDED (${found.length})',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: theme.colorScheme.primary,
-                  letterSpacing: 1.2,
-                ),
-              ),
+              label('FOUND ON THE NETWORK, NOT ADDED (${fresh.length})'),
               const SizedBox(height: 8),
-              if (found.isEmpty)
+              if (fresh.isEmpty)
                 const Text(
                   'Every camera that answered is already added. Cameras on '
                   'other subnets don\'t answer a scan: add them by address.',
                 ),
-              for (final d in found)
+              for (final d in fresh)
                 ListTile(
+                  key: ValueKey('found-${s.name}-${d.address}'),
                   leading: const Icon(Icons.videocam_outlined),
-                  title: Text(d.name.isEmpty ? d.address : d.name),
+                  title: Text(d.name.isEmpty ? d.host : d.name),
                   subtitle: Text(
-                    [
-                      d.address,
-                      if (d.hardware.isNotEmpty) d.hardware,
-                    ].join(' · '),
+                    [d.host, if (d.hardware.isNotEmpty) d.hardware].join(' · '),
                   ),
-                  trailing: IconButton(
-                    tooltip: 'Copy the address, for Add camera',
-                    icon: const Icon(Icons.copy),
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: d.address));
-                      _snack(context, 'Copied ${d.address}.');
-                    },
-                  ),
+                  trailing: admin != null
+                      ? OutlinedButton(
+                          key: ValueKey('found-add-${d.address}'),
+                          onPressed: () => _add(s, d),
+                          child: Text(
+                            'Add…',
+                            semanticsLabel:
+                                'Add ${d.name.isEmpty ? d.host : d.name}',
+                          ),
+                        )
+                      : IconButton(
+                          tooltip: 'Copy the address, for Add camera',
+                          icon: const Icon(Icons.copy),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: d.address));
+                            _snack(context, 'Copied ${d.address}.');
+                          },
+                        ),
                 ),
-            ],
-          ],
+            ]);
+          }
+          children.add(const SizedBox(height: 16));
+        }
+        final list = ListView(
+          padding: const EdgeInsets.all(16),
+          children: children,
         );
-        final panel = sel == null
-            ? null
-            : _DevicePanel(
-                camera: sel,
-                host: _host(sel),
-                details: _details[sel.id],
-                online: widget.online?.call(sel.id),
-                onRefresh: () => _read(sel.id),
-                onReplace: () => _replace(sel),
-                onPassword: () => _password(sel),
-                onReboot: () => _reboot(sel),
-                onSettings: widget.onSettings == null
-                    ? null
-                    : () => widget.onSettings!(sel),
-                onEncryption: widget.setup is CameraEncryptionSource
-                    ? () => _encryption(
-                        sel,
-                        widget.setup as CameraEncryptionSource,
-                      )
-                    : null,
-              );
-        if (box.maxWidth >= 900) {
+        Widget? panel;
+        if (selSite != null && selRow != null) {
+          final s = selSite;
+          final cam = _cameraOf(s, selRow);
+          final src = s.setup;
+          panel = _DevicePanel(
+            camera: cam,
+            row: selRow,
+            server: many ? s.name : '',
+            details: s.details[cam.id],
+            reading: s.reading.contains(cam.id),
+            onRefresh: () => _read(s, cam.id),
+            onReplace: () => _replace(s, cam),
+            onPassword: () => _password(s, cam),
+            onReboot: () => _reboot(s, cam),
+            onRemove: src is DeviceListSource
+                ? () => _remove(s, src as DeviceListSource, cam)
+                : null,
+            onSettings: s.home && widget.onSettings != null
+                ? () => widget.onSettings!(cam)
+                : null,
+            onEncryption: src is CameraEncryptionSource
+                ? () => _encryption(s, cam, src as CameraEncryptionSource)
+                : null,
+          );
+        }
+        if (wide) {
           return Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -412,70 +925,261 @@ class _DevicesTabState extends State<DevicesTab> {
       },
     );
   }
+
+  /// A row's key: the camera id on the home server, as before several
+  /// servers; with the server's place for the others.
+  String _rowKey(_Site s, DeviceRow r) {
+    final i = _sites.indexOf(s);
+    return i == 0 ? 'device-${r.cameraId}' : 'device-$i-${r.cameraId}';
+  }
 }
 
+/// A status as an icon, a colour and a word.
+(IconData, Color, String) _statusLook(BuildContext context, DeviceStatus s) {
+  final theme = Theme.of(context);
+  return switch (s) {
+    DeviceStatus.connected => (
+      Icons.check_circle,
+      StateColors.read(context).normal,
+      s.label,
+    ),
+    DeviceStatus.notPresent => (Icons.cancel, theme.colorScheme.error, s.label),
+    DeviceStatus.notChecked => (
+      Icons.help_outline,
+      theme.colorScheme.outline,
+      s.label,
+    ),
+  };
+}
+
+/// An icon and a word, the icon only decoration.
+class _IconWord extends StatelessWidget {
+  const _IconWord(this.icon, this.color, this.text);
+  final IconData icon;
+  final Color color;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 18, color: color),
+      const SizedBox(width: 6),
+      Flexible(child: Text(text)),
+    ],
+  );
+}
+
+/// The devices table: a header to sort by each column, and a row per
+/// camera that picks it.
+class _DeviceTable extends StatelessWidget {
+  const _DeviceTable({
+    required this.rows,
+    required this.keyOf,
+    required this.sort,
+    required this.ascending,
+    required this.selected,
+    required this.reading,
+    required this.onSort,
+    required this.onTap,
+  });
+
+  final List<DeviceRow> rows;
+  final String Function(DeviceRow r) keyOf;
+  final DeviceColumn sort;
+  final bool ascending;
+  final int? selected;
+  final Set<int> reading;
+  final void Function(DeviceColumn c) onSort;
+  final void Function(DeviceRow r) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final head = theme.textTheme.labelLarge?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    Widget cell(DeviceColumn c, Widget child) => Expanded(
+      flex: c.flex,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        child: child,
+      ),
+    );
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              for (final c in DeviceColumn.values)
+                Expanded(
+                  flex: c.flex,
+                  child: Semantics(
+                    button: true,
+                    label: c == sort
+                        ? '${c.label}, sorted ${ascending ? 'A to Z' : 'Z to A'}'
+                        : 'Sort by ${c.label}',
+                    excludeSemantics: true,
+                    child: InkWell(
+                      key: ValueKey('device-sort-${c.name}'),
+                      onTap: () => onSort(c),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Flexible(child: Text(c.label, style: head)),
+                            if (c == sort)
+                              Icon(
+                                ascending
+                                    ? Icons.arrow_upward
+                                    : Icons.arrow_downward,
+                                size: 16,
+                                color: theme.colorScheme.primary,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const Divider(height: 1),
+          for (final r in rows) ...[
+            Builder(
+              builder: (context) {
+                final (icon, color, status) = _statusLook(context, r.status);
+                final secure = securityText(r.secure);
+                return Semantics(
+                  selected: r.cameraId == selected,
+                  button: true,
+                  label:
+                      '${r.name}, ${r.address}, ${r.makeModel}, '
+                      '${r.mac.isEmpty ? 'MAC not known' : 'MAC ${r.mac}'}, '
+                      '$status, $secure'
+                      '${r.replacedAt != null ? ', ${replacedText(r.replacedAt!)}' : ''}',
+                  excludeSemantics: true,
+                  child: Material(
+                    color: r.cameraId == selected
+                        ? theme.colorScheme.secondaryContainer
+                        : Colors.transparent,
+                    child: InkWell(
+                      key: ValueKey(keyOf(r)),
+                      onTap: () => onTap(r),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          cell(
+                            DeviceColumn.name,
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(r.name),
+                                if (r.replacedAt != null)
+                                  Text(
+                                    replacedText(r.replacedAt!),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          cell(DeviceColumn.address, Text(r.address)),
+                          cell(DeviceColumn.model, Text(r.makeModel)),
+                          cell(
+                            DeviceColumn.mac,
+                            Text(
+                              r.mac.isNotEmpty
+                                  ? r.mac
+                                  : reading.contains(r.cameraId)
+                                  ? 'Reading…'
+                                  : '–',
+                            ),
+                          ),
+                          cell(
+                            DeviceColumn.status,
+                            _IconWord(icon, color, status),
+                          ),
+                          cell(
+                            DeviceColumn.security,
+                            _IconWord(
+                              r.secure ? Icons.lock : Icons.lock_open,
+                              r.secure
+                                  ? StateColors.read(context).normal
+                                  : theme.colorScheme.outline,
+                              secure,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            const Divider(height: 1),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A device as a card, on narrow screens.
 class _DeviceRow extends StatelessWidget {
   const _DeviceRow({
-    required this.camera,
-    required this.host,
-    required this.details,
+    super.key,
+    required this.row,
     required this.reading,
-    required this.online,
+    required this.error,
     required this.selected,
     required this.onTap,
   });
 
-  final Camera camera;
-  final String host;
-  final DeviceDetails? details;
+  final DeviceRow row;
   final bool reading, selected;
-  final bool? online;
+  final String error;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final d = details;
-    final (icon, color, status) = switch (online) {
-      true => (
-        Icons.check_circle,
-        StateColors.read(context).normal,
-        'Connected',
-      ),
-      false => (Icons.cancel, theme.colorScheme.error, 'Not present'),
-      null => (Icons.help_outline, theme.colorScheme.outline, 'Unknown'),
-    };
+    final r = row;
+    final (icon, color, status) = _statusLook(context, r.status);
     return Card(
-      key: ValueKey('device-${camera.id}'),
       margin: const EdgeInsets.only(bottom: 8),
       color: selected ? theme.colorScheme.secondaryContainer : null,
       child: ListTile(
         onTap: onTap,
+        selected: selected,
         leading: Icon(icon, color: color, semanticLabel: status),
-        title: Text(camera.name),
+        title: Text(r.name),
         subtitle: Text(
           [
-            host,
-            '${camera.manufacturer} ${camera.model}'.trim(),
-            if (d != null && d.mac.isNotEmpty) d.mac,
+            status,
+            r.address,
+            r.makeModel,
+            r.mac,
+            securityText(r.secure),
+            if (r.replacedAt != null) replacedText(r.replacedAt!),
             if (reading) 'Reading…',
-            if (d != null && d.error.isNotEmpty) d.error,
+            error,
           ].where((s) => s.isNotEmpty).join(' · '),
         ),
-        trailing: d == null
-            ? null
-            : Tooltip(
-                message: d.secure
-                    ? 'The server talks to it over HTTPS'
-                    : 'The server talks to it over plain HTTP',
-                child: Icon(
-                  d.secure ? Icons.lock : Icons.lock_open,
-                  size: 18,
-                  color: d.secure
-                      ? StateColors.read(context).normal
-                      : theme.colorScheme.outline,
-                ),
-              ),
+        trailing: Icon(
+          r.secure ? Icons.lock : Icons.lock_open,
+          size: 18,
+          color: r.secure
+              ? StateColors.read(context).normal
+              : theme.colorScheme.outline,
+        ),
       ),
     );
   }
@@ -484,13 +1188,15 @@ class _DeviceRow extends StatelessWidget {
 class _DevicePanel extends StatelessWidget {
   const _DevicePanel({
     required this.camera,
-    required this.host,
+    required this.row,
+    required this.server,
     required this.details,
-    required this.online,
+    required this.reading,
     required this.onRefresh,
     required this.onReplace,
     required this.onPassword,
     required this.onReboot,
+    this.onRemove,
     this.onEncryption,
     this.onSettings,
   });
@@ -499,10 +1205,18 @@ class _DevicePanel extends StatelessWidget {
   final VoidCallback? onSettings;
 
   final Camera camera;
-  final String host;
+  final DeviceRow row;
+
+  /// The server's name, with several; else empty.
+  final String server;
+
+  /// What the app read from the camera itself, after Read again.
   final DeviceDetails? details;
-  final bool? online;
+  final bool reading;
   final VoidCallback onRefresh, onReplace, onPassword, onReboot;
+
+  /// Removes the camera from the server; null hides it.
+  final VoidCallback? onRemove;
 
   /// Switches the camera's video between encrypted and plain; null hides it.
   final VoidCallback? onEncryption;
@@ -511,7 +1225,8 @@ class _DevicePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final d = details;
-    Widget row(String k, String v) => Padding(
+    final host = row.address;
+    Widget line(String k, Widget v) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -525,10 +1240,18 @@ class _DevicePanel extends StatelessWidget {
               ),
             ),
           ),
-          Expanded(child: SelectableText(v.isEmpty ? '–' : v)),
+          Expanded(child: v),
         ],
       ),
     );
+    Widget pair(String k, String v) =>
+        line(k, SelectableText(v.isEmpty ? '–' : v));
+    final (icon, color, status) = _statusLook(context, row.status);
+    final macs = [
+      for (final n in d?.network ?? const <NetworkPort>[])
+        if (n.mac.isNotEmpty) n.mac,
+    ];
+    final error = d != null && d.error.isNotEmpty ? d.error : row.checkError;
     return Material(
       color: theme.colorScheme.surfaceContainerLow,
       child: ListView(
@@ -537,54 +1260,76 @@ class _DevicePanel extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Text(camera.name, style: theme.textTheme.titleMedium),
+                child: Semantics(
+                  header: true,
+                  child: Text(camera.name, style: theme.textTheme.titleMedium),
+                ),
               ),
               IconButton(
-                tooltip: 'Read again',
-                onPressed: onRefresh,
+                tooltip: 'Read again from the camera',
+                onPressed: reading ? null : onRefresh,
                 icon: const Icon(Icons.refresh),
               ),
             ],
           ),
           Text(
-            '${camera.manufacturer} ${camera.model}'.trim(),
+            [
+              '${camera.manufacturer} ${camera.model}'.trim(),
+              if (server.isNotEmpty) 'on $server',
+            ].where((s) => s.isNotEmpty).join(' · '),
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 12),
-          row('Status', switch (online) {
-            true => 'Connected',
-            false => 'Not present',
-            null => 'Unknown',
-          }),
-          row('IP address', host),
+          line('Status', _IconWord(icon, color, status)),
+          if (row.replacedAt != null)
+            line('Replaced', Text(replacedText(row.replacedAt!))),
+          pair('IP address', host),
+          if (macs.isEmpty) pair('MAC address', row.mac),
           for (final n in d?.network ?? const <NetworkPort>[]) ...[
-            row('MAC address', n.mac),
+            pair('MAC address', n.mac),
             if (n.ipv4.isNotEmpty && n.ipv4 != host)
-              row('Camera says', '${n.ipv4}${n.dhcp ? ' (DHCP)' : ''}'),
-            if (n.ipv4 == host) row('Addressing', n.dhcp ? 'DHCP' : 'Fixed'),
+              pair('Camera says', '${n.ipv4}${n.dhcp ? ' (DHCP)' : ''}'),
+            if (n.ipv4 == host) pair('Addressing', n.dhcp ? 'DHCP' : 'Fixed'),
           ],
-          row('Firmware', camera.firmware),
-          row('Serial number', camera.serial),
-          row('Connection', switch (d?.secure) {
-            true => 'HTTPS (encrypted)',
-            false => 'HTTP (not encrypted)',
-            null => '',
-          }),
+          if (row.httpPort > 0 || row.httpsPort > 0 || row.rtspPort > 0)
+            pair(
+              'Ports',
+              [
+                if (row.httpPort > 0) 'HTTP ${row.httpPort}',
+                if (row.httpsPort > 0) 'HTTPS ${row.httpsPort}',
+                if (row.rtspPort > 0) 'RTSP ${row.rtspPort}',
+              ].join(', '),
+            ),
+          pair('Firmware', camera.firmware),
+          pair('Serial number', camera.serial),
+          line(
+            'Security',
+            _IconWord(
+              row.secure ? Icons.lock : Icons.lock_open,
+              row.secure
+                  ? StateColors.read(context).normal
+                  : theme.colorScheme.outline,
+              securityText(row.secure),
+            ),
+          ),
           if (camera.videoEncryption.isNotEmpty)
-            row('Video', switch (camera.videoEncryption) {
+            pair('Video', switch (camera.videoEncryption) {
               'rtsps' => 'RTSPS (encrypted)',
               'mixed' => 'Some streams encrypted',
               _ when camera.plainVideo => 'RTSP (not encrypted, as chosen)',
               _ => 'RTSP (not encrypted)',
             }),
-          row('Signs in as', camera.username),
-          if (d != null && d.error.isNotEmpty)
+          pair('Signs in as', camera.username),
+          if (row.checkedAt != null && d == null)
+            pair('Last read', _when(row.checkedAt!)),
+          if (reading) pair('', 'Reading…'),
+          if (error.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                d.error,
+                error,
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             ),
@@ -633,6 +1378,16 @@ class _DevicePanel extends StatelessWidget {
                 icon: const Icon(Icons.restart_alt),
                 label: const Text('Restart'),
               ),
+              if (onRemove != null)
+                OutlinedButton.icon(
+                  key: const ValueKey('device-remove'),
+                  onPressed: onRemove,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: theme.colorScheme.error,
+                  ),
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Remove from Amax…'),
+                ),
             ],
           ),
           const SizedBox(height: 12),
@@ -647,6 +1402,14 @@ class _DevicePanel extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// "3 Dec 2026, 14:05".
+  static String _when(DateTime t) {
+    final l = t.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${l.day} ${_months[l.month - 1]} ${l.year}, '
+        '${two(l.hour)}:${two(l.minute)}';
   }
 }
 

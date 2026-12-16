@@ -172,7 +172,14 @@ func (s *Server) exportClip(w http.ResponseWriter, r *http.Request) {
 	user := who(r)
 	cw := &clipWriter{w: w, rc: http.NewResponseController(w), sum: sha256.New(),
 		name: fmt.Sprintf("%s_%s.mp4", fileSafe(cam.Name, id), start.Local().Format("2006-01-02_15-04-05"))}
-	rep, err := s.Recordings.WriteClip(ctx, cw, path, from, end.Sub(from), recordings.ClipOptions{Format: "fmp4", MaxJoinGap: exportJoinGap})
+	opt := recordings.ClipOptions{Format: "fmp4", MaxJoinGap: exportJoinGap}
+	if partial {
+		// The time a disk that can't be read may hold is a hole the clip
+		// joins across, so the readable part after it is exported too
+		// (build step 7); the joined break is among the gaps.
+		opt.Holes = unavailableHoles(list.Unavailable, start, end)
+	}
+	rep, err := s.Recordings.WriteClip(ctx, cw, path, from, end.Sub(from), opt)
 	if !cw.started {
 		// Nothing was sent, so the answer can still say why.
 		switch {
@@ -412,6 +419,26 @@ func clipGaps(start, end time.Time, rep recordings.ClipReport) []store.ExportGap
 			continue
 		}
 		out = append(out, g)
+	}
+	return out
+}
+
+// unavailableHoles is the time each disk in us may hold, within start to
+// end: its known span, or all of it when that is not known.
+func unavailableHoles(us []recordings.Unavailable, start, end time.Time) []recordings.Gap {
+	var out []recordings.Gap
+	for _, u := range us {
+		from, to := start, end
+		if !u.From.IsZero() {
+			from = maxTime(from, u.From)
+		}
+		if !u.To.IsZero() {
+			// The newest segment it holds runs up to 10 minutes on.
+			to = minTime(to, u.To.Add(10*time.Minute))
+		}
+		if to.After(from) {
+			out = append(out, recordings.Gap{From: from, To: to})
+		}
 	}
 	return out
 }

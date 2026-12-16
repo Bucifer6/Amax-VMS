@@ -130,6 +130,19 @@ type DiskStatus struct {
 	// Group is the lowest id of the disks it shares its space with; 0
 	// when it shares it with none.
 	Group int64
+	// Retired: a folder recorded into before the folder in use changed,
+	// which takes no recordings until an admin lets it (see retired).
+	Retired bool
+	// Fixed: the service's -recordings argument names it.
+	Fixed bool
+	// FSType and Network are what its volume was found to be when it was
+	// added; AwaitAccess, that the server could not make or mark its
+	// folder then.
+	FSType      string
+	Network     bool
+	AwaitAccess bool
+	AddedAt     time.Time
+	AddedBy     string
 }
 
 // RecordingsBytes adds up the recordings the disk's last scan found.
@@ -183,6 +196,9 @@ type DisksConfig struct {
 	// -recordings argument, else the recordings-folder file's, else
 	// <data>/recordings.
 	InUse string
+	// Fixed is true when InUse is the service's -recordings argument: that
+	// disk can't be removed in the app, nor moved to another folder.
+	Fixed bool
 	// ServerID is this server's install id (store.InstallID); "" when it
 	// can't be read, and then no marker's server line is rewritten.
 	ServerID string
@@ -207,7 +223,12 @@ type DisksConfig struct {
 	// minutes, whose streams the planner moves only when it must; nil:
 	// none is.
 	Busy func() map[int64]bool
-	Log  *slog.Logger
+	// Changed is told of each change of a recording disk, for the
+	// storage.disks event (section 10.9): at most one per disk every 10
+	// seconds, and one for the streams each plan pass moved. Nil: nobody
+	// is.
+	Changed func(DiskChange)
+	Log     *slog.Logger
 }
 
 // Disks is the server's list of recording disks, with each disk's state
@@ -232,6 +253,7 @@ type Disks struct {
 	log      *slog.Logger
 	dataRec  string // <data>/recordings, absolute
 	inUse    string
+	fixed    bool
 	serverID string
 	minFree  uint64
 	fs       diskFS
@@ -262,6 +284,9 @@ type Disks struct {
 	scanMem map[int64]time.Time
 	// work is each disk's upkeep.
 	work map[int64]*diskWork
+	// paused counts, by disk, the shared-space tests that keep its guard
+	// and retention from starting (pauseUpkeep).
+	paused map[int64]int
 	// downTold is what the watchers were last told, and told whether they
 	// have been told anything.
 	watchers []func(since time.Time)
@@ -269,6 +294,21 @@ type Disks struct {
 	told     bool
 	// plan is the planner's (build step 6).
 	plan planState
+	// admin lets one admin change of the disk list run at a time.
+	admin sync.Mutex
+	// removing are the disks being removed: the plan pass leaves them out,
+	// so their streams move first.
+	removing map[int64]bool
+	// changed is DisksConfig.Changed; told is when each disk's last change
+	// was told, and held the change waiting for its 10 seconds.
+	changed func(DiskChange)
+	toldAt  map[int64]time.Time
+	held    map[int64]DiskChange
+	// spaceChecking are the disks added with a tool whose space is being
+	// checked now, and spaceTried when a check that could not run ended
+	// (checkToolSpace).
+	spaceChecking map[int64]bool
+	spaceTried    map[int64]time.Time
 }
 
 // diskWatch is what the probes found of one disk.
@@ -316,9 +356,11 @@ func NewDisks(ctx context.Context, c DisksConfig) (*Disks, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	d := &Disks{db: c.Store, log: log, serverID: c.ServerID, minFree: c.MinFree, fs: osDiskFS{}, now: time.Now,
+	d := &Disks{db: c.Store, log: log, serverID: c.ServerID, minFree: c.MinFree, fs: osDiskFS{}, now: time.Now, fixed: c.Fixed,
+		changed: c.Changed, removing: map[int64]bool{}, toldAt: map[int64]time.Time{}, held: map[int64]DiskChange{},
+		spaceChecking: map[int64]bool{}, spaceTried: map[int64]time.Time{},
 		policy: c.Retention, pruned: c.Pruned,
-		watch: map[int64]*diskWatch{}, scanMem: map[int64]time.Time{}, work: map[int64]*diskWork{},
+		watch: map[int64]*diskWatch{}, scanMem: map[int64]time.Time{}, work: map[int64]*diskWork{}, paused: map[int64]int{},
 		plan: newPlanState()}
 	d.plan.cameras, d.plan.busy = c.Cameras, c.Busy
 	if c.DataDir != "" {
@@ -634,14 +676,25 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 	}
 	var dropSaves []dropSave
 	changed := false
+	var tells []DiskChange
+	var accessGiven []int64
 	d.mu.Lock()
 	for i, j := range jobs {
 		if d.watch[j.id] != j.w {
 			continue // the disk left the list meanwhile
 		}
 		was := [3]any{j.w.state, j.w.reason, now.Before(j.w.unstableUntil)}
+		wasState, wasUnstable := j.w.state, now.Before(j.w.unstableUntil)
 		d.applyLocked(j.id, j.row, j.w, results[i], now)
 		changed = changed || was != [3]any{j.w.state, j.w.reason, now.Before(j.w.unstableUntil)}
+		if j.id != 0 {
+			if c := stateChange(wasState, j.w.state, wasUnstable, now.Before(j.w.unstableUntil)); c != "" {
+				tells = append(tells, d.changeLocked(j.row, c, now))
+			}
+			if j.row.AwaitAccess && j.w.state != "" && !bad(j.w.state) {
+				accessGiven = append(accessGiven, j.id)
+			}
+		}
 		if j.id != 0 && !j.w.offlineSince.Equal(j.w.savedOffline) {
 			var since *time.Time
 			if !j.w.offlineSince.IsZero() {
@@ -663,7 +716,11 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 	}
 	a, b := d.swapLocked()
 	down, tell, watchers := d.recordingsDownLocked()
+	spaceDue := d.toolSpaceDueLocked(now)
 	d.mu.Unlock()
+	for _, id := range spaceDue {
+		go d.checkToolSpace(ctx, id)
+	}
 
 	for _, s := range saves {
 		if err := d.db.SetDiskOffline(ctx, s.id, s.since); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -675,6 +732,19 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 			d.log.Warn("cannot save when a recording disk dropped out", "disk", s.id, "err", err)
 		}
 	}
+	for _, id := range accessGiven {
+		// The server may write to it now: it no longer waits for access.
+		no := false
+		if _, err := d.db.UpdateRecordingDisk(ctx, id, store.DiskPatch{AwaitAccess: &no}); err != nil && !errors.Is(err, store.ErrNotFound) {
+			d.log.Warn("cannot note that a recording disk no longer waits for access", "disk", id, "err", err)
+		} else if err == nil {
+			d.log.Info("the server can write to a recording disk now", "disk", id)
+		}
+	}
+	for _, c := range tells {
+		d.tell(c)
+	}
+	d.flushTold()
 	if tell {
 		for _, f := range watchers {
 			f(down)
@@ -692,6 +762,11 @@ func (d *Disks) probeOnce(ctx context.Context, only map[int64]bool) bool {
 	}
 	d.log.Warn("two recording disks changed places; their folders are swapped in the disk list",
 		"disk", a.Label, "now_at", b.Path, "other", b.Label, "other_now_at", a.Path)
+	d.mu.Lock()
+	ca, cb := d.changeLocked(a, ChangeSwapped, now), d.changeLocked(b, ChangeSwapped, now)
+	d.mu.Unlock()
+	d.tell(ca)
+	d.tell(cb)
 	return true
 }
 
@@ -870,6 +945,15 @@ func (d *Disks) OnRecordingsDown(f func(since time.Time)) {
 func (d *Disks) check(ctx context.Context, row store.RecordingDisk) probeResult {
 	dir := row.Path
 	data := d.dataRec != "" && store.SameDiskPath(dir, d.dataRec)
+	// A disk added in the app whose folder the server could not make or
+	// mark waits for access: a folder or marker missing means the server
+	// may not write there yet (an administrator gives it the folder, or
+	// its parent, with the grant's command), and once it may, the server
+	// makes and marks the folder itself.
+	wait := row.AwaitAccess
+	noAccess := func(why string) probeResult {
+		return probeResult{state: DiskNoAccess, reason: ReasonNoAccess, err: fmt.Errorf("the server can't write to %s: %s", dir, why)}
+	}
 	fi, err := d.fs.Lstat(dir)
 	if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 		if row.Origin == store.DiskApp || row.Origin == store.DiskTool {
@@ -884,6 +968,18 @@ func (d *Disks) check(ctx context.Context, row store.RecordingDisk) probeResult 
 		if err := d.fs.MkdirAll(dir); err != nil {
 			return failed(err)
 		}
+	case err != nil && wait && errors.Is(err, fs.ErrNotExist):
+		if _, perr := d.fs.Stat(filepath.Dir(dir)); perr != nil {
+			return failed(err) // its disk is not connected
+		}
+		// Make it once the server may: the access given since it was
+		// added may be to the parent folder.
+		if merr := d.fs.MkdirAll(dir); merr != nil {
+			if errors.Is(merr, fs.ErrPermission) {
+				return noAccess("the folder has not been made yet")
+			}
+			return failed(merr)
+		}
 	case err != nil:
 		return failed(err)
 	case !fi.IsDir():
@@ -896,7 +992,7 @@ func (d *Disks) check(ctx context.Context, row store.RecordingDisk) probeResult 
 	m, err := d.fs.ReadMarker(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		if !data {
+		if !data && !wait {
 			return probeResult{state: DiskOffline, reason: ReasonMissingMarker,
 				err: fmt.Errorf("the folder %s has no %s file", dir, RecordingsMarker)}
 		}
@@ -964,9 +1060,24 @@ func (d *Disks) check(ctx context.Context, row store.RecordingDisk) probeResult 
 		return r
 	}
 	if fill != nil && (fill.Server != m.Server || fill.Disk != m.Disk) {
-		d.fillMarker(ctx, row, dir, *fill, adopt)
+		if !d.fillMarker(ctx, row, dir, *fill, adopt) && wait {
+			return noAccess("its marker file can't be written")
+		}
 	}
 	return probeResult{state: DiskOK, space: space, spaceOK: true}
+}
+
+// retired reports whether a disk takes no recordings because it is a
+// folder recorded into before the folder in use changed (-recordings now
+// names another): a first, -recordings or setup disk other than the
+// folder in use, which no admin has let take recordings since. Such a
+// folder may be retired for good, on the system disk say, so its streams
+// move to the folder in use, as they recorded there before the planner.
+// An admin lets it take recordings again by choosing "Take new
+// recordings" (UpdateDisk with mode record), which checks it does not
+// share its space with another disk (SpaceChecked).
+func retired(r store.RecordingDisk, inUse bool) bool {
+	return !inUse && known(r) && r.SpaceChecked == nil
 }
 
 // known reports whether a disk's folder was one an earlier version may
@@ -977,23 +1088,32 @@ func known(row store.RecordingDisk) bool {
 	return row.ID == 0 || row.Origin == store.DiskFirst || row.Origin == store.DiskFlag || row.Origin == store.DiskSetup
 }
 
-// fillMarker writes m into the marker in dir. The server named in the
-// marker before, adopt (or ""), joins the servers whose recordings this
-// server took over first, so its id is never lost from both.
-func (d *Disks) fillMarker(ctx context.Context, row store.RecordingDisk, dir string, m Marker, adopt string) {
+// fillMarker writes m into the marker in dir, and reports whether it
+// did. The server named in the marker before, adopt (or ""), joins the
+// servers whose recordings this server took over first, so its id is
+// never lost from both.
+func (d *Disks) fillMarker(ctx context.Context, row store.RecordingDisk, dir string, m Marker, adopt string) bool {
 	if row.ID == 0 {
 		m.Disk = ""
 	}
 	if adopt != "" {
 		if err := d.db.AddAdoptedServer(ctx, adopt); err != nil {
 			d.log.Warn("cannot note the server whose recordings were taken over; the disk's marker file is left as it is", "dir", dir, "server", adopt, "err", err)
-			return
+			return false
 		}
 		d.log.Info("a recording disk's recordings from another server are taken over", "disk", row.Label, "dir", dir, "server", adopt)
+		if row.ID != 0 {
+			d.mu.Lock()
+			c := d.changeLocked(row, ChangeAdopted, d.now())
+			d.mu.Unlock()
+			d.tell(c)
+		}
 	}
 	if err := d.fs.WriteMarker(dir, m); err != nil {
 		d.log.Warn("cannot write the server's and the disk's ids into a recording disk's marker file; it is tried again", "dir", dir, "err", err)
+		return false
 	}
+	return true
 }
 
 // DiskStatuses lists every recording disk's status by id, and the
@@ -1033,6 +1153,11 @@ func (d *Disks) statusLocked(r store.RecordingDisk, w *diskWatch, now time.Time,
 	}
 	if r.SpaceGroup != nil {
 		s.Group = *r.SpaceGroup
+	}
+	if r.ID != 0 {
+		s.Retired = retired(r, inUse)
+		s.Fixed = d.fixed && inUse
+		s.FSType, s.Network, s.AwaitAccess, s.AddedAt, s.AddedBy = r.FSType, r.Network, r.AwaitAccess, r.AddedAt, r.AddedBy
 	}
 	if r.ID != 0 && d.planningLocked() {
 		s.Takes = d.planDiskLocked(r, w, inUse, now).takes()
@@ -1101,18 +1226,21 @@ func (w *diskWatch) forgetDrops(now time.Time) {
 //
 // A readable disk is searched when the stream records onto it, when its
 // last scan found the stream's recordings near the time asked, or when
-// it has not been scanned since the stream last moved (or not at all). Until the planner of build step 6 gives each stream a home of its
-// own, every stream records onto the disk in use, so that disk is always
-// searched.
+// it has not been scanned since the stream last moved (or not at all).
+// Without the planner (the folder in use is no recording disk), every
+// stream records onto the folder in use, so it is always searched.
 //
 // A disk that can't be read now is reported unavailable when it may hold
 // some of the stream's recordings in the time asked, by the same rules,
 // with the time its last scan found there. A disk that has never been
-// scanned is not known to hold anything: one that has not been readable
-// since the scans began (build step 5) may be gone for good, such as a
-// folder used before -recordings changed, since unplugged or wiped, and
-// until build step 7 nobody can remove it, so every export would be
-// refused for it. The disk in use, listed or not, is reported whenever it
+// scanned is not known to hold anything, and is left out (build step 7):
+// one that has not been readable since the scans began (build step 5)
+// may be gone for good, such as a folder used before -recordings changed,
+// since unplugged or wiped, and every export would be refused for it
+// until an admin removes it. Only when it is the stream's preferred disk,
+// which the stream left (so it recorded there and moved away when the
+// disk failed, before its first scan), is it reported, up to that move.
+// The disk in use, listed or not, is reported whenever it
 // can't be read and may hold some of the time asked, as the one
 // recordings folder was before recording disks: from the oldest recording
 // its last scan found, or, when that scan found none of the stream's,
@@ -1162,7 +1290,17 @@ func (d *Disks) Lookup(_ context.Context, path string, from, to time.Time) (reco
 		}
 		u := recordings.Unavailable{DiskID: r.ID}
 		switch {
-		case last.IsZero() || !near && !stale:
+		case last.IsZero():
+			// Never scanned: nothing says it holds the stream's video,
+			// unless the stream recorded onto it and left it because it
+			// failed (its preferred disk), before its first scan. Then it
+			// holds what was recorded up to that move. An old folder gone
+			// for good is left out, until an admin removes it.
+			if !homed || moved.PreferredID != r.ID || moved.DiskID == r.ID || !from.IsZero() && from.After(moved.Since) {
+				continue
+			}
+			u.To = moved.Since
+		case !near && !stale:
 			continue
 		case has:
 			u.From, u.To = p.Oldest, p.Newest

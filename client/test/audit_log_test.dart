@@ -553,7 +553,7 @@ void main() {
   });
 
   group('Server settings', () {
-    testWidgets('show the Audit log where the server keeps one', (
+    testWidgets('show the audit log under Logs where the server keeps one', (
       tester,
     ) async {
       setSize(tester, const Size(1300, 900));
@@ -564,7 +564,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(Tab, 'Audit log'), findsNothing);
+      expect(find.widgetWithText(Tab, 'Logs'), findsNothing);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -576,8 +576,8 @@ void main() {
         find.text('Who signed in, what they changed and what they watched'),
         findsOneWidget,
       );
-      await tester.ensureVisible(find.widgetWithText(Tab, 'Audit log'));
-      await tester.tap(find.widgetWithText(Tab, 'Audit log'));
+      await tester.ensureVisible(find.widgetWithText(Tab, 'Logs'));
+      await tester.tap(find.widgetWithText(Tab, 'Logs'));
       await tester.pumpAndSettle();
       expect(find.byType(AuditLogTab), findsOneWidget);
       expect(find.textContaining('entry 20'), findsOneWidget);
@@ -611,7 +611,7 @@ void main() {
       expect(find.byType(AuditLogTab), findsNothing);
       expect(find.byKey(const ValueKey('history-retention')), findsOneWidget);
       expect(
-        find.text('The audit log has its own setting on the Audit log tab.'),
+        find.text('The audit log has its own setting, under Logs.'),
         findsOneWidget,
       );
       await tester.tap(find.widgetWithText(TextButton, 'Open Audit log'));

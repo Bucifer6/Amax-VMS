@@ -1053,3 +1053,69 @@ func TestSaveStreamHomes(t *testing.T) {
 		t.Errorf("a refused save changed something: %+v", homes)
 	}
 }
+
+// A disk added in the app is listed with its audit entry, and the server
+// named in its folder's marker is taken over in the same step; one that
+// waits for access says so until the server can write to it.
+func TestAddAppDisk(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	d := RecordingDisk{Path: diskDir(t, "a"), Origin: DiskApp, FSType: "ext4", AwaitAccess: true}
+	if err := s.AddAppDisk(ctx, &d, "9999888877776666", "sam", "10.0.0.9"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RecordingDisk(ctx, d.ID)
+	if err != nil || !got.AwaitAccess || got.AddedBy != "sam" || got.FSType != "ext4" || got.Label != "Disk 1" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if ids, _ := s.AdoptedServers(ctx); len(ids) != 1 || ids[0] != "9999888877776666" {
+		t.Errorf("adopted %v", ids)
+	}
+	log, _ := s.AuditLog(ctx, 10)
+	if len(log) != 2 || log[1].Action != "recording_disk.add" || log[1].Target != "Disk 1 at "+d.Path || log[0].Action != "recording_disk.adopt" || log[0].IP != "10.0.0.9" {
+		t.Errorf("audit %+v", log)
+	}
+	no := false
+	if got, err := s.UpdateRecordingDisk(ctx, d.ID, DiskPatch{AwaitAccess: &no}); err != nil || got.AwaitAccess {
+		t.Errorf("no longer waiting: %+v, %v", got, err)
+	}
+	flag := RecordingDisk{Path: diskDir(t, "b"), Origin: DiskFlag}
+	if err := s.AddAppDisk(ctx, &flag, "", "sam", ""); !errors.Is(err, ErrBadDisk) {
+		t.Errorf("origin flag: %v", err)
+	}
+	again := RecordingDisk{Path: d.Path, Origin: DiskApp}
+	if err := s.AddAppDisk(ctx, &again, "", "sam", ""); !errors.Is(err, ErrDiskTaken) {
+		t.Errorf("the same folder: %v", err)
+	}
+	if log, _ := s.AuditLog(ctx, 10); len(log) != 2 {
+		t.Errorf("a refused add is audited: %+v", log)
+	}
+}
+
+// The incidents that keep video through bookmarks.
+func TestIncidentsOfBookmarks(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	b1 := Bookmark{CameraID: 1, Start: at, Note: "gate"}
+	b2 := Bookmark{CameraID: 2, Start: at, Note: "door"}
+	for _, b := range []*Bookmark{&b1, &b2} {
+		if err := s.AddBookmark(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := Incident{Title: "Break-in", Priority: 2, Owner: "sam", CreatedBy: "sam"}
+	if _, err := s.CreateIncident(ctx, &in, []IncidentItem{{Type: IncidentBookmark, RefID: b1.ID, AddedBy: "sam"}}, at); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.IncidentsOfBookmarks(ctx, []int64{b1.ID, b2.ID})
+	if err != nil || len(got) != 1 || got[0].ID != in.ID || got[0].Title != "Break-in" || got[0].Status != IncidentOpen {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if got, err := s.IncidentsOfBookmarks(ctx, []int64{b2.ID}); err != nil || len(got) != 0 {
+		t.Errorf("bookmark in none: %+v, %v", got, err)
+	}
+	if got, err := s.IncidentsOfBookmarks(ctx, nil); err != nil || got != nil {
+		t.Errorf("none asked: %+v, %v", got, err)
+	}
+}
