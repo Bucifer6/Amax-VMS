@@ -98,11 +98,28 @@ class Camera {
     this.videoEncryption = '',
     this.plainVideo = false,
     this.site = '',
+    this.turn = 0,
+    this.serverTurns = true,
   });
 
   /// The server the camera is on, by the name the user gave it, when the
   /// app is signed in to several; empty with one server.
   final String site;
+
+  /// How far the apps turn the camera's picture, clockwise: 0, 90, 180 or
+  /// 270, for a camera that can't turn it itself. Recordings and exported
+  /// clips stay as the camera sends them.
+  final int turn;
+
+  /// False when the camera's server can't turn pictures in the apps: one
+  /// from 0.19.1 or before, which sends no `turn` with its cameras.
+  final bool serverTurns;
+
+  /// [j] as a turn the apps can show: 0, 90, 180 or 270, else 0.
+  static int turnOf(Object? j) {
+    final t = j is num && j == j.roundToDouble() ? j.toInt() : 0;
+    return const {0, 90, 180, 270}.contains(t) ? t : 0;
+  }
 
   /// The same camera under another [id] and [site], as the app shows
   /// cameras from several servers side by side.
@@ -117,6 +134,9 @@ class Camera {
     location: location,
     recordingOff: recordingOff,
     mainStreamOnly: mainStreamOnly,
+    recordMode: recordMode,
+    preEventSeconds: preEventSeconds,
+    postEventSeconds: postEventSeconds,
     retentionDays: retentionDays,
     keepAllDays: keepAllDays,
     recordSchedule: recordSchedule,
@@ -130,6 +150,8 @@ class Camera {
     controlEncryption: controlEncryption,
     videoEncryption: videoEncryption,
     plainVideo: plainVideo,
+    turn: turn,
+    serverTurns: serverTurns,
   );
 
   /// How the server controls the camera: "https", "http", or "" when the
@@ -214,6 +236,8 @@ class Camera {
     controlEncryption: (j['encryption'] as Map?)?['control'] as String? ?? '',
     videoEncryption: (j['encryption'] as Map?)?['video'] as String? ?? '',
     plainVideo: j['plain_video'] as bool? ?? false,
+    turn: turnOf(j['turn']),
+    serverTurns: j.containsKey('turn'),
     privacy: j['privacy'] is Map
         ? Privacy.fromJson((j['privacy'] as Map).cast<String, dynamic>())
         : null,
@@ -690,9 +714,17 @@ class MediaInfo {
     this.streams = const [],
     this.objectDetection = false,
     this.iceServers = const [],
+    this.timeZone = '',
+    this.posixTz = '',
   });
 
   final bool available;
+
+  /// The server's time zone, such as "Europe/London", and its POSIX TZ
+  /// rule ("GMT0BST,M3.5.0/1,M10.5.0"), so recorded times read as the
+  /// server's clock did. Empty from servers up to 0.19.1, and then the
+  /// app reads them in this device's time.
+  final String timeZone, posixTz;
 
   /// STUN servers, such as stun:relay.example.com:3478, that help live
   /// video go peer to peer from outside the site.
@@ -761,6 +793,8 @@ class MediaInfo {
         streams: streams,
         objectDetection: objectDetection,
         iceServers: iceServers,
+        timeZone: timeZone,
+        posixTz: posixTz,
       );
 
   StreamPath? _pick(int cameraId, List<String> roles) {
@@ -779,6 +813,8 @@ class MediaInfo {
     rtspsPort: (j['rtsps_port'] as num?)?.toInt() ?? 8322,
     retentionDays: (j['retention_days'] as num?)?.toInt() ?? 0,
     objectDetection: j['object_detection'] as bool? ?? false,
+    timeZone: j['time_zone'] is String ? j['time_zone'] as String : '',
+    posixTz: j['posix_tz'] is String ? j['posix_tz'] as String : '',
     iceServers: [
       for (final u in (j['ice_servers'] as List? ?? const [])) u as String,
     ],
@@ -979,10 +1015,20 @@ class Alarm {
     this.history = const [],
     this.lifecycle = false,
     this.startedText = '',
+    this.hasPicture = false,
+    this.autoAcknowledged = false,
   });
 
   final int id;
   final int cameraId;
+
+  /// Whether the server kept a picture of the camera's view from when it
+  /// started (GET /api/v1/alarms/{id}/picture). Older servers keep none.
+  final bool hasPicture;
+
+  /// Whether the server acknowledged it as it started, as the alarm
+  /// settings ask for its kind; [ackedBy] then says "Automatic".
+  final bool autoAcknowledged;
 
   /// motion, tamper or input.
   final String kind;
@@ -1107,6 +1153,8 @@ class Alarm {
     forwardedTo: forwardedTo,
     history: history,
     lifecycle: lifecycle,
+    hasPicture: hasPicture,
+    autoAcknowledged: autoAcknowledged,
   );
 
   Alarm copyWith({
@@ -1129,6 +1177,8 @@ class Alarm {
     String? forwardedTo,
     List<AlarmNote>? history,
     bool? lifecycle,
+    bool? hasPicture,
+    bool? autoAcknowledged,
   }) => Alarm(
     id: id,
     cameraId: cameraId,
@@ -1155,6 +1205,8 @@ class Alarm {
     forwardedTo: forwardedTo ?? this.forwardedTo,
     history: history ?? this.history,
     lifecycle: lifecycle ?? this.lifecycle,
+    hasPicture: hasPicture ?? this.hasPicture,
+    autoAcknowledged: autoAcknowledged ?? this.autoAcknowledged,
   );
 
   /// This alarm's live state with the notes, history and plan of [detail],
@@ -1212,6 +1264,9 @@ class Alarm {
     history: _entries(j['history']),
     // Servers from 0.19 always send both; older ones neither.
     lifecycle: j['state'] is String || j['priority'] is num,
+    // Older servers send neither: no picture, acknowledged by a person.
+    hasPicture: j['has_picture'] == true,
+    autoAcknowledged: j['auto_acknowledged'] == true,
   );
 }
 
@@ -1286,6 +1341,26 @@ enum AlarmState {
 
   const AlarmState(this.wire, this.label);
   final String wire, label;
+}
+
+/// Who has an alarm, as the Alarms page filters by it: the user (who
+/// took it, or had it forwarded to them), someone else, or nobody.
+/// [wire] is the server's `claimed` filter, which older servers ignore.
+enum AlarmClaim {
+  mine('me'),
+  others('others'),
+  nobody('none');
+
+  const AlarmClaim(this.wire);
+  final String wire;
+
+  /// Who has [a], for the user [username]. Forwarding an alarm claims it
+  /// for the one it went to; usernames match whatever their case.
+  static AlarmClaim of(Alarm a, String username) {
+    final by = a.claimedBy.toLowerCase();
+    if (by.isEmpty) return AlarmClaim.nobody;
+    return by == username.toLowerCase() ? AlarmClaim.mine : AlarmClaim.others;
+  }
 }
 
 /// One step in an alarm's handling, or something an operator wrote
@@ -1364,10 +1439,24 @@ class AlarmSettings {
     this.escalation = defaultEscalation,
     this.defaultPriorities = const {},
     this.fallbackPriority = 2,
+    this.autoAcknowledge = const {},
+    this.canAutoAcknowledge = false,
   });
 
   /// The admin's own priority for some kinds, 1 to 4.
   final Map<String, int> priorities;
+
+  /// Kinds the server acknowledges as soon as they start: they are still
+  /// logged and listed, but never wait or escalate. Only kinds that need
+  /// acknowledging (not [activityKinds]).
+  final Set<String> autoAcknowledge;
+
+  /// Whether the server can acknowledge kinds automatically: it sent
+  /// auto_acknowledge. Older servers can't.
+  final bool canAutoAcknowledge;
+
+  /// The most kinds the server acknowledges automatically.
+  static const maxAutoAcknowledge = 100;
 
   /// The outcomes, in the order operators see them.
   final List<Disposition> dispositions;
@@ -1445,6 +1534,20 @@ class AlarmSettings {
             'critical.';
       }
     }
+    if (autoAcknowledge.length > maxAutoAcknowledge) {
+      return 'Acknowledge at most $maxAutoAcknowledge kinds automatically.';
+    }
+    for (final k in autoAcknowledge) {
+      if (isActivityKind(k)) {
+        final words = k.replaceAll('_', ' ');
+        return '${words[0].toUpperCase()}${words.substring(1)} needs no '
+            'acknowledging, so it can\'t be acknowledged automatically.';
+      }
+      if (k.trim().isEmpty || k.length > 64) {
+        return 'A kind to acknowledge automatically needs 1 to 64 '
+            'characters.';
+      }
+    }
     return null;
   }
 
@@ -1456,6 +1559,7 @@ class AlarmSettings {
     List<Disposition>? dispositions,
     bool? requireDisposition,
     Map<int, int>? escalation,
+    Set<String>? autoAcknowledge,
   }) => AlarmSettings(
     priorities: priorities ?? this.priorities,
     dispositions: dispositions ?? this.dispositions,
@@ -1463,6 +1567,8 @@ class AlarmSettings {
     escalation: escalation ?? this.escalation,
     defaultPriorities: defaultPriorities,
     fallbackPriority: fallbackPriority,
+    autoAcknowledge: autoAcknowledge ?? this.autoAcknowledge,
+    canAutoAcknowledge: canAutoAcknowledge,
   );
 
   static Map<String, int> _priorities(Object? v) => {
@@ -1501,6 +1607,12 @@ class AlarmSettings {
         final num n when n >= 1 && n <= 4 => n.toInt(),
         _ => 2,
       },
+      autoAcknowledge: {
+        if (j['auto_acknowledge'] is List)
+          for (final k in j['auto_acknowledge'] as List)
+            if (k is String && k.trim().isNotEmpty) k.trim().toLowerCase(),
+      },
+      canAutoAcknowledge: j['auto_acknowledge'] is List,
     );
   }
 
@@ -1511,6 +1623,10 @@ class AlarmSettings {
     ],
     'require_disposition': requireDisposition,
     'escalation': {for (final e in escalation.entries) '${e.key}': e.value},
+    // Sent to servers that have it, which empty the list when it is left
+    // out; older servers get what they always did.
+    if (canAutoAcknowledge || autoAcknowledge.isNotEmpty)
+      'auto_acknowledge': autoAcknowledge.toList()..sort(),
   };
 
   @override
@@ -1519,7 +1635,9 @@ class AlarmSettings {
       other.requireDisposition == requireDisposition &&
       _sameMap(other.priorities, priorities) &&
       _sameMap(other.escalation, escalation) &&
-      _sameList(other.dispositions, dispositions);
+      _sameList(other.dispositions, dispositions) &&
+      other.autoAcknowledge.length == autoAcknowledge.length &&
+      other.autoAcknowledge.containsAll(autoAcknowledge);
 
   @override
   int get hashCode =>
@@ -3690,6 +3808,8 @@ class CameraLens {
     this.degree = 0,
     this.rotateModes = const [],
     this.degrees = const [],
+    this.rotateReboot = false,
+    this.rotateProblem = '',
     this.irLamp = const [],
   });
 
@@ -3706,26 +3826,77 @@ class CameraLens {
   final List<String> rotateModes;
   final List<int> degrees;
 
+  /// True when the camera restarts to turn its picture.
+  final bool rotateReboot;
+
+  /// Why the camera's own rotation is not offered, in a sentence; empty
+  /// when it is.
+  final String rotateProblem;
+
+  /// [rotateProblem] for a camera whose settings could not be read.
+  static const unreadable = 'Could not read the camera\'s rotation.';
+
   /// IR lamp states it can be set to: On, Off, Auto.
   final List<String> irLamp;
 
   bool get canFocus => focusMove.isNotEmpty || focusAuto;
-  bool get canRotate => rotateModes.contains('ON') && degrees.isNotEmpty;
 
-  /// How far the picture is turned now, 0 when not.
-  int get turned => rotate == 'ON' ? degree : 0;
+  /// True when the camera can turn its own picture.
+  bool get canRotate => rotateModes.contains('ON');
+
+  /// True when the camera can choose how to turn its picture itself.
+  bool get canRotateAuto => rotateModes.contains('AUTO');
+
+  /// True when the camera offers any rotation of its own: turned by an
+  /// angle, or as it chooses.
+  bool get offersRotation => canRotate || canRotateAuto;
+
+  /// The angles the camera turns its picture by, from 1 to 359. ONVIF
+  /// says ON without a list of angles means half way round, so that is
+  /// 180 (the server says so too; this is in case one doesn't).
+  List<int> get rotateDegrees {
+    final list = {
+      for (final d in degrees)
+        if (d > 0 && d < 360) d,
+    }.toList()..sort();
+    return list.isEmpty && canRotate ? const [180] : list;
+  }
+
+  /// How far the picture is turned now, 0 when not. ON without an angle
+  /// is 180, as ONVIF has it.
+  int get turned => rotate != 'ON'
+      ? 0
+      : degree > 0 && degree < 360
+      ? degree
+      : 180;
+
+  /// The same, turned [rotate] (OFF, ON or AUTO) by [degree].
+  CameraLens rotated(String rotate, int degree) => CameraLens(
+    focusMove: focusMove,
+    focusAuto: focusAuto,
+    rotate: rotate,
+    degree: degree,
+    rotateModes: rotateModes,
+    degrees: degrees,
+    rotateReboot: rotateReboot,
+    rotateProblem: rotateProblem,
+    irLamp: irLamp,
+  );
 
   factory CameraLens.fromJson(Map<String, dynamic> j) => CameraLens(
     focusMove: j['focus_move'] as String? ?? '',
     focusAuto: j['focus_auto'] as bool? ?? false,
-    rotate: j['rotate'] as String? ?? '',
+    rotate: (j['rotate'] as String? ?? '').toUpperCase(),
     degree: (j['degree'] as num?)?.toInt() ?? 0,
     rotateModes: [
-      for (final s in (j['rotate_modes'] as List? ?? const [])) s as String,
+      for (final s in (j['rotate_modes'] as List? ?? const []))
+        (s as String).toUpperCase(),
     ],
     degrees: [
       for (final d in (j['degrees'] as List? ?? const [])) (d as num).toInt(),
     ],
+    rotateReboot: j['rotate_reboot'] as bool? ?? false,
+    rotateProblem: j['rotate_problem'] as String? ?? '',
     irLamp: [for (final s in (j['ir_lamp'] as List? ?? const [])) s as String],
   );
 }
@@ -3811,6 +3982,17 @@ class CameraDeviceSettings {
   final List<StreamSettings> streams;
   final String streamsError;
 
+  /// The same settings with [lens] in place of the camera's.
+  CameraDeviceSettings withLens(CameraLens lens) => CameraDeviceSettings(
+    webPage: webPage,
+    picture: picture,
+    pictureOptions: pictureOptions,
+    pictureError: pictureError,
+    streams: streams,
+    streamsError: streamsError,
+    lens: lens,
+  );
+
   factory CameraDeviceSettings.fromJson(Map<String, dynamic> j) =>
       CameraDeviceSettings(
         webPage: j['web_page'] as String? ?? '',
@@ -3830,9 +4012,11 @@ class CameraDeviceSettings {
             StreamSettings.fromJson((s as Map).cast<String, dynamic>()),
         ],
         streamsError: j['streams_error'] as String? ?? '',
+        // The server leaves the lens out when it could not read it at
+        // all, such as when the camera can't be reached.
         lens: j['lens'] is Map
             ? CameraLens.fromJson((j['lens'] as Map).cast<String, dynamic>())
-            : const CameraLens(),
+            : const CameraLens(rotateProblem: CameraLens.unreadable),
       );
 }
 

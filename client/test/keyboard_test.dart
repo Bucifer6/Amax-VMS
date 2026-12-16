@@ -364,7 +364,7 @@ void main() {
       expect(views.selectedCell, 0, reason: 'there is no tile 9');
       expect(find.text('Tile 1  ·  Front'), findsOneWidget);
 
-      // R plays the tile's recordings; Enter opens it full size.
+      // R plays the tile's recordings; Enter opens its camera page.
       await press(tester, LogicalKeyboardKey.keyR);
       expect(played, 'cam1_hi@null');
       await press(tester, LogicalKeyboardKey.enter);

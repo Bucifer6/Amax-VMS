@@ -136,7 +136,7 @@ func (s *Server) raiseAlarm(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "raise alarm", err)
 		return
 	}
-	s.publish("alarm.started", id, alarmData(al, map[string]any{"source": source, "by": by}))
+	s.announceStart(al, at, alarmData(al, map[string]any{"source": source, "by": by}))
 	ended, done, err := s.Store.EndAlarm(r.Context(), id, ManualAlarmKind, source, at)
 	if err != nil {
 		s.internalError(w, "raise alarm", err)

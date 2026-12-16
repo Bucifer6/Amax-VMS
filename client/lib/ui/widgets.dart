@@ -14,7 +14,8 @@ import '../state/board.dart';
 import 'theme.dart';
 
 /// Builds the video for a camera stream; the app uses a WebRTC player.
-/// [full] is true in the full-screen view.
+/// [full] is true where the whole picture shows rather than fill the
+/// space: on the camera page, and in a live tile enlarged over its view.
 typedef VideoBuilder = Widget Function(
   BuildContext context,
   StreamPath stream,
@@ -28,6 +29,10 @@ typedef RecordingsOpener = void Function(
   StreamPath stream, {
   DateTime? at,
 });
+
+/// Opens a camera's recording at [at] in the selected Live tile (see
+/// [VmsActions.openInTile]).
+typedef OpenInTile = void Function(Camera camera, DateTime at);
 
 /// What screens can ask the app to do. A null entry hides that action.
 class VmsActions {
@@ -45,7 +50,50 @@ class VmsActions {
     this.recordTemplates,
     this.webPage,
     this.missingText,
+    this.clipPlayer,
+    this.exportClip,
+    this.savePicture,
+    this.openInTile,
   });
+
+  /// Puts a camera in the selected Live tile, in Recordings mode, at
+  /// exactly the moment given, with the timeline showing a minute. Null
+  /// where there are no tiles to open in (a phone, a narrow window),
+  /// which hides "Open in tile".
+  final OpenInTile? openInTile;
+
+  /// Saves the picture a live tile shows of a camera: the [frame] on
+  /// screen, else a snapshot, stamped and with privacy zones covered;
+  /// null hides "Save picture".
+  final Future<void> Function(
+    BuildContext context,
+    Camera camera,
+    Future<Uint8List?> Function() frame,
+  )?
+  savePicture;
+
+  /// Plays a camera's recording from [from] for [length], once, turned
+  /// and with privacy zones covered as its live video is; null shows a
+  /// placeholder, as in tests.
+  final Widget Function(
+    Camera camera,
+    StreamPath stream,
+    DateTime from,
+    Duration length,
+  )?
+  clipPlayer;
+
+  /// Saves a camera's recording from [from] to [to] as a file, showing how
+  /// far it has got and its SHA-256, as Export clip in recordings does.
+  /// Offered to operators and admins.
+  final Future<void> Function(
+    BuildContext context,
+    Camera camera,
+    StreamPath stream,
+    DateTime from,
+    DateTime to,
+  )?
+  exportClip;
 
   /// Why a tile's camera can't be shown, when the app knows, such as its
   /// server not being signed in to; null says only that it isn't there.
@@ -172,35 +220,130 @@ class StateLabel extends StatelessWidget {
   }
 }
 
-/// The small "Rec" mark shown while a camera records.
-class RecordingMark extends StatelessWidget {
-  const RecordingMark({super.key, this.onVideo = false});
+/// The words for each [VideoState], beside its dot.
+String videoStateLabel(VideoState s) => switch (s) {
+  VideoState.motion => 'Motion',
+  VideoState.recording => 'Recording',
+  VideoState.standby => 'Standby',
+  VideoState.notRecording => 'Not recording',
+};
 
-  /// True when drawn over video, so it uses light text.
+/// The recording dot: what a camera's video is doing (see [VideoState]),
+/// as the recordings timeline colours it. Each state has its own shape
+/// too, so colour is never all there is: a red dot in a ring for motion,
+/// a blue dot for recording, an empty ring on standby, and a grey stop
+/// when not recording. [word] shows its name beside it; without, the
+/// name is in the tooltip. Screen readers hear "Car park: Motion".
+class RecordingDot extends StatelessWidget {
+  const RecordingDot(
+    this.tile, {
+    super.key,
+    this.onVideo = false,
+    this.word = true,
+    this.sayName = true,
+  });
+
+  final CameraTile tile;
+
+  /// True when drawn over video, so it uses light colours and words.
   final bool onVideo;
 
+  /// Shows the state's name beside the dot.
+  final bool word;
+
+  /// Screen readers hear the camera's name first, where nothing near
+  /// says it.
+  final bool sayName;
+
+  /// Live tiles at least this wide show the word beside the dot.
+  static const wordFrom = 260.0;
+
+  /// The dot's size.
+  static const size = 14.0;
+
+  /// The gap between the dot and its word.
+  static const gap = 4.0;
+
+  static IconData icon(VideoState s) => switch (s) {
+    VideoState.motion => Icons.radio_button_checked,
+    VideoState.recording => Icons.fiber_manual_record,
+    VideoState.standby => Icons.radio_button_unchecked,
+    VideoState.notRecording => Icons.stop_circle_outlined,
+  };
+
+  /// What standby means for [tile]'s camera; null in other states.
+  static String? hint(CameraTile tile) => tile.videoState != VideoState.standby
+      ? null
+      : tile.camera.recordMode == RecordMode.detections
+      ? 'Records when something is detected'
+      : 'Records when there is motion';
+
+  /// The dot's colour: motion and recording as on the timeline.
+  static Color colour(
+    BuildContext context,
+    VideoState s, {
+    bool onVideo = false,
+  }) {
+    final theme = Theme.of(context);
+    // Video is dark in every theme.
+    final colors = onVideo && theme.brightness != Brightness.dark
+        ? StateColors.video
+        : StateColors.read(context);
+    return switch (s) {
+      VideoState.motion => colors.motionVideo,
+      VideoState.recording => colors.recordedVideo,
+      VideoState.standby =>
+        onVideo ? VideoColors.text : theme.colorScheme.onSurface,
+      VideoState.notRecording =>
+        onVideo ? Colors.white60 : theme.colorScheme.onSurfaceVariant,
+    };
+  }
+
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: 'Recording',
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          Icons.fiber_manual_record,
-          size: 12,
-          color: StateColors.read(context).recording,
+  Widget build(BuildContext context) {
+    final state = tile.videoState;
+    if (state == null) return const SizedBox.shrink();
+    final label = videoStateLabel(state);
+    final hint = RecordingDot.hint(tile);
+    final said = [
+      sayName ? '${tile.name}: $label' : label,
+      ?hint?.toLowerCase(),
+    ].join(', ');
+    final dot = Icon(
+      icon(state),
+      size: size,
+      color: colour(context, state, onVideo: onVideo),
+    );
+    final Widget shown = word
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              dot,
+              const SizedBox(width: gap),
+              Text(
+                label,
+                maxLines: 1,
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: onVideo ? VideoColors.text : null),
+              ),
+            ],
+          )
+        : dot;
+    final tip = word ? hint : [label, ?hint?.toLowerCase()].join(': ');
+    final marked = Semantics(
+      container: true,
+      label: said,
+      child: ExcludeSemantics(
+        child: KeyedSubtree(
+          key: ValueKey('recording-dot-${state.name}'),
+          child: shown,
         ),
-        const SizedBox(width: 4),
-        ExcludeSemantics(
-          child: Text(
-            'Rec',
-            style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: onVideo ? Colors.white : null),
-          ),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+    if (tip == null) return marked;
+    // Said once, as its own item, rather than run into the tile's name.
+    return Tooltip(message: tip, excludeFromSemantics: true, child: marked);
+  }
 }
 
 /// Whether a tile's buttons show: while the pointer is over the tile, or
@@ -311,6 +454,76 @@ class VideoTile extends StatefulWidget {
   /// Actions for this tile, shown while the pointer is over it.
   final Widget? menu;
 
+  /// How wide the bar over [tile]'s picture is without its name and
+  /// [menu], at the text size in use, on a tile [tileWidth] wide: the
+  /// margin before the name, the recording dot (with its word on a wide
+  /// tile), and its state while it needs attention. Lets a tile leave a
+  /// button out of [menu] where the bar has no room.
+  static double barWithoutName(
+    BuildContext context,
+    CameraTile tile, {
+    double tileWidth = double.infinity,
+  }) => _bar(context, tile, word: dotWord(context, tile, tileWidth));
+
+  /// Whether the recording dot on [tile]'s bar, [tileWidth] wide, shows
+  /// its word: on tiles [RecordingDot.wordFrom] wide or more, where it
+  /// leaves room for a short name and the tile menu at the text size in
+  /// use. Elsewhere the word is in its tooltip.
+  static bool dotWord(BuildContext context, CameraTile tile, double tileWidth) {
+    if (tile.videoState == null || tileWidth < RecordingDot.wordFrom) {
+      return false;
+    }
+    final name = MediaQuery.textScalerOf(context).scale(48);
+    return _bar(context, tile, word: true) + name + kMinInteractiveDimension <=
+        tileWidth;
+  }
+
+  static double _bar(
+    BuildContext context,
+    CameraTile tile, {
+    required bool word,
+  }) {
+    var style = DefaultTextStyle.of(context).style
+        .merge(Theme.of(context).textTheme.labelSmall);
+    if (MediaQuery.boldTextOf(context)) {
+      style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
+    }
+    final scaler = MediaQuery.textScalerOf(context);
+    double words(String text) {
+      final p = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      final width = p.width;
+      p.dispose();
+      return width;
+    }
+
+    var width = 8.0;
+    // A dot, on a wide tile a gap and the word, and a gap, as
+    // RecordingDot draws them.
+    final state = tile.videoState;
+    if (state != null) {
+      width += RecordingDot.size + 8;
+      if (word) width += RecordingDot.gap + words(videoStateLabel(state));
+    }
+    // An icon, a gap, the words and a gap, as _OverlayState draws them.
+    if (_saysAttention(tile, word: word)) {
+      width += 16 + 4 + words(_OverlayState.label(tile)) + 8;
+    }
+    return width;
+  }
+
+  /// Whether the bar names [tile]'s state as well: while it needs
+  /// attention, unless the recording dot already says "Motion".
+  static bool _saysAttention(CameraTile tile, {required bool word}) =>
+      tile.attention != Attention.normal &&
+      !(word &&
+          tile.attention == Attention.motion &&
+          tile.videoState == VideoState.motion);
+
   @override
   State<VideoTile> createState() => _VideoTileState();
 }
@@ -398,6 +611,8 @@ class _VideoTileState extends State<VideoTile> {
                 const MediaStoppedNote()
               else if (tile.online != false && video != null)
                 video
+              else if (tile.online == false && tile.offlineSince != null)
+                _OfflineSince(tile.offlineSince!)
               else
                 Center(
                   child: Icon(
@@ -411,36 +626,46 @@ class _VideoTileState extends State<VideoTile> {
                   left: 0,
                   right: 0,
                   top: 0,
-                  child: DecoratedBox(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [VideoColors.scrim, Colors.transparent],
-                      ),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 4, 0, 16),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              tile.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelLarge
-                                  ?.copyWith(color: Colors.white),
-                            ),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final word = VideoTile.dotWord(
+                        context,
+                        tile,
+                        box.maxWidth,
+                      );
+                      return DecoratedBox(
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [VideoColors.scrim, Colors.transparent],
                           ),
-                          if (tile.recording) ...[
-                            const RecordingMark(onVideo: true),
-                            const SizedBox(width: 8),
-                          ],
-                          if (a != Attention.normal) _OverlayState(tile),
-                          if (menu != null) HoverOnly(child: menu),
-                        ],
-                      ),
-                    ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 4, 0, 16),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  tile.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelLarge
+                                      ?.copyWith(color: Colors.white),
+                                ),
+                              ),
+                              if (tile.videoState != null) ...[
+                                RecordingDot(tile, onVideo: true, word: word),
+                                const SizedBox(width: 8),
+                              ],
+                              if (VideoTile._saysAttention(tile, word: word))
+                                _OverlayState(tile),
+                              if (menu != null) HoverOnly(child: menu),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
             ],
@@ -449,6 +674,37 @@ class _VideoTileState extends State<VideoTile> {
       ),
     );
   }
+}
+
+/// An offline camera's tile: the offline icon, and under it since when,
+/// as "Offline since 14:02" (with the day when it was not today).
+class _OfflineSince extends StatelessWidget {
+  const _OfflineSince(this.since);
+
+  final DateTime since;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 28),
+    child: Center(
+      // A tile too low for the words shrinks them rather than cut them.
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.videocam_off, color: Colors.white38, size: 40),
+            const SizedBox(height: 4),
+            Text(
+              'Offline since ${formatWhen(context, since)}',
+              style: Theme.of(context).textTheme.labelMedium
+                  ?.copyWith(color: Colors.white70),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// What a camera's tile shows while the media server that carries its
@@ -512,6 +768,12 @@ class _OverlayState extends StatelessWidget {
 
   final CameraTile tile;
 
+  /// The words for [tile]'s state, such as "Offline" or "3 alarms".
+  static String label(CameraTile tile) =>
+      tile.attention == Attention.alarm && tile.alarms > 1
+      ? '${tile.alarms} alarms'
+      : attentionLabel(tile.attention);
+
   @override
   Widget build(BuildContext context) {
     final color = StateColors.video.of(tile.attention);
@@ -523,9 +785,7 @@ class _OverlayState extends StatelessWidget {
           Icon(attentionIcon(tile.attention), size: 16, color: color),
           const SizedBox(width: 4),
           Text(
-            tile.attention == Attention.alarm && tile.alarms > 1
-                ? '${tile.alarms} alarms'
-                : attentionLabel(tile.attention),
+            label(tile),
             style: Theme.of(context).textTheme.labelSmall
                 ?.copyWith(color: Colors.white),
           ),

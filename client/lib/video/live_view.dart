@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import '../state/live_audio.dart';
 import '../ui/theme.dart';
+import 'live_frames.dart';
 import 'seen.dart';
 import 'stream_keeper.dart';
 
@@ -168,6 +170,23 @@ class _LiveViewState extends State<LiveView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _seen.onScreen(TickerMode.valuesOf(context).enabled);
+    final frames = LiveFramesScope.of(context);
+    if (frames != _frames) {
+      _frames?.unregister(this);
+      _frames = frames?..register(this, _grabFrame);
+    }
+  }
+
+  /// The tile this view is in, for "Save picture".
+  LiveFrames? _frames;
+
+  /// The frame on screen as PNG, or null when nothing plays yet.
+  Future<Uint8List?> _grabFrame() async {
+    if (!_playing || _disposed) return null;
+    final tracks = _renderer.srcObject?.getVideoTracks() ?? const [];
+    if (tracks.isEmpty) return null;
+    final frame = await tracks.first.captureFrame();
+    return frame.asUint8List();
   }
 
   void _seenChanged(bool wanted) {
@@ -412,6 +431,7 @@ class _LiveViewState extends State<LiveView> {
   @override
   void dispose() {
     _disposed = true;
+    _frames?.unregister(this);
     LiveAudio.instance.removeListener(_audioChanged);
     if (_camera != null) LiveAudio.instance.leave(_camera!, this);
     _seen.dispose();

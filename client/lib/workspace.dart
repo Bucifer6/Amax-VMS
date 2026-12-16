@@ -4,6 +4,7 @@ import 'api/client.dart';
 import 'api/fleet.dart';
 import 'api/models.dart';
 import 'screens/add_camera.dart';
+import 'screens/event_replay.dart';
 import 'screens/playback.dart';
 import 'state/alarm_tiles.dart';
 import 'state/board.dart';
@@ -12,6 +13,8 @@ import 'state/servers.dart';
 import 'state/sessions.dart';
 import 'state/views.dart';
 import 'ui/privacy.dart';
+import 'ui/save_picture.dart';
+import 'ui/turned_picture.dart';
 import 'ui/widgets.dart';
 import 'video/live_video.dart';
 import 'web/web_page.dart';
@@ -72,6 +75,8 @@ class Workspace {
     final views =
         (saved == null ? null : Views.decode(saved, onSave: save)) ??
         Views.starter([for (final c in board.cameras) c.id], onSave: save);
+    // The layout button's layouts are this device's, whatever the server.
+    views.layouts = await const LayoutStore().open(readOnly: readOnlyViews);
     keepViewsInStep(
       board,
       views,
@@ -219,6 +224,7 @@ VmsActions workspaceActions(Workspace ws) {
       media: r.media,
       stream: ws.localStream(stream),
       privacy: appPrivacyZones(camera),
+      turn: camera.turn,
       title: camera.name.isEmpty ? 'Camera ${r.id}' : camera.name,
       startAt: at,
       canExport: r.user.canAcknowledge,
@@ -231,6 +237,15 @@ VmsActions workspaceActions(Workspace ws) {
           : null,
       loadAlarms: (from, to) =>
           r.client.alarms(cameraId: r.id, after: from, before: to, limit: 1000),
+      loadActivity: (from, to) => r.client.activity(r.id, from, to),
+      // The board's alarms carry the app's camera ids.
+      liveAlarms: () => [
+        for (final a in board.alarms)
+          if (a.cameraId == stream.cameraId) a,
+      ],
+      liveChanges: board,
+      recordMode: camera.recordMode,
+      retentionDays: camera.retentionDays,
     );
   }
 
@@ -286,6 +301,43 @@ VmsActions workspaceActions(Workspace ws) {
     },
     reviewPlayer: (camera, stream, at, onPosition) =>
         player(camera, stream, at, embedded: true, onPosition: onPosition),
+    clipPlayer: (camera, stream, from, length) {
+      final r = ws.route(stream.cameraId);
+      return ClipPlayer(
+        client: r.client,
+        playbackPort: r.media.playbackPort,
+        stream: ws.localStream(stream),
+        from: from,
+        length: length,
+        turn: camera.turn,
+        privacy: appPrivacyZones(camera),
+      );
+    },
+    // Exporting is for those who may export in Playback too.
+    exportClip: ws.home.user.canAcknowledge
+        ? (context, camera, stream, from, to) {
+            final r = ws.route(stream.cameraId);
+            if (!r.user.canAcknowledge) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('You may not export from this server.'),
+                ),
+              );
+              return Future.value();
+            }
+            return exportClipToFile(
+              context,
+              client: r.client,
+              cameraId: r.id,
+              title: camera.name.isEmpty ? 'Camera ${r.id}' : camera.name,
+              from: from,
+              to: to,
+              // Incidents are the home server's, so they hold only its
+              // cameras.
+              incidents: isHomeId(stream.cameraId) ? home : null,
+            );
+          }
+        : null,
     addCamera: (context) async {
       final added = await Navigator.of(context).push(
         MaterialPageRoute<Camera>(
@@ -316,6 +368,17 @@ VmsActions workspaceActions(Workspace ws) {
     snapshot: (camera) {
       final r = ws.route(camera.id);
       return r.client.snapshot(r.id);
+    },
+    savePicture: (context, camera, frame) {
+      final r = ws.route(camera.id);
+      return saveTilePicture(
+        context,
+        camera: camera,
+        user: r.user.username,
+        frame: frame,
+        snapshot: () => r.client.snapshot(r.id),
+        audit: (at) => r.client.notePicture(r.id, at),
+      );
     },
     recordTemplates: () async => [
       for (final t in await home.recordingTemplates()) t.name,
@@ -348,11 +411,18 @@ VmsActions workspaceActions(Workspace ws) {
         throw Exception('not copied to ${failed.join(', ')}');
       }
     },
-    recordings: (context, camera, stream, {at}) => Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => player(camera, stream, at, embedded: false),
-      ),
-    ),
+    recordings: (context, camera, stream, {at}) {
+      // What the timeline shows first, such as a search result's stretch.
+      final start = PlaybackStart.of(context);
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlaybackStart.pass(
+            start,
+            player(camera, stream, at, embedded: false),
+          ),
+        ),
+      );
+    },
     video: (context, stream, full) {
       final r = ws.route(stream.cameraId);
       // The small stream: played when "Save data" is on, and when the
@@ -361,37 +431,53 @@ VmsActions workspaceActions(Workspace ws) {
       final smallPath = small == null || small.path == stream.path
           ? null
           : small.path;
-      final view = ValueListenableBuilder(
-        valueListenable: dataSaver,
-        builder: (context, saving, _) {
-          final path = saving && smallPath != null ? smallPath : stream.path;
-          return LiveVideo(
-            key: ValueKey('${r.client.base}$path'),
-            client: r.client,
-            webrtcPort: r.media.webrtcPort,
-            rtspsPort: r.media.rtspsPort,
-            iceServers: r.media.iceServers,
-            path: path,
-            cameraId: stream.cameraId,
-            fallbackPath: path == smallPath ? null : smallPath,
-            contain: full,
-          );
-        },
-      );
-      final hide = appPrivacyZones(board.tile(stream.cameraId)?.camera);
-      if (hide.isEmpty) return view;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          view,
-          PrivacyOverlay(
-            zones: hide,
-            videoWidth: stream.width,
-            videoHeight: stream.height,
-            cover: !full,
-          ),
-        ],
+      return turnedLiveVideo(
+        board,
+        stream,
+        full,
+        (contain) => ValueListenableBuilder(
+          valueListenable: dataSaver,
+          builder: (context, saving, _) {
+            final path = saving && smallPath != null ? smallPath : stream.path;
+            return LiveVideo(
+              key: ValueKey('${r.client.base}$path'),
+              client: r.client,
+              webrtcPort: r.media.webrtcPort,
+              rtspsPort: r.media.rtspsPort,
+              iceServers: r.media.iceServers,
+              path: path,
+              cameraId: stream.cameraId,
+              fallbackPath: path == smallPath ? null : smallPath,
+              contain: contain,
+            );
+          },
+        ),
       );
     },
+  );
+}
+
+/// Live video of a camera on [board] as the app shows it everywhere:
+/// turned as an admin set it for a camera that can't turn its own
+/// picture (see [Camera.turn]), with the privacy zones the app covers.
+/// [play] plays [stream], filling its space unless told to contain the
+/// whole picture: in a [full] view, and always when the picture is on its
+/// side, which fits inside whatever the tile.
+Widget turnedLiveVideo(
+  Board board,
+  StreamPath stream,
+  bool full,
+  Widget Function(bool contain) play,
+) {
+  final camera = board.tile(stream.cameraId)?.camera;
+  final turn = camera?.turn ?? 0;
+  final whole = full || TurnedPicture.sideways(turn);
+  return TurnedVideo(
+    turn: turn,
+    width: stream.width,
+    height: stream.height,
+    zones: appPrivacyZones(camera),
+    cover: !whole,
+    video: play(whole),
   );
 }

@@ -43,6 +43,9 @@ class PanelTile extends StatelessWidget {
   final bool armed;
   final bool selected;
 
+  /// The height of the bar at the top, with the name and [menu].
+  static const barHeight = 34.0;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -63,7 +66,7 @@ class PanelTile extends StatelessWidget {
             Material(
               color: scheme.surfaceContainerHigh,
               child: SizedBox(
-                height: 34,
+                height: barHeight,
                 child: Row(
                   children: [
                     const SizedBox(width: 8),

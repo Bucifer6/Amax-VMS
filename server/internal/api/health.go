@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -538,6 +539,17 @@ func (p HealthProblem) eventData() map[string]any {
 	return data
 }
 
+// diskProblemKey keys a problem of the recordings disk by the recording
+// disk it is, as "storage.full:1": the key store.EnsureFirstDisk renames
+// such a problem to at an upgrade, so it stays raised. Without a disk
+// the key is the bare one, as before recording disks.
+func (s *Server) diskProblemKey(key string) string {
+	if s.RecordingsDisk > 0 {
+		return store.DiskProblemKey(key, s.RecordingsDisk)
+	}
+	return key
+}
+
 // sortProblems puts the most severe first, then by area and title.
 func sortProblems(list []HealthProblem) {
 	rank := func(sev string) int {
@@ -573,6 +585,7 @@ func (s *Server) checkHealth(ctx context.Context, now time.Time) (*HealthOvervie
 		return nil, err
 	}
 	running := s.checkMedia(ov, len(cams) > 0, add)
+	s.checkRecordedVideo(add)
 	s.checkCameras(ov, cams, running, now, add)
 	s.checkMoves(cams, add)
 	s.checkRelays(add)
@@ -603,7 +616,7 @@ func (s *Server) checkMedia(ov *HealthOverview, haveCameras bool, add func(Healt
 		if haveCameras {
 			add(HealthProblem{Key: "media.missing", Severity: SeverityCritical, Area: store.HealthServer,
 				Title:  "Live video and recording are off",
-				Detail: "The media server (MediaMTX) is not installed beside the server, so no camera can show live video or record."})
+				Detail: "The media server (MediaMTX) is not installed beside the server, so no camera can show live video or record. Recordings already made still play and export."})
 		}
 		return false
 	}
@@ -633,6 +646,40 @@ func (s *Server) checkMedia(ov *HealthOverview, haveCameras bool, add func(Healt
 			Detail: fmt.Sprintf("It stopped %d times in the last 10 minutes, so recordings have gaps. The server's log says why.", proc.Restarts)})
 	}
 	return ms.Running
+}
+
+// checkRecordedVideo reports when the server can't serve recorded video
+// on the playback port, so recordings can't be played though export
+// works (export reads them in the server itself, from build step 3b),
+// and so do live video and recording when MediaMTX is installed (from
+// build step 3c the service runs without it too). Until build step 3a
+// MediaMTX served it, so such a failure stopped MediaMTX and raised
+// media.down; the server's own recorded-video service keeps trying
+// instead (serveRecordedVideo in cmd/amaxvms), and this says so while
+// it can't.
+func (s *Server) checkRecordedVideo(add func(HealthProblem)) {
+	if s.Recordings == nil {
+		return
+	}
+	l := s.Recordings.Listening()
+	if l.Up || l.Err == nil {
+		return
+	}
+	port := l.Addr
+	if _, p, err := net.SplitHostPort(l.Addr); err == nil {
+		port = p
+	}
+	// Without MediaMTX there is no live video or recording to carry on
+	// (media.missing says so), so only export is mentioned.
+	carryOn := "Live video, recording and export carry on."
+	if s.Media == nil {
+		carryOn = "Export still works."
+	}
+	add(HealthProblem{Key: "playback.down", Severity: SeverityCritical, Area: store.HealthServer, began: l.Since,
+		Title: "Recorded video can't be served on port " + port,
+		Detail: fmt.Sprintf("Recordings can't be played, because the server can't listen on port %s (%v). "+
+			"Another program may be using the port, or the system may keep it for itself. "+
+			"The server keeps trying, and playback works again by itself once it can listen. %s", port, l.Err, carryOn)})
 }
 
 // checkCameras finds cameras offline, and cameras that should be
@@ -741,7 +788,7 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 		// disk: its space says nothing about the recordings disk.
 		st.OfflineSince = timePtr(since)
 		st.Error = "the recordings disk is not connected"
-		add(HealthProblem{Key: "storage.offline", Severity: SeverityCritical, Area: store.HealthStorage, began: since,
+		add(HealthProblem{Key: s.diskProblemKey("storage.offline"), Severity: SeverityCritical, Area: store.HealthStorage, began: since,
 			Title: "The recordings disk is not connected",
 			Detail: fmt.Sprintf("No camera is recording. The folder %s has lost its %s file, so its disk has dropped out. "+
 				"Connect the disk again and recording starts by itself.", s.Media.RecordingsDir(), media.RecordingsMarker)})
@@ -777,7 +824,7 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 	d, err := media.DiskSpace(dir)
 	if err != nil {
 		st.Error = err.Error()
-		add(HealthProblem{Key: "storage.unreadable", Severity: SeverityCritical, Area: store.HealthStorage,
+		add(HealthProblem{Key: s.diskProblemKey("storage.unreadable"), Severity: SeverityCritical, Area: store.HealthStorage,
 			Title:  "The recordings disk can't be read",
 			Detail: "The server can't read the disk recordings go on, so cameras may not be recording. Check the disk is connected and working."})
 		return nil
@@ -807,7 +854,7 @@ func (s *Server) checkStorage(ov *HealthOverview, cams []store.Camera, add func(
 				"Add disk space or keep recordings for less time.", end.Local().Format("2 Jan 2006 15:04"), plainDays(kept))})
 	}
 	if d.Free < st.MinFree/2 {
-		add(HealthProblem{Key: "storage.full", Severity: SeverityCritical, Area: store.HealthStorage,
+		add(HealthProblem{Key: s.diskProblemKey("storage.full"), Severity: SeverityCritical, Area: store.HealthStorage,
 			Title: "The recordings disk is full",
 			Detail: fmt.Sprintf("Only %s is free, and deleting the oldest recordings can't free more, so recording may stop. "+
 				"Bookmarked recordings or other files may fill the disk: free some space or add more.", plainBytes(d.Free))})

@@ -28,7 +28,8 @@ String dispositionCodeFor(String label, Iterable<String> taken) {
 
 /// Server settings, Alarm handling (admins): each kind's priority, the
 /// outcomes operators resolve alarms with, whether they must pick one,
-/// and how soon unattended alarms escalate.
+/// how soon unattended alarms escalate, and which kinds the server
+/// acknowledges as soon as they start.
 class AlarmSettingsTab extends StatefulWidget {
   const AlarmSettingsTab({super.key, required this.source});
 
@@ -221,6 +222,19 @@ class _AlarmSettingsTabState extends State<AlarmSettingsTab> {
         (title, kinds.where((k) => k != 'offline').toList()),
       if (others.isNotEmpty) ('Other kinds', others),
     ];
+    // Activity needs no acknowledging, so only alarm kinds can be
+    // acknowledged automatically.
+    final autoOthers = {
+      ...others,
+      ...d.autoAcknowledge.where((k) => !listed.contains(k)),
+    }.toList()..sort();
+    final autoGroups = [
+      for (final (title, kinds) in eventKindGroups)
+        if (kinds.where((k) => k != 'offline' && !isActivityKind(k)).toList()
+            case final ks when ks.isNotEmpty)
+          (title, ks),
+      if (autoOthers.isNotEmpty) ('Other kinds', autoOthers),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -355,6 +369,47 @@ class _AlarmSettingsTabState extends State<AlarmSettingsTab> {
                     ],
                   ),
                 ),
+              if (d.canAutoAcknowledge) ...[
+                heading('Acknowledge as soon as it starts'),
+                Text(
+                  'The server acknowledges alarms of the kinds picked here '
+                  'the moment they start. They are still logged and listed, '
+                  'but never wait in the queue or escalate. Pick only kinds '
+                  'nobody needs to respond to.',
+                  style: muted,
+                ),
+                for (final (title, kinds) in autoGroups) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12, bottom: 6),
+                    child: Text(title, style: theme.textTheme.titleSmall),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final k in kinds)
+                        FilterChip(
+                          key: ValueKey('auto-ack-$k'),
+                          avatar: Icon(eventKindIcon(k), size: 16),
+                          label: Text(eventKindName(k)),
+                          tooltip:
+                              'Acknowledge ${eventKindName(k)} as soon as it '
+                              'starts',
+                          selected: d.autoAcknowledge.contains(k),
+                          onSelected: _busy
+                              ? null
+                              : (on) => _edit(
+                                  (d) => d.copyWith(
+                                    autoAcknowledge: on
+                                        ? {...d.autoAcknowledge, k}
+                                        : ({...d.autoAcknowledge}..remove(k)),
+                                  ),
+                                ),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
               heading('Priority of each kind'),
               Text(
                 'Critical alarms come first in the queue and escalate '

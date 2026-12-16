@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -6,6 +7,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../api/client.dart';
 import '../state/live_audio.dart';
+import 'live_frames.dart';
 import 'rtsp_tunnel.dart';
 import 'seen.dart';
 import 'stream_keeper.dart';
@@ -134,6 +136,11 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _seen.onScreen(TickerMode.valuesOf(context).enabled);
+    final frames = LiveFramesScope.of(context);
+    if (frames != _frames) {
+      _frames?.unregister(this);
+      _frames = frames?..register(this, _grabFrame);
+    }
     if (!_begun) {
       _begun = true;
       if (_seen.wanted) _start();
@@ -305,9 +312,19 @@ class _PlayerLiveViewState extends State<PlayerLiveView> {
     _retry = Timer(after, _start);
   }
 
+  /// The tile this view is in, for "Save picture".
+  LiveFrames? _frames;
+
+  /// The frame on screen as PNG, or null when nothing plays yet.
+  Future<Uint8List?> _grabFrame() async {
+    if (!_playing || _disposed) return null;
+    return _player.screenshot(format: 'image/png');
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    _frames?.unregister(this);
     _seen.dispose();
     LiveAudio.instance.removeListener(_applyAudio);
     if (_camera != null) LiveAudio.instance.leave(_camera!, this);

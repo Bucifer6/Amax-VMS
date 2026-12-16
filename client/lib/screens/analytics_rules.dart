@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/models.dart';
 import '../ui/line_editor.dart';
 import '../ui/theme.dart';
+import '../ui/turned_picture.dart';
 import '../ui/zones.dart';
 
 /// What the camera's analytics look for when none are picked.
@@ -75,6 +76,7 @@ class AnalyticsRulesList extends StatelessWidget {
     required this.cameraTargets,
     required this.onChanged,
     this.picture,
+    this.turned = false,
   });
 
   final List<AnalyticsRule> rules;
@@ -82,12 +84,17 @@ class AnalyticsRulesList extends StatelessWidget {
   final ValueChanged<List<AnalyticsRule>> onChanged;
   final Future<Uint8List> Function()? picture;
 
+  /// True when the apps show the camera's picture turned (see
+  /// [AnalyticsRuleDialog.turned]).
+  final bool turned;
+
   Future<void> _edit(BuildContext context, AnalyticsRule rule, int? at) async {
     final got = await showDialog<AnalyticsRule>(
       context: context,
       builder: (_) => AnalyticsRuleDialog(
         rule: rule,
         picture: picture,
+        turned: turned,
         cameraTargets: cameraTargets,
         isNew: at == null,
       ),
@@ -170,12 +177,17 @@ class AnalyticsRuleDialog extends StatefulWidget {
     required this.rule,
     required this.cameraTargets,
     this.picture,
+    this.turned = false,
     this.isNew = false,
   });
 
   final AnalyticsRule rule;
   final List<String> cameraTargets;
   final Future<Uint8List> Function()? picture;
+
+  /// True when the apps show the camera's picture turned: lines and areas
+  /// are drawn on it as the camera sends it, and the dialog says so.
+  final bool turned;
   final bool isNew;
 
   @override
@@ -201,6 +213,7 @@ class _AnalyticsRuleDialogState extends State<AnalyticsRuleDialog> {
           if (_r.area.length >= 3) Zone(name: _r.typeLabel, points: _r.area),
         ],
         picture: widget.picture,
+        turned: widget.turned,
       ),
     );
     if (got == null) return;
@@ -245,6 +258,10 @@ class _AnalyticsRuleDialogState extends State<AnalyticsRuleDialog> {
                 'draw it again.',
                 style: theme.textTheme.bodySmall,
               ),
+              if (widget.turned) ...[
+                const SizedBox(height: 4),
+                const UnturnedNote(),
+              ],
               const SizedBox(height: 8),
               LineEditor(
                 line: r.line,

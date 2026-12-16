@@ -140,9 +140,25 @@ class StateColors extends ThemeExtension<StateColors> {
     required this.recording,
     required this.fault,
     required this.selected,
+    required this.recordedVideo,
+    required this.motionVideo,
+    required this.personVideo,
+    required this.vehicleVideo,
+    required this.analyticsVideo,
   });
 
   final Color alarm, motion, offline, normal, recording;
+
+  /// The recordings timeline: recorded video (drawn a little shorter
+  /// than the bar), and motion, people, vehicles and other analytics
+  /// over it (the full bar). Each reads at 3:1 or more on the bar's
+  /// track (surfaceContainerHighest), which means not recorded, and
+  /// always comes with its icon and word in the key and tooltips.
+  final Color recordedVideo, motionVideo, personVideo, vehicleVideo;
+
+  /// Analytics other than people and vehicles: objects, line crossing,
+  /// loitering and crowds.
+  final Color analyticsVideo;
 
   /// A detector, link or device that is not working.
   final Color fault;
@@ -158,6 +174,11 @@ class StateColors extends ThemeExtension<StateColors> {
     recording: Color(0xFFB32424),
     fault: Color(0xFF8B5200),
     selected: AmaxBrand.accent,
+    recordedVideo: Color(0xFF3A6F9E),
+    motionVideo: Color(0xFFC0002F),
+    personVideo: Color(0xFF1B7A43),
+    vehicleVideo: Color(0xFF7A3FB8),
+    analyticsVideo: Color(0xFF9A5800),
   );
 
   // Lighter, softer versions for dark backgrounds. Also used over video.
@@ -169,6 +190,11 @@ class StateColors extends ThemeExtension<StateColors> {
     recording: Color(0xFFEF7A7A),
     fault: Color(0xFFFFB74D),
     selected: AmaxBrand.accent,
+    recordedVideo: Color(0xFF6FA3D6),
+    motionVideo: Color(0xFFFF6B81),
+    personVideo: Color(0xFF5CCB8A),
+    vehicleVideo: Color(0xFFC59BF2),
+    analyticsVideo: Color(0xFFE8B04A),
   );
 
   /// For a dimmed control room (ISA-101): what is normal or working,
@@ -182,6 +208,12 @@ class StateColors extends ThemeExtension<StateColors> {
     recording: Color(0xFF9AA0A8),
     fault: Color(0xFFF2B35B),
     selected: Color(0xFFD5D9DE),
+    // Recorded video is normal, so a quiet grey blue.
+    recordedVideo: Color(0xFF7F95AC),
+    motionVideo: Color(0xFFFF7088),
+    personVideo: Color(0xFF6CC594),
+    vehicleVideo: Color(0xFFBFA0E8),
+    analyticsVideo: Color(0xFFE2B055),
   );
 
   /// The state colours over video, which is dark in every theme.
@@ -210,6 +242,11 @@ class StateColors extends ThemeExtension<StateColors> {
     Color? recording,
     Color? fault,
     Color? selected,
+    Color? recordedVideo,
+    Color? motionVideo,
+    Color? personVideo,
+    Color? vehicleVideo,
+    Color? analyticsVideo,
   }) => StateColors(
     alarm: alarm ?? this.alarm,
     motion: motion ?? this.motion,
@@ -218,6 +255,11 @@ class StateColors extends ThemeExtension<StateColors> {
     recording: recording ?? this.recording,
     fault: fault ?? this.fault,
     selected: selected ?? this.selected,
+    recordedVideo: recordedVideo ?? this.recordedVideo,
+    motionVideo: motionVideo ?? this.motionVideo,
+    personVideo: personVideo ?? this.personVideo,
+    vehicleVideo: vehicleVideo ?? this.vehicleVideo,
+    analyticsVideo: analyticsVideo ?? this.analyticsVideo,
   );
 
   @override
@@ -231,6 +273,11 @@ class StateColors extends ThemeExtension<StateColors> {
           recording: Color.lerp(recording, other.recording, t)!,
           fault: Color.lerp(fault, other.fault, t)!,
           selected: Color.lerp(selected, other.selected, t)!,
+          recordedVideo: Color.lerp(recordedVideo, other.recordedVideo, t)!,
+          motionVideo: Color.lerp(motionVideo, other.motionVideo, t)!,
+          personVideo: Color.lerp(personVideo, other.personVideo, t)!,
+          vehicleVideo: Color.lerp(vehicleVideo, other.vehicleVideo, t)!,
+          analyticsVideo: Color.lerp(analyticsVideo, other.analyticsVideo, t)!,
         );
 }
 

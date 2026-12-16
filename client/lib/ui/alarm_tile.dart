@@ -289,8 +289,10 @@ class _AlarmPopupDialogState extends State<AlarmPopupDialog> {
                   if (acked) ...[
                     const SizedBox(height: 12),
                     Text(
-                      'Acknowledged'
-                      '${a.ackedBy.isEmpty ? '' : ' by ${a.ackedBy}'}',
+                      a.autoAcknowledged
+                          ? 'Acknowledged automatically'
+                          : 'Acknowledged'
+                                '${a.ackedBy.isEmpty ? '' : ' by ${a.ackedBy}'}',
                       style: TextStyle(
                         color: StateColors.read(context).normal,
                         fontWeight: FontWeight.w700,

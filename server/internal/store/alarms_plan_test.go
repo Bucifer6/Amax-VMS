@@ -80,6 +80,16 @@ func TestAlarmListsUseTheirIndexes(t *testing.T) {
 		{"older limited page, few alarms", AlarmFilter{Only: few, Before: now, BeforeID: 5}, "alarms_camera", false},
 		{"older limited page, many alarms", AlarmFilter{Only: many, Before: now, BeforeID: 5}, "alarms_started", true},
 		{"older camera page", AlarmFilter{CameraID: 1, Before: now, BeforeID: 5}, "alarms_camera", true},
+		// Who has an alarm: nobody claims the motion, so History's Mine
+		// reads only the user's own, in order (review B37-2).
+		{"mine", AlarmFilter{Claimed: ClaimedMine, User: "sam"}, "alarms_claimed_by", true},
+		{"older mine page", AlarmFilter{Claimed: ClaimedMine, User: "sam", Before: now, BeforeID: 5}, "alarms_claimed_by", true},
+		{"mine, acknowledged", AlarmFilter{Claimed: ClaimedMine, User: "sam", State: AlarmAcknowledged}, "alarms_claimed_by", true},
+		{"mine, limited", AlarmFilter{Claimed: ClaimedMine, User: "sam", Only: many}, "alarms_claimed_by", true},
+		{"mine, in hand", AlarmFilter{Claimed: ClaimedMine, User: "sam", State: AlarmInHand, ByPriority: true}, "alarms_in_hand", true},
+		{"others have", AlarmFilter{Claimed: ClaimedOthers, User: "sam"}, "alarms_claimed", true},
+		{"older others page", AlarmFilter{Claimed: ClaimedOthers, User: "sam", Before: now, BeforeID: 5}, "alarms_claimed", true},
+		{"others, resolved", AlarmFilter{Claimed: ClaimedOthers, User: "sam", State: AlarmResolved}, "alarms_resolved", true},
 	} {
 		plan := alarmsPlan(t, s, c.f)
 		if !regexp.MustCompile(`INDEX `+c.index+`\b`).MatchString(plan) || c.sorted && strings.Contains(plan, "TEMP B-TREE") {
@@ -89,7 +99,8 @@ func TestAlarmListsUseTheirIndexes(t *testing.T) {
 	// Every list works, whatever else it asks for.
 	for _, state := range append([]string{""}, AlarmStates...) {
 		for _, only := range []Restriction{nil, few, many} {
-			for _, f := range []AlarmFilter{{}, {ByPriority: true}, {Unacked: true}, {CameraID: 1}, {PriorityMin: 3, Kinds: []string{"fire"}}} {
+			for _, f := range []AlarmFilter{{}, {ByPriority: true}, {Unacked: true}, {CameraID: 1}, {PriorityMin: 3, Kinds: []string{"fire"}},
+				{Claimed: ClaimedMine, User: "sam"}, {Claimed: ClaimedOthers, User: "sam", ByPriority: true}, {Claimed: ClaimedNobody, Unacked: true}} {
 				f.State, f.Only = state, only
 				if _, err := s.Alarms(ctx, f); err != nil {
 					t.Errorf("%+v: %v", f, err)

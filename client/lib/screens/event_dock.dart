@@ -2,14 +2,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
 import '../state/board.dart';
+import '../state/data_saver.dart';
+import '../ui/event_picture.dart';
 import '../ui/priority.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'event_prefs.dart';
+import 'event_replay.dart';
 
 /// The operator's event queue stays visible beside live and recorded
 /// video. It lists only the events the operator chose to see; the rest
-/// are counted, and one tap shows them too.
+/// are counted, and one tap shows them too. Camera events show a small
+/// picture from when they started, unless switched off or "Save data" is
+/// on; selecting it replays 30 seconds of the event.
 class EventDock extends StatefulWidget {
   const EventDock({
     super.key,
@@ -34,8 +39,16 @@ class _EventDockState extends State<EventDock> {
   bool showHidden = false;
 
   @override
-  Widget build(BuildContext context) =>
-      ListenableBuilder(listenable: widget.board, builder: _build);
+  void initState() {
+    super.initState();
+    eventPictures.load();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.board, eventPictures, dataSaver]),
+    builder: _build,
+  );
 
   Widget _build(BuildContext context, Widget? _) {
     final board = widget.board;
@@ -43,6 +56,8 @@ class _EventDockState extends State<EventDock> {
     final all = waitingOnly ? board.unacknowledged : board.alarms;
     final shown = showHidden ? all : all.where(board.shows).toList();
     final hidden = all.length - all.where(board.shows).length;
+    final saving = dataSaver.value;
+    final pictures = eventPictures.value && !saving;
     // Waiting alarms go most urgent first, as in the queue; recent events
     // newest first.
     final items =
@@ -51,7 +66,7 @@ class _EventDockState extends State<EventDock> {
             (
               waitingOnly ? a.priority : 0,
               a.started,
-              _AlarmRow(alarm: a, dock: widget),
+              _AlarmRow(alarm: a, dock: widget, pictures: pictures),
             ),
           if (!waitingOnly)
             for (final h in board.health)
@@ -102,6 +117,7 @@ class _EventDockState extends State<EventDock> {
               onSelectionChanged: (v) => setState(() => waitingOnly = v.first),
             ),
           ),
+          _PicturesSwitch(on: pictures, saving: saving),
           if (hidden > 0)
             _HiddenBar(
               hidden: hidden,
@@ -138,6 +154,30 @@ class _EventDockState extends State<EventDock> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Turns the events' pictures on or off on this device. It is off, and
+/// can't be turned on, while "Save data" is on.
+class _PicturesSwitch extends StatelessWidget {
+  const _PicturesSwitch({required this.on, required this.saving});
+
+  final bool on, saving;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SwitchListTile(
+      key: const ValueKey('event-pictures'),
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      contentPadding: const EdgeInsets.fromLTRB(12, 0, 6, 0),
+      secondary: const Icon(Icons.image_outlined, size: 18),
+      title: Text('Pictures', style: theme.textTheme.labelLarge),
+      subtitle: saving ? const Text('Off while Save data is on') : null,
+      value: on,
+      onChanged: saving ? null : eventPictures.set,
     );
   }
 }
@@ -205,9 +245,17 @@ class _EventRow extends StatelessWidget {
     this.waiting = false,
     this.badge = false,
     this.onTap,
+    this.picture,
   });
 
   final String kind, title, subtitle;
+
+  /// A small picture of the event, beside the words under the title; with
+  /// large text, between them.
+  final Widget? picture;
+
+  static const pictureWidth = 64.0;
+  static const largePictureWidth = 128.0;
 
   /// 1 (low) to 4 (critical), shown as a badge with [badge].
   final int priority;
@@ -220,6 +268,27 @@ class _EventRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = priorityColor(context, priority);
+    final large = largeText(context);
+    final words = Text(
+      subtitle,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
+    // Fixed sizes, as the row measures its height before laying out.
+    final width = large ? largePictureWidth : pictureWidth;
+    final picture = this.picture == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: Space.xs),
+            child: SizedBox(
+              width: width,
+              height: width * 9 / 16,
+              child: this.picture,
+            ),
+          );
     return Opacity(
       opacity: dim ? 0.55 : 1,
       child: InkWell(
@@ -265,14 +334,20 @@ class _EventRow extends StatelessWidget {
                             ),
                         ],
                       ),
-                      Text(
-                        subtitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                      if (picture == null)
+                        words
+                      else if (large) ...[
+                        picture,
+                        words,
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            picture,
+                            const SizedBox(width: Space.sm),
+                            Expanded(child: words),
+                          ],
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -295,9 +370,16 @@ class _EventRow extends StatelessWidget {
 }
 
 class _AlarmRow extends StatelessWidget {
-  const _AlarmRow({required this.alarm, required this.dock});
+  const _AlarmRow({
+    required this.alarm,
+    required this.dock,
+    required this.pictures,
+  });
   final Alarm alarm;
   final EventDock dock;
+
+  /// Shows camera events' pictures.
+  final bool pictures;
 
   @override
   Widget build(BuildContext context) {
@@ -324,6 +406,24 @@ class _AlarmRow extends StatelessWidget {
       ].join('\n'),
       dim: !board.shows(a),
       waiting: a.needsAck,
+      picture: !pictures || a.cameraId == 0
+          ? null
+          : EventPicture(
+              alarm: a,
+              source: board.source,
+              turn: board.turnOf(a.cameraId),
+              iconSize: 18,
+              badge: false,
+              label: eventWords(board, a),
+              onPlay: canReplay(board, a)
+                  ? () => showEventReplay(
+                      context,
+                      board: board,
+                      actions: dock.actions,
+                      alarm: a,
+                    )
+                  : null,
+            ),
       onTap: tile == null || stream == null || review == null
           ? null
           : () => review(context, tile.camera, stream, at: a.started),

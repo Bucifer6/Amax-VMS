@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/client.dart';
 import 'camera_caps.dart';
 import 'theme.dart';
+import 'turned_picture.dart';
 import 'zoom.dart';
 
 /// Live video with digital zoom: the mouse wheel (or a pinch) zooms into
@@ -23,11 +24,17 @@ class PtzVideo extends StatefulWidget {
     this.pointing = false,
     this.compact = false,
     this.cover = false,
+    this.turn = 0,
   });
 
   /// True when the video fills the space and crops the picture, as tiles
   /// do; false when the whole picture fits inside it.
   final bool cover;
+
+  /// How far the app turns the picture, clockwise (see TurnedPicture): a
+  /// click lands where it shows, and the camera is told the spot on its
+  /// own picture.
+  final int turn;
 
   /// True while the PTZ controls are on.
   final bool pointing;
@@ -42,7 +49,8 @@ class PtzVideo extends StatefulWidget {
   /// Null for users who can't move cameras.
   final PtzSource? source;
 
-  /// The picture's width over its height, to find it inside the space.
+  /// The picture's width over its height as the camera sends it, to find
+  /// it inside the space.
   final double aspect;
 
   /// A box smaller than this, as a fraction of the picture, is a click.
@@ -94,15 +102,12 @@ class _PtzVideoState extends State<PtzVideo> {
   }
 
   /// The picture's rectangle inside a box of [size], as the video fits it.
-  Rect _picture(Size size) {
-    final a = widget.aspect > 0 ? widget.aspect : 16 / 9;
-    var w = size.width, h = size.width / a;
-    if (widget.cover ? h < size.height : h > size.height) {
-      h = size.height;
-      w = h * a;
-    }
-    return Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
-  }
+  Rect _picture(Size size) => TurnedPicture.pictureRect(
+    size,
+    aspect: widget.aspect,
+    turn: widget.turn,
+    cover: widget.cover,
+  );
 
   Offset _frac(Rect pic, Offset p) => Offset(
     ((p.dx - pic.left) / pic.width).clamp(0.0, 1.0),
@@ -117,6 +122,8 @@ class _PtzVideoState extends State<PtzVideo> {
     });
   }
 
+  /// Points the camera at [x], [y] on the picture as shown, with a box
+  /// [w] by [h] of it to zoom to.
   Future<void> _point(
     double x,
     double y, {
@@ -132,13 +139,16 @@ class _PtzVideoState extends State<PtzVideo> {
     _markTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted) setState(() => _mark = null);
     });
+    // The camera counts on its own picture, which the app may show turned.
+    final at = TurnedPicture.toCamera(Offset(x, y), widget.turn);
+    final side = TurnedPicture.sideways(widget.turn);
     try {
       final r = await widget.source!.ptzPoint(
         widget.cameraId,
-        x: x,
-        y: y,
-        w: w,
-        h: h,
+        x: at.dx,
+        y: at.dy,
+        w: side ? h : w,
+        h: side ? w : h,
         out: out,
         aspect: widget.aspect,
       );

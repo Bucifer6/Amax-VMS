@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart' show errorText;
 import '../api/models.dart';
+import 'turned_picture.dart';
 
 /// Draws zones on a still picture from the camera: tap to add corners,
 /// drag a corner to move it, drag the small dot in the middle of an edge
@@ -14,6 +15,7 @@ class ZoneEditorDialog extends StatefulWidget {
     super.key,
     required this.zones,
     this.picture,
+    this.turned = false,
     this.title = 'Analytics zones',
     this.explain = 'Only movement inside the zones counts.',
     this.empty = 'No zones: the whole picture counts.',
@@ -23,6 +25,10 @@ class ZoneEditorDialog extends StatefulWidget {
 
   /// Loads the camera's picture; null or a failure draws on a blank area.
   final Future<Uint8List> Function()? picture;
+
+  /// True when the apps show the camera's picture turned: zones are drawn
+  /// on it as the camera sends it, and the dialog says so.
+  final bool turned;
 
   /// The dialog's title, what the zones do, and what no zones means.
   final String title, explain, empty;
@@ -236,6 +242,10 @@ class _ZoneEditorDialogState extends State<ZoneEditorDialog> {
                         'it. ${widget.explain}',
               style: theme.textTheme.bodyMedium,
             ),
+            if (widget.turned) ...[
+              const SizedBox(height: 4),
+              const UnturnedNote(),
+            ],
             const SizedBox(height: 12),
             AspectRatio(
               aspectRatio: 16 / 9,

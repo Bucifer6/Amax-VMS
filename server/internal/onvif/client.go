@@ -289,9 +289,20 @@ func (c *Client) callWith(ctx context.Context, hc *http.Client, endpoint string,
 		return ErrUnauthorized
 	}
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("camera returned HTTP %d: %s", res.StatusCode, faultReason(data))
+		return &FaultError{Status: res.StatusCode, Reason: faultReason(data)}
 	}
 	return xml.Unmarshal(data, out)
+}
+
+// FaultError is a camera's answer other than 200 OK, with the reason its
+// SOAP fault gives (or "no reason given").
+type FaultError struct {
+	Status int
+	Reason string
+}
+
+func (e *FaultError) Error() string {
+	return fmt.Sprintf("camera returned HTTP %d: %s", e.Status, e.Reason)
 }
 
 // digestChallenge returns a response's HTTP digest challenge, if any.

@@ -258,6 +258,7 @@ class _Source
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async => [
     for (final a in alarmList)
       if ((!unacked || a.acked == null) &&
@@ -1321,7 +1322,11 @@ class _OneSite extends _Source {
 
 /// A server whose cameras' network, image and stream settings can be read.
 class _SettingsSource extends _Source
-    implements CameraNetworkSource, CameraDeviceSource, CameraLensSource {
+    implements
+        CameraNetworkSource,
+        CameraDeviceSource,
+        CameraLensSource,
+        CameraTurnSource {
   final _device = FakeDevice(quality: 6);
 
   @override
@@ -1424,6 +1429,10 @@ class _SettingsSource extends _Source
   Future<void> setCameraIrLamp(int cameraId, String state) async {}
 
   @override
+  Future<Camera> setCameraTurn(int cameraId, int turn) async =>
+      (await cameras()).firstWhere((c) => c.id == cameraId);
+
+  @override
   Future<void> setPicture(int cameraId, PictureSettings change) async {}
 
   @override
@@ -1498,6 +1507,8 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final board = Board(source ?? _Source());
+    // The board's timers (such as the recording dot's) end with it.
+    addTearDown(board.dispose);
     await tester.runAsync(board.refresh);
     board.live = true;
     await tester.pumpWidget(
@@ -1733,7 +1744,7 @@ void main() {
       await tester.tap(find.byTooltip('Layout'));
       await tester.pumpAndSettle();
       await _shot(tester, 'desktop-layout-picker-${b.name}');
-      await tester.tap(find.textContaining('1 + 5  ·').last);
+      await tester.tap(find.text('6 tiles').last);
       await tester.pumpAndSettle();
       await _shot(tester, 'desktop-layout-1plus5-${b.name}');
       await tester.tap(find.byTooltip(RegExp('^Edit view')));

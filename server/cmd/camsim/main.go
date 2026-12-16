@@ -16,6 +16,14 @@
 // certificate is self-signed, as cameras' own are.
 //
 // -size sets the main stream's picture size, to load-test with heavier video.
+//
+// -rotation sets how the cameras offer to turn their picture over ONVIF,
+// as a list given to the cameras in turn (-rotation media2,items gives
+// camera 1 media2, camera 2 items, camera 3 media2...): "list" (the
+// default: one Items with 90 180 270), "items" (ONVIF's repeated Items,
+// 0 90 180 270), "on" (ON without angles, which is half a turn), "reboot"
+// (restarts to turn), "media2" (only over Media2), "auto" (OFF, ON and
+// AUTO) or "none".
 package main
 
 import (
@@ -34,6 +42,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,7 +70,14 @@ func main() {
 	useTLS := flag.Bool("tls", false, "also answer ONVIF over HTTPS on port+100 and offer RTSPS (on rtsp-port+1)")
 	size := flag.String("size", "960x540", "main stream picture size")
 	rate := flag.Int("fps", 10, "frames per second")
+	rotation := flag.String("rotation", "list", "how cameras offer rotation, given to them in turn: list, items, on, reboot, media2, auto or none")
 	flag.Parse()
+	rotations := strings.Split(*rotation, ",")
+	for _, r := range rotations {
+		if !slices.Contains(rotationKinds, r) {
+			log.Fatalf("-rotation %q: use %s", r, strings.Join(rotationKinds, ", "))
+		}
+	}
 
 	dir, err := os.MkdirTemp("", "camsim")
 	if err != nil {
@@ -87,7 +103,7 @@ func main() {
 	}
 	for i := 1; i <= *n; i++ {
 		c := &camera{n: i, user: *user, pass: *pass, rtsp: fmt.Sprintf("rtsp://127.0.0.1:%d", *rtspPort), every: *every,
-			ptz: i == 1, relay: map[string]bool{"RelayOutput_0": false}, w: w, h: h, fps: *rate}
+			ptz: i == 1, relay: map[string]bool{"RelayOutput_0": false}, w: w, h: h, fps: *rate, rotation: rotations[(i-1)%len(rotations)]}
 		if *useTLS {
 			c.rtsps = fmt.Sprintf("rtsps://127.0.0.1:%d", *rtspPort+1)
 			tln, err := tls.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *base+100+i-1), &tls.Config{Certificates: []tls.Certificate{cert.cert}})
@@ -151,6 +167,7 @@ type camera struct {
 	w, h, fps  int
 	every      time.Duration
 	ptz        bool
+	rotation   string // how it offers rotation: one of rotationKinds
 
 	mu       sync.Mutex
 	net      simNetwork
@@ -240,26 +257,17 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, `<tds:SetUserResponse/>`)
 	case strings.Contains(body, "GetServices"):
 		reply(w, `<tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/device/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/device_service</tds:XAddr></tds:Service><tds:Service><tds:Namespace>http://www.onvif.org/ver20/media/wsdl</tds:Namespace><tds:XAddr>`+base+`/onvif/media2_service</tds:XAddr></tds:Service></tds:GetServicesResponse>`)
-	case strings.Contains(body, "<trt:GetVideoSourceConfigurations"):
-		rot := c.rotate
-		if rot == "" {
-			rot = "OFF"
-		}
-		reply(w, `<trt:GetVideoSourceConfigurationsResponse><trt:Configurations token="vs"><tt:Name>vs</tt:Name><tt:UseCount>2</tt:UseCount><tt:SourceToken>VideoSource_1</tt:SourceToken><tt:Bounds x="0" y="0" width="`+strconv.Itoa(c.w)+`" height="`+strconv.Itoa(c.h)+`"/><tt:Extension><tt:Rotate><tt:Mode>`+rot+`</tt:Mode><tt:Degree>`+strconv.Itoa(c.degree)+`</tt:Degree></tt:Rotate></tt:Extension></trt:Configurations></trt:GetVideoSourceConfigurationsResponse>`)
 	case strings.Contains(body, "GetVideoSourceConfigurationOptions"):
-		reply(w, `<trt:GetVideoSourceConfigurationOptionsResponse><trt:Options><tt:BoundsRange/><tt:VideoSourceTokensAvailable>VideoSource_1</tt:VideoSourceTokensAvailable><tt:Extension><tt:Rotate><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:DegreeList><tt:Items>90 180 270</tt:Items></tt:DegreeList></tt:Rotate></tt:Extension></trt:Options></trt:GetVideoSourceConfigurationOptionsResponse>`)
+		reply(w, c.rotationOptions(strings.Contains(body, "<tr2:")))
+	case strings.Contains(body, "GetVideoSourceConfigurations"):
+		reply(w, c.sourceConfigs(strings.Contains(body, "<tr2:")))
 	case strings.Contains(body, "SetVideoSourceConfiguration"):
-		c.rotate = between(body, "<tt:Mode>", "<")
-		c.degree, _ = strconv.Atoi(between(body, "<tt:Degree>", "<"))
-		log.Printf("camera %d: rotation %s %d", c.n, c.rotate, c.degree)
-		reply(w, `<trt:SetVideoSourceConfigurationResponse/>`)
+		c.setRotation(w, strings.Contains(body, "<tr2:"), body)
 	case strings.Contains(body, "GetServiceCapabilities") && strings.Contains(body, "<tds:"):
 		reply(w, `<tds:GetServiceCapabilitiesResponse><tds:Capabilities><tds:Network/><tds:Security/><tds:System/><tds:Misc AuxiliaryCommands="tt:IRLamp|On tt:IRLamp|Off tt:IRLamp|Auto tt:Wiper|On"/></tds:Capabilities></tds:GetServiceCapabilitiesResponse>`)
 	case strings.Contains(body, "SendAuxiliaryCommand"):
 		log.Printf("camera %d: auxiliary command %s", c.n, between(body, "<tds:AuxiliaryCommand>", "<"))
 		reply(w, `<tds:SendAuxiliaryCommandResponse><tds:AuxiliaryCommandResponse>OK</tds:AuxiliaryCommandResponse></tds:SendAuxiliaryCommandResponse>`)
-	case strings.Contains(body, "GetVideoSourceConfigurations"):
-		reply(w, `<tr2:GetVideoSourceConfigurationsResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Configurations token="vsc0"/></tr2:GetVideoSourceConfigurationsResponse>`)
 	case strings.Contains(body, "GetMaskOptions"):
 		reply(w, `<tr2:GetMaskOptionsResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"><tr2:Options MaxMasks="4" MaxPoints="8"><tt:Types>Color</tt:Types></tr2:Options></tr2:GetMaskOptionsResponse>`)
 	case strings.Contains(body, "CreateMask"):
@@ -368,6 +376,99 @@ func (c *camera) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		log.Printf("camera %d: unhandled request %.200s", c.n, body)
 		w.WriteHeader(http.StatusBadRequest)
 	}
+}
+
+// rotationKinds are the ways a simulated camera can offer to turn its
+// picture (see -rotation).
+var rotationKinds = []string{"list", "items", "on", "reboot", "media2", "auto", "none"}
+
+// sourceConfigs answers GetVideoSourceConfigurations over Media 1, or
+// Media2 when media2, with the camera's rotation. A camera that offers
+// rotation only over Media2 doesn't show it over Media 1; one that turns
+// by ON alone gives no angle.
+func (c *camera) sourceConfigs(media2 bool) string {
+	p, ns := "trt", ""
+	if media2 {
+		p, ns = "tr2", ` xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"`
+	}
+	rot := ""
+	if c.rotation != "none" && (media2 || c.rotation != "media2") {
+		mode := c.rotate
+		if mode == "" {
+			mode = "OFF"
+		}
+		rot = `<tt:Mode>` + mode + `</tt:Mode>`
+		if c.rotation != "on" {
+			rot += `<tt:Degree>` + strconv.Itoa(c.degree) + `</tt:Degree>`
+		}
+		rot = `<tt:Extension><tt:Rotate>` + rot + `</tt:Rotate></tt:Extension>`
+	}
+	return `<` + p + `:GetVideoSourceConfigurationsResponse` + ns + `><` + p + `:Configurations token="vs"><tt:Name>vs</tt:Name><tt:UseCount>2</tt:UseCount><tt:SourceToken>VideoSource_1</tt:SourceToken><tt:Bounds x="0" y="0" width="` +
+		strconv.Itoa(c.w) + `" height="` + strconv.Itoa(c.h) + `"/>` + rot + `</` + p + `:Configurations></` + p + `:GetVideoSourceConfigurationsResponse>`
+}
+
+// rotationOptions answers GetVideoSourceConfigurationOptions over Media 1,
+// or Media2 when media2, the way the camera's -rotation kind says.
+func (c *camera) rotationOptions(media2 bool) string {
+	p, ns := "trt", ""
+	if media2 {
+		p, ns = "tr2", ` xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"`
+	}
+	const onOff = `<tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode>`
+	items := `<tt:DegreeList><tt:Items>0</tt:Items><tt:Items>90</tt:Items><tt:Items>180</tt:Items><tt:Items>270</tt:Items></tt:DegreeList>`
+	rot := ""
+	switch c.rotation {
+	case "list":
+		rot = `<tt:Rotate>` + onOff + `<tt:DegreeList><tt:Items>90 180 270</tt:Items></tt:DegreeList></tt:Rotate>`
+	case "items":
+		rot = `<tt:Rotate>` + onOff + items + `</tt:Rotate>`
+	case "on":
+		rot = `<tt:Rotate>` + onOff + `</tt:Rotate>`
+	case "reboot":
+		rot = `<tt:Rotate Reboot="true">` + onOff + items + `</tt:Rotate>`
+	case "auto":
+		rot = `<tt:Rotate>` + onOff + `<tt:Mode>AUTO</tt:Mode>` + items + `</tt:Rotate>`
+	case "media2":
+		if media2 {
+			rot = `<tt:Rotate>` + onOff + items + `</tt:Rotate>`
+		}
+	}
+	if rot != "" {
+		rot = `<tt:Extension>` + rot + `</tt:Extension>`
+	}
+	return `<` + p + `:GetVideoSourceConfigurationOptionsResponse` + ns + `><` + p + `:Options><tt:BoundsRange/><tt:VideoSourceTokensAvailable>VideoSource_1</tt:VideoSourceTokensAvailable>` +
+		rot + `</` + p + `:Options></` + p + `:GetVideoSourceConfigurationOptionsResponse>`
+}
+
+// setRotation answers SetVideoSourceConfiguration over Media 1, or Media2
+// when media2. ON without an angle is half a turn. A camera that offers
+// rotation only over Media2 refuses it over Media 1.
+func (c *camera) setRotation(w http.ResponseWriter, media2 bool, body string) {
+	if c.rotation == "none" || c.rotation == "media2" && !media2 {
+		w.WriteHeader(http.StatusBadRequest)
+		reply(w, `<env:Fault><env:Code><env:Value>env:Sender</env:Value></env:Code><env:Reason><env:Text>Rotation not supported here</env:Text></env:Reason></env:Fault>`)
+		return
+	}
+	c.rotate = between(body, "<tt:Mode>", "<")
+	c.degree = 0
+	if d := between(body, "<tt:Degree>", "<"); d != "" {
+		c.degree, _ = strconv.Atoi(d)
+	} else if c.rotate == "ON" {
+		c.degree = 180
+	}
+	service := "Media 1"
+	if media2 {
+		service = "Media2"
+	}
+	log.Printf("camera %d: rotation %s %d over %s", c.n, c.rotate, c.degree, service)
+	if c.rotation == "reboot" {
+		log.Printf("camera %d: restarting to turn the picture (simulated)", c.n)
+	}
+	if media2 {
+		reply(w, `<tr2:SetVideoSourceConfigurationResponse xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"/>`)
+		return
+	}
+	reply(w, `<trt:SetVideoSourceConfigurationResponse/>`)
 }
 
 func between(s, start, end string) string {

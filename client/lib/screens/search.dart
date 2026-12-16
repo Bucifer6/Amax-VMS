@@ -8,7 +8,9 @@ import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/incident_dialogs.dart';
 import '../ui/theme.dart';
+import '../ui/turned_picture.dart';
 import '../ui/widgets.dart';
+import 'playback_controls.dart' show PlaybackStart;
 
 /// One thing found: a bookmark or an alarm, with where to play from.
 class SearchHit {
@@ -26,6 +28,15 @@ class SearchHit {
   final String title, detail;
   final Bookmark? bookmark;
   final Alarm? alarm;
+
+  /// The stretch it covers, which playback fits its timeline to: a
+  /// bookmark's clip or an alarm's time, up to now while it goes on.
+  (DateTime, DateTime) get range {
+    final b = bookmark, a = alarm;
+    if (b != null) return (b.start, b.end ?? b.start);
+    if (a != null) return (a.started, a.ended ?? DateTime.now());
+    return (at, at);
+  }
 }
 
 /// How far back a search looks.
@@ -270,7 +281,7 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  void _open(SearchHit h) => _play(h.cameraId, h.at);
+  void _open(SearchHit h, BuildContext asker) => _play(h.cameraId, h.at, asker);
 
   /// What a result adds to an incident, or null when it can't go in one:
   /// incidents hold the home server's alarms and bookmarks only.
@@ -320,7 +331,9 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  void _play(int cameraId, DateTime at) {
+  /// Plays a result's recording. [asker] is the result's own context,
+  /// under the [PlaybackStart] that fits the timeline to it.
+  void _play(int cameraId, DateTime at, [BuildContext? asker]) {
     final tile = widget.board.tile(cameraId);
     final stream = widget.board.media.fullStream(cameraId);
     final open = widget.actions.recordings;
@@ -332,8 +345,35 @@ class _SearchPageState extends State<SearchPage> {
       );
       return;
     }
-    open(context, tile.camera, stream, at: at);
+    open(asker ?? context, tile.camera, stream, at: at);
   }
+
+  /// Open in tile: the result's camera in the selected Live tile, at the
+  /// result's moment.
+  void _openInTile(int cameraId, DateTime at) {
+    final tile = widget.board.tile(cameraId);
+    final open = widget.actions.openInTile;
+    if (tile == null || open == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('That camera has no recordings to play here.'),
+        ),
+      );
+      return;
+    }
+    open(tile.camera, at);
+  }
+
+  /// "Open in tile", where there are tiles to open in.
+  Widget? _openInTileButton(int cameraId, DateTime at) =>
+      widget.actions.openInTile == null
+      ? null
+      : IconButton(
+          tooltip: 'Open in tile',
+          visualDensity: compactDensity(context),
+          icon: const Icon(Icons.grid_view),
+          onPressed: () => _openInTile(cameraId, at),
+        );
 
   Future<Uint8List> _picture(int id) =>
       _pictures[id] ??= widget.objects!.objectPicture(id);
@@ -599,136 +639,154 @@ class _SearchPageState extends State<SearchPage> {
                   for (final c in _classes)
                     if (o.labels.contains(c.id)) c.name,
                 ];
-                return Card(
-                  clipBehavior: Clip.antiAlias,
-                  margin: EdgeInsets.zero,
-                  shape: mark == null
-                      ? null
-                      : RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          side: BorderSide(
-                            width: 3,
-                            color: mark
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.error,
-                          ),
-                        ),
-                  child: InkWell(
-                    onTap: _teaching
-                        ? () => _mark(o)
-                        : () => _play(
-                            o.cameraId,
-                            o.started.subtract(const Duration(seconds: 5)),
-                          ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              ColoredBox(
-                                color:
-                                    theme.colorScheme.surfaceContainerHighest,
-                                child: FutureBuilder<Uint8List>(
-                                  future: _picture(o.id),
-                                  builder: (context, snap) => snap.hasData
-                                      ? Image.memory(
-                                          snap.data!,
-                                          fit: BoxFit.contain,
-                                          gaplessPlayback: true,
-                                          semanticLabel: o.description,
-                                        )
-                                      : Icon(
-                                          o.kind == 'vehicle'
-                                              ? Icons.directions_car
-                                              : Icons.person,
-                                          color: theme.colorScheme.outline,
+                return PlaybackStart(
+                  from: o.started,
+                  to: o.ended,
+                  child: Builder(
+                    builder: (context) => Card(
+                      clipBehavior: Clip.antiAlias,
+                      margin: EdgeInsets.zero,
+                      shape: mark == null
+                          ? null
+                          : RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              side: BorderSide(
+                                width: 3,
+                                color: mark
+                                    ? theme.colorScheme.primary
+                                    : theme.colorScheme.error,
+                              ),
+                            ),
+                      child: InkWell(
+                        onTap: _teaching
+                            ? () => _mark(o)
+                            : () => _play(
+                                o.cameraId,
+                                o.started.subtract(const Duration(seconds: 5)),
+                                context,
+                              ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  ColoredBox(
+                                    color: theme
+                                        .colorScheme
+                                        .surfaceContainerHighest,
+                                    child: FutureBuilder<Uint8List>(
+                                      future: _picture(o.id),
+                                      builder: (context, snap) => snap.hasData
+                                          // Turned as the app shows the
+                                          // camera's video.
+                                          ? TurnedPicture(
+                                              turn: widget.board.turnOf(
+                                                o.cameraId,
+                                              ),
+                                              child: Image.memory(
+                                                snap.data!,
+                                                fit: BoxFit.contain,
+                                                gaplessPlayback: true,
+                                                semanticLabel: o.description,
+                                              ),
+                                            )
+                                          : Icon(
+                                              o.kind == 'vehicle'
+                                                  ? Icons.directions_car
+                                                  : Icons.person,
+                                              color: theme.colorScheme.outline,
+                                            ),
+                                    ),
+                                  ),
+                                  if (mark != null)
+                                    Positioned(
+                                      top: 4,
+                                      left: 4,
+                                      child: CircleAvatar(
+                                        radius: 14,
+                                        backgroundColor: mark
+                                            ? theme.colorScheme.primary
+                                            : theme.colorScheme.error,
+                                        child: Icon(
+                                          mark ? Icons.check : Icons.close,
+                                          size: 18,
+                                          semanticLabel: mark
+                                              ? 'It is'
+                                              : 'It isn\'t',
+                                          color: mark
+                                              ? theme.colorScheme.onPrimary
+                                              : theme.colorScheme.onError,
                                         ),
-                                ),
+                                      ),
+                                    ),
+                                  if (found.freeText && !_teaching)
+                                    Positioned(
+                                      top: 4,
+                                      right: 4,
+                                      child: IconButton.filledTonal(
+                                        tooltip: 'Find look-alikes',
+                                        visualDensity: compactDensity(context),
+                                        onPressed: () {
+                                          _like = o;
+                                          _search();
+                                        },
+                                        icon: const Icon(Icons.image_search),
+                                      ),
+                                    ),
+                                ],
                               ),
-                              if (mark != null)
-                                Positioned(
-                                  top: 4,
-                                  left: 4,
-                                  child: CircleAvatar(
-                                    radius: 14,
-                                    backgroundColor: mark
-                                        ? theme.colorScheme.primary
-                                        : theme.colorScheme.error,
-                                    child: Icon(
-                                      mark ? Icons.check : Icons.close,
-                                      size: 18,
-                                      semanticLabel: mark
-                                          ? 'It is'
-                                          : 'It isn\'t',
-                                      color: mark
-                                          ? theme.colorScheme.onPrimary
-                                          : theme.colorScheme.onError,
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          [o.description, ...names].join(', '),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodyMedium,
+                                        ),
+                                        Text(
+                                          [
+                                            formatWhen(context, o.started),
+                                            _name(o.cameraId),
+                                            if (_like != null && o.match > 0)
+                                              '${(o.match * 100).round()}% match',
+                                          ].join(' · '),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: muted,
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ),
-                              if (found.freeText && !_teaching)
-                                Positioned(
-                                  top: 4,
-                                  right: 4,
-                                  child: IconButton.filledTonal(
-                                    tooltip: 'Find look-alikes',
-                                    visualDensity: compactDensity(context),
-                                    onPressed: () {
-                                      _like = o;
-                                      _search();
-                                    },
-                                    icon: const Icon(Icons.image_search),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      [o.description, ...names].join(', '),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodyMedium,
+                                  if (widget.incidents != null &&
+                                      !_teaching &&
+                                      isHomeId(o.cameraId))
+                                    IconButton(
+                                      tooltip: 'Add to incident',
+                                      visualDensity: compactDensity(context),
+                                      icon: const Icon(
+                                        Icons.create_new_folder_outlined,
+                                      ),
+                                      onPressed: () => _addObjectToIncident(o),
                                     ),
-                                    Text(
-                                      [
-                                        formatWhen(context, o.started),
-                                        _name(o.cameraId),
-                                        if (_like != null && o.match > 0)
-                                          '${(o.match * 100).round()}% match',
-                                      ].join(' · '),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: muted,
-                                    ),
-                                  ],
-                                ),
+                                  if (!_teaching)
+                                    ?_openInTileButton(o.cameraId, o.started),
+                                ],
                               ),
-                              if (widget.incidents != null &&
-                                  !_teaching &&
-                                  isHomeId(o.cameraId))
-                                IconButton(
-                                  tooltip: 'Add to incident',
-                                  visualDensity: compactDensity(context),
-                                  icon: const Icon(
-                                    Icons.create_new_folder_outlined,
-                                  ),
-                                  onPressed: () => _addObjectToIncident(o),
-                                ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 );
@@ -769,27 +827,44 @@ class _SearchPageState extends State<SearchPage> {
           for (final e in r.fields.entries)
             if (!r.text.contains(e.value)) '${e.key}: ${e.value}',
         ];
-        return ListTile(
-          leading: Icon(
-            Icons.dataset_outlined,
-            color: theme.colorScheme.primary,
+        final tileButton = r.cameras.isEmpty
+            ? null
+            : _openInTileButton(r.cameras.first, r.at);
+        return PlaybackStart(
+          from: r.at,
+          to: r.at,
+          child: Builder(
+            builder: (context) => ListTile(
+              leading: Icon(
+                Icons.dataset_outlined,
+                color: theme.colorScheme.primary,
+              ),
+              title: Text(r.text),
+              subtitle: Text(
+                [
+                  formatWhen(context, r.at),
+                  if (r.source.isNotEmpty) r.source,
+                  for (final c in r.cameras) _name(c),
+                  ...fields,
+                ].join(' · '),
+              ),
+              trailing: r.cameras.isEmpty
+                  ? null
+                  : tileButton == null
+                  ? const Icon(Icons.play_arrow)
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [tileButton, const Icon(Icons.play_arrow)],
+                    ),
+              onTap: r.cameras.isEmpty
+                  ? null
+                  : () => _play(
+                      r.cameras.first,
+                      r.at.subtract(const Duration(seconds: 5)),
+                      context,
+                    ),
+            ),
           ),
-          title: Text(r.text),
-          subtitle: Text(
-            [
-              formatWhen(context, r.at),
-              if (r.source.isNotEmpty) r.source,
-              for (final c in r.cameras) _name(c),
-              ...fields,
-            ].join(' · '),
-          ),
-          trailing: r.cameras.isEmpty ? null : const Icon(Icons.play_arrow),
-          onTap: r.cameras.isEmpty
-              ? null
-              : () => _play(
-                  r.cameras.first,
-                  r.at.subtract(const Duration(seconds: 5)),
-                ),
         );
       },
     );
@@ -1004,35 +1079,46 @@ class _SearchPageState extends State<SearchPage> {
                     final h = hits[i - 1];
                     final a = h.alarm;
                     final item = _incidentItem(h);
-                    return ListTile(
-                      leading: Icon(
-                        a == null ? Icons.bookmark : alarmKindIcon(a.kind),
-                        color: a == null
-                            ? theme.colorScheme.tertiary
-                            : isActivityKind(a.kind)
-                            ? colors.motion
-                            : colors.alarm,
-                      ),
-                      title: Text(h.title),
-                      subtitle: Text(
-                        '${formatWhen(context, h.at)} · ${h.detail}',
-                      ),
-                      trailing: item == null
-                          ? const Icon(Icons.play_arrow)
-                          : Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: 'Add to incident',
-                                  icon: const Icon(
-                                    Icons.create_new_folder_outlined,
-                                  ),
-                                  onPressed: () => _addToIncident(h, item),
+                    final tileButton = _openInTileButton(h.cameraId, h.at);
+                    final (from, to) = h.range;
+                    return PlaybackStart(
+                      from: from,
+                      to: to,
+                      child: Builder(
+                        builder: (context) => ListTile(
+                          leading: Icon(
+                            a == null ? Icons.bookmark : alarmKindIcon(a.kind),
+                            color: a == null
+                                ? theme.colorScheme.tertiary
+                                : isActivityKind(a.kind)
+                                ? colors.motion
+                                : colors.alarm,
+                          ),
+                          title: Text(h.title),
+                          subtitle: Text(
+                            '${formatWhen(context, h.at)} · ${h.detail}',
+                          ),
+                          trailing: item == null && tileButton == null
+                              ? const Icon(Icons.play_arrow)
+                              : Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (item != null)
+                                      IconButton(
+                                        tooltip: 'Add to incident',
+                                        icon: const Icon(
+                                          Icons.create_new_folder_outlined,
+                                        ),
+                                        onPressed: () =>
+                                            _addToIncident(h, item),
+                                      ),
+                                    ?tileButton,
+                                    const Icon(Icons.play_arrow),
+                                  ],
                                 ),
-                                const Icon(Icons.play_arrow),
-                              ],
-                            ),
-                      onTap: () => _open(h),
+                          onTap: () => _open(h, context),
+                        ),
+                      ),
                     );
                   },
                 ),

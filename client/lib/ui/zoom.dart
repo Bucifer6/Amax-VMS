@@ -70,13 +70,24 @@ class _ZoomableVideoState extends State<ZoomableVideo> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            InteractiveViewer(
-              transformationController: _zoom,
-              minScale: 1,
-              maxScale: widget.maxScale,
-              panEnabled: widget.pan,
-              clipBehavior: Clip.hardEdge,
-              child: SizedBox.fromSize(size: box.biggest, child: widget.child),
+            // Zoomed in, a hand shows the picture can be dragged about; a
+            // live tile then leaves the drag to the picture rather than
+            // moving the tile.
+            MouseRegion(
+              cursor: zoomed && widget.pan
+                  ? SystemMouseCursors.grab
+                  : MouseCursor.defer,
+              child: InteractiveViewer(
+                transformationController: _zoom,
+                minScale: 1,
+                maxScale: widget.maxScale,
+                panEnabled: widget.pan,
+                clipBehavior: Clip.hardEdge,
+                child: SizedBox.fromSize(
+                  size: box.biggest,
+                  child: widget.child,
+                ),
+              ),
             ),
             if (zoomed || !widget.compact)
               Positioned(

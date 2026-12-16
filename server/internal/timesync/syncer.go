@@ -82,7 +82,7 @@ func (s *Syncer) loc() *time.Location {
 // ServerZone is the server's time zone as cameras are given it.
 func (s *Syncer) ServerZone() (name, posix string) {
 	posix, _ = PosixTZ(s.loc(), s.now())
-	return s.loc().String(), posix
+	return ZoneName(s.loc()), posix
 }
 
 // NTPStatus says whether cameras can use this computer as their NTP

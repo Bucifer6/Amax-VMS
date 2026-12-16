@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'activity.dart';
+import 'alarm_pictures.dart';
 import 'audit.dart';
 import 'clocks.dart';
 import 'event_prefs.dart';
@@ -206,6 +208,9 @@ abstract interface class VmsSource {
   /// [before], asks for the page after an alarm already listed: servers
   /// with before_id also list the alarms that started at the same moment
   /// with a lower id, older ones only those that started earlier.
+  /// [claimed] ([AlarmClaim]'s wire name) keeps the alarms the user has,
+  /// someone else has or nobody has, on servers that filter by it; older
+  /// servers ignore it, so callers filter what comes back too.
   Future<List<Alarm>> alarms({
     int? cameraId,
     DateTime? after,
@@ -216,6 +221,7 @@ abstract interface class VmsSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   });
 
   /// Records that the user has seen an alarm (operators and admins).
@@ -428,6 +434,14 @@ abstract interface class CameraLensSource {
 
   /// Sets the IR lamp On, Off or Auto.
   Future<void> setCameraIrLamp(int cameraId, String state);
+}
+
+/// How far the apps turn a camera's picture, for a camera that can't turn
+/// it itself (admins). Recording and streams carry on untouched.
+abstract interface class CameraTurnSource {
+  /// Turns the picture [turn] degrees clockwise (0, 90, 180 or 270)
+  /// wherever the apps show it. Answers with the camera as it is now.
+  Future<Camera> setCameraTurn(int cameraId, int turn);
 }
 
 /// A camera's own IP settings (admins).
@@ -971,6 +985,7 @@ class ApiClient
         AlarmLifecycleSource,
         CameraDeviceSource,
         CameraLensSource,
+        CameraTurnSource,
         SetupSource,
         ActionSource,
         TileActionSource,
@@ -980,6 +995,8 @@ class ApiClient
         ClockSource,
         CameraNetworkSource,
         EventPrefsSource,
+        ActivitySource,
+        AlarmPictureSource,
         LiveBoxSource {
   ApiClient(this.base, {this.pinnedFingerprint, this.tunnel})
     : tlsContext = pinnedFingerprint != null || tunnel != null
@@ -2082,6 +2099,7 @@ class ApiClient
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     final q = {
       if (cameraId != null) 'camera': '$cameraId',
@@ -2095,6 +2113,7 @@ class ApiClient
       if (byPriority) 'sort': 'priority',
       if (minPriority > 1) 'priority_min': '${min(minPriority, 4)}',
       if (state.isNotEmpty) 'state': state,
+      if (claimed.isNotEmpty) 'claimed': claimed,
       'limit': '$limit',
     };
     final j = await _request(
@@ -2370,6 +2389,10 @@ class ApiClient
   @override
   Future<Uint8List> objectPicture(int id) =>
       _bytes('/api/v1/objects/$id/picture');
+
+  @override
+  Future<Uint8List> alarmPicture(int id) =>
+      _bytes('/api/v1/alarms/$id/picture');
 
   @override
   Future<TrainingSet> trainingPictures() async {
@@ -3298,6 +3321,15 @@ class ApiClient
   Future<Uint8List> snapshot(int cameraId) =>
       _bytes('/api/v1/cameras/$cameraId/snapshot');
 
+  /// Tells the server the user saved a picture of a camera's live video
+  /// taken [at], for the audit log. Servers from 0.19.1 and before have
+  /// no such record and answer 404 ([ApiException]).
+  Future<void> notePicture(int cameraId, DateTime at) => _request(
+    'POST',
+    '/api/v1/cameras/$cameraId/pictures',
+    body: {'at': at.toUtc().toIso8601String()},
+  );
+
   /// Removes a camera. Its recordings are kept until the retention period
   /// ends. Servers after 0.19.0 may want the admin's password again, as
   /// [confirmPassword] and [confirmCode]: [PasswordRequired] says so.
@@ -3488,6 +3520,15 @@ class ApiClient
   );
 
   @override
+  Future<Camera> setCameraTurn(int cameraId, int turn) async => Camera.fromJson(
+    await _request(
+      'PUT',
+      '/api/v1/cameras/$cameraId/turn',
+      body: {'turn': turn},
+    ) as Map<String, dynamic>,
+  );
+
+  @override
   Future<List<Relay>> relays(int cameraId) async {
     final j = await _request(
       'GET',
@@ -3569,6 +3610,27 @@ class ApiClient
       }
       rethrow;
     }
+  }
+
+  /// What [cameraId]'s timeline shows between [from] and [to] (at most 7
+  /// days). Servers up to 0.19.1 answer with NotOnServer.
+  @override
+  Future<CameraActivity> activity(
+    int cameraId,
+    DateTime from,
+    DateTime to,
+  ) async {
+    final j = await _request(
+      'GET',
+      Uri(
+        path: '/api/v1/cameras/$cameraId/activity',
+        queryParameters: {
+          'from': from.toUtc().toIso8601String(),
+          'to': to.toUtc().toIso8601String(),
+        },
+      ).toString(),
+    );
+    return CameraActivity.fromJson(j as Map<String, dynamic>);
   }
 
   /// Lists recorded spans of [path] between [from] and [to].

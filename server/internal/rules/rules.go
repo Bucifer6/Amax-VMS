@@ -900,9 +900,7 @@ func (e *Engine) raise(ctx context.Context, a store.RuleAction, r store.Rule, ca
 			data["message"] = msg
 			data["rule"] = r.Name
 		}
-		started := events.New("alarm.started", camID, data)
-		started.At = at
-		e.Bus.Publish(started)
+		e.Bus.PublishAlarmStarted(al, at, data)
 	}
 	al, ended, err := e.Store.EndAlarm(ctx, camID, AlarmKind, source, at)
 	if err != nil {

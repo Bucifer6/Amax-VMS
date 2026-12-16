@@ -27,7 +27,10 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
   # MediaMTX version bundled with each release. Update deliberately.
   # Pinned: the server writes MediaMTX settings that must match this version
-  # (a newer one can add listeners, such as MoQ in v1.22, or refuse settings).
+  # (a newer one can add listeners, such as MoQ in v1.22, or refuse settings),
+  # and serves the recordings MediaMTX writes (server/internal/recordings).
+  # It must equal MediaMTXVersion there, in every workflow; a test checks
+  # that, and refuses "latest".
   MEDIAMTX_VERSION: v1.22.1
 
 jobs:
@@ -46,9 +49,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "$MEDIAMTX_VERSION" = latest ]; then
-            MEDIAMTX_VERSION=$(gh api repos/bluenviron/mediamtx/releases/latest --jq .tag_name)
-          fi
           echo "Bundling MediaMTX $MEDIAMTX_VERSION"
           mkdir -p dist work
           for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do

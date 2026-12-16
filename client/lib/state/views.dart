@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -178,13 +179,214 @@ class TileLayout {
       ? rows
       : null;
 
+  /// What the layout is called in lists: a square grid of single tiles by
+  /// its side ("3×3"), anything else by how many tiles it has ("12 tiles").
+  String get name {
+    final side = uniformSide;
+    if (side != null) return '$side×$side';
+    return tiles.length == 1 ? '1 tile' : '${tiles.length} tiles';
+  }
+
+  /// Its grid, in squares across by squares down ("4 × 3 grid").
+  String get gridText => '$cols × $rows grid';
+
+  /// Its tiles bigger than one square, with their size across by down and
+  /// where they are, then the single squares: "2 by 3 tile on the left, 3
+  /// single squares". Empty when every tile is one square, as [name] and
+  /// [gridText] then say it all.
+  String get shapeText {
+    final big = [
+      for (final t in tiles)
+        if (t.rows > 1 || t.cols > 1) t,
+    ];
+    if (big.isEmpty) return '';
+    final singles = tiles.length - big.length;
+    return [
+      for (final t in big) '${t.cols} by ${t.rows} tile ${_where(t)}',
+      if (singles == 1) '1 single square',
+      if (singles > 1) '$singles single squares',
+    ].join(', ');
+  }
+
+  /// [gridText] and then [shapeText], for screen readers, which can't see
+  /// the drawing: layouts with the same name and grid sound different.
+  String get gridSpoken =>
+      shapeText.isEmpty ? gridText : '$gridText, $shapeText';
+
+  /// Where tile [t] is on the grid, in words.
+  String _where(TileRect t) {
+    String squares(int n) => n == 1 ? '1 square' : '$n squares';
+    final top = t.row == 0, bottom = t.bottom == rows;
+    final left = t.col == 0, right = t.right == cols;
+    // The edge it is on, if any; a tile on both edges fills that way.
+    final edgeDown = top == bottom
+        ? null
+        : top
+        ? 'top'
+        : 'bottom';
+    final edgeAcross = left == right
+        ? null
+        : left
+        ? 'left'
+        : 'right';
+    final fromTop = '${squares(t.row)} from the top';
+    final fromLeft = '${squares(t.col)} from the left';
+    if (top && bottom && left && right) return 'filling the grid';
+    if (top && bottom) {
+      return edgeAcross == null
+          ? 'from top to bottom, $fromLeft'
+          : 'on the $edgeAcross';
+    }
+    if (left && right) {
+      return edgeDown == null
+          ? 'from side to side, $fromTop'
+          : 'across the $edgeDown';
+    }
+    return switch ((edgeDown, edgeAcross)) {
+      (final d?, final a?) => 'at the $d $a',
+      (final d?, null) => 'at the $d, $fromLeft',
+      (null, final a?) => 'on the $a, $fromTop',
+      (null, null) => '$fromTop and $fromLeft',
+    };
+  }
+
   /// The tile covering a grid square.
   int tileAt(int row, int col) => tiles.indexWhere((t) => t.contains(row, col));
 
-  /// Merges every tile touching [area] into one, growing the area until
-  /// no tile sticks out of it. Returns the new layout and, for each new
-  /// tile, the old tiles it came from.
-  (TileLayout, List<List<int>>) merge(TileRect area) {
+  /// The tile next to tile [index] on [side], or -1 at the edge of the
+  /// grid. Where several tiles touch that side, it is the one level with
+  /// the tile's top (for left and right) or left edge (for above and
+  /// below).
+  int beside(int index, AxisDirection side) {
+    final t = tiles[index];
+    final (r, c) = switch (side) {
+      AxisDirection.right => (t.row, t.right),
+      AxisDirection.down => (t.bottom, t.col),
+      AxisDirection.left => (t.row, t.col - 1),
+      AxisDirection.up => (t.row - 1, t.col),
+    };
+    if (r < 0 || c < 0 || r >= rows || c >= cols) return -1;
+    return tileAt(r, c);
+  }
+
+  /// Joins tiles [a] and [b], which share an edge, into one. Like
+  /// [merge], the joined tile grows until no other tile sticks out of it.
+  /// Returns the new layout and where each new tile came from.
+  (TileLayout, List<List<int>>) join(int a, int b) =>
+      merge(tiles[a].union(tiles[b]));
+
+  /// Splits tile [index] in two along grid line [at]: a line between
+  /// columns for [Axis.vertical] (two tiles side by side), between rows
+  /// for [Axis.horizontal] (one above the other). The line has to cross
+  /// the tile. Returns the new layout and where each new tile came from:
+  /// the left or top part keeps what the tile showed, and the other part
+  /// is new and empty.
+  (TileLayout, List<List<int>>) splitLine(int index, Axis axis, int at) {
+    final t = tiles[index];
+    final (first, second) = switch (axis) {
+      Axis.vertical when t.col < at && at < t.right => (
+        TileRect(t.row, t.col, rows: t.rows, cols: at - t.col),
+        TileRect(t.row, at, rows: t.rows, cols: t.right - at),
+      ),
+      Axis.horizontal when t.row < at && at < t.bottom => (
+        TileRect(t.row, t.col, rows: at - t.row, cols: t.cols),
+        TileRect(at, t.col, rows: t.bottom - at, cols: t.cols),
+      ),
+      _ => throw ArgumentError.value(at, 'at', 'is not a line across $t'),
+    };
+    final out = TileLayout._(rows, cols, [
+      for (final (i, x) in tiles.indexed)
+        if (i != index) x,
+      first,
+      second,
+    ]);
+    return (
+      out,
+      [
+        for (final x in out.tiles)
+          if (x == first)
+            [index]
+          else if (x == second)
+            <int>[]
+          else
+            [tiles.indexOf(x)],
+      ],
+    );
+  }
+
+  /// How near, in logical pixels, a pointer has to be to a line.
+  static const lineReach = 8.0;
+
+  /// The line under [p] when the layout is drawn at [size], or null: a
+  /// line between two tiles, which joins them, or a line inside a merged
+  /// tile, which splits it. Lines count within [reach] of the pointer (a
+  /// third of a square at most, so the middle of a small square is never
+  /// a line); the outer edge of the grid is never one. Where a line across
+  /// meets a line down, the nearer one wins.
+  LayoutLine? lineAt(Size size, Offset p, {double reach = lineReach}) {
+    if (size.isEmpty ||
+        p.dx < 0 ||
+        p.dy < 0 ||
+        p.dx > size.width ||
+        p.dy > size.height) {
+      return null;
+    }
+    final w = size.width / cols, h = size.height / rows;
+    LayoutLine? down, across;
+    var downGap = double.infinity, acrossGap = double.infinity;
+    final k = (p.dx / w).round();
+    if (k > 0 && k < cols) {
+      final gap = (p.dx - k * w).abs();
+      if (gap <= math.min(reach, w / 3)) {
+        down = _lineAt(Axis.vertical, k, (p.dy / h).floor(), size);
+        downGap = gap;
+      }
+    }
+    final j = (p.dy / h).round();
+    if (j > 0 && j < rows) {
+      final gap = (p.dy - j * h).abs();
+      if (gap <= math.min(reach, h / 3)) {
+        across = _lineAt(Axis.horizontal, j, (p.dx / w).floor(), size);
+        acrossGap = gap;
+      }
+    }
+    return acrossGap < downGap ? across : down ?? across;
+  }
+
+  /// The line [at] that runs along [axis], where it passes square [along]
+  /// (a row for a line down, a column for one across).
+  LayoutLine _lineAt(Axis axis, int at, int along, Size size) {
+    final w = size.width / cols, h = size.height / rows;
+    final down = axis == Axis.vertical;
+    final n = along.clamp(0, (down ? rows : cols) - 1);
+    final a = down ? tileAt(n, at - 1) : tileAt(at - 1, n);
+    final b = down ? tileAt(n, at) : tileAt(at, n);
+    final ta = tiles[a], tb = tiles[b];
+    final int start, end;
+    if (down) {
+      start = math.max(ta.row, tb.row);
+      end = math.min(ta.bottom, tb.bottom);
+    } else {
+      start = math.max(ta.col, tb.col);
+      end = math.min(ta.right, tb.right);
+    }
+    return LayoutLine._(
+      action: a == b ? LineAction.split : LineAction.join,
+      a: a,
+      b: b,
+      axis: axis,
+      at: at,
+      start: start,
+      end: end,
+      segment: down
+          ? Rect.fromLTRB(at * w, start * h, at * w, end * h)
+          : Rect.fromLTRB(start * w, at * h, end * w, at * h),
+    );
+  }
+
+  /// [area] grown until no tile sticks out of it: the tile that [merge]
+  /// makes of it, so a join can show beforehand every tile it takes in.
+  TileRect grow(TileRect area) {
     var a = area;
     var grown = true;
     while (grown) {
@@ -196,6 +398,20 @@ class TileLayout {
         }
       }
     }
+    return a;
+  }
+
+  /// The tiles wholly inside [area], in order.
+  List<int> tilesIn(TileRect area) => [
+    for (final (i, t) in tiles.indexed)
+      if (t.inside(area)) i,
+  ];
+
+  /// Merges every tile touching [area] into one, growing the area until
+  /// no tile sticks out of it. Returns the new layout and, for each new
+  /// tile, the old tiles it came from.
+  (TileLayout, List<List<int>>) merge(TileRect area) {
+    final a = grow(area);
     final kept = <TileRect>[];
     final from = <TileRect, List<int>>{};
     final merged = <int>[];
@@ -303,6 +519,87 @@ class TileLayout {
 
   @override
   int get hashCode => Object.hash(rows, cols, Object.hashAll(tiles));
+}
+
+/// What clicking a [LayoutLine] does.
+enum LineAction {
+  /// The line is between two tiles: clicking it makes them one.
+  join,
+
+  /// The line runs inside a merged tile: clicking it parts the tile there.
+  split,
+}
+
+/// A grid line under the pointer in a layout editor, found by
+/// [TileLayout.lineAt].
+@immutable
+class LayoutLine {
+  const LayoutLine._({
+    required this.action,
+    required this.a,
+    required this.b,
+    required this.axis,
+    required this.at,
+    required this.start,
+    required this.end,
+    required this.segment,
+  });
+
+  final LineAction action;
+
+  /// The tiles either side, left or top first. For a [LineAction.split]
+  /// line both are the tile it crosses.
+  final int a, b;
+
+  /// The tile a split line crosses, or the first of the two it joins.
+  int get index => a;
+
+  bool get joins => action == LineAction.join;
+
+  /// Which way the line runs: an [Axis.vertical] line stands between
+  /// tiles side by side.
+  final Axis axis;
+
+  /// Which grid line: between columns [at] - 1 and [at] for a vertical
+  /// line, between rows for a horizontal one.
+  final int at;
+
+  /// Where the line starts and ends, in squares: rows for a vertical
+  /// line, columns for a horizontal one. A join line is the edge the two
+  /// tiles share; a split line crosses its whole tile.
+  final int start, end;
+
+  /// The line where the layout is drawn, from one end to the other.
+  final Rect segment;
+
+  /// What clicking the line makes of [layout], the layout it was found in:
+  /// the new layout and where each new tile came from.
+  (TileLayout, List<List<int>>) applyTo(TileLayout layout) =>
+      joins ? layout.join(a, b) : layout.splitLine(index, axis, at);
+
+  /// For a join line, the tile a click makes of [layout]: the two tiles
+  /// either side, grown to take in any tile that would stick out of it.
+  /// Null for a split line.
+  TileRect? joinedIn(TileLayout layout) =>
+      joins ? layout.grow(layout.tiles[a].union(layout.tiles[b])) : null;
+
+  @override
+  bool operator ==(Object other) =>
+      other is LayoutLine &&
+      other.action == action &&
+      other.a == a &&
+      other.b == b &&
+      other.axis == axis &&
+      other.at == at &&
+      other.start == start &&
+      other.end == end;
+
+  @override
+  int get hashCode => Object.hash(action, a, b, axis, at, start, end);
+
+  @override
+  String toString() =>
+      'LayoutLine(${action.name} $a/$b, ${axis.name} $at, $start-$end)';
 }
 
 /// What a tile shows in place of a camera.
@@ -520,6 +817,7 @@ class CameraView {
     Map<int, TileAlarm>? alarms,
     Map<int, TilePanel>? panels,
     Map<int, List<TileItem>>? items,
+    Map<int, bool>? fills,
     this.forAlarms = false,
   }) : layout =
            layout ??
@@ -532,12 +830,19 @@ class CameraView {
        items = {
          for (final e in (items ?? const <int, List<TileItem>>{}).entries)
            e.key: List.of(e.value),
-       } {
+       },
+       fills = {...?fills} {
     _fit();
   }
 
   /// Tiles armed for alarms, by tile index: alarms go to them first.
   Set<int> armed;
+
+  /// How tiles show their camera's picture where the operator chose for
+  /// that tile, by tile index: true fills the tile, cutting off the edges
+  /// of the picture; false shows the whole picture, with black bars.
+  /// Tiles not here follow the device's setting (see TileFit).
+  Map<int, bool> fills;
 
   /// Tiles showing a web page, map or buttons in place of a camera, by
   /// tile index.
@@ -561,6 +866,34 @@ class CameraView {
       !tours.containsKey(cell) &&
       !panels.containsKey(cell) &&
       !alarms.containsKey(cell);
+
+  /// True when the tile holds nothing at all: it [isFree], has no buttons
+  /// or input icons on it and is not armed for alarms.
+  bool isBare(int cell) =>
+      isFree(cell) && !armed.contains(cell) && (items[cell]?.isEmpty ?? true);
+
+  /// Swaps everything tiles [a] and [b] hold: camera, camera tour, web
+  /// page, map or buttons, buttons and input icons, a waiting alarm, Arm
+  /// for alarms and how the picture fits. Swapping again puts them back.
+  void _swap(int a, int b) {
+    void swapIn<V>(Map<int, V> m) {
+      final x = m.remove(a), y = m.remove(b);
+      if (x != null) m[b] = x;
+      if (y != null) m[a] = y;
+    }
+
+    final cam = cells[a];
+    cells[a] = cells[b];
+    cells[b] = cam;
+    swapIn(tours);
+    swapIn(panels);
+    swapIn(alarms);
+    swapIn(items);
+    swapIn(fills);
+    final armedA = armed.remove(a), armedB = armed.remove(b);
+    if (armedA) armed.add(b);
+    if (armedB) armed.add(a);
+  }
 
   String name;
   TileLayout layout;
@@ -587,8 +920,23 @@ class CameraView {
     alarms: alarms,
     panels: panels,
     items: items,
+    fills: fills,
     forAlarms: forAlarms,
   );
+
+  /// Takes the layout and everything each tile holds from [other], as
+  /// copies, keeping the name.
+  void _takeTiles(CameraView other) {
+    layout = other.layout;
+    cells = List.of(other.cells);
+    tours = {...other.tours};
+    armed = {...other.armed};
+    alarms = {...other.alarms};
+    panels = {...other.panels};
+    items = {for (final e in other.items.entries) e.key: List.of(e.value)};
+    fills = {...other.fills};
+    _fit();
+  }
 
   Map<String, Object?> toJson() => {
     'name': name,
@@ -610,6 +958,8 @@ class CameraView {
           if (e.value.isNotEmpty)
             '${e.key}': [for (final i in e.value) i.toJson()],
       },
+    if (fills.isNotEmpty)
+      'fills': {for (final e in fills.entries) '${e.key}': e.value},
     if (forAlarms) 'for_alarms': true,
   };
 
@@ -654,6 +1004,11 @@ class CameraView {
                 if (TileItem.fromJson(i) != null) TileItem.fromJson(i)!,
             ],
       },
+      fills: {
+        for (final e in ((j['fills'] as Map?) ?? const {}).entries)
+          if (int.tryParse('${e.key}') != null && e.value is bool)
+            int.parse('${e.key}'): e.value as bool,
+      },
       forAlarms: j['for_alarms'] == true,
     );
   }
@@ -667,6 +1022,7 @@ class CameraView {
     final oldAlarms = alarms;
     final oldPanels = panels;
     final oldItems = items;
+    final oldFills = fills;
     final used = <int>{};
     cells = [];
     tours = {};
@@ -674,10 +1030,13 @@ class CameraView {
     alarms = {};
     panels = {};
     items = {};
+    fills = {};
     for (final (i, sources) in from.indexed) {
       if (sources.any(oldArmed.contains)) armed.add(i);
       final placed = [for (final s in sources) ...?oldItems[s]];
       if (placed.isNotEmpty) items[i] = placed;
+      final fill = sources.map((s) => oldFills[s]).nonNulls.firstOrNull;
+      if (fill != null) fills[i] = fill;
       for (final s in sources) {
         final a = oldAlarms[s];
         if (a != null) {
@@ -723,6 +1082,7 @@ class CameraView {
     alarms.removeWhere((cell, _) => cell < 0 || cell >= n);
     panels.removeWhere((cell, _) => cell < 0 || cell >= n);
     items.removeWhere((cell, l) => cell < 0 || cell >= n || l.isEmpty);
+    fills.removeWhere((cell, _) => cell < 0 || cell >= n);
     // A tile shows one thing: a panel wins over a camera or tour.
     for (final cell in panels.keys) {
       cells[cell] = null;
@@ -793,8 +1153,17 @@ class CameraView {
 
 /// The user's views for one server, and which one is open.
 class Views extends ChangeNotifier {
-  Views(List<CameraView> views, {this.onSave, this._selected = 0})
-    : views = views.isEmpty ? [CameraView(name: 'View 1')] : views;
+  Views(
+    List<CameraView> views, {
+    this.onSave,
+    this._selected = 0,
+    LayoutList? layouts,
+  }) : views = views.isEmpty ? [CameraView(name: 'View 1')] : views,
+       layouts = layouts ?? LayoutList();
+
+  /// The layouts the layout button offers, kept on this device apart
+  /// from the views (see [LayoutStore]).
+  LayoutList layouts;
 
   /// Builds a first view showing the given cameras, as many as fit.
   factory Views.starter(List<int> cameraIds, {ViewSaver? onSave}) {
@@ -834,32 +1203,174 @@ class Views extends ChangeNotifier {
     _selected = index.clamp(0, views.length - 1);
     selectedCell = 0;
     placingItems = null;
+    _enlarged = null;
     _changed();
   }
 
+  /// Selects a tile of the open view. While a tile is enlarged, the
+  /// tile selected is the one enlarged, so it shows.
   void selectCell(int cell) {
     selectedCell = cell;
+    final e = _enlarged;
+    if (enlarged != null && e != null && cell != e.cell) {
+      if (cell >= 0 && cell < current.cells.length) {
+        _enlarged = (view: e.view, layout: e.layout, cell: cell);
+      }
+    }
     notifyListeners();
   }
 
-  void setColumns(int columns, {bool spotlight = false}) {
-    if (!viewSizes.contains(columns)) return;
-    setLayout(
+  ({CameraView view, TileLayout layout, int cell})? _enlarged;
+
+  /// The open view's tile shown over the whole grid, or null. It is not
+  /// saved, and it clears when another view opens or the layout changes.
+  int? get enlarged {
+    final e = _enlarged;
+    if (e == null ||
+        !identical(e.view, current) ||
+        !identical(e.layout, current.layout) ||
+        e.cell >= current.cells.length) {
+      return null;
+    }
+    return e.cell;
+  }
+
+  /// Shows tile [cell] of the open view over the whole grid, and selects
+  /// it; null puts the tile back in its place. Not saved.
+  void enlarge(int? cell) {
+    if (cell != null && (cell < 0 || cell >= current.cells.length)) return;
+    if (cell == enlarged) return;
+    _enlarged = cell == null
+        ? null
+        : (view: current, layout: current.layout, cell: cell);
+    if (cell != null) selectedCell = cell;
+    notifyListeners();
+  }
+
+  /// Enlarges tile [cell], or puts it back when it is the one enlarged.
+  void toggleEnlarged(int cell) => enlarge(enlarged == cell ? null : cell);
+
+  /// Swaps everything tiles [from] and [to] of the open view hold: its
+  /// camera or camera tour, web page, map or buttons, the buttons and
+  /// input icons on it, an alarm waiting on it, and Arm for alarms. With
+  /// an empty tile, it moves there. The tile moved stays selected, an
+  /// enlarged tile goes back in its place, and the view is saved as after
+  /// any other change. Returns the swap, for [undoSwap]; null when there
+  /// was nothing to move.
+  TileSwap? swap(int from, int to) {
+    final view = current;
+    final n = view.cells.length;
+    if (from == to || from < 0 || to < 0 || from >= n || to >= n) return null;
+    if (view.isBare(from) && view.isBare(to)) return null;
+    view._swap(from, to);
+    selectedCell = to;
+    _swapped(from, to);
+    return TileSwap._(view, view.layout, from, to);
+  }
+
+  /// Puts back what [swap] did, while its view still has the same layout.
+  /// Returns false, changing nothing, when it can't.
+  bool undoSwap(TileSwap s) {
+    if (!views.any((v) => identical(v, s.view)) ||
+        !identical(s.view.layout, s.layout)) {
+      return false;
+    }
+    s.view._swap(s.from, s.to);
+    if (identical(s.view, current)) {
+      selectedCell = s.from;
+      _swapped(s.from, s.to);
+    } else {
+      _changed();
+    }
+    return true;
+  }
+
+  void _swapped(int a, int b) {
+    // The buttons and icons being placed went with their tile.
+    final placing = placingItems;
+    if (placing == a) placingItems = b;
+    if (placing == b) placingItems = a;
+    _enlarged = null;
+    _changed();
+  }
+
+  LayoutChange? setColumns(int columns, {bool spotlight = false}) {
+    if (!viewSizes.contains(columns)) return null;
+    return setLayout(
       columns == 2 && spotlight
           ? TileLayout.spotlight
           : TileLayout.grid(columns),
     );
   }
 
-  /// Switches the open view to another layout, keeping cameras in tile
-  /// order (tiles past the end are dropped).
-  void setLayout(TileLayout layout) {
+  /// Switches the open view, or [view] wherever it is now, to another
+  /// layout, as the site's old system does: the new layout's tiles take
+  /// what the view showed in tile order, skipping tiles that held nothing,
+  /// so no camera is lost to an empty tile before it. Each tile takes all
+  /// it held: camera or tour, page, map or buttons, its buttons and input
+  /// icons, a waiting alarm, Arm for alarms and how its picture fits. What
+  /// doesn't fit is taken off the view; the change says how many, for
+  /// [undoLayout]. A [view] that has been closed meanwhile, or a layout
+  /// it already has, is left alone and gives null.
+  LayoutChange? setLayout(TileLayout layout, {CameraView? view}) {
+    final target = view ?? current;
+    if (!views.any((v) => identical(v, target)) || layout == target.layout) {
+      return null;
+    }
+    final before = target.copy(target.name);
+    final held = [
+      for (var i = 0; i < target.cells.length; i++)
+        if (!target.isBare(i)) i,
+    ];
     final n = layout.tiles.length;
-    current.relayout(layout, [
-      for (var i = 0; i < n; i++) [i],
+    target.relayout(layout, [
+      for (var i = 0; i < n; i++) i < held.length ? [held[i]] : <int>[],
     ]);
-    _pointAtEmpty();
+    if (identical(target, current)) {
+      _pointAtEmpty();
+      _enlarged = null;
+    }
     _changed();
+    final dropped = held.skip(n).toList();
+    return LayoutChange._(target, target.layout, before, dropped: dropped);
+  }
+
+  /// Puts back the layout and tiles [change] replaced, while its view
+  /// still has the layout it gave. Alarms that came up on the view since
+  /// stay where they are when the old layout has that tile free, and
+  /// alarms acknowledged since stay off. Returns false, changing nothing,
+  /// when it can't.
+  bool undoLayout(LayoutChange change) {
+    final view = change.view;
+    if (!views.any((v) => identical(v, view)) ||
+        !identical(view.layout, change.layout)) {
+      return false;
+    }
+    final now = view.alarms;
+    final droppedAlarms = {
+      for (final c in change.dropped) ?change.before.alarms[c]?.alarmId,
+    };
+    final back = change.before.copy(view.name);
+    back.alarms.removeWhere(
+      (_, a) =>
+          !droppedAlarms.contains(a.alarmId) &&
+          !now.values.any((x) => x.alarmId == a.alarmId),
+    );
+    for (final e in now.entries) {
+      if (back.alarms.values.any((a) => a.alarmId == e.value.alarmId)) {
+        continue;
+      }
+      if (e.key < back.cells.length && back.isFree(e.key)) {
+        back.alarms[e.key] = e.value;
+      }
+    }
+    view._takeTiles(back);
+    if (identical(view, current)) {
+      _pointAtEmpty();
+      _enlarged = null;
+    }
+    _changed();
+    return true;
   }
 
   /// Replaces the open view's layout, cameras and tours together, as the
@@ -897,9 +1408,13 @@ class Views extends ChangeNotifier {
       ..armed = {...edited.armed}
       ..alarms = kept
       ..panels = {...edited.panels}
-      ..items = {for (final e in edited.items.entries) e.key: List.of(e.value)};
+      ..items = {for (final e in edited.items.entries) e.key: List.of(e.value)}
+      ..fills = {...edited.fills};
     target._fit();
-    if (i == selected) _pointAtEmpty();
+    if (i == selected) {
+      _pointAtEmpty();
+      _enlarged = null;
+    }
     _changed();
   }
 
@@ -925,15 +1440,25 @@ class Views extends ChangeNotifier {
 
   /// Puts a camera in a tile. A camera may be in several tiles of a view,
   /// such as a wide shot beside a zoomed-in one.
+  ///
+  /// While a tile is enlarged, a camera put in it stays in sight: the
+  /// tile stays enlarged and selected, so the next camera picked replaces
+  /// it. A camera put in a tile under it puts the enlarged tile back, so
+  /// the change shows.
   void place(int cell, int cameraId) {
     final cells = current.cells;
     if (cell < 0 || cell >= cells.length) return;
     cells[cell] = cameraId;
     current.tours.remove(cell);
     current.panels.remove(cell);
-    // Move on to the next empty tile, so picking cameras fills the grid.
-    final next = cells.indexOf(null);
-    selectedCell = next >= 0 ? next : cell;
+    if (enlarged == cell) {
+      selectedCell = cell;
+    } else {
+      _enlarged = null;
+      // Move on to the next empty tile, so picking cameras fills the grid.
+      final next = cells.indexOf(null);
+      selectedCell = next >= 0 ? next : cell;
+    }
     _changed();
   }
 
@@ -953,15 +1478,69 @@ class Views extends ChangeNotifier {
           i < cameraIds.length ? cameraIds[i] : null,
       ];
     _pointAtEmpty();
+    _enlarged = null;
     _changed();
   }
 
-  void clear(int cell) {
-    if (cell < 0 || cell >= current.cells.length) return;
-    current.cells[cell] = null;
-    current.tours.remove(cell);
-    current.panels.remove(cell);
+  /// Takes the camera, camera tour, page, map or buttons off tile [cell]
+  /// of the open view, leaving the tile empty and the layout as it is.
+  /// Returns what it took, for [undoClear]; null when the tile showed
+  /// none of them.
+  TileClear? clear(int cell) {
+    final view = current;
+    if (cell < 0 || cell >= view.cells.length) return null;
+    final took = TileClear._(
+      view,
+      view.layout,
+      cell,
+      view.cells[cell],
+      view.tours[cell],
+      view.panels[cell],
+    );
+    view.cells[cell] = null;
+    view.tours.remove(cell);
+    view.panels.remove(cell);
     selectedCell = cell;
+    // The whole grid shows again, with the emptied tile selected.
+    _enlarged = null;
+    _changed();
+    return took.camera == null && took.tour == null && took.panel == null
+        ? null
+        : took;
+  }
+
+  /// Puts back what [clear] took, while the tile is still empty and its
+  /// view has the same layout. Returns false, changing nothing, when it
+  /// can't.
+  bool undoClear(TileClear c) {
+    final view = c.view;
+    if (!views.any((v) => identical(v, view)) ||
+        !identical(view.layout, c.layout) ||
+        c.cell >= view.cells.length ||
+        view.cells[c.cell] != null ||
+        view.tours.containsKey(c.cell) ||
+        view.panels.containsKey(c.cell)) {
+      return false;
+    }
+    view.cells[c.cell] = c.camera;
+    if (c.tour != null) view.tours[c.cell] = c.tour!;
+    if (c.panel != null) view.panels[c.cell] = c.panel!;
+    if (identical(view, current)) selectedCell = c.cell;
+    _changed();
+    return true;
+  }
+
+  /// Fills tile [cell] of the open view with its camera's picture (true),
+  /// cutting off the edges, or shows the whole picture (false); null
+  /// goes back to the device's setting.
+  void setFill(int cell, bool? fill) {
+    if (cell < 0 || cell >= current.cells.length) return;
+    if (current.fills[cell] == fill) return;
+    if (fill == null) {
+      current.fills.remove(cell);
+    } else {
+      current.fills[cell] = fill;
+    }
     _changed();
   }
 
@@ -1062,6 +1641,8 @@ class Views extends ChangeNotifier {
     var (cell, armed) = current._slotFor(cameraId, selectedCell);
     if (cell >= 0) {
       current.alarms[cell] = alarm;
+      // An enlarged tile would hide it: the view goes back to every tile.
+      if (enlarged != null && enlarged != cell) _enlarged = null;
       _changed();
       return AlarmPlace(open, cell, armed: armed);
     }
@@ -1093,6 +1674,9 @@ class Views extends ChangeNotifier {
       }
     }
     views[target].alarms[cell] = alarm;
+    // A tile left enlarged would come back over the selection when the
+    // alarm view closes, or would hide the alarm's tile in this one.
+    if (target != open || enlarged != cell) _enlarged = null;
     if (target != open) {
       if (!current.forAlarms) _beforeAlarms = open;
       _selected = target;
@@ -1129,6 +1713,7 @@ class Views extends ChangeNotifier {
         _selected = back != null && back < views.length ? back : 0;
         selectedCell = 0;
         _beforeAlarms = null;
+        _enlarged = null;
       } else {
         _selected = views.indexWhere((v) => v.name == openName);
         if (_selected < 0) _selected = 0;
@@ -1168,6 +1753,7 @@ class Views extends ChangeNotifier {
     if (open == index) {
       selectedCell = 0;
       placingItems = null;
+      _enlarged = null;
     }
     final back = _beforeAlarms;
     if (back != null) {
@@ -1244,6 +1830,68 @@ class Views extends ChangeNotifier {
 
 typedef ViewSaver = void Function(String encoded);
 
+/// What [Views.setLayout] did, for [Views.undoLayout].
+class LayoutChange {
+  LayoutChange._(this.view, this.layout, this.before, {required this.dropped});
+
+  /// The view and the layout it was given.
+  final CameraView view;
+  final TileLayout layout;
+
+  /// A copy of the view as it was.
+  final CameraView before;
+
+  /// The tiles, in the old layout, whose contents didn't fit.
+  final List<int> dropped;
+
+  /// How many of [dropped] showed a camera: its own, a tour's or a
+  /// waiting alarm's.
+  int get droppedCameras => dropped
+      .where(
+        (c) =>
+            before.alarms.containsKey(c) ||
+            !before.panels.containsKey(c) &&
+                (before.cells[c] != null || before.tours.containsKey(c)),
+      )
+      .length;
+}
+
+/// What [Views.clear] took off a tile, for [Views.undoClear].
+@immutable
+class TileClear {
+  const TileClear._(
+    this.view,
+    this.layout,
+    this.cell,
+    this.camera,
+    this.tour,
+    this.panel,
+  );
+
+  /// The view and its layout when the tile was emptied.
+  final CameraView view;
+  final TileLayout layout;
+  final int cell;
+
+  /// What the tile showed.
+  final int? camera;
+  final CameraTour? tour;
+  final TilePanel? panel;
+}
+
+/// What [Views.swap] did, for [Views.undoSwap].
+@immutable
+class TileSwap {
+  const TileSwap._(this.view, this.layout, this.from, this.to);
+
+  /// The view and its layout when the tiles were swapped.
+  final CameraView view;
+  final TileLayout layout;
+
+  /// The tile moved, and the tile it went to.
+  final int from, to;
+}
+
 /// Stores views per server address on this device.
 class ViewStore {
   const ViewStore(this.address);
@@ -1257,4 +1905,97 @@ class ViewStore {
 
   Future<void> save(String encoded) async =>
       (await SharedPreferences.getInstance()).setString(_key, encoded);
+}
+
+/// The layouts the layout button offers, in the user's order. They start
+/// as [TileLayout.presets] and the user changes them in Edit layouts. The
+/// same layout may be in the list twice, and there is always at least one.
+class LayoutList extends ChangeNotifier {
+  LayoutList([List<TileLayout>? layouts, this.onSave])
+    : _layouts = fit(layouts);
+
+  /// The most layouts the list keeps.
+  static const max = 40;
+
+  /// The layouts the app comes with.
+  static List<TileLayout> get defaults =>
+      List.unmodifiable([for (final (_, l) in TileLayout.presets) l]);
+
+  /// [layouts] as the list keeps them: the first [max], or the defaults
+  /// for none at all.
+  static List<TileLayout> fit(List<TileLayout>? layouts) =>
+      layouts == null || layouts.isEmpty
+      ? defaults
+      : List.unmodifiable(layouts.take(max));
+
+  /// Called with [encode] after each change; null keeps changes in memory.
+  final ViewSaver? onSave;
+
+  List<TileLayout> _layouts;
+
+  /// The layouts, in order; it can't be changed in place.
+  List<TileLayout> get layouts => _layouts;
+
+  /// True while the list is the one the app comes with.
+  bool get isDefault => listEquals(_layouts, defaults);
+
+  /// Replaces every layout, keeping at least one and at most [max].
+  void replaceAll(List<TileLayout> layouts) {
+    final next = fit(layouts);
+    if (listEquals(next, _layouts)) return;
+    _layouts = next;
+    onSave?.call(encode());
+    notifyListeners();
+  }
+
+  /// Puts back the layouts the app comes with.
+  void restoreDefaults() => replaceAll(defaults);
+
+  String encode() => jsonEncode({
+    'layouts': [for (final l in _layouts) l.toJson()],
+  });
+
+  /// The list saved by [encode]. Layouts that can't be read are left out,
+  /// and with none left, or nothing saved, the list is the defaults.
+  static LayoutList decode(String? text, {ViewSaver? onSave}) {
+    List<TileLayout>? read;
+    try {
+      final j = text == null ? null : jsonDecode(text);
+      final list = j is Map ? j['layouts'] : null;
+      if (list is List) {
+        read = [for (final l in list) ?TileLayout.fromJson(l)];
+      }
+    } catch (_) {
+      // Not JSON, or not in the shape saved: use the defaults.
+      read = null;
+    }
+    return LayoutList(read, onSave);
+  }
+}
+
+/// Keeps the layout button's layouts on this device, beside the views,
+/// for every server.
+class LayoutStore {
+  const LayoutStore();
+
+  static const key = 'live.layouts';
+
+  Future<String?> load() async =>
+      (await SharedPreferences.getInstance()).getString(key);
+
+  Future<void> save(String encoded) async =>
+      (await SharedPreferences.getInstance()).setString(key, encoded);
+
+  /// The saved layouts, or the defaults when there are none or they can't
+  /// be read. Changes are saved, unless [readOnly].
+  Future<LayoutList> open({bool readOnly = false}) async {
+    String? text;
+    try {
+      text = await load();
+    } catch (_) {
+      // Anything stored under the key that isn't text: use the defaults.
+      text = null;
+    }
+    return LayoutList.decode(text, onSave: readOnly ? null : save);
+  }
 }

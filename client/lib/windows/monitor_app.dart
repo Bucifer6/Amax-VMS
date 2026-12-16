@@ -106,6 +106,30 @@ class _MonitorAppState extends State<MonitorApp> {
     await widget.window?.setFullScreen(on);
   }
 
+  void _leaveFull() {
+    if (_full) _toggleFull();
+  }
+
+  /// F11 goes full screen and back. With the cameras open, the tiles take
+  /// the keys of the main window's full-screen wall: Z enlarges the
+  /// selected tile, Esc puts it back before it leaves full screen, and
+  /// Ctrl+Shift with an arrow swaps it with the next tile that way.
+  Map<ShortcutActivator, VoidCallback> _keys(BuildContext context) {
+    final ws = _ws;
+    return {
+      if (ws == null)
+        const SingleActivator(LogicalKeyboardKey.escape): _leaveFull
+      else
+        ...wallKeys(
+          context,
+          views: ws.views,
+          board: ws.board,
+          onEscape: _leaveFull,
+        ),
+      const SingleActivator(LogicalKeyboardKey.f11): _toggleFull,
+    };
+  }
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: widget.theme,
@@ -115,14 +139,12 @@ class _MonitorAppState extends State<MonitorApp> {
       theme: buildTheme(Brightness.light),
       darkTheme: look.darkTheme(),
       themeMode: look.mode,
-      home: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.f11): _toggleFull,
-          const SingleActivator(LogicalKeyboardKey.escape): () {
-            if (_full) _toggleFull();
-          },
-        },
-        child: Focus(autofocus: true, child: _body(context)),
+      // Under the app, so a swap's message with Undo has somewhere to go.
+      home: Builder(
+        builder: (inApp) => CallbackShortcuts(
+          bindings: _keys(inApp),
+          child: Focus(autofocus: true, child: _body(context)),
+        ),
       ),
     ),
   );

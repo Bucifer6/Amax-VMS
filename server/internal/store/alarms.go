@@ -28,6 +28,13 @@ type Alarm struct {
 	// Acked is when someone acknowledged it, and AckedBy who.
 	Acked   *time.Time `json:"acked_at,omitempty"`
 	AckedBy string     `json:"acked_by,omitempty"`
+	// AutoAcknowledged says the server acknowledged it as it started,
+	// because the alarm settings ask for that for its kind
+	// (AlarmSettings.AutoAcknowledge). AckedBy is then AutoAckBy.
+	AutoAcknowledged bool `json:"auto_acknowledged"`
+	// HasPicture says the server kept a picture of the camera's view from
+	// when the alarm started (AlarmPicture).
+	HasPicture bool `json:"has_picture"`
 	// ClaimedBy is the operator dealing with it, since Claimed, so others
 	// know it is in hand before it is acknowledged.
 	Claimed   *time.Time `json:"claimed_at,omitempty"`
@@ -101,10 +108,21 @@ type AlarmNote struct {
 	// Text is what the user wrote, if anything.
 	Text string `json:"text"`
 	// Detail is the outcome code (resolved), minutes (snoozed, 0 when
-	// woken early), the user it went to (forwarded) or the count
-	// (escalated).
+	// woken early), the user it went to (forwarded), the count
+	// (escalated) or AutoAckDetail (acknowledged by the server as the
+	// alarm started).
 	Detail string `json:"detail,omitempty"`
 }
+
+// An alarm the server acknowledges as it starts, as the alarm settings
+// ask for its kind, has AutoAckBy as its acked_by, and its timeline
+// entry has AutoAckBy as by and AutoAckDetail as detail. AutoAckBy can
+// also be someone's username, so Alarm.AutoAcknowledged and the detail
+// are what tell it apart.
+const (
+	AutoAckBy     = "Automatic"
+	AutoAckDetail = "automatic"
+)
 
 // Timeline actions.
 const (
@@ -194,7 +212,9 @@ CREATE INDEX IF NOT EXISTS alarms_camera_queue ON alarms (camera_id, acked_at, p
 CREATE INDEX IF NOT EXISTS alarms_snoozed ON alarms (snoozed_until) WHERE snoozed_until IS NOT NULL;
 CREATE INDEX IF NOT EXISTS alarms_in_hand ON alarms (priority, started_at) WHERE acked_at IS NULL AND claimed_by != '';
 CREATE INDEX IF NOT EXISTS alarms_acknowledged ON alarms (started_at) WHERE acked_at IS NOT NULL AND resolved_at IS NULL;
-CREATE INDEX IF NOT EXISTS alarms_resolved ON alarms (started_at) WHERE resolved_at IS NOT NULL`
+CREATE INDEX IF NOT EXISTS alarms_resolved ON alarms (started_at) WHERE resolved_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS alarms_claimed_by ON alarms (claimed_by COLLATE NOCASE, started_at) WHERE claimed_by != '';
+CREATE INDEX IF NOT EXISTS alarms_claimed ON alarms (started_at) WHERE claimed_by != ''`
 
 // stateIndex is the index that lists the alarms of a state, when one
 // does better than the planner's choice: with no statistics it takes
@@ -207,14 +227,32 @@ var stateIndex = map[string]string{
 	AlarmResolved:     "alarms_resolved",
 }
 
+// claimedIndex is the index that lists the alarms someone has, for
+// AlarmFilter.Claimed: one user's by name, or anyone's in time order.
+// Nobody claims motion, so either walks far fewer alarms than the time
+// order would to find a user's few (as History's Mine pages through).
+// A state's own index wins, except over one user's: in hand is the only
+// state with fewer alarms than one user has had.
+func claimedIndex(f AlarmFilter) string {
+	switch {
+	case f.Claimed == ClaimedMine && f.State != AlarmInHand:
+		return "alarms_claimed_by"
+	case f.Claimed == ClaimedOthers && stateIndex[f.State] == "":
+		return "alarms_claimed"
+	}
+	return ""
+}
+
 // fewOnCameras is how many alarms a user limited to some cameras may
 // have on them for their list to be read camera by camera and sorted.
 // With more, walking every alarm in order finds theirs soon enough.
 const fewOnCameras = 10_000
 
-// alarmColumns are the columns scanAlarm reads, in order.
+// alarmColumns are the columns scanAlarm reads, in order, from the
+// alarms table (which must be called alarms in the query).
 const alarmColumns = `id, camera_id, kind, source, started_at, ended_at, acked_at, acked_by, claimed_at, claimed_by, rule_id,
-	priority, resolved_at, resolved_by, disposition, snoozed_until, snoozed_by, escalated_at, escalations, forwarded_to`
+	priority, resolved_at, resolved_by, disposition, snoozed_until, snoozed_by, escalated_at, escalations, forwarded_to,
+	acked_auto, EXISTS (SELECT 1 FROM alarm_pictures WHERE alarm_pictures.alarm_id = alarms.id)`
 
 func scanAlarm(row scanner) (Alarm, error) { return scanAlarmAt(row, time.Now()) }
 
@@ -224,7 +262,8 @@ func scanAlarmAt(row scanner, now time.Time) (Alarm, error) {
 	var started int64
 	var ended, acked, claimed, resolved, snoozed, escalated sql.NullInt64
 	if err := row.Scan(&a.ID, &a.CameraID, &a.Kind, &a.Source, &started, &ended, &acked, &a.AckedBy, &claimed, &a.ClaimedBy, &a.RuleID,
-		&a.Priority, &resolved, &a.ResolvedBy, &a.Disposition, &snoozed, &a.SnoozedBy, &escalated, &a.Escalations, &a.ForwardedTo); err != nil {
+		&a.Priority, &resolved, &a.ResolvedBy, &a.Disposition, &snoozed, &a.SnoozedBy, &escalated, &a.Escalations, &a.ForwardedTo,
+		&a.AutoAcknowledged, &a.HasPicture); err != nil {
 		return Alarm{}, err
 	}
 	a.Started = time.UnixMilli(started).UTC()
@@ -413,6 +452,11 @@ func (s *Store) StartAlarm(ctx context.Context, cameraID int64, kind, source str
 
 // StartAlarmPriority is StartAlarm with a priority from 1 to 4; another
 // value means the kind's. An alarm already open keeps its own.
+//
+// An alarm of a kind the alarm settings acknowledge automatically
+// (AlarmSettings.AutoAcknowledge) is acknowledged in the same step, as
+// it starts, by AutoAckBy: it never waits or escalates, and its timeline
+// says so. The caller announces that as it would any acknowledgement.
 func (s *Store) StartAlarmPriority(ctx context.Context, cameraID int64, kind, source string, at time.Time, priority int) (Alarm, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -427,11 +471,11 @@ func (s *Store) StartAlarmPriority(ctx context.Context, cameraID int64, kind, so
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Alarm{}, false, err
 	}
+	set, err := alarmSettings(ctx, tx)
+	if err != nil {
+		return Alarm{}, false, err
+	}
 	if priority < PriorityLow || priority > PriorityCritical {
-		set, err := alarmSettings(ctx, tx)
-		if err != nil {
-			return Alarm{}, false, err
-		}
 		priority = set.PriorityFor(kind)
 	}
 	at = at.UTC().Truncate(time.Millisecond)
@@ -445,6 +489,15 @@ func (s *Store) StartAlarmPriority(ctx context.Context, cameraID int64, kind, so
 		return Alarm{}, false, err
 	}
 	a := Alarm{ID: id, CameraID: cameraID, Kind: kind, Source: source, Started: at, Priority: priority, State: AlarmWaiting}
+	if set.AutoAcknowledges(kind) {
+		if _, err := tx.ExecContext(ctx, `UPDATE alarms SET acked_at = ?, acked_by = ?, acked_auto = 1 WHERE id = ?`, at.UnixMilli(), AutoAckBy, id); err != nil {
+			return Alarm{}, false, err
+		}
+		if _, err := addAlarmEntry(ctx, tx, id, at, AutoAckBy, AlarmActionAcknowledged, "", AutoAckDetail); err != nil {
+			return Alarm{}, false, err
+		}
+		a.Acked, a.AckedBy, a.AutoAcknowledged, a.State = &at, AutoAckBy, true, AlarmAcknowledged
+	}
 	return a, true, tx.Commit()
 }
 
@@ -546,6 +599,12 @@ type AlarmFilter struct {
 	State string
 	// Kinds keeps alarms of these kinds; empty is all.
 	Kinds []string
+	// Claimed keeps alarms by who has them (ClaimedMine, ClaimedOthers or
+	// ClaimedNobody), as the claim says now: whoever took it, or the one
+	// it was forwarded to. Empty is all.
+	Claimed string
+	// User is who ClaimedMine and ClaimedOthers are about.
+	User string
 	// ByPriority sorts by priority, highest first, then newest first;
 	// otherwise newest first.
 	ByPriority bool
@@ -556,6 +615,17 @@ type AlarmFilter struct {
 
 // ErrBadAlarmState means an AlarmFilter named an unknown state.
 var ErrBadAlarmState = errors.New("state must be waiting, in_hand, snoozed, acknowledged or resolved")
+
+// Who has an alarm, for AlarmFilter.Claimed: the user (who took it, or
+// had it forwarded to them), someone else, or nobody.
+const (
+	ClaimedMine   = "me"
+	ClaimedOthers = "others"
+	ClaimedNobody = "none"
+)
+
+// ErrBadClaimed means an AlarmFilter named an unknown Claimed.
+var ErrBadClaimed = errors.New("claimed must be me, others or none")
 
 // Alarms lists the alarms f picks, newest (or most urgent) first.
 func (s *Store) Alarms(ctx context.Context, f AlarmFilter) ([]Alarm, error) {
@@ -597,12 +667,16 @@ func (s *Store) alarmsQuery(ctx context.Context, f AlarmFilter) (string, []any, 
 	}
 	// SQLite has no statistics here, so it takes "acked_at IS NULL" and
 	// a few cameras to pick few alarms, when most alarms are motion that
-	// nobody acknowledges. The index is chosen for it: one for the state;
+	// nobody acknowledges. The index is chosen for it: one for who has
+	// the alarms (claimedIndex); one for the state;
 	// for someone limited to cameras with few alarms, those cameras'
 	// (else they would walk every alarm there is to find theirs);
 	// otherwise the time or queue order, leaving the others out with a
 	// unary + (as sorting every alarm takes longer than walking to theirs).
-	index := stateIndex[f.State]
+	index := claimedIndex(f)
+	if index == "" {
+		index = stateIndex[f.State]
+	}
 	restricted := f.Only != nil && f.CameraID == 0
 	if index == "" && restricted {
 		var err error
@@ -645,6 +719,19 @@ func (s *Store) alarmsQuery(ctx context.Context, f AlarmFilter) (string, []any, 
 	if len(f.Kinds) > 0 {
 		b, _ := json.Marshal(f.Kinds)
 		add("kind IN (SELECT value FROM json_each(?))", string(b))
+	}
+	// Usernames match whatever their case, as at sign-in. Forwarding an
+	// alarm claims it for the one it goes to, so claimed_by says both.
+	switch f.Claimed {
+	case "":
+	case ClaimedMine:
+		add("claimed_by != '' AND claimed_by = ? COLLATE NOCASE", f.User)
+	case ClaimedOthers:
+		add("claimed_by != '' AND claimed_by != ? COLLATE NOCASE", f.User)
+	case ClaimedNobody:
+		add("claimed_by = ''")
+	default:
+		return "", nil, time.Time{}, ErrBadClaimed
 	}
 	now := f.Now
 	if now.IsZero() {
@@ -939,14 +1026,21 @@ func (s *Store) EscalateAlarms(ctx context.Context, now time.Time) ([]Alarm, err
 }
 
 // PruneAlarms deletes alarms that started before 'before', except the
-// ones in an incident, which keeps them until it is deleted.
+// ones in an incident, which keeps them until it is deleted. Their notes
+// go with them, and so do their event pictures, unless an alarm kept
+// shares one.
 func (s *Store) PruneAlarms(ctx context.Context, before time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM alarms WHERE started_at < ? AND id NOT IN (SELECT ref_id FROM incident_items WHERE type = 'alarm')`,
 		before.UTC().UnixMilli())
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return n, err
+	}
+	_, err = s.dropUnusedPictures(ctx)
+	return n, err
 }
 
 // EventPadding is how much recording around an alarm counts as part of

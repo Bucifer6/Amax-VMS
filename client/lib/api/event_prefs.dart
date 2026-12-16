@@ -108,6 +108,13 @@ class EventPrefs {
 
   bool get allCameras => cameras.isEmpty && groups.isEmpty;
 
+  /// Whether events from the camera [cameraId] in [group] reach this user
+  /// at all: it is picked, its group is, or every camera is.
+  bool hears(int cameraId, String group) =>
+      allCameras ||
+      cameras.contains(cameraId) ||
+      (group.isNotEmpty && groups.contains(group));
+
   EventLevel levelFor(String kind) => kinds[kind] ?? other;
 
   /// How an event of [kind] on a camera (0 for none) in [group] reaches
@@ -120,12 +127,7 @@ class EventPrefs {
     int? priority,
   }) {
     if ((priority ?? eventPriority(kind)) < minPriority) return EventLevel.log;
-    if (cameraId != 0 &&
-        !allCameras &&
-        !cameras.contains(cameraId) &&
-        !(group.isNotEmpty && groups.contains(group))) {
-      return EventLevel.log;
-    }
+    if (cameraId != 0 && !hears(cameraId, group)) return EventLevel.log;
     return levelFor(kind);
   }
 

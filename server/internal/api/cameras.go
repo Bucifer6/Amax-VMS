@@ -153,7 +153,7 @@ func (s *Server) cameraUpdateError(w http.ResponseWriter, err error) bool {
 		return true
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
-	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadLocation), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadRecordStreams), errors.Is(err, store.ErrBadRecordMode), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics), errors.Is(err, store.ErrBadTemplate):
+	case errors.Is(err, store.ErrBadName), errors.Is(err, store.ErrBadGroup), errors.Is(err, store.ErrBadLocation), errors.Is(err, store.ErrBadRetention), errors.Is(err, store.ErrBadRecordStreams), errors.Is(err, store.ErrBadRecordMode), errors.Is(err, store.ErrBadSchedule), errors.Is(err, store.ErrBadAnalytics), errors.Is(err, store.ErrBadTemplate), errors.Is(err, store.ErrBadTurn):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	default:
 		s.internalError(w, "update camera", err)

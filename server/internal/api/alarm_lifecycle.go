@@ -60,12 +60,29 @@ func (s *Server) getAlarmSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // putAlarmSettings replaces the alarm settings. Fields left out keep
-// their defaults, and so does a priority's escalation time.
+// their defaults, and so does a priority's escalation time, except
+// auto_acknowledge: apps from before it never send it, and saving from
+// one must not quietly stop alarms being acknowledged automatically, so
+// left out (or null) it stays as saved; [] empties it.
 func (s *Server) putAlarmSettings(w http.ResponseWriter, r *http.Request) {
-	set := store.DefaultAlarmSettings()
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&set); err != nil {
+	req := struct {
+		store.AlarmSettings
+		AutoAcknowledge *[]string `json:"auto_acknowledge"`
+	}{AlarmSettings: store.DefaultAlarmSettings()}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
+	}
+	set := req.AlarmSettings
+	if req.AutoAcknowledge != nil {
+		set.AutoAcknowledge = *req.AutoAcknowledge
+	} else {
+		was, err := s.Store.AlarmSettings(r.Context())
+		if err != nil {
+			s.internalError(w, "read alarm settings", err)
+			return
+		}
+		set.AutoAcknowledge = was.AutoAcknowledge
 	}
 	set, err := s.Store.SetAlarmSettings(r.Context(), set)
 	if errors.Is(err, store.ErrBadAlarmSettings) {
@@ -76,10 +93,14 @@ func (s *Server) putAlarmSettings(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "save alarm settings", err)
 		return
 	}
-	s.audit(r, "", "settings.alarms", fmt.Sprintf("%d kind priorities, %d outcomes, outcome required %t, escalation minutes critical %d, high %d, normal %d, low %d",
+	auto := "none"
+	if len(set.AutoAcknowledge) > 0 {
+		auto = strings.Join(set.AutoAcknowledge, " ")
+	}
+	s.audit(r, "", "settings.alarms", fmt.Sprintf("%d kind priorities, %d outcomes, outcome required %t, escalation minutes critical %d, high %d, normal %d, low %d, acknowledged automatically: %s",
 		len(set.Priorities), len(set.Dispositions), set.RequireDisposition,
 		set.EscalationMinutes(store.PriorityCritical), set.EscalationMinutes(store.PriorityHigh),
-		set.EscalationMinutes(store.PriorityNormal), set.EscalationMinutes(store.PriorityLow)))
+		set.EscalationMinutes(store.PriorityNormal), set.EscalationMinutes(store.PriorityLow), auto))
 	s.publish(AlarmSettingsChanged, 0, nil)
 	writeJSON(w, http.StatusOK, newAlarmSettingsView(set))
 }

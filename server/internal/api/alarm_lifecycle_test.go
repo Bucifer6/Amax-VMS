@@ -502,6 +502,58 @@ func TestAlarmQueueFilters(t *testing.T) {
 	}
 }
 
+// claimed=me, others or none lists alarms by who has them, each user's
+// own way round, and a limited user still sees only their cameras.
+func TestAlarmsClaimedFilter(t *testing.T) {
+	at := newAlarmTest(t)
+	ts := at.ts
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		cam  int64
+		by   string
+	}{{"b1", at.camB, "kim"}, {"b2", at.camB, "sam"}, {"b3", at.camB, ""}, {"a4", at.camA, "Kim"}, {"a5", at.camA, ""}} {
+		id := at.start(t, c.name, c.cam, "tamper")
+		if c.by != "" {
+			at.api.Store.ClaimAlarm(ctx, id, c.by, false, time.Now())
+		}
+		time.Sleep(2 * time.Millisecond) // distinct start times
+	}
+	list := func(tok, query string) string {
+		t.Helper()
+		res, body := doAs(t, ts, tok, "GET", "/api/v1/alarms"+query, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d %s", query, res.StatusCode, body)
+		}
+		var got struct{ Alarms []store.Alarm }
+		json.Unmarshal(body, &got)
+		var out []string
+		for _, a := range got.Alarms {
+			out = append(out, a.Source)
+		}
+		return strings.Join(out, " ")
+	}
+	for _, c := range []struct{ tok, query, want string }{
+		{at.limited, "?claimed=me", "b1"},
+		{at.limited, "?claimed=others", "b2"},
+		{at.limited, "?claimed=none", "b3"},
+		{at.limited, "", "b3 b2 b1"},
+		{at.op, "?claimed=me", "b2"},
+		{at.op, "?claimed=others", "a4 b1"},
+		{at.op, "?claimed=none&state=waiting", "a5 b3"},
+		{at.guard, "?claimed=me", ""},
+	} {
+		if got := list(c.tok, c.query); got != c.want {
+			t.Errorf("%q:\n got %s\nwant %s", c.query, got, c.want)
+		}
+	}
+	for _, bad := range []string{"?claimed=mine", "?claimed=ME", "?claimed=all"} {
+		if res, _ := doAs(t, ts, at.op, "GET", "/api/v1/alarms"+bad, nil); res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d", bad, res.StatusCode)
+		}
+	}
+}
+
 // Every alarm event says the alarm's priority, and the new ones reach
 // viewers' live events.
 func TestAlarmEventsCarryPriority(t *testing.T) {

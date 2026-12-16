@@ -33,6 +33,7 @@ class _Response extends FakeSource implements AlarmResponseSource {
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     if (before != null || olderThan != null) {
       await olderGate?.future;

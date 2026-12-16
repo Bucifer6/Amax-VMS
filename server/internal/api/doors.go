@@ -467,7 +467,7 @@ func (s *Server) recordDoorEvent(ctx context.Context, d store.Door, e *store.Doo
 			return err
 		}
 		if isNew {
-			s.publishAt(alarmStarted, cam, e.At, alarmData(a, map[string]any{"source": d.Name, "door_id": d.ID}))
+			s.announceStart(a, e.At, alarmData(a, map[string]any{"source": d.Name, "door_id": d.ID}))
 		}
 		a, ended, err := s.Store.EndAlarm(ctx, cam, kind, d.Name, e.At)
 		if err != nil {

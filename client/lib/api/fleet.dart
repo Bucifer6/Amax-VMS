@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'activity.dart';
+import 'alarm_pictures.dart';
 import 'client.dart';
 import 'event_prefs.dart';
 import 'models.dart';
@@ -186,10 +188,14 @@ class FleetSource
         EventPrefsSource,
         PtzSource,
         CameraDeviceSource,
+        CameraLensSource,
+        CameraTurnSource,
         CameraNetworkSource,
         SetupSource,
         BookmarkSource,
-        ObjectSource {
+        ObjectSource,
+        ActivitySource,
+        AlarmPictureSource {
   FleetSource(this.sites, {this.retryAfter = const Duration(seconds: 30)})
     : assert(sites.isNotEmpty),
       assert(sites.first.offset == 0);
@@ -300,6 +306,10 @@ class FleetSource
       retentionDays: h.retentionDays,
       objectDetection: all.any((r) => r.$2.objectDetection),
       iceServers: h.iceServers,
+      // The home server's clock, for its cameras' recordings; each other
+      // server's cameras go by that server's own.
+      timeZone: h.timeZone,
+      posixTz: h.posixTz,
       streams: [
         for (final (s, m) in all)
           for (final x in m.streams) s.stream(x),
@@ -434,6 +444,7 @@ class FleetSource
     bool byPriority = false,
     int minPriority = 0,
     String state = '',
+    String claimed = '',
   }) async {
     if (cameraId != null) {
       final s = siteOf(cameraId);
@@ -448,6 +459,7 @@ class FleetSource
           byPriority: byPriority,
           minPriority: minPriority,
           state: state,
+          claimed: claimed,
         ))
           s.alarm(a),
       ];
@@ -462,6 +474,8 @@ class FleetSource
         byPriority: byPriority,
         minPriority: minPriority,
         state: state,
+        // Each server answers for the user signed in to it.
+        claimed: claimed,
       ),
     );
     final merged = [
@@ -677,6 +691,28 @@ class FleetSource
   Future<void> deleteClass(int id) {
     final s = siteOf(id);
     return _as<ObjectSource>(s).deleteClass(s.local(id));
+  }
+
+  // ---- ActivitySource: a camera's timeline comes from its own server ----
+
+  @override
+  Future<CameraActivity> activity(
+    int cameraId,
+    DateTime from,
+    DateTime to,
+  ) async {
+    final s = siteOf(cameraId);
+    final a = await _as<ActivitySource>(s)
+        .activity(s.local(cameraId), from, to);
+    return a.withAlarmIds(s.global);
+  }
+
+  // ---- AlarmPictureSource: an alarm's picture is on its own server ----
+
+  @override
+  Future<Uint8List> alarmPicture(int id) {
+    final s = siteOf(id);
+    return _as<AlarmPictureSource>(s).alarmPicture(s.local(id));
   }
 
   // ---- BookmarkSource: each server keeps its own cameras' bookmarks ----
@@ -997,6 +1033,36 @@ class FleetSource
       gop: gop,
       quality: quality,
     );
+  }
+
+  // ---- CameraLensSource ----
+
+  @override
+  Future<void> cameraFocus(int cameraId, String action) {
+    final (l, id) = _cam<CameraLensSource>(cameraId);
+    return l.cameraFocus(id, action);
+  }
+
+  @override
+  Future<void> setCameraRotation(int cameraId, String rotate, int degree) {
+    final (l, id) = _cam<CameraLensSource>(cameraId);
+    return l.setCameraRotation(id, rotate, degree);
+  }
+
+  @override
+  Future<void> setCameraIrLamp(int cameraId, String state) {
+    final (l, id) = _cam<CameraLensSource>(cameraId);
+    return l.setCameraIrLamp(id, state);
+  }
+
+  // ---- CameraTurnSource ----
+
+  @override
+  Future<Camera> setCameraTurn(int cameraId, int turn) async {
+    final site = siteOf(cameraId);
+    final c = await _as<CameraTurnSource>(site)
+        .setCameraTurn(site.local(cameraId), turn);
+    return site.camera(c);
   }
 
   // ---- CameraNetworkSource ----

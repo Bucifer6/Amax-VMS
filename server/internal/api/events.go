@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Bucifer6/amax-vms/server/internal/alarms"
 	"github.com/Bucifer6/amax-vms/server/internal/events"
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -30,6 +31,13 @@ func (s *Server) publishAt(typ string, cameraID int64, at time.Time, data map[st
 		e.At = at.UTC()
 		s.Bus.Publish(e)
 	}
+}
+
+// announceStart announces that an alarm started, at at, with data, and
+// that the server acknowledged it too when it did as it started
+// (events.Bus.PublishAlarmStarted).
+func (s *Server) announceStart(a store.Alarm, at time.Time, data map[string]any) {
+	s.Bus.PublishAlarmStarted(a, at, data)
 }
 
 func newEvent(typ string, cameraID int64, data map[string]any) events.Event {
@@ -157,7 +165,7 @@ const (
 func forViewers(typ string) bool {
 	switch typ {
 	case events.CameraAdded, events.CameraRemoved, events.CameraChanged, events.CameraOnline, events.CameraOffline,
-		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
+		events.RecordingStart, events.RecordingStop, ManualRecording, "alarm.started", "alarm.ended", alarms.Picture, AlarmAcked, AlarmClaimed, AlarmNoted, MapChanged,
 		AlarmResolved, AlarmSnoozed, AlarmForwarded, store.RuleAlarmEscalated, AlarmSettingsChanged,
 		BookmarkAdded, BookmarkRemoved, DoorEventType, PointChanged, RulePopup, RuleSound, RuleView, store.RuleObjectClass,
 		IncidentCreated, IncidentChanged, IncidentClosed, events.Resync,
@@ -354,8 +362,10 @@ func (s *Server) webhookResult(w http.ResponseWriter, what string, err error) bo
 // id of the oldest alarm already listed, so the next page holds the
 // alarms that start in the same millisecond with lower ids too),
 // unacked=true, priority_min
-// (1 to 4), state (store.AlarmStates), kind (a comma list),
-// sort=priority (most urgent first) and limit (up to 1000, default 200).
+// (1 to 4), state (store.AlarmStates), kind (a comma list), claimed
+// (me: the user took it or had it forwarded to them; others: someone
+// else has it; none: nobody has), sort=priority (most urgent first) and
+// limit (up to 1000, default 200).
 func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	bad := func(msg string) { writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg}) }
@@ -402,6 +412,14 @@ func (s *Server) listAlarms(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.State = v
+	}
+	switch v := q.Get("claimed"); v {
+	case "":
+	case store.ClaimedMine, store.ClaimedOthers, store.ClaimedNobody:
+		f.Claimed, f.User = v, who(r).Name
+	default:
+		bad(store.ErrBadClaimed.Error())
+		return
 	}
 	switch q.Get("sort") {
 	case "", "newest":

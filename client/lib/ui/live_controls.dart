@@ -11,6 +11,7 @@ import 'ptz.dart';
 import 'ptz_point.dart';
 import 'theme.dart';
 import 'relays.dart';
+import 'turned_picture.dart';
 import 'widgets.dart';
 
 /// Live video of one camera with the controls that sit on the picture:
@@ -29,10 +30,15 @@ class LiveCameraVideo extends StatefulWidget {
     this.compact = false,
     this.cover = false,
     this.onReplay,
+    this.soundMark = false,
   });
 
   /// Plays the last 30 seconds; null hides the button.
   final VoidCallback? onReplay;
+
+  /// Marks a camera that sends sound with a microphone at the bottom
+  /// right, as live tiles do (see [SoundMark]).
+  final bool soundMark;
 
   final Board board;
   final int cameraId;
@@ -104,6 +110,9 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
         : null;
     final audio = widget.board.hasAudio(widget.cameraId);
     final ptzOn = _ptzOn && _ptz && src != null;
+    // The video turns a camera's picture as an admin set it; what is
+    // drawn or clicked on it follows.
+    final turn = widget.board.turnOf(widget.cameraId);
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -114,6 +123,7 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
           pointing: ptzOn,
           compact: widget.compact,
           cover: widget.cover,
+          turn: turn,
           child: boxSource == null
               ? widget.video
               : Stack(
@@ -125,6 +135,7 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
                       cameraId: widget.cameraId,
                       aspect: _aspect,
                       cover: widget.cover,
+                      turn: turn,
                     ),
                   ],
                 ),
@@ -194,6 +205,9 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
             ),
           ),
         ),
+        // The PTZ pad takes the corner while it is on.
+        if (audio && widget.soundMark && !ptzOn)
+          const Positioned(right: 8, bottom: 8, child: SoundMark()),
         if (ptzOn)
           Positioned(
             right: 8,
@@ -203,12 +217,43 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
                 source: src,
                 cameraId: widget.cameraId,
                 compact: true,
+                turn: turn,
               ),
             ),
           ),
       ],
     );
   }
+}
+
+/// A small microphone on a live tile whose camera sends sound, so it is
+/// clear which cameras can be listened to before hovering over them.
+class SoundMark extends StatelessWidget {
+  const SoundMark({super.key});
+
+  static const text = 'This camera has sound';
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: text,
+    // Said once, as its own item, rather than run into the tile's name.
+    excludeFromSemantics: true,
+    child: Semantics(
+      container: true,
+      label: text,
+      child: const DecoratedBox(
+        key: ValueKey('sound-mark'),
+        decoration: BoxDecoration(
+          color: Color(0x99000000),
+          borderRadius: BorderRadius.all(Radius.circular(4)),
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(3),
+          child: Icon(Icons.mic, size: 16, color: VideoColors.text),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The see-through strip of buttons on the picture.
@@ -343,12 +388,16 @@ class BoxesOverlay extends StatefulWidget {
     required this.cameraId,
     required this.aspect,
     this.cover = false,
+    this.turn = 0,
   });
 
   final LiveBoxes boxes;
   final int cameraId;
   final double aspect;
   final bool cover;
+
+  /// How far the app turns the picture, clockwise (see TurnedPicture).
+  final int turn;
 
   @override
   State<BoxesOverlay> createState() => _BoxesOverlayState();
@@ -408,6 +457,7 @@ class _BoxesOverlayState extends State<BoxesOverlay> {
               boxes: list,
               aspect: widget.aspect,
               cover: widget.cover,
+              turn: widget.turn,
               font: DefaultTextStyle.of(context).style.fontFamily,
             ),
             size: Size.infinite,
@@ -418,18 +468,26 @@ class _BoxesOverlayState extends State<BoxesOverlay> {
   }
 }
 
-/// Paints outlines, placed on the picture as the video fits it.
+/// Paints outlines, placed on the picture as the video fits it. On a
+/// picture the app turns, the outlines turn with it and their labels stay
+/// upright.
 class BoxesPainter extends CustomPainter {
   BoxesPainter({
     required this.boxes,
     required this.aspect,
     this.cover = false,
+    this.turn = 0,
     this.font,
   });
 
   final List<LiveBox> boxes;
+
+  /// The picture's width over its height as the camera sends it.
   final double aspect;
   final bool cover;
+
+  /// How far the app turns the picture, clockwise (see TurnedPicture).
+  final int turn;
 
   /// The app's font, for the labels.
   final String? font;
@@ -441,29 +499,29 @@ class BoxesPainter extends CustomPainter {
     _ => VideoColors.other,
   };
 
-  /// The picture's rectangle in a space of [size].
-  Rect picture(Size size) {
-    final a = aspect > 0 ? aspect : 16 / 9;
-    var w = size.width, h = size.width / a;
-    if (cover ? h < size.height : h > size.height) {
-      h = size.height;
-      w = h * a;
-    }
-    return Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
+  /// The picture's rectangle in a space of [size], as shown.
+  Rect picture(Size size) =>
+      TurnedPicture.pictureRect(size, aspect: aspect, turn: turn, cover: cover);
+
+  /// Where [box] (on the picture the camera sends) is in a space of
+  /// [size].
+  Rect place(Rect box, Size size) {
+    final pic = picture(size);
+    final b = TurnedPicture.rectToShown(box, turn);
+    return Rect.fromLTRB(
+      pic.left + b.left * pic.width,
+      pic.top + b.top * pic.height,
+      pic.left + b.right * pic.width,
+      pic.top + b.bottom * pic.height,
+    );
   }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final pic = picture(size);
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     for (final b in boxes) {
-      final r = Rect.fromLTRB(
-        pic.left + b.box.left * pic.width,
-        pic.top + b.box.top * pic.height,
-        pic.left + b.box.right * pic.width,
-        pic.top + b.box.bottom * pic.height,
-      );
+      final r = place(b.box, size);
       final color = colorOf(b.kind);
       canvas.drawRect(
         r,
@@ -496,5 +554,8 @@ class BoxesPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(BoxesPainter old) =>
-      old.boxes != boxes || old.aspect != aspect || old.cover != cover;
+      old.boxes != boxes ||
+      old.aspect != aspect ||
+      old.cover != cover ||
+      old.turn != turn;
 }

@@ -72,12 +72,19 @@ class _BookmarkNoteDialogState extends State<BookmarkNoteDialog> {
 }
 
 /// Asks before a bookmark is removed.
-Future<bool> confirmRemoveBookmark(BuildContext context, Bookmark b) async =>
+/// Times are read on [zone]'s clock, as the timeline reads them.
+Future<bool> confirmRemoveBookmark(
+  BuildContext context,
+  Bookmark b, {
+  ClockZone zone = ClockZone.local,
+}) async =>
     await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remove this bookmark?'),
-        content: Text('"${b.note}" at ${clock(b.start)} will be removed.'),
+        content: Text(
+          '"${b.note}" at ${clock(b.start, zone: zone)} will be removed.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -92,10 +99,16 @@ Future<bool> confirmRemoveBookmark(BuildContext context, Bookmark b) async =>
     ) ??
     false;
 
-/// When a bookmark is, as text: "14:02:10" or "14:02:10 to 14:03:00 (50 s)".
-String bookmarkWhen(DateTime start, DateTime? end) => end == null
-    ? clock(start)
-    : '${clock(start)} to ${clock(end)} (${formatLength(end.difference(start))})';
+/// When a bookmark is, as text: "14:02:10" or "14:02:10 to 14:03:00 (50 s)",
+/// on [zone]'s clock.
+String bookmarkWhen(
+  DateTime start,
+  DateTime? end, {
+  ClockZone zone = ClockZone.local,
+}) => end == null
+    ? clock(start, zone: zone)
+    : '${clock(start, zone: zone)} to ${clock(end, zone: zone)} '
+          '(${formatLength(end.difference(start))})';
 
 /// A day's bookmarks, oldest first. Tapping one plays from it.
 class BookmarkList extends StatelessWidget {
@@ -106,9 +119,13 @@ class BookmarkList extends StatelessWidget {
     this.canRemove,
     this.onRemove,
     this.onAddToIncident,
+    this.zone = ClockZone.local,
   });
 
   final List<Bookmark> bookmarks;
+
+  /// The clock the times are read on: the server's, as on the timeline.
+  final ClockZone zone;
   final ValueChanged<Bookmark> onOpen;
 
   /// Adds a bookmark to an incident; null leaves the button out.
@@ -155,7 +172,7 @@ class BookmarkList extends StatelessWidget {
             title: Text(b.note),
             subtitle: Text(
               [
-                bookmarkWhen(b.start, b.end),
+                bookmarkWhen(b.start, b.end, zone: zone),
                 if (b.by.isNotEmpty) b.by,
               ].join(' · '),
             ),

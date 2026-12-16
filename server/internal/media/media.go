@@ -64,6 +64,15 @@ type Settings struct {
 	noRecording bool
 }
 
+// WithDefaults is s with the defaults NewManager fills in: the
+// recordings folder, the retention and the ports. The server needs them
+// whether or not MediaMTX is installed, as it serves recorded video
+// itself.
+func (s Settings) WithDefaults() Settings {
+	s.defaults()
+	return s
+}
+
 func (s *Settings) defaults() {
 	if s.RetentionDays <= 0 {
 		s.RetentionDays = 30
@@ -249,11 +258,8 @@ func RenderConfig(set Settings, cams []store.Camera) (cfg []byte, skipped map[in
 	w("metrics: false")
 	w("pprof: false")
 	w("")
-	w("playback: true")
-	w("playbackAddress: %s", q(fmt.Sprintf(":%d", set.PlaybackPort)))
-	w("playbackEncryption: true")
-	w("playbackServerKey: %s", q(key))
-	w("playbackServerCert: %s", q(cert))
+	w("# Amax VMS serves recorded video itself, from every recording disk.")
+	w("playback: false")
 	w("")
 	w("rtsp: true")
 	w("rtspTransports: [tcp]")
