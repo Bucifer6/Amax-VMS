@@ -309,7 +309,15 @@ func TestAddDiskThatHangs(t *testing.T) {
 	probeWait, spaceTestBudget = 100*time.Millisecond, 300*time.Millisecond
 	stuck, entered, removed := make(chan struct{}), make(chan struct{}, 2), make(chan struct{})
 	// Each look that hangs goes on, and ends, before the seams go back.
-	t.Cleanup(func() { close(stuck); <-removed })
+	t.Cleanup(func() {
+		close(stuck)
+		// A test that failed before the shared-space test never closes
+		// removed: don't wait for it for ever.
+		select {
+		case <-removed:
+		case <-time.After(5 * time.Second):
+		}
+	})
 
 	// The folder rules hang.
 	hang := filepath.Join(root, "hang")
