@@ -1,0 +1,1 @@
+{"volumes":[{"path":"/","label":"System disk","total":270553174016,"free":25127964672,"folder":"","system":true,"fs_type":"ext4","network":false},{"path":"/mnt/amax2","total":4143677440,"free":3912130560,"folder":"/mnt/amax2/amaxvms-recordings","fs_type":"ext4","network":false}]}

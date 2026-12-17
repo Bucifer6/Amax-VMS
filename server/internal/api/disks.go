@@ -181,8 +181,10 @@ func (s *Server) checkDisk(d media.DiskStatus, w diskWork, add func(HealthProble
 		stopped = fmt.Sprintf("No other disk can take its cameras, so %s not recording.", cameraCount(d.Stopped))
 	case w.stops:
 		stopped = "No camera is recording."
+	case moved && d.Away == 1:
+		stopped = "Its camera now records on another disk."
 	case moved:
-		stopped = fmt.Sprintf("Its %s now record on other disks.", plural(d.Away, "camera"))
+		stopped = fmt.Sprintf("Its %d cameras now record on other disks.", d.Away)
 	}
 	// kept: no other disk can take its cameras, so they record on it
 	// still, though it has a problem (barred for write errors, or slow to
