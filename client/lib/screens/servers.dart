@@ -6,6 +6,7 @@ import '../state/health.dart';
 import '../state/poll.dart';
 import '../state/saved.dart';
 import '../state/server_scout.dart';
+import '../ui/app_messenger.dart';
 import '../state/servers.dart';
 import '../state/site_health.dart';
 import '../state/sessions.dart';
@@ -38,6 +39,7 @@ class ServersScreen extends StatefulWidget {
     this.refreshEvery = const Duration(seconds: 30),
     this.scout,
     this.adding,
+    this.openAdd = false,
   });
 
   /// The list gets a search box when it has more servers than this.
@@ -75,6 +77,10 @@ class ServersScreen extends StatefulWidget {
   /// A server found on the network to add at once, from the notice's
   /// Add: the Add form opens with its address filled in.
   final FoundServer? adding;
+
+  /// Whether the Add form opens at once without [adding], as the notice
+  /// of several new servers asks: the form lists the servers found.
+  final bool openAdd;
 
   @override
   State<ServersScreen> createState() => _ServersScreenState();
@@ -114,15 +120,16 @@ class _ServersScreenState extends State<ServersScreen> {
     });
     widget.scout?.addHere = _addFound;
     final adding = widget.adding;
-    if (adding != null) {
+    if (adding != null || widget.openAdd) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _addFound(adding);
       });
     }
   }
 
-  /// Opens the Add form for a server found on the network.
-  void _addFound(FoundServer s) {
+  /// Opens the Add form for a server found on the network; null for
+  /// several, which the form lists.
+  void _addFound(FoundServer? s) {
     if (!_busy) _signIn(null, found: s);
   }
 
@@ -556,44 +563,50 @@ class _ServersScreenState extends State<ServersScreen> {
   }
 }
 
-/// Tells the user about a server found on the network that isn't in the
-/// list: "Found a new server on this network: Depot (192.168.1.20)", with
-/// Add, which opens the Add form with its address filled in. It stays 30
-/// seconds, or until closed; a screen reader reads it out, and while one
-/// is on it stays until closed.
+/// Tells the user about servers found on the network that aren't in the
+/// list: "Found a new server on this network: Depot (192.168.1.20)", or
+/// "Found 3 new servers on this network.", with Add, which opens the Add
+/// form (with the address filled in for one). It stays 30 seconds, or
+/// until closed; a screen reader reads it out, and while one is on it
+/// stays until closed.
+///
+/// With the app's own [AppMessenger] it is a quiet notice: it shows only
+/// while no other message shows or waits, and returns null, showing
+/// nothing, while one does. Any message that comes while it shows takes
+/// its place at once.
 ///
 /// Completes with how it went once it has gone (for
 /// [ServerScout.onFound]).
-Future<NoticeEnd> showNewServer(
+Future<NoticeEnd>? showNewServers(
   ScaffoldMessengerState messenger,
-  FoundServer server, {
+  List<FoundServer> servers, {
   required VoidCallback onAdd,
 }) {
-  final shown = messenger.showSnackBar(
-    SnackBar(
-      key: ValueKey('new-server-${ServerScout.keyOf(server)}'),
-      content: Row(
-        children: [
-          Builder(
-            builder: (context) => Icon(
-              Icons.dns_outlined,
-              color: Theme.of(context).colorScheme.onInverseSurface,
-            ),
+  final notice = SnackBar(
+    key: ValueKey('new-server-${servers.map(ServerScout.keyOf).join(',')}'),
+    content: Row(
+      children: [
+        Builder(
+          builder: (context) => Icon(
+            Icons.dns_outlined,
+            color: Theme.of(context).colorScheme.onInverseSurface,
           ),
-          const SizedBox(width: 12),
-          Expanded(child: Text(newServerMessage(server))),
-        ],
-      ),
-      action: SnackBarAction(label: 'Add', onPressed: onAdd),
-      duration: const Duration(seconds: 30),
-      // With Add it would stay until closed, holding up the app's other
-      // messages behind it.
-      persist:
-          MediaQuery.maybeAccessibleNavigationOf(messenger.context) ?? false,
-      showCloseIcon: true,
+        ),
+        const SizedBox(width: 12),
+        Expanded(child: Text(newServersMessage(servers))),
+      ],
     ),
+    action: SnackBarAction(label: 'Add', onPressed: onAdd),
+    duration: const Duration(seconds: 30),
+    // With Add it would stay until closed. It makes way for any other
+    // message all the same.
+    persist: MediaQuery.maybeAccessibleNavigationOf(messenger.context) ?? false,
+    showCloseIcon: true,
   );
-  return shown.closed.then(
+  final shown = messenger is AppMessengerState
+      ? messenger.showQuiet(notice)
+      : messenger.showSnackBar(notice);
+  return shown?.closed.then(
     (why) => switch (why) {
       SnackBarClosedReason.timeout => NoticeEnd.timedOut,
       SnackBarClosedReason.hide ||

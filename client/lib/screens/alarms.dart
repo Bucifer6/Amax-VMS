@@ -138,6 +138,80 @@ void pressAlarmKey(
     ..showSnackBar(SnackBar(content: Text(why)));
 }
 
+/// The Alarms page's keys ([alarmShortcuts]: J, K and the arrows move,
+/// Space ticks, Enter opens, and A, R, S, C and P act on the alarm open)
+/// for an Alarms page on its own, such as in a window of its own. In the
+/// main window the shell gives them.
+class AlarmKeys extends StatefulWidget {
+  const AlarmKeys({super.key, required this.commands, required this.child});
+
+  /// The Alarms page under it.
+  final AlarmCommands commands;
+  final Widget child;
+
+  @override
+  State<AlarmKeys> createState() => _AlarmKeysState();
+}
+
+class _AlarmKeysState extends State<AlarmKeys> {
+  final _keys = KeyFocusNode(debugLabel: 'Alarms keys');
+  final _map = KeyMap(shortcuts: alarmShortcuts);
+
+  AlarmCommands get _alarms => widget.commands;
+
+  @override
+  void initState() {
+    super.initState();
+    // The keys work at once, also under the window's own keys, unless a
+    // button or text box in the page already has the keyboard.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final had = FocusManager.instance.primaryFocus;
+      if (!mounted) return;
+      if (had == null ||
+          had is FocusScopeNode ||
+          _keys.ancestors.contains(had)) {
+        _keys.requestFocus();
+      }
+    });
+  }
+
+  late final Map<Type, Action<Intent>> _actions = {
+    MoveAlarmIntent: KeyAction<MoveAlarmIntent>((i) => _alarms.move(i.step)),
+    AlarmIntent: KeyAction<AlarmIntent>(
+      (i) => pressAlarmKey(context, _alarms, i.command),
+    ),
+    TickAlarmIntent: KeyAction<TickAlarmIntent>(
+      (_) => _alarms.tick(),
+      enabled: (_) => _alarms.canTick,
+    ),
+    OpenAlarmIntent: KeyAction<OpenAlarmIntent>(
+      (_) => _alarms.open(),
+      enabled: (_) => _alarms.canOpen,
+    ),
+  };
+
+  @override
+  void dispose() {
+    _keys.dispose();
+    _map.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Actions(
+    actions: _actions,
+    // It only holds the keyboard for the keys: screen readers see the
+    // page, not it.
+    child: Focus(
+      focusNode: _keys,
+      autofocus: true,
+      includeSemantics: false,
+      onKeyEvent: _map.onKeyEvent,
+      child: widget.child,
+    ),
+  );
+}
+
 enum _Show { waiting, all }
 
 /// The queue's order: the most urgent first, then the newest, as the

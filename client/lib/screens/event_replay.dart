@@ -11,6 +11,7 @@ import '../ui/privacy.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../video/playback_proxy.dart';
+import '../video/seen.dart' show PauseWhenHidden;
 
 /// How much of the recording before an event its replay shows, and how
 /// much after it starts: 30 seconds in all.
@@ -387,6 +388,22 @@ class _ClipPlayerState extends State<ClipPlayer> {
   late final VideoController _video = VideoController(_player);
   PlaybackProxy? _proxy;
 
+  /// Pauses the clip while its page is hidden, and plays on when it
+  /// shows again.
+  late final _seen = PauseWhenHidden(
+    pause: () => _player.pause(),
+    play: () => _player.play(),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _seen.onScreen(
+      TickerMode.valuesOf(context).enabled,
+      playing: _player.state.playing,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -402,7 +419,9 @@ class _ClipPlayerState extends State<ClipPlayer> {
         widget.from,
         widget.length,
       );
-      _player.open(Media(p.local(url).toString()));
+      final play = _seen.shown;
+      _player.open(Media(p.local(url).toString()), play: play);
+      if (!play) _seen.held();
     });
   }
 

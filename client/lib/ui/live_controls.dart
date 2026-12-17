@@ -406,10 +406,20 @@ class BoxesOverlay extends StatefulWidget {
 class _BoxesOverlayState extends State<BoxesOverlay> {
   bool _watching = false;
 
+  /// Whether the page shows: a hidden page, such as a tab kept behind
+  /// Live, asks for no outlines.
+  bool _shown = true;
+
   @override
   void initState() {
     super.initState();
     OverlayPrefs.instance.addListener(_sync);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shown = TickerMode.valuesOf(context).enabled;
     _follow();
   }
 
@@ -423,9 +433,9 @@ class _BoxesOverlayState extends State<BoxesOverlay> {
     _follow();
   }
 
-  /// Watches the outlines while they are wanted.
+  /// Watches the outlines while they are wanted and the page shows.
   void _follow() {
-    final want = OverlayPrefs.instance.showsBoxes(widget.cameraId);
+    final want = _shown && OverlayPrefs.instance.showsBoxes(widget.cameraId);
     if (want == _watching) return;
     _watching = want;
     want ? widget.boxes.watch() : widget.boxes.unwatch();

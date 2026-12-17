@@ -32,11 +32,20 @@ import 'shell_test.dart'
 class FakeNotices implements DesktopNotices {
   final sent = <DesktopNotice>[];
 
+  /// How many times every notice was taken away.
+  int cleared = 0;
+
   @override
   void Function(String payload)? onOpen;
 
   @override
   Future<void> show(DesktopNotice notice) async => sent.add(notice);
+
+  @override
+  Future<void> clear() async {
+    cleared++;
+    sent.clear();
+  }
 }
 
 /// The shell with [user], on a desktop-sized window.
@@ -187,6 +196,11 @@ void main() {
       await tester.tap(find.text('Up to 8 Mbit/s'));
       await tester.pumpAndSettle();
       expect(appPrefs.liveCap, LiveCap.mbit8);
+      // Each window has its own limit: the note says so.
+      expect(
+        find.textContaining('Each window has a limit of its own'),
+        findsOneWidget,
+      );
 
       final p = await SharedPreferences.getInstance();
       expect(p.getString('live.engine'), 'webrtc');
@@ -683,9 +697,52 @@ void main() {
       expect(appInBackground(AppLifecycleState.hidden), isTrue);
       expect(appInBackground(AppLifecycleState.paused), isTrue);
       expect(appInBackground(AppLifecycleState.inactive), isTrue);
+      // Working in an extra window, such as Alarms on another monitor,
+      // with the main window behind it or minimised.
       extraWindowFocused = true;
       expect(appInBackground(AppLifecycleState.inactive), isFalse);
-      expect(appInBackground(AppLifecycleState.hidden), isTrue);
+      expect(appInBackground(AppLifecycleState.hidden), isFalse);
+    });
+
+    testWidgets('none while the main window is minimised and the user works '
+        'in an extra window', (tester) async {
+      final board = await pumpShell(tester);
+      addTearDown(() => extraWindowFocused = false);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      await mainWindowCall(const MethodCall('app_window_focus', true));
+      board.apply(alarmEv('alarm.started', 1, 8, 'tamper'));
+      await tester.pumpAndSettle();
+      expect(notices.sent, isEmpty);
+    });
+
+    testWidgets('they are taken away when the user signs out', (tester) async {
+      final board = await pumpShell(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      board.apply(alarmEv('alarm.started', 1, 4, 'tamper'));
+      await tester.pumpAndSettle();
+      expect(notices.sent, hasLength(1));
+      expect(notices.cleared, 0);
+
+      // Back at the computer, Log out, or the sign-in ends: the shell goes.
+      for (final st in const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(st);
+      }
+      await tester.pumpWidget(const SizedBox());
+      expect(notices.cleared, 1);
+      expect(notices.sent, isEmpty, reason: 'nothing left for the next person');
     });
 
     test('Open on Windows opens the event, not Alarms', () async {

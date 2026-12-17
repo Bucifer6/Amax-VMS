@@ -2,6 +2,7 @@ import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/live_audio.dart';
+import 'package:amax_vms/state/live_boxes.dart';
 import 'package:amax_vms/state/overlays.dart';
 import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/live_controls.dart';
@@ -58,6 +59,7 @@ class OverlayFake extends FakeSource implements LiveBoxSource {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  _boxesWhileHidden();
 
   test('outlines follow the app setting and each camera\'s own', () async {
     final p = OverlayPrefs.instance;
@@ -247,5 +249,37 @@ void main() {
     board.dispose();
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
+  });
+}
+
+void _boxesWhileHidden() {
+  testWidgets('outlines are not asked for while their page is hidden', (
+    tester,
+  ) async {
+    await OverlayPrefs.instance.load();
+    await OverlayPrefs.instance.setBoxes(true);
+    final source = OverlayFake();
+    final boxes = LiveBoxes(source);
+    Widget host(bool shown) => MaterialApp(
+      home: TickerMode(
+        enabled: shown,
+        child: BoxesOverlay(boxes: boxes, cameraId: 1, aspect: 16 / 9),
+      ),
+    );
+    await tester.pumpWidget(host(true));
+    await tester.pump(const Duration(seconds: 2));
+    expect(source.asked, greaterThan(2));
+
+    // A tab kept behind Live: a camera page in it stops asking.
+    await tester.pumpWidget(host(false));
+    final hidden = source.asked;
+    await tester.pump(const Duration(seconds: 5));
+    expect(source.asked, hidden);
+
+    await tester.pumpWidget(host(true));
+    await tester.pump(const Duration(seconds: 1));
+    expect(source.asked, greaterThan(hidden));
+    await tester.pumpWidget(const SizedBox());
+    boxes.dispose();
   });
 }

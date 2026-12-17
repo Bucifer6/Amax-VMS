@@ -95,6 +95,18 @@ Future<List<FoundServer>> findServers({
   return list;
 }
 
+/// The most characters of a server's name kept from its answer: anything
+/// on the network can answer, with any name it likes.
+const mostNameLength = 64;
+
+/// [name] cut to [mostNameLength] characters, with "…" when cut.
+String shortName(String name) {
+  final runes = name.trim().runes.toList();
+  return runes.length <= mostNameLength
+      ? String.fromCharCodes(runes)
+      : '${String.fromCharCodes(runes.take(mostNameLength - 1))}…';
+}
+
 /// Reads one server's answer, or null if it isn't one.
 FoundServer? parseAnswer(List<int> data, InternetAddress from) {
   try {
@@ -104,7 +116,7 @@ FoundServer? parseAnswer(List<int> data, InternetAddress from) {
     return FoundServer(
       host: local ? 'localhost' : from.address,
       port: (j['port'] as num?)?.toInt() ?? 7443,
-      name: j['name'] as String? ?? '',
+      name: shortName(j['name'] as String? ?? ''),
       version: j['version'] as String? ?? '',
       setupNeeded: j['setup_needed'] == true,
       fingerprint: j['fingerprint'] as String? ?? '',

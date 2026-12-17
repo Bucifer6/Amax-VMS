@@ -805,9 +805,9 @@ Tests: drag and keys change the width; it is kept; the strip shows when hidden.
 
 App:
 
-- Each page opened is kept alive, as Live is (`Offstage`, `TickerMode` and `ExcludeFocus` in `shell.dart`). Going back restores the query, filters, results and scroll.
+- Each page opened is kept alive, as Live is (`Offstage`, `TickerMode` and `ExcludeFocus` in `shell.dart`). Going back restores the query, filters, results and scroll. A hidden page makes no requests and plays nothing: a recording or clip left playing in a hidden tab (or in Live's review) pauses and plays on when it shows again (`PauseWhenHidden` in `video/seen.dart`, as media_kit's player is not a ticker), and analytics outlines stop being asked for.
 - System health, Reports and Server settings open as closable tabs after the fixed ones, with an icon, the name and an X ("Close System health"). Ctrl+W closes the open one. On phones they stay as pages.
-- On desktops, "Open in new window" for Alarms, Search and System health, reusing `client/lib/windows/monitors.dart`.
+- On desktops, "Open in new window" for Alarms, Search and System health, reusing `client/lib/windows/monitors.dart`. The Alarms window has the queue's keys, as the main window does (`AlarmKeys`).
 
 Tests: Search keeps its results after Live and back; closing a tab returns to the page before.
 
@@ -818,7 +818,7 @@ App: "App settings (this computer)" in the account menu, the main menu and the p
 - General: "Open at start" (Live, or the page I was on); "Remember window size and position" (main window, using `window_manager`); "Start in full screen"; "Seconds per camera for new tours" (3 to 600, default 10); "Tell me about new servers on this network" (B8.5).
 - Video: video engine and Save data (moved here); "Most live video at once": Automatic, Small streams only, or up to 4, 8 or 20 Mbit/s. Over the cap, tiles play their small stream and show a speed icon with "Small stream: bandwidth limit".
 - Display: theme and analytics outlines (moved here).
-- Notifications: "Show desktop notifications when Amax VMS is minimised or behind other windows" (on), for events set to Sound or Pop up, through `flutter_local_notifications`. Each notice has the camera, event and time, and an "Open" action. Also "Play the alert sound".
+- Notifications: "Show desktop notifications when Amax VMS is minimised or behind other windows" (on), for events set to Sound or Pop up, through `flutter_local_notifications`. Each notice has the camera, event and time, and an "Open" action. Also "Play the alert sound". None while the user works in one of the app's extra windows, the main window minimised or not. The notices shown are taken away (`cancelAll`) when the shell goes: Log out, or the sign-in ends.
 - Security: change password, two-factor, sign out everywhere else (moved here).
 - Language shows "English (UK)", disabled, with "More languages later". Automatic sign-in is left out on purpose: passwords are never stored.
 
@@ -828,7 +828,7 @@ Tests: each setting is kept; the bandwidth cap picks small streams; a notice is 
 
 App:
 
-- While signed in, look for servers once an hour, and every 5 minutes while Site servers is open. A server not in the list brings up "Found a new server on this network: Depot (192.168.1.20)" with "Add".
+- While signed in, look for servers once an hour, and every 5 minutes while Site servers is open. A server not in the list brings up "Found a new server on this network: Depot (192.168.1.20)" with "Add". As built: servers found together share one notice ("Found 3 new servers on this network."), a look takes at most 10, and the notice is a quiet one (`AppMessenger`): it waits while another message shows and makes way at once for any message, so an alarm's message never waits behind it.
 - A "Search servers" box above the list when there are more than 8.
 
 Server: none (the network finder already answers).

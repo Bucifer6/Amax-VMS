@@ -410,4 +410,13 @@ void main() {
       isNull,
     );
   });
+
+  test('a long name in an answer is cut short', () {
+    final long = parseAnswer(
+      utf8.encode(jsonEncode({'service': 'amaxvms', 'name': 'N' * 5000})),
+      InternetAddress('192.168.1.9'),
+    );
+    expect(long?.name, '${'N' * 63}…');
+    expect(long?.name.runes, hasLength(mostNameLength));
+  });
 }

@@ -17,18 +17,17 @@ bool get desktopNoticesSupported =>
 bool extraWindowFocused = false;
 
 /// Whether the app's main window is minimised or behind other windows, as
-/// the platform last said ([state], or the app's own). Hidden and paused
-/// count; so does inactive (the window lost the focus to another program),
-/// unless the focus went to one of the app's own extra windows: the user
-/// is still working in the app. Unknown counts as in front.
-bool appInBackground([AppLifecycleState? state]) =>
-    switch (state ?? WidgetsBinding.instance.lifecycleState) {
-      AppLifecycleState.hidden ||
-      AppLifecycleState.paused ||
-      AppLifecycleState.detached => true,
-      AppLifecycleState.inactive => !extraWindowFocused,
-      AppLifecycleState.resumed || null => false,
-    };
+/// the platform last said ([state], or the app's own). Hidden (minimised)
+/// and inactive (the window lost the focus to another program) count,
+/// unless the focus went to one of the app's own extra windows, such as
+/// Alarms on another monitor: the user is still working in the app.
+/// Paused counts. Unknown counts as in front.
+bool appInBackground([AppLifecycleState? state]) => switch (state ??
+    WidgetsBinding.instance.lifecycleState) {
+  AppLifecycleState.paused || AppLifecycleState.detached => true,
+  AppLifecycleState.hidden || AppLifecycleState.inactive => !extraWindowFocused,
+  AppLifecycleState.resumed || null => false,
+};
 
 /// One desktop notification: the event, the camera (or other source) and
 /// the time, with an "Open" action. [payload] comes back to
@@ -62,6 +61,12 @@ abstract class DesktopNotices {
   /// Shows [notice]. Never throws: a device that can't show it shows
   /// nothing.
   Future<void> show(DesktopNotice notice);
+
+  /// Takes away every notice the app has shown, from the screen and the
+  /// system's list of notifications, as when the user signs out: they name
+  /// cameras and events, for nobody else at this computer to read. Never
+  /// throws.
+  Future<void> clear();
 
   /// Called with a notice's payload when the user clicks it or its Open
   /// action, after the app's window has come to the front.
@@ -148,6 +153,17 @@ class LocalDesktopNotices implements DesktopNotices {
       );
     } catch (_) {
       // Shown on screen anyway; the desktop notice is extra.
+    }
+  }
+
+  @override
+  Future<void> clear() async {
+    if (!desktopNoticesSupported) return;
+    if (!await (_ready ??= _start())) return;
+    try {
+      await _plugin.cancelAll();
+    } catch (_) {
+      // Nothing to take away, or the desktop can't.
     }
   }
 

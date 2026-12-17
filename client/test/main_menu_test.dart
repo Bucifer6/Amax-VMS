@@ -1,3 +1,5 @@
+import 'dart:io' show SocketException;
+
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/api/sessions.dart';
@@ -476,7 +478,7 @@ void main() {
       expect(find.text('Version 0.22.0'), findsOneWidget);
       expect(find.text('Server: Yard'), findsOneWidget);
       expect(
-        find.text('Version not known: the server didn\'t say'),
+        find.text('Version not known: the server didn\'t answer'),
         findsOneWidget,
       );
       await tester.tap(find.text('Licences'));
@@ -499,6 +501,34 @@ void main() {
       // One server isn't named.
       expect(find.text('Server'), findsOneWidget);
       expect(find.text('Version 0.21.0'), findsOneWidget);
+    });
+
+    testWidgets("a server that doesn't answer is told apart from one that "
+        'gives no version', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AboutAmaxDialog(
+            app: '0.23.0',
+            servers: [
+              (name: 'Depot', version: () async => ''),
+              (
+                name: 'Yard',
+                version: () async =>
+                    throw const SocketException('Connection refused'),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Version not known: the server didn\'t say'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Version not known: the server didn\'t answer'),
+        findsOneWidget,
+      );
     });
   });
 

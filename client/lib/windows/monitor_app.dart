@@ -404,12 +404,16 @@ class _MonitorPageViewState extends State<MonitorPageView> {
     final incidents = user.canAcknowledge ? widget.incidents : null;
     switch (widget.page) {
       case WindowPage.alarms:
-        return AlarmsPage(
-          board: widget.board,
-          user: user,
-          actions: widget.actions,
+        // With the queue's keys, as in the main window.
+        return AlarmKeys(
           commands: _alarms,
-          incidents: incidents,
+          child: AlarmsPage(
+            board: widget.board,
+            user: user,
+            actions: widget.actions,
+            commands: _alarms,
+            incidents: incidents,
+          ),
         );
       case WindowPage.search:
         final bookmarks = widget.bookmarks;

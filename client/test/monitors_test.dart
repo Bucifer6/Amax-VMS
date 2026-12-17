@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:amax_vms/api/models.dart';
-import 'package:amax_vms/screens/alarms.dart';
+import 'package:amax_vms/screens/alarms.dart' hide openAlarm;
 import 'package:amax_vms/screens/health.dart';
 import 'package:amax_vms/screens/live.dart' show ViewGrid;
 import 'package:amax_vms/screens/search.dart';
@@ -12,12 +12,16 @@ import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/widgets.dart';
 import 'package:amax_vms/windows/monitor_app.dart';
 import 'package:amax_vms/windows/monitors.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
+import 'alarm_lifecycle_test.dart' show LifecycleSource;
+import 'alarm_queue_test.dart' show mixedQueue, op;
 import 'board_test.dart' show FakeSource;
+import 'keyboard_test.dart' show openAlarm, press;
 import 'health_test.dart' show FakeHealth;
 import 'search_test.dart' show FakeBookmarks;
 import 'maps_test.dart' show FakeMaps;
@@ -237,6 +241,43 @@ void main() {
     testWidgets('shows Alarms', (tester) async {
       final board = await pumpPage(tester, WindowPage.alarms);
       expect(find.byType(AlarmsPage), findsOneWidget);
+      board.dispose();
+    });
+
+    testWidgets('Alarms has the alarm queue keys, as in the main window', (
+      tester,
+    ) async {
+      setSize(tester, const Size(1500, 1000));
+      final src = LifecycleSource()..alarmList = mixedQueue();
+      final board = Board(src);
+      await board.refresh();
+      // As MonitorApp holds it: under the window's own keys.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.dark),
+          home: Focus(
+            autofocus: true,
+            child: Scaffold(
+              body: MonitorPageView(
+                page: WindowPage.alarms,
+                board: board,
+                user: op,
+                actions: const VmsActions(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(openAlarm(tester), 2, reason: 'the most urgent is open');
+      await press(tester, LogicalKeyboardKey.keyJ);
+      expect(openAlarm(tester), 1);
+      await press(tester, LogicalKeyboardKey.keyK);
+      expect(openAlarm(tester), 2);
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      expect(openAlarm(tester), 1, reason: 'the arrows too');
+      await press(tester, LogicalKeyboardKey.keyA);
+      expect(find.text('Acknowledge this alarm?'), findsOneWidget);
       board.dispose();
     });
 

@@ -39,8 +39,11 @@ class AboutAmaxDialog extends StatefulWidget {
 
 class _AboutAmaxDialogState extends State<AboutAmaxDialog> {
   /// Each server's version as it answers: null while asking, empty when
-  /// it gave none or didn't answer.
+  /// it gave none, and [_noAnswer] when it didn't answer.
   late final List<String?> _versions = List.filled(widget.servers.length, null);
+
+  /// Stands for a server that didn't answer: no version reads like it.
+  static const _noAnswer = '\u0000';
 
   @override
   void initState() {
@@ -48,7 +51,7 @@ class _AboutAmaxDialogState extends State<AboutAmaxDialog> {
     for (final (i, s) in widget.servers.indexed) {
       s
           .version()
-          .then((v) => v, onError: (_) => '')
+          .then((v) => v, onError: (_) => _noAnswer)
           .then((v) => mounted ? setState(() => _versions[i] = v) : null);
     }
   }
@@ -90,6 +93,7 @@ class _AboutAmaxDialogState extends State<AboutAmaxDialog> {
                   subtitle: Text(switch (_versions[i]) {
                     null => 'Checking…',
                     '' => 'Version not known: the server didn\'t say',
+                    _noAnswer => 'Version not known: the server didn\'t answer',
                     final v => 'Version $v',
                   }),
                 ),

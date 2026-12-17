@@ -16,6 +16,7 @@ import 'package:amax_vms/state/views.dart';
 import 'package:amax_vms/ui/command_palette.dart';
 import 'package:amax_vms/ui/keyboard.dart';
 import 'package:amax_vms/ui/theme.dart';
+import 'package:amax_vms/video/seen.dart' show PauseWhenHidden;
 import 'package:amax_vms/windows/monitors.dart' show WindowPage;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -163,6 +164,45 @@ Future<void> openInTab(WidgetTester tester, Finder of, Widget page) async {
   Navigator.of(tester.element(of))
       .push(MaterialPageRoute<void>(builder: (_) => page));
   await tester.pumpAndSettle();
+}
+
+/// A recording's player, as PlaybackPage holds it: it plays until paused,
+/// tickers or not, and logs what it is told.
+class _Recording extends StatefulWidget {
+  const _Recording(this.log);
+
+  final List<String> log;
+
+  @override
+  State<_Recording> createState() => _RecordingState();
+}
+
+class _RecordingState extends State<_Recording> {
+  bool playing = true;
+  late final _seen = PauseWhenHidden(
+    pause: () {
+      playing = false;
+      widget.log.add('pause');
+    },
+    play: () {
+      playing = true;
+      widget.log.add('play');
+    },
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _seen.onScreen(TickerMode.valuesOf(context).enabled, playing: playing);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: TextButton(
+      onPressed: () => setState(() => playing = !playing),
+      child: Text(playing ? 'Recording playing' : 'Recording paused'),
+    ),
+  );
 }
 
 /// Counts what Server settings asks of the server.
@@ -578,6 +618,53 @@ void main() {
       await go(tester, 'Server settings');
       expect(admin.integrationAsks, hidden + 1);
       board.dispose();
+    });
+
+    testWidgets('a recording opened inside a tab pauses while another page '
+        'shows, and plays on when the tab is back', (tester) async {
+      final log = <String>[];
+      final board = await pumpApp(tester, role: 'operator');
+      await run(tester, 'Open system health');
+      // As a camera's Recordings does from System health: inside the tab.
+      await openInTab(tester, find.byType(HealthPage), _Recording(log));
+      expect(find.text('Recording playing'), findsOneWidget);
+
+      await press(tester, LogicalKeyboardKey.digit1, alt: true);
+      await tester.pumpAndSettle();
+      expect(find.text('Recording playing'), findsNothing);
+      expect(log, ['pause'], reason: 'no sound behind Live');
+
+      await go(tester, 'System health');
+      expect(log, ['pause', 'play']);
+      expect(find.text('Recording playing'), findsOneWidget);
+
+      // One the user paused stays paused.
+      await tester.tap(find.text('Recording playing'));
+      await tester.pump();
+      await go(tester, 'Live');
+      await go(tester, 'System health');
+      expect(log, ['pause', 'play']);
+      expect(find.text('Recording paused'), findsOneWidget);
+      board.dispose();
+    });
+
+    test('a recording opened while its page is hidden waits to play', () {
+      final log = <String>[];
+      final seen = PauseWhenHidden(
+        pause: () => log.add('pause'),
+        play: () => log.add('play'),
+      );
+      seen.onScreen(false, playing: false);
+      expect(seen.shown, isFalse);
+      seen.held();
+      expect(log, isEmpty);
+      seen.onScreen(true, playing: false);
+      expect(log, ['play']);
+      // Shown, nothing is held.
+      seen.held();
+      seen.onScreen(false, playing: false);
+      seen.onScreen(true, playing: false);
+      expect(log, ['play']);
     });
 
     testWidgets('the server log and the live video load wait while hidden', (

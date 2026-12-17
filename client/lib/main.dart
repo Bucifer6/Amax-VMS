@@ -20,6 +20,7 @@ import 'state/saved.dart';
 import 'state/server_scout.dart';
 import 'state/servers.dart';
 import 'state/sessions.dart';
+import 'ui/app_messenger.dart';
 import 'ui/theme.dart';
 import 'video/live_engine.dart';
 import 'windows/main_window.dart';
@@ -119,18 +120,23 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
   late final VoidCallback _unfollowScout;
 
   /// "Found a new server on this network", with Add: the Add form of the
-  /// Site servers list that shows, or of a new one.
-  Future<NoticeEnd>? _foundServer(FoundServer s) {
+  /// Site servers list that shows, or of a new one. A quiet notice: it
+  /// waits while another message shows, and the scout tells it once the
+  /// app's messages have gone (see [AppMessenger]).
+  Future<NoticeEnd>? _foundServer(List<FoundServer> found) {
     final messenger = _messenger.currentState;
     if (messenger == null) return null;
-    return showNewServer(
+    final one = found.length == 1 ? found.single : null;
+    return showNewServers(
       messenger,
-      s,
+      found,
       onAdd: () {
         final here = _scout.addHere;
-        if (here != null) return here(s);
+        if (here != null) return here(one);
         final nav = _navigator.currentState;
-        if (nav != null && _ws != null) _pushServers(nav, adding: s);
+        if (nav != null && _ws != null) {
+          _pushServers(nav, adding: one, openAdd: true);
+        }
       },
     );
   }
@@ -139,7 +145,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       [for (final s in _sessions.signedIn) '${s.entry.slot}:${s.entry.label}']
           .join(',');
 
-  final _messenger = GlobalKey<ScaffoldMessengerState>();
+  final _messenger = GlobalKey<AppMessengerState>();
 
   /// Signing in to or out of a server while the app is open shows the
   /// new set of servers.
@@ -219,7 +225,11 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       _pushServers(Navigator.of(context));
 
   /// Opens Site servers; with [adding], its Add form for that server.
-  void _pushServers(NavigatorState nav, {FoundServer? adding}) {
+  void _pushServers(
+    NavigatorState nav, {
+    FoundServer? adding,
+    bool openAdd = false,
+  }) {
     nav.push(
       MaterialPageRoute<void>(
         builder: (_) => ServersScreen(
@@ -231,6 +241,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
           finder: findServers,
           scout: _scout,
           adding: adding,
+          openAdd: openAdd,
         ),
       ),
     );
@@ -399,8 +410,14 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
       child: ValueListenableBuilder(
         valueListenable: widget.theme,
         builder: (context, look, _) => MaterialApp(
-          scaffoldMessengerKey: _messenger,
           navigatorKey: _navigator,
+          // The app's own messenger, under MaterialApp's, so a notice of
+          // new servers never holds up another message.
+          builder: (context, child) => AppMessenger(
+            key: _messenger,
+            onIdle: _scout.tellWaiting,
+            child: child!,
+          ),
           title: 'Amax VMS',
           theme: buildTheme(Brightness.light),
           darkTheme: look.darkTheme(),

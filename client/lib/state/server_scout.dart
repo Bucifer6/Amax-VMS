@@ -16,10 +16,15 @@ import 'sessions.dart';
 /// while signed in, and every [closelyEvery] while Site servers shows.
 ///
 /// Each server is told about once ([onFound]), and never again: not on
-/// the next look, and not after the app starts again. It counts as told
-/// once the user had the chance to read the notice; one pushed off by
-/// another message first comes back. A server already in the list counts
-/// as told, so one removed from the list later is not announced as new.
+/// the next look, and not after the app starts again. One notice shows at
+/// a time: servers found together, or while one shows, share the next
+/// one. A notice never holds up the app's other messages: it waits for
+/// them, and one pushed off by another message comes back after it (see
+/// `AppMessenger`). A server counts as told once the user had the chance
+/// to read the notice. A server already in the list counts as told, so
+/// one removed from the list later is not announced as new. One look
+/// takes at most [mostPerLook] new servers: anything on the network can
+/// answer, with any name and certificate it likes.
 /// A server still waiting for its first-run setup is left out until it
 /// is set up: it is not in use yet.
 ///
@@ -44,10 +49,11 @@ class ServerScout with WidgetsBindingObserver {
   /// The servers in the app's list now.
   final List<ServerEntry> Function() known;
 
-  /// Tells the user about a server found that isn't in the list, and
-  /// completes with how the notice went once it has gone. Null if it
-  /// can't show now: the next look finds the server again.
-  final Future<NoticeEnd>? Function(FoundServer server) onFound;
+  /// Tells the user about servers found that aren't in the list, in one
+  /// notice, and completes with how it went once it has gone. Null if it
+  /// can't show now, such as while another message shows: they wait for
+  /// [tellWaiting], or the next look.
+  final Future<NoticeEnd>? Function(List<FoundServer> servers) onFound;
 
   /// How often it looks while signed in.
   final Duration every;
@@ -61,6 +67,9 @@ class ServerScout with WidgetsBindingObserver {
   /// The servers told about, kept on this device; the most kept.
   static const toldKey = 'app.servers_told';
   static const mostTold = 200;
+
+  /// The most new servers one look takes; the rest wait for a later look.
+  static const mostPerLook = 10;
 
   bool _running = false;
   int _close = 0;
@@ -78,7 +87,7 @@ class ServerScout with WidgetsBindingObserver {
   /// app to show.
   final _waiting = <String, FoundServer>{};
 
-  /// Servers whose notice shows, or waits behind another message.
+  /// Servers whose notice shows.
   final _showing = <String>{};
 
   /// Of those, the ones whose notice showed while the app went to the
@@ -173,8 +182,9 @@ class ServerScout with WidgetsBindingObserver {
   }
 
   /// The Add form of the Site servers list that shows, if one does; the
-  /// notice's Add opens it there rather than a second list.
-  void Function(FoundServer server)? addHere;
+  /// notice's Add opens it there rather than a second list. Null for
+  /// several servers: the form lists them.
+  void Function(FoundServer? server)? addHere;
 
   /// The timer keeps counting in the background, so the app knows on
   /// coming back whether a look is due; it doesn't look until then.
@@ -218,7 +228,7 @@ class ServerScout with WidgetsBindingObserver {
         if (isKnown(s, list)) {
           told.add(key);
           changed = true;
-        } else {
+        } else if (fresh.length < mostPerLook) {
           fresh.add(s);
         }
       }
@@ -239,50 +249,54 @@ class ServerScout with WidgetsBindingObserver {
     return fresh;
   }
 
-  /// Tells about the servers waiting, if the app shows.
+  /// Tells about the servers waiting, in one notice, if the app shows
+  /// and no notice shows already. The app calls it when its other
+  /// messages have gone, for a notice that had to wait for them.
+  void tellWaiting() => _tellWaiting();
+
   void _tellWaiting() {
-    if (!_running || !_shown || _waiting.isEmpty) return;
-    final now = _waiting.values.toList();
-    _waiting.clear();
-    for (final s in now) {
-      _tell(s);
+    if (!_running || !_shown || _waiting.isEmpty || _showing.isNotEmpty) {
+      return;
     }
-  }
-
-  void _tell(FoundServer s) {
-    final key = keyOf(s);
-    final closed = onFound(s);
+    final now = Map.of(_waiting);
+    final closed = onFound(now.values.toList());
     if (closed == null) return;
-    _showing.add(key);
-    closed.then(
-      (end) {
-        _showing.remove(key);
-        final away = _wentAway.remove(key);
-        final read = switch (end) {
-          NoticeEnd.answered => true,
-          NoticeEnd.timedOut => !away,
-          NoticeEnd.pushedOff => false,
-        };
-        if (read) return _markTold(key);
-        // Pushed off by another message, or its time ran out while
-        // nobody could see it: it comes back, after the other message.
-        if (!_running) return null;
-        _waiting[key] = s;
-        _tellWaiting();
-        return null;
-      },
-      onError: (Object _) {
-        _showing.remove(key);
+    _waiting.clear();
+    _showing.addAll(now.keys);
+    void ended() {
+      _showing.clear();
+      for (final key in now.keys) {
         _wentAway.remove(key);
-      },
-    );
+      }
+    }
+
+    closed.then((end) {
+      final away = now.keys.any(_wentAway.contains);
+      ended();
+      final read = switch (end) {
+        NoticeEnd.answered => true,
+        NoticeEnd.timedOut => !away,
+        NoticeEnd.pushedOff => false,
+      };
+      if (read) return _markTold(now.keys);
+      // Pushed off by another message, or its time ran out while
+      // nobody could see it: it comes back, after the other message.
+      if (!_running) return null;
+      now.addAll(_waiting);
+      _waiting
+        ..clear()
+        ..addAll(now);
+      _tellWaiting();
+      return null;
+    }, onError: (Object _) => ended());
   }
 
-  Future<void> _markTold(String key) async {
+  Future<void> _markTold(Iterable<String> keys) async {
     final p = await SharedPreferences.getInstance();
     final told = p.getStringList(toldKey) ?? <String>[];
-    if (told.contains(key)) return;
-    told.add(key);
+    final add = keys.where((k) => !told.contains(k)).toList();
+    if (add.isEmpty) return;
+    told.addAll(add);
     await _save(p, told);
   }
 
@@ -343,6 +357,16 @@ enum NoticeEnd {
 
   /// Another message took its place before it could be read.
   pushedOff,
+}
+
+/// "Found a new server on this network: Depot (192.168.1.20)", or for
+/// several, "Found 3 new servers on this network."
+String newServersMessage(List<FoundServer> found) {
+  if (found.length == 1) return newServerMessage(found.single);
+  final here = found.every((s) => s.thisComputer)
+      ? 'this computer'
+      : 'this network';
+  return 'Found ${found.length} new servers on $here.';
 }
 
 /// "Found a new server on this network: Depot (192.168.1.20)".

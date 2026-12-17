@@ -128,6 +128,9 @@ Future<HttpServer> fakeServer() async {
         res.write(
           'clip:${req.uri.queryParameters['path']}@${req.uri.queryParameters['start']}+${req.uri.queryParameters['duration']}',
         );
+      case 'GET /api/v1/health':
+        // As a release server built from its tag says it.
+        res.write(jsonEncode({'status': 'ok', 'version': ' v0.23.0 '}));
       case 'POST /cam9_lo/whep':
         res.statusCode = 404;
       default:
@@ -170,6 +173,12 @@ void main() {
       c.close();
     },
   );
+
+  test("the server's version is given without the v of its tag", () async {
+    final c = ApiClient(base, pinnedFingerprint: testFingerprint);
+    expect(await c.serverVersion(), '0.23.0');
+    c.close();
+  });
 
   test('a different pinned certificate is reported as changed', () async {
     final c = ApiClient(base, pinnedFingerprint: 'ab' * 32);

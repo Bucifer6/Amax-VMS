@@ -418,7 +418,8 @@ class _VideoTab extends StatelessWidget {
           'Over the limit, tiles play their small stream and show the speed '
           'icon with "Small stream". A tile on its own or enlarged gets its '
           'best stream first. Sizes are worked out from each stream\'s '
-          'picture size.',
+          'picture size. Each window has a limit of its own: a window '
+          'already open keeps the one it had until you open it again.',
           icon: Icons.speed,
         ),
       ],
@@ -514,8 +515,9 @@ class _NotificationsTab extends StatelessWidget {
             ),
             subtitle: const Text(
               'For events set to Sound or Pop up. Each shows the camera, the '
-              'event and the time, with Open. None while you work in '
-              'another Amax VMS window.',
+              'event and the time, with Open, and may show on the lock '
+              'screen. None while you work in another Amax VMS window. They '
+              'go when you sign out.',
             ),
             value: appPrefs.desktopNotices,
             onChanged: appPrefs.setDesktopNotices,

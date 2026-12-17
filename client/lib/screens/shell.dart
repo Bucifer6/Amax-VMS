@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/semantics.dart' show SemanticsService;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1542,6 +1544,10 @@ class _HomeShellState extends State<HomeShell> {
     widget.board.removeListener(_onBoard);
     FocusManager.instance.removeListener(_keepKeys);
     if (desktopNotices.onOpen == _openNotice) desktopNotices.onOpen = null;
+    // Signed out, or the sign-in ended: the notices shown, which name
+    // cameras and events, go too, so nobody else at this computer reads
+    // them in the system's list or on the lock screen.
+    unawaited(desktopNotices.clear());
     _health?.dispose();
     _sitePoll?.dispose();
     for (final w in _others) {

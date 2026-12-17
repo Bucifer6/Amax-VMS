@@ -7,6 +7,7 @@ import 'package:amax_vms/state/app_prefs.dart';
 import 'package:amax_vms/state/server_scout.dart';
 import 'package:amax_vms/state/servers.dart';
 import 'package:amax_vms/state/sessions.dart';
+import 'package:amax_vms/ui/app_messenger.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -181,8 +182,8 @@ void main() {
   group('looking for servers', () {
     late FakeNetwork net;
     late List<FoundServer> told;
-    Future<NoticeEnd> tell(FoundServer f) {
-      told.add(f);
+    Future<NoticeEnd> tell(List<FoundServer> f) {
+      told.addAll(f);
       return Future.value(NoticeEnd.answered);
     }
 
@@ -444,6 +445,158 @@ void main() {
     });
   });
 
+  group('it never holds up other messages', () {
+    final others = [
+      depot,
+      for (var i = 2; i <= 5; i++)
+        FoundServer(host: '192.168.1.$i', port: 7443, name: 'Site $i'),
+    ];
+
+    /// The app with its own messenger, as main.dart has it, and a scout
+    /// that tells through it.
+    Future<(GlobalKey<AppMessengerState>, ServerScout)> pumpScouted(
+      WidgetTester tester,
+      FakeNetwork net,
+    ) async {
+      final messenger = GlobalKey<AppMessengerState>();
+      final scout = ServerScout(
+        finder: net.find,
+        known: () => const [],
+        onFound: (f) =>
+            showNewServers(messenger.currentState!, f, onAdd: () {}),
+      )..start();
+      addTearDown(scout.stop);
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => AppMessenger(
+            key: messenger,
+            onIdle: scout.tellWaiting,
+            child: child!,
+          ),
+          home: const Scaffold(body: SizedBox()),
+        ),
+      );
+      return (messenger, scout);
+    }
+
+    /// An alarm message, as the shell shows one.
+    void alarm(GlobalKey<AppMessengerState> messenger) =>
+        messenger.currentState!
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Motion · Back door'),
+              duration: Duration(seconds: 10),
+            ),
+          );
+
+    testWidgets('several new servers make one notice, and an alarm message '
+        'shows at once', (tester) async {
+      final net = FakeNetwork()..answer = others;
+      final (messenger, _) = await pumpScouted(tester, net);
+      await tester.pump(const Duration(seconds: 20));
+      await tester.pumpAndSettle();
+      const several = 'Found 5 new servers on this network.';
+      expect(find.text(several), findsOneWidget);
+      expect(find.byType(SnackBar), findsOneWidget);
+
+      alarm(messenger);
+      await tester.pumpAndSettle();
+      expect(find.text('Motion · Back door'), findsOneWidget);
+      expect(find.text(several), findsNothing);
+
+      // Back once the alarm message has gone.
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.text('Motion · Back door'), findsNothing);
+      expect(find.text(several), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(await toldKept(), hasLength(5));
+    });
+
+    testWidgets('it waits for a message already showing', (tester) async {
+      final net = FakeNetwork()..answer = const [depot];
+      final (messenger, _) = await pumpScouted(tester, net);
+      await tester.pump(const Duration(seconds: 19));
+      messenger.currentState!.showSnackBar(
+        const SnackBar(content: Text('Saved.'), duration: Duration(seconds: 5)),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(net.looks, 1);
+      expect(find.text('Saved.'), findsOneWidget);
+      expect(find.text(notice), findsNothing);
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('Saved.'), findsNothing);
+      expect(find.text(notice), findsOneWidget, reason: 'its turn now');
+
+      // Any message that comes takes its place at once, not only one
+      // that hides the message showing.
+      messenger.currentState!.showSnackBar(
+        const SnackBar(content: Text('Copied.')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Copied.'), findsOneWidget);
+      expect(find.text(notice), findsNothing);
+    });
+
+    testWidgets('with a screen reader on, an alarm message still shows at '
+        'once', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final net = FakeNetwork()..answer = const [depot];
+      final (messenger, _) = await pumpScouted(tester, net);
+      await tester.pump(const Duration(seconds: 20));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 2));
+      expect(find.text(notice), findsOneWidget, reason: 'stays until closed');
+
+      messenger.currentState!.showSnackBar(
+        const SnackBar(
+          content: Text('Motion · Back door'),
+          showCloseIcon: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Motion · Back door'), findsOneWidget);
+      expect(find.text(notice), findsNothing);
+      expect(await toldKept(), isNull, reason: 'not read yet');
+    });
+
+    testWidgets('one look takes at most ${ServerScout.mostPerLook} new '
+        'servers', (tester) async {
+      final net = FakeNetwork()
+        ..answer = [
+          for (var i = 0; i < 50; i++)
+            FoundServer(
+              host: '10.0.0.$i',
+              port: 7443,
+              name: 'Fake $i',
+              fingerprint: 'aa:$i',
+            ),
+        ];
+      await pumpScouted(tester, net);
+      await tester.pump(const Duration(seconds: 20));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Found ${ServerScout.mostPerLook} new servers on this network.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(SnackBar), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(await toldKept(), hasLength(ServerScout.mostPerLook));
+    });
+  });
+
   group('the notice', () {
     testWidgets('says what was found, once, and Add opens the Add form', (
       tester,
@@ -457,10 +610,10 @@ void main() {
       scout = ServerScout(
         finder: net.find,
         known: () => s.book.servers,
-        onFound: (f) => showNewServer(
+        onFound: (f) => showNewServers(
           messenger.currentState!,
           f,
-          onAdd: () => scout.addHere?.call(f),
+          onAdd: () => scout.addHere?.call(f.single),
         ),
       )..start();
       addTearDown(scout.stop);
@@ -488,11 +641,9 @@ void main() {
       expect(find.text(notice), findsNothing, reason: 'told once');
 
       // Shown again for the test, with Add.
-      showNewServer(
-        messenger.currentState!,
+      showNewServers(messenger.currentState!, [
         depot,
-        onAdd: () => scout.addHere?.call(depot),
-      );
+      ], onAdd: () => scout.addHere?.call(depot));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Add'));
       await tester.pumpAndSettle();
@@ -516,7 +667,8 @@ void main() {
       final scout = ServerScout(
         finder: net.find,
         known: () => const [],
-        onFound: (f) => showNewServer(messenger.currentState!, f, onAdd: () {}),
+        onFound: (f) =>
+            showNewServers(messenger.currentState!, f, onAdd: () {}),
       )..start();
       addTearDown(scout.stop);
       await tester.pumpWidget(
@@ -574,7 +726,8 @@ void main() {
       final scout = ServerScout(
         finder: net.find,
         known: () => const [],
-        onFound: (f) => showNewServer(messenger.currentState!, f, onAdd: () {}),
+        onFound: (f) =>
+            showNewServers(messenger.currentState!, f, onAdd: () {}),
       )..start();
       addTearDown(scout.stop);
       await tester.pumpWidget(
@@ -632,11 +785,9 @@ void main() {
       );
       var end = <NoticeEnd>[];
       unawaited(
-        showNewServer(
-          messenger.currentState!,
+        showNewServers(messenger.currentState!, [
           depot,
-          onAdd: () {},
-        ).then((e) => end = [e]),
+        ], onAdd: () {})!.then((e) => end = [e]),
       );
       await tester.pumpAndSettle();
       await tester.pump(const Duration(minutes: 2));
