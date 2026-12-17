@@ -10,7 +10,6 @@ import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../api/activity.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/app_prefs.dart';
@@ -38,7 +37,6 @@ import 'camera_settings.dart';
 import 'cameras.dart';
 import 'event_dock.dart';
 import 'layout_editor.dart';
-import 'recording_strip.dart';
 import 'view_editor.dart';
 
 /// Live video. In a wide window: a camera list beside a grid of tiles that
@@ -423,11 +421,12 @@ class _LivePageState extends State<LivePage> {
                             ),
                           ),
                   ),
-                  const Divider(height: 1),
-                  if (review == null)
-                    _selectionBar(context, events)
-                  else if (widget.actions.recordedSpans != null)
-                    _timeline(review.id),
+                  // Recordings bring their own timeline with the player,
+                  // so no second strip goes under it.
+                  if (review == null) ...[
+                    const Divider(height: 1),
+                    _selectionBar(context, events),
+                  ],
                 ],
               ),
             ),
@@ -466,35 +465,37 @@ class _LivePageState extends State<LivePage> {
     onPressed: () => setState(() => _showEvents = !visible),
   );
 
-  Widget _reviewBar(int id, bool explorer, bool events) => Row(
-    children: [
-      if (explorer)
-        IconButton(
-          tooltip: 'Hide camera list',
-          focusNode: _hideFocus,
-          icon: const Icon(Icons.view_sidebar_outlined),
-          onPressed: () => _toggleExplorer(
-            explorer,
-            MediaQuery.sizeOf(context).width >= 1320,
+  /// The bar over a recording. The Live / Recordings switch sits where
+  /// the view bar has it, first after the hide-list button, so it never
+  /// jumps from one side to the other when switched.
+  Widget _reviewBar(int id, bool explorer, bool events) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    child: Row(
+      children: [
+        if (explorer)
+          IconButton(
+            tooltip: 'Hide camera list',
+            focusNode: _hideFocus,
+            icon: const Icon(Icons.chevron_left),
+            onPressed: () => _toggleExplorer(
+              explorer,
+              MediaQuery.sizeOf(context).width >= 1320,
+            ),
           ),
-        )
-      else
-        const SizedBox(width: Space.sm),
-      const Icon(Icons.history, size: 18),
-      const SizedBox(width: 8),
-      Expanded(
-        child: Text(
-          'Recorded  /  ${widget.board.tile(id)?.name ?? 'Camera $id'}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        _modeSwitch(true),
+        const SizedBox(width: 12),
+        const Icon(Icons.history, size: 18),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'Recorded  /  ${widget.board.tile(id)?.name ?? 'Camera $id'}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
-      ),
-      _eventToggle(events),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: _modeSwitch(true),
-      ),
-    ],
+        _eventToggle(events),
+      ],
+    ),
   );
 
   Widget _reviewSurface(({int id, DateTime? at, int serial}) review) {
@@ -558,24 +559,6 @@ class _LivePageState extends State<LivePage> {
           widget.returnLive?.call();
         }
       },
-    );
-  }
-
-  Widget _timeline(int id) {
-    final stream = widget.board.media.fullStream(id);
-    if (stream == null) return const SizedBox.shrink();
-    // The board's source routes the camera to its own server in a fleet.
-    final source = widget.board.source;
-    return RecordingStrip(
-      key: ValueKey(stream.path),
-      stream: stream,
-      load: widget.actions.recordedSpans!,
-      alarms: widget.board.alarms.where((a) => a.cameraId == id).toList(),
-      activity: source is ActivitySource
-          ? (from, to) => (source as ActivitySource).activity(id, from, to)
-          : null,
-      recordMode: widget.board.tile(id)?.camera.recordMode ?? '',
-      onSeek: (time) => widget.openReview?.call(id, time),
     );
   }
 

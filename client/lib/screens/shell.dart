@@ -998,7 +998,14 @@ class _HomeShellState extends State<HomeShell> {
     ];
   }
 
-  void _openMenu(BuildContext context) => showMainMenu(context, _menu());
+  /// The drawer from the Menu button. The top bar already lists every
+  /// page, so the drawer leaves them out and keeps only what the bar
+  /// does not have: new windows, searches, exports, settings and help.
+  /// The phone's More sheet and the command palette keep the pages.
+  void _openMenu(BuildContext context) => showMainMenu(context, [
+    for (final e in _menu())
+      if (!(e.group == MenuGroup.view && e.command == null)) e,
+  ]);
 
   /// Everything the command palette offers, by group, for this user and
   /// what is on screen. Cameras and alarms are only those the board holds,

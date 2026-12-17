@@ -241,7 +241,6 @@ void main() {
     (tester) async {
       setSize(tester, const Size(1400, 900));
       final (board, views, _) = await setUpBoard();
-      var loads = 0;
       DateTime? requested;
       await tester.pumpWidget(
         app(
@@ -249,10 +248,9 @@ void main() {
           views,
           viewer,
           actions: VmsActions(
-            recordedSpans: (stream, from, to) async {
-              loads++;
-              return [RecordingSpan(from, to.difference(from))];
-            },
+            recordedSpans: (stream, from, to) async => [
+              RecordingSpan(from, to.difference(from)),
+            ],
             reviewPlayer: (camera, stream, at, report) {
               requested = at;
               return const Text('Archive playback');
@@ -261,25 +259,26 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      // Live view has no timeline; it comes with recordings.
+      // Live view has no timeline, and recordings bring only the
+      // player's own: no second strip goes under it.
       final timeline = find.bySemanticsLabel(RegExp('Recordings timeline'));
       expect(timeline, findsNothing);
+      final liveAt = tester.getTopLeft(modeSwitch('Live'));
       await tester.tap(modeSwitch('Recordings'));
       await tester.pumpAndSettle();
       expect(find.text('Archive playback'), findsOneWidget);
-      expect(timeline, findsOneWidget);
-      final first = requested;
+      expect(find.text('Recorded footage'), findsNothing);
+      expect(timeline, findsNothing);
+      expect(requested, isNotNull);
+      // The switch stays where it was, rather than jumping to the right.
+      expect(tester.getTopLeft(modeSwitch('Live')), liveAt);
       await board.refresh();
       await tester.pumpAndSettle();
-      expect(loads, greaterThan(0));
-      await tester.tap(timeline);
-      await tester.pumpAndSettle();
       expect(find.text('Archive playback'), findsOneWidget);
-      expect(requested, isNot(first));
       await tester.tap(modeSwitch('Live'));
       await tester.pumpAndSettle();
       expect(find.text('Archive playback'), findsNothing);
-      expect(timeline, findsNothing);
+      expect(tester.getTopLeft(modeSwitch('Live')), liveAt);
       board.dispose();
     },
   );
@@ -595,7 +594,7 @@ void main() {
     await tester.tap(option('Control room theme'));
     await tester.pumpAndSettle();
     expect(choice.value, ThemeLook.controlRoom);
-    await tester.tap(find.byTooltip('Close').last);
+    await tester.tap(pageClose());
     await tester.pumpAndSettle();
     final page = tester.element(find.byType(HomeShell));
     expect(Theme.of(page).brightness, Brightness.dark);
@@ -614,7 +613,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(choice.value, ThemeLook.light);
     expect(prefs.getString('ui.theme'), 'light');
-    await tester.tap(find.byTooltip('Close').last);
+    await tester.tap(pageClose());
     await tester.pumpAndSettle();
 
     // The command palette offers it too.
@@ -679,7 +678,7 @@ void main() {
       expect(find.textContaining('This one stays signed in'), findsOneWidget);
       await tester.tap(find.text(confirm ? 'Sign out others' : 'Cancel'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Close').last);
+      await tester.tap(pageClose());
       await tester.pumpAndSettle();
     }
 
@@ -767,7 +766,7 @@ void main() {
       if (code != null) await tester.enterText(field, code);
       await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Close').last);
+      await tester.tap(pageClose());
       await tester.pumpAndSettle();
     }
 
@@ -807,6 +806,16 @@ void main() {
     });
   });
 }
+
+/// The page's own Close button, not a message's close button.
+Finder pageClose() => find
+    .byElementPredicate(
+      (e) =>
+          e.widget is Tooltip &&
+          (e.widget as Tooltip).message == 'Close' &&
+          e.findAncestorWidgetOfExactType<SnackBar>() == null,
+    )
+    .last;
 
 Finder modeSwitch(String label) => find.descendant(
   of: find.byType(SegmentedButton<bool>),

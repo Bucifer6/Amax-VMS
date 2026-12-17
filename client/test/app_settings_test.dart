@@ -102,7 +102,16 @@ Future<void> reveal(WidgetTester tester, Finder target) async {
 }
 
 Future<void> closeAppSettings(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('Close').last);
+  await tester.tap(
+    find
+        .byElementPredicate(
+          (e) =>
+              e.widget is Tooltip &&
+              (e.widget as Tooltip).message == 'Close' &&
+              e.findAncestorWidgetOfExactType<SnackBar>() == null,
+        )
+        .last,
+  );
   await tester.pumpAndSettle();
 }
 

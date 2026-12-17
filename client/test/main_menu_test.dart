@@ -3,10 +3,8 @@ import 'dart:io' show SocketException;
 import 'package:amax_vms/api/client.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/api/sessions.dart';
-import 'package:amax_vms/screens/alarms.dart';
 import 'package:amax_vms/screens/focus.dart';
 import 'package:amax_vms/screens/health.dart';
-import 'package:amax_vms/screens/incidents.dart';
 import 'package:amax_vms/screens/reports.dart';
 import 'package:amax_vms/screens/search.dart';
 import 'package:amax_vms/screens/server_log.dart';
@@ -162,6 +160,16 @@ String? openNow(WidgetTester tester) {
   return (tile.title! as Text).data;
 }
 
+/// Opens [label] from its tab in the top bar, where the pages live.
+Future<void> goTo(WidgetTester tester, String label) async {
+  await tester.tap(
+    find.descendant(of: find.byType(AppBar), matching: find.text(label)),
+  );
+  await tester.pumpAndSettle();
+}
+
+const pageNames = ['Live', 'Focus', 'Alarms', 'Incidents', 'Maps', 'Doors'];
+
 Future<void> back(WidgetTester tester) async {
   await tester.pageBack();
   await tester.pumpAndSettle();
@@ -196,7 +204,12 @@ void main() {
           reason: g,
         );
       }
-      expect(openNow(tester), 'Live');
+      // The pages are in the top bar, so the drawer does not list them
+      // again.
+      for (final p in pageNames) {
+        expect(entry(p), findsNothing, reason: p);
+      }
+      expect(openNow(tester), isNull);
 
       await press(tester, LogicalKeyboardKey.escape);
       expect(drawer, findsNothing);
@@ -220,19 +233,14 @@ void main() {
       tester,
     ) async {
       final board = await pumpApp(tester);
-      await pick(tester, 'Focus');
+      await goTo(tester, 'Focus');
       expect(find.byType(FocusPage), findsOneWidget);
+      // A page open from the top bar is not marked in the drawer: the
+      // drawer has no pages.
       await openMenu(tester);
-      expect(openNow(tester), 'Focus');
+      expect(openNow(tester), isNull);
       await press(tester, LogicalKeyboardKey.escape);
-
-      await pick(tester, 'Alarms');
-      expect(find.byType(AlarmsPage), findsOneWidget);
-      await pick(tester, 'Incidents');
-      expect(find.byType(IncidentsPage), findsOneWidget);
-      await pick(tester, 'Live');
-      expect(find.byType(AlarmsPage), findsNothing);
-      expect(find.byType(IncidentsPage), findsNothing);
+      await goTo(tester, 'Live');
 
       await pick(tester, 'Open view in new window');
       expect(opened, ['new window']);
@@ -312,7 +320,7 @@ void main() {
       // From the top tab, after the menu asked for bookmarks.
       await pick(tester, 'Bookmarks');
       expect(alarmsChip(), isFalse);
-      await pick(tester, 'Live');
+      await goTo(tester, 'Live');
       await tester.tap(searchTab);
       await tester.pumpAndSettle();
       expect(alarmsChip(), isFalse, reason: 'top tab');
@@ -323,13 +331,13 @@ void main() {
       // From Alt and its number.
       await pick(tester, 'People and vehicles');
       expect(mode(), SearchMode.objects);
-      await pick(tester, 'Live');
+      await goTo(tester, 'Live');
       await press(tester, LogicalKeyboardKey.digit5, alt: true);
       await tester.pumpAndSettle();
       expect(mode(), SearchMode.objects, reason: 'Alt+5');
 
       // From the palette's Go to Search.
-      await pick(tester, 'Live');
+      await goTo(tester, 'Live');
       await press(tester, LogicalKeyboardKey.keyK, control: true);
       await tester.enterText(paletteBox(), 'Go to Search');
       await tester.pumpAndSettle();
@@ -435,10 +443,17 @@ void main() {
   });
 
   testWidgets('Alarms says how many are waiting', (tester) async {
-    final board = await pumpApp(tester, alarms: true);
+    // On a phone, where the More sheet lists the pages.
+    final board = await pumpApp(
+      tester,
+      alarms: true,
+      size: const Size(400, 800),
+      newWindow: false,
+    );
     final waiting = board.shownWaiting.length;
     expect(waiting, greaterThan(0), reason: 'the sample has alarms waiting');
-    await openMenu(tester);
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
     expect(
       find.descendant(
         of: entry('Alarms'),
@@ -668,11 +683,12 @@ void main() {
   testWidgets('screen readers hear each entry with its state', (tester) async {
     final semantics = tester.ensureSemantics();
     final board = await pumpApp(tester);
+    await pick(tester, 'Events');
     await openMenu(tester);
     expect(
-      tester.getSemantics(find.bySemanticsLabel('Live, open now')),
+      tester.getSemantics(find.bySemanticsLabel('Events, open now')),
       matchesSemantics(
-        label: 'Live, open now',
+        label: 'Events, open now',
         isButton: true,
         hasSelectedState: true,
         isSelected: true,

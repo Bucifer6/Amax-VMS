@@ -2069,6 +2069,103 @@ void main() {
     await _shot(tester, 'phone-alarms-dark');
   });
 
+  // Every page on a phone, light and dark, and the More sheet.
+  for (final b in Brightness.values) {
+    testWidgets('phone tour ${b.name}', (tester) async {
+      await shell(
+        tester,
+        size: const Size(412, 900),
+        brightness: b,
+        views: nine(),
+      );
+      Future<void> settle() async {
+        await tester.pumpAndSettle();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 300)),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final bar = find.byType(NavigationBar);
+      Finder tab(String label) =>
+          find.descendant(of: bar, matching: find.text(label));
+      await _shot(tester, 'phone-tour-live-${b.name}');
+      for (final page in ['Focus', 'Alarms', 'Search', 'Maps', 'Doors']) {
+        if (tab(page).evaluate().isNotEmpty) {
+          await tester.tap(tab(page));
+        } else {
+          await tester.tap(tab('More'));
+          await tester.pumpAndSettle();
+          if (page == 'Focus') await _shot(tester, 'phone-tour-more-${b.name}');
+          final entry = find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text(page),
+          );
+          await tester.ensureVisible(entry.first);
+          await tester.pumpAndSettle();
+          await tester.tap(entry.first);
+        }
+        await settle();
+        await _shot(tester, 'phone-tour-${page.toLowerCase()}-${b.name}');
+      }
+      await tester.tap(tab('More'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'phone-tour-more-${b.name}');
+    });
+  }
+
+  // The Live / Recordings switch in both places, the drawer from Menu
+  // and a message with its close button.
+  for (final b in Brightness.values) {
+    testWidgets('live and recordings bar ${b.name}', (tester) async {
+      final base = _actions();
+      await shell(
+        tester,
+        size: const Size(1600, 1000),
+        brightness: b,
+        views: nine(),
+        actions: VmsActions(
+          recordedSpans: base.recordedSpans,
+          video: base.video,
+          recordings: base.recordings,
+          ptz: base.ptz,
+          reviewPlayer: (camera, stream, at, onPosition) => ColoredBox(
+            color: Colors.black,
+            child: Center(
+              child: Image.memory(
+                _scenes[camera.id % siteStride]!,
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
+        ),
+      );
+      ScaffoldMessenger.of(tester.element(find.byType(HomeShell))).showSnackBar(
+        SnackBar(
+          content: const Text('Deleted “View 1 copy”.'),
+          action: SnackBarAction(label: 'Undo', onPressed: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-live-bar-message-${b.name}');
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Recordings').first);
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-recordings-bar-${b.name}');
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SegmentedButton<bool>),
+          matching: find.text('Live'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Menu'));
+      await tester.pumpAndSettle();
+      await _shot(tester, 'desktop-menu-drawer-${b.name}');
+    });
+  }
+
   testWidgets('settings', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
