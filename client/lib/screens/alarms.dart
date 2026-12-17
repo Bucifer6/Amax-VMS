@@ -9,6 +9,7 @@ import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/incident_dialogs.dart';
 import '../ui/keyboard.dart';
+import '../ui/page_shown.dart';
 import '../ui/priority.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -1763,9 +1764,29 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
   void initState() {
     super.initState();
     widget.board.addListener(_onBoard);
-    widget.board.openedAlarm(widget.alarmId);
     widget.commands?._panel = this;
     _load();
+  }
+
+  /// Whether the board counts the alarm as open: while it shows, not
+  /// while Alarms is kept hidden behind another page, so an escalation
+  /// is announced then.
+  bool _counted = false;
+
+  void _count(bool on) {
+    if (on == _counted) return;
+    _counted = on;
+    if (on) {
+      widget.board.openedAlarm(widget.alarmId);
+    } else {
+      widget.board.closedAlarm(widget.alarmId);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _count(PageShown.of(context));
   }
 
   @override
@@ -1776,12 +1797,12 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
       widget.commands?._panel = this;
     }
     if (old.board != widget.board || old.alarmId != widget.alarmId) {
-      old.board
-        ..removeListener(_onBoard)
-        ..closedAlarm(old.alarmId);
-      widget.board
-        ..addListener(_onBoard)
-        ..openedAlarm(widget.alarmId);
+      old.board.removeListener(_onBoard);
+      widget.board.addListener(_onBoard);
+      if (_counted) {
+        old.board.closedAlarm(old.alarmId);
+        widget.board.openedAlarm(widget.alarmId);
+      }
       _detail = null;
       _load();
     }
@@ -1789,9 +1810,8 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
 
   @override
   void dispose() {
-    widget.board
-      ..removeListener(_onBoard)
-      ..closedAlarm(widget.alarmId);
+    widget.board.removeListener(_onBoard);
+    if (_counted) widget.board.closedAlarm(widget.alarmId);
     if (widget.commands?._panel == this) widget.commands!._panel = null;
     _note.dispose();
     _firstSnooze.dispose();

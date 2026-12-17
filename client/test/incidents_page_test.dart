@@ -1269,13 +1269,12 @@ void main() {
       expect(find.widgetWithText(TextField, 'Search'), findsOneWidget);
     });
 
-    testWidgets('a phone with more pages than fit puts the rest under More', (
-      tester,
-    ) async {
+    testWidgets('a phone keeps the last place for More, the main menu, so '
+        'Incidents goes under it', (tester) async {
       final (_, _, _) = await pumpApp(tester, size: const Size(400, 800));
       final bar = find.byType(NavigationBar);
-      // Live, Focus, Alarms, Incidents and Search fit.
-      for (final t in ['Live', 'Focus', 'Alarms', 'Incidents', 'Search']) {
+      // Live, Focus, Alarms and Search fit beside More.
+      for (final t in ['Live', 'Focus', 'Alarms', 'Search', 'More']) {
         expect(
           find.descendant(of: bar, matching: find.text(t)),
           findsOneWidget,
@@ -1283,10 +1282,13 @@ void main() {
         );
       }
       expect(
-        find.descendant(of: bar, matching: find.text('More')),
+        find.descendant(of: bar, matching: find.text('Incidents')),
         findsNothing,
       );
-      await openPage(tester, 'Incidents');
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, 'Incidents'));
+      await tester.pumpAndSettle();
       expect(find.text('#12 Break-in at the yard'), findsOneWidget);
     });
 

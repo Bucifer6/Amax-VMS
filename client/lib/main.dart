@@ -10,15 +10,19 @@ import 'screens/connect.dart';
 import 'screens/servers.dart';
 import 'screens/setup.dart' show DeviceServer;
 import 'screens/shell.dart';
+import 'state/app_prefs.dart';
+import 'state/camera_list_width.dart';
 import 'state/data_saver.dart';
 import 'state/exit_sign_out.dart';
 import 'state/overlays.dart';
 import 'state/tile_fit.dart';
 import 'state/saved.dart';
+import 'state/server_scout.dart';
 import 'state/servers.dart';
 import 'state/sessions.dart';
 import 'ui/theme.dart';
 import 'video/live_engine.dart';
+import 'windows/main_window.dart';
 import 'windows/monitor_app.dart';
 import 'windows/monitors.dart';
 import 'workspace.dart';
@@ -30,8 +34,10 @@ Future<void> main() async {
   final theme = await ThemeChoice.load();
   await dataSaver.load();
   await tileFit.load();
+  await cameraListWidth.load();
   await OverlayPrefs.instance.load();
   await LiveEngineChoice.load();
+  await appPrefs.load();
   // An extra window for another monitor runs this same app in its own
   // engine, told what to show.
   final monitor = await _monitorArgs();
@@ -40,12 +46,15 @@ Future<void> main() async {
     await keepSettingsInMemory();
     final place =
         await MonitorPlace.load(args.id) ??
-        MonitorPlace(id: args.id, view: args.view);
+        MonitorPlace(id: args.id, view: args.view, page: args.page);
     final window = MonitorWindow(controller, place);
-    await window.start('Amax VMS · ${place.view}');
+    await window.start(place.title);
     runApp(MonitorApp(args: args, theme: theme, window: window));
     return;
   }
+  // The main window opens where App settings say: where it was, and full
+  // screen.
+  await MainWindow.start();
   runApp(AmaxVmsApp(sessions: Sessions(book), theme: theme));
 }
 
@@ -86,13 +95,44 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
   void initState() {
     super.initState();
     _sessions.addListener(_sessionsChanged);
+    _unfollowScout = _scout.follow(sessions: _sessions, prefs: appPrefs);
   }
 
   @override
   void dispose() {
     _sessions.removeListener(_sessionsChanged);
+    _unfollowScout();
     _ws?.dispose();
     super.dispose();
+  }
+
+  final _navigator = GlobalKey<NavigatorState>();
+
+  /// Looks for servers on this network that aren't in the list, while
+  /// signed in and App settings allow it (not in a browser, which can't
+  /// ask the network): see [ServerScout.follow].
+  late final _scout = ServerScout(
+    finder: findServers,
+    known: () => _sessions.book.servers,
+    onFound: _foundServer,
+  );
+  late final VoidCallback _unfollowScout;
+
+  /// "Found a new server on this network", with Add: the Add form of the
+  /// Site servers list that shows, or of a new one.
+  Future<NoticeEnd>? _foundServer(FoundServer s) {
+    final messenger = _messenger.currentState;
+    if (messenger == null) return null;
+    return showNewServer(
+      messenger,
+      s,
+      onAdd: () {
+        final here = _scout.addHere;
+        if (here != null) return here(s);
+        final nav = _navigator.currentState;
+        if (nav != null && _ws != null) _pushServers(nav, adding: s);
+      },
+    );
   }
 
   String get _signature =>
@@ -175,16 +215,22 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     if (mounted) setState(() {});
   }
 
-  void _openServers(BuildContext context) {
-    Navigator.of(context).push(
+  void _openServers(BuildContext context) =>
+      _pushServers(Navigator.of(context));
+
+  /// Opens Site servers; with [adding], its Add form for that server.
+  void _pushServers(NavigatorState nav, {FoundServer? adding}) {
+    nav.push(
       MaterialPageRoute<void>(
         builder: (_) => ServersScreen(
           sessions: _sessions,
           onOpenOne: (s) {
-            Navigator.of(context).pop();
-            _openOne(context, s);
+            nav.pop();
+            _openOne(nav.context, s);
           },
           finder: findServers,
+          scout: _scout,
+          adding: adding,
         ),
       ),
     );
@@ -214,6 +260,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
     required VoidCallback onLogout,
     String logoutLabel = 'Log out',
     void Function(BuildContext context)? onServers,
+    bool remembersPage = false,
   }) {
     final client = ws.home.client;
     // Search looks through every server's bookmarks, people and vehicles,
@@ -227,11 +274,21 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         views: ws.views,
         user: ws.home.user,
         theme: widget.theme,
+        remembersPage: remembersPage,
         onLogout: onLogout,
         logoutLabel: logoutLabel,
         onServers: onServers == null ? null : () => onServers(context),
         onNewWindow: monitorsSupported
             ? () => Monitors.open(ws.sessions, view: ws.views.current.name)
+            : null,
+        // Alarms, Search and System health open in a window of their own
+        // too, for another monitor.
+        onPageWindow: monitorsSupported
+            ? (page) => Monitors.open(
+                ws.sessions,
+                view: ws.views.current.name,
+                page: page,
+              )
             : null,
         serverName: ws.fleet == null ? null : ws.home.entry.label,
         // Setup > Devices lists the other servers this user is an admin
@@ -244,6 +301,11 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
                 setup: s.client,
                 twoFactor: s.user.twoFactor,
               ),
+        ],
+        // About Amax VMS asks each server its version.
+        serverVersions: [
+          for (final s in ws.sessions)
+            (name: s.entry.label, version: s.client.serverVersion),
         ],
         actions: workspaceActions(ws),
         maps: client,
@@ -338,13 +400,19 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
         valueListenable: widget.theme,
         builder: (context, look, _) => MaterialApp(
           scaffoldMessengerKey: _messenger,
+          navigatorKey: _navigator,
           title: 'Amax VMS',
           theme: buildTheme(Brightness.light),
           darkTheme: look.darkTheme(),
           themeMode: look.mode,
           home: ws == null
               ? _start()
-              : _shell(ws, onLogout: _logout, onServers: _openServers),
+              : _shell(
+                  ws,
+                  onLogout: _logout,
+                  onServers: _openServers,
+                  remembersPage: true,
+                ),
         ),
       ),
     );

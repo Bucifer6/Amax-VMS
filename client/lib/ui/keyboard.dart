@@ -69,6 +69,15 @@ class ShortcutsIntent extends AppKeyIntent {
   const ShortcutsIntent();
 }
 
+/// Ctrl+W (Cmd+W on a Mac): closes the open tab, such as System health.
+/// It works from a text box too, as in a browser.
+class CloseTabIntent extends AppKeyIntent {
+  const CloseTabIntent();
+
+  @override
+  bool get whileTyping => true;
+}
+
 /// Alt+1 to Alt+7: goes to a page, counted from 0 in the page bar's order.
 class PageIntent extends AppKeyIntent {
   const PageIntent(this.index);
@@ -124,7 +133,8 @@ class SwapTileIntent extends AppKeyIntent {
   final TraversalDirection direction;
 }
 
-/// F11 on Live: the full-screen video wall.
+/// F11: leaves the window's full screen (as "Start in full screen" opens
+/// it) on any page; otherwise, on Live, the full-screen video wall.
 class FullScreenIntent extends AppKeyIntent {
   const FullScreenIntent();
 }
@@ -285,6 +295,16 @@ final Map<ShortcutActivator, Intent> globalShortcuts = {
     SingleActivator(_digits[i], alt: true): PageIntent(i),
   const CharacterActivator('?'): const ShortcutsIntent(),
   const SingleActivator(LogicalKeyboardKey.escape): const LeaveFieldIntent(),
+  const SingleActivator(LogicalKeyboardKey.f11): const FullScreenIntent(),
+};
+
+/// Keys while a tab that closes is open: System health, Reports or
+/// Server settings.
+final Map<ShortcutActivator, Intent> tabShortcuts = {
+  const SingleActivator(LogicalKeyboardKey.keyW, control: true):
+      const CloseTabIntent(),
+  const SingleActivator(LogicalKeyboardKey.keyW, meta: true):
+      const CloseTabIntent(),
 };
 
 /// Keys on the Live page.
@@ -307,7 +327,6 @@ final Map<ShortcutActivator, Intent> liveShortcuts = {
   },
   const SingleActivator(LogicalKeyboardKey.enter): const OpenTileIntent(),
   const SingleActivator(LogicalKeyboardKey.numpadEnter): const OpenTileIntent(),
-  const SingleActivator(LogicalKeyboardKey.f11): const FullScreenIntent(),
   for (var side = 1; side <= 4; side++) ...{
     SingleActivator(_digits[side - 1], control: true): LayoutIntent(side),
     SingleActivator(_digits[side - 1], meta: true): LayoutIntent(side),
@@ -416,12 +435,18 @@ List<ShortcutArea> shortcutAreas({List<String> pages = const []}) {
         ShortcutHelp([
           [pageKey, '${i + 1}'],
         ], 'Go to $page'),
+      ShortcutHelp([
+        [cmd, 'W'],
+      ], 'Close the open tab: System health, Reports or Server settings'),
       const ShortcutHelp([
         ['?'],
       ], 'Show these keyboard shortcuts'),
       const ShortcutHelp([
         ['Esc'],
       ], 'Leave a text box, or close a window'),
+      const ShortcutHelp([
+        ['F11'],
+      ], 'Leave full screen, when the app opened in it'),
       const ShortcutHelp([
         ['Tab'],
         ['Shift', 'Tab'],

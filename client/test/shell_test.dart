@@ -552,9 +552,7 @@ void main() {
     expect(find.text('full:cam1_hi'), findsOneWidget);
   });
 
-  testWidgets('the account menu switches to the control room theme', (
-    tester,
-  ) async {
+  testWidgets('App settings switch to the control room theme', (tester) async {
     SharedPreferences.setMockInitialValues({});
     setSize(tester, const Size(1400, 900));
     final (board, views, _) = await setUpBoard();
@@ -577,36 +575,47 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Account and settings'));
-    await tester.pumpAndSettle();
-    for (final look in ThemeLook.values) {
-      expect(find.text(look.label), findsOneWidget);
+    // The theme is in App settings > Display.
+    Future<void> openDisplay() async {
+      await tester.tap(find.byTooltip('Account and settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('App settings (this computer)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'Display'));
+      await tester.pumpAndSettle();
     }
-    final item = find.ancestor(
-      of: find.text('Control room theme'),
-      matching: find.byType(CheckedPopupMenuItem<String>),
-    );
-    await tester.tap(item);
+
+    Finder option(String label) =>
+        find.widgetWithText(RadioListTile<ThemeLook>, label);
+
+    await openDisplay();
+    for (final look in ThemeLook.values) {
+      expect(option(look.label), findsOneWidget);
+    }
+    await tester.tap(option('Control room theme'));
     await tester.pumpAndSettle();
     expect(choice.value, ThemeLook.controlRoom);
+    await tester.tap(find.byTooltip('Close').last);
+    await tester.pumpAndSettle();
     final page = tester.element(find.byType(HomeShell));
     expect(Theme.of(page).brightness, Brightness.dark);
     expect(StateColors.read(page), StateColors.controlRoom);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('ui.theme'), 'controlRoom');
 
-    await tester.tap(find.byTooltip('Account and settings'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<CheckedPopupMenuItem<String>>(item).checked, isTrue);
-    await tester.tap(
-      find.ancestor(
-        of: find.text('Light theme'),
-        matching: find.byType(CheckedPopupMenuItem<String>),
-      ),
+    await openDisplay();
+    expect(
+      tester
+          .widget<RadioGroup<ThemeLook>>(find.byType(RadioGroup<ThemeLook>))
+          .groupValue,
+      ThemeLook.controlRoom,
     );
+    await tester.tap(option('Light theme'));
     await tester.pumpAndSettle();
     expect(choice.value, ThemeLook.light);
     expect(prefs.getString('ui.theme'), 'light');
+    await tester.tap(find.byTooltip('Close').last);
+    await tester.pumpAndSettle();
 
     // The command palette offers it too.
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -627,7 +636,7 @@ void main() {
     board.dispose();
   });
 
-  testWidgets('the account menu signs out everywhere else', (tester) async {
+  testWidgets('App settings sign out everywhere else', (tester) async {
     SharedPreferences.setMockInitialValues({});
     setSize(tester, const Size(1400, 900));
     final (board, views, _) = await setUpBoard();
@@ -657,13 +666,20 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> choose({bool confirm = true}) async {
+      // In App settings > Security.
       await tester.tap(find.byTooltip('Account and settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('App settings (this computer)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'Security'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sign out everywhere else'));
       await tester.pumpAndSettle();
       expect(find.text('Sign out everywhere else?'), findsOneWidget);
       expect(find.textContaining('This one stays signed in'), findsOneWidget);
       await tester.tap(find.text(confirm ? 'Sign out others' : 'Cancel'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close').last);
       await tester.pumpAndSettle();
     }
 
@@ -722,7 +738,12 @@ void main() {
     }
 
     Future<void> change(WidgetTester tester, {String? code}) async {
+      // In App settings > Security.
       await tester.tap(find.byTooltip('Account and settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('App settings (this computer)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'Security'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Change my password'));
       await tester.pumpAndSettle();
@@ -745,6 +766,8 @@ void main() {
       expect(field, code == null ? findsNothing : findsOneWidget);
       if (code != null) await tester.enterText(field, code);
       await tester.tap(find.widgetWithText(FilledButton, 'Change password'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close').last);
       await tester.pumpAndSettle();
     }
 

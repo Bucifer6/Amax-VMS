@@ -524,7 +524,15 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('health indicator')));
         await tester.pumpAndSettle();
         expect(find.byType(HealthPage), findsOneWidget);
-        expect(find.text('System health'), findsOneWidget);
+        // Its title, under the System health tab it opens as.
+        expect(
+          find.descendant(
+            of: find.byType(HealthPage),
+            matching: find.text('System health'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byTooltip('Close System health'), findsOneWidget);
         board.dispose();
       });
     }

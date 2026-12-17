@@ -54,7 +54,20 @@ Future<void> pumpPage(
     ],
   );
   addTearDown(board.dispose);
-  if (page != 'Live') await openPage(tester, page);
+  if (page == 'Live') return;
+  // On a phone a page that doesn't fit in the bottom bar is under More,
+  // the main menu.
+  if (find.text(page).evaluate().isEmpty) {
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    final entry = find.widgetWithText(ListTile, page);
+    await tester.ensureVisible(entry);
+    await tester.pumpAndSettle();
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    return;
+  }
+  await openPage(tester, page);
 }
 
 /// Lays out with words at [scale] one of the pages opened from the

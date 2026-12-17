@@ -1313,6 +1313,13 @@ class ApiClient
     return SetupResult(user, restarting: j['restarting'] == true);
   }
 
+  /// The server's version, such as "0.22.0", from GET /api/v1/health,
+  /// which every server answers; empty when it gives none.
+  Future<String> serverVersion() async {
+    final j = await _request('GET', '/api/v1/health');
+    return j is Map ? (j['version'] as String? ?? '').trim() : '';
+  }
+
   /// Waits for the server to answer again after it restarts, up to
   /// [limit]. Returns false if it doesn't.
   Future<bool> waitUntilUp({

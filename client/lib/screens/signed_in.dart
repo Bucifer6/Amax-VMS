@@ -18,7 +18,11 @@ class UsersAndSessions extends StatefulWidget {
     this.sessions,
     this.twoFactor = false,
     this.cameras = const [],
+    this.startWithSessions = false,
   });
+
+  /// Whether it opens on "Signed in now", as the main menu's entry asks.
+  final bool startWithSessions;
 
   /// The user list (UsersTab).
   final Widget users;
@@ -38,7 +42,8 @@ class UsersAndSessions extends StatefulWidget {
 
 class _UsersAndSessionsState extends State<UsersAndSessions> {
   late int _shown =
-      PageStorage.maybeOf(context)?.readState(context) as int? ?? 0;
+      PageStorage.maybeOf(context)?.readState(context) as int? ??
+      (widget.startWithSessions && widget.sessions != null ? 1 : 0);
 
   void _show(int i) {
     PageStorage.maybeOf(context)?.writeState(context, i);

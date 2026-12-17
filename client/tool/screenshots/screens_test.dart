@@ -1545,8 +1545,8 @@ void main() {
     return board;
   }
 
-  /// Opens Reports or System health from the account menu, shoots it as
-  /// [name], and goes back.
+  /// Opens Reports or System health from the account menu, as a tab,
+  /// shoots it as [name], and closes the tab.
   Future<void> menuPage(WidgetTester tester, String page, String name) async {
     await tester.tap(find.byTooltip('Account and settings'));
     await tester.pumpAndSettle();
@@ -1557,7 +1557,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await _shot(tester, name);
-    await tester.pageBack();
+    await tester.tap(find.byTooltip('Close $page'));
     await tester.pumpAndSettle();
   }
 

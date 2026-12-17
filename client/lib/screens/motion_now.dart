@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import '../state/poll.dart';
 import '../ui/theme.dart';
 
 /// Tries a camera's pixel motion with draft settings on the server, for
@@ -243,9 +244,20 @@ class MotionNow extends StatefulWidget {
 
 class _MotionNowState extends State<MotionNow> {
   MotionLevel? _level;
-  Timer? _poll, _restart;
+  Timer? _restart;
   bool _older = false, _stopped = false, _busy = false, _started = false;
   String? _error;
+
+  /// Reads the level while this can be seen.
+  late final PollWhileSeen _poll;
+
+  /// Whether this shows: not while the page it is on is hidden, such as
+  /// a camera's settings in a Server settings tab while Live shows.
+  bool _shown = true;
+
+  /// Whether the preview was stopped because this was hidden, so it
+  /// starts again when it shows.
+  bool _paused = false;
 
   /// Why it stopped, once it has: its time ran out, or the server no
   /// longer has it (another admin stopped it, or the server restarted).
@@ -256,13 +268,35 @@ class _MotionNowState extends State<MotionNow> {
   void initState() {
     super.initState();
     _start();
-    _poll = Timer.periodic(widget.every, (_) => _read());
+    _poll = PollWhileSeen(widget.every, _read);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final shown = TickerMode.valuesOf(context).enabled;
+    _poll.onScreen(shown);
+    if (shown == _shown) return;
+    _shown = shown;
+    if (!shown) {
+      // Hidden: stop the preview on the server rather than leave it
+      // taking the camera's pictures for no one.
+      _restart?.cancel();
+      if (_started && !_stopped && !_older) {
+        _paused = true;
+        _started = false;
+        widget.preview.stop().catchError((Object _) {});
+      }
+    } else if (_paused) {
+      _paused = false;
+      _start();
+    }
   }
 
   @override
   void didUpdateWidget(MotionNow old) {
     super.didUpdateWidget(old);
-    if (old.settingsKey != widget.settingsKey && !_older) {
+    if (old.settingsKey != widget.settingsKey && !_older && _shown) {
       _restart?.cancel();
       _restart = Timer(widget.settle, _start);
     }
@@ -270,7 +304,7 @@ class _MotionNowState extends State<MotionNow> {
 
   @override
   void dispose() {
-    _poll?.cancel();
+    _poll.dispose();
     _restart?.cancel();
     if (_started && !_older) {
       // Not waited for: the server stops it after 2 minutes anyway.
@@ -282,10 +316,12 @@ class _MotionNowState extends State<MotionNow> {
   Future<void> _start() async {
     try {
       final got = await widget.preview.start(widget.draft());
-      if (!mounted) {
-        // Gone while it started: stop what was just started, so it doesn't
-        // take the camera's pictures for 2 minutes.
+      if (!mounted || !_shown) {
+        // Gone or hidden while it started: stop what was just started, so
+        // it doesn't take the camera's pictures for 2 minutes. Hidden, it
+        // starts again when it shows.
         widget.preview.stop().catchError((Object _) {});
+        if (mounted) _paused = true;
         return;
       }
       setState(() {
@@ -295,7 +331,7 @@ class _MotionNowState extends State<MotionNow> {
         _level = got;
       });
     } on NotOnServer {
-      _poll?.cancel();
+      _poll.dispose();
       if (mounted) setState(() => _older = true);
     } catch (e) {
       if (mounted) setState(() => _error = errorText(e));

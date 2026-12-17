@@ -563,14 +563,17 @@ void main() {
         ),
         actions: realVideo,
       );
+      // In App settings > Display.
       await tester.tap(find.byTooltip('Account and settings'));
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.text('Live tiles: Show the whole picture (black bars)'),
-      );
+      await tester.tap(find.text('App settings (this computer)'));
       await tester.pumpAndSettle();
-      expect(find.text('Live tiles on this device'), findsOneWidget);
+      await tester.tap(find.widgetWithText(Tab, 'Display'));
+      await tester.pumpAndSettle();
+      expect(find.text('Live tiles'), findsOneWidget);
       await tester.tap(find.text('Fill the tile (crop the edges)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close').last);
       await tester.pumpAndSettle();
       expect(tileFit.value, isTrue);
       final prefs = await SharedPreferences.getInstance();

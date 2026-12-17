@@ -5,6 +5,7 @@ import '../api/finder.dart';
 import '../state/health.dart';
 import '../state/poll.dart';
 import '../state/saved.dart';
+import '../state/server_scout.dart';
 import '../state/servers.dart';
 import '../state/site_health.dart';
 import '../state/sessions.dart';
@@ -22,6 +23,10 @@ import 'site_health.dart';
 /// health. Sign in to one, several or all of them, add, rename and remove
 /// them. Cameras from every server signed in to show together, grouped
 /// under each server's name.
+///
+/// While it shows, [scout] looks for new servers on the network every 5
+/// minutes. With more than [searchFrom] servers, a "Search servers" box
+/// above the list keeps the ones whose name, address or facts match.
 class ServersScreen extends StatefulWidget {
   const ServersScreen({
     super.key,
@@ -31,7 +36,12 @@ class ServersScreen extends StatefulWidget {
     this.finder,
     this.healthOf = defaultHealthOf,
     this.refreshEvery = const Duration(seconds: 30),
+    this.scout,
+    this.adding,
   });
+
+  /// The list gets a search box when it has more servers than this.
+  static const searchFrom = 8;
 
   /// Where a signed-in server's health comes from: its own connection for
   /// operators and admins; null for viewers, who can't see it.
@@ -58,6 +68,14 @@ class ServersScreen extends StatefulWidget {
   /// Finds servers on the network for the Add form.
   final ServerFinder? finder;
 
+  /// Looks for new servers on the network; it looks more often while the
+  /// list shows, and opens Add here. Null when not signed in.
+  final ServerScout? scout;
+
+  /// A server found on the network to add at once, from the notice's
+  /// Add: the Add form opens with its address filled in.
+  final FoundServer? adding;
+
   @override
   State<ServersScreen> createState() => _ServersScreenState();
 }
@@ -65,7 +83,11 @@ class ServersScreen extends StatefulWidget {
 class _ServersScreenState extends State<ServersScreen> {
   final _username = TextEditingController();
   final _password = TextEditingController();
+  final _search = TextEditingController();
   bool _busy = false;
+
+  /// Whether the list shows (for [ServersScreen.scout]).
+  bool _shows = false;
 
   /// Why servers did not sign in with "Sign in to all", by slot.
   Map<int, String> _failed = const {};
@@ -90,6 +112,25 @@ class _ServersScreenState extends State<ServersScreen> {
         h.watch.refresh();
       }
     });
+    widget.scout?.addHere = _addFound;
+    final adding = widget.adding;
+    if (adding != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _addFound(adding);
+      });
+    }
+  }
+
+  /// Opens the Add form for a server found on the network.
+  void _addFound(FoundServer s) {
+    if (!_busy) _signIn(null, found: s);
+  }
+
+  /// Tells the scout whether the list shows, so it looks more often.
+  void _seen(bool shows) {
+    if (shows == _shows) return;
+    _shows = shows;
+    widget.scout?.watching(shows);
   }
 
   @override
@@ -98,6 +139,7 @@ class _ServersScreenState extends State<ServersScreen> {
     // Covered by a server's System health, or another page, the list stops
     // checking; it checks again once it shows.
     _poll.onScreen(TickerMode.valuesOf(context).enabled);
+    _seen(TickerMode.valuesOf(context).enabled);
   }
 
   void _changed() {
@@ -136,6 +178,9 @@ class _ServersScreenState extends State<ServersScreen> {
 
   @override
   void dispose() {
+    _seen(false);
+    final scout = widget.scout;
+    if (scout != null && scout.addHere == _addFound) scout.addHere = null;
     _poll.dispose();
     _s.removeListener(_changed);
     for (final slot in _health.keys.toList()) {
@@ -143,6 +188,7 @@ class _ServersScreenState extends State<ServersScreen> {
     }
     _username.dispose();
     _password.dispose();
+    _search.dispose();
     super.dispose();
   }
 
@@ -174,13 +220,26 @@ class _ServersScreenState extends State<ServersScreen> {
     if (failed.isEmpty && widget.onOpen != null) widget.onOpen!();
   }
 
-  /// Opens the sign-in form for one server, or for a new one.
-  Future<void> _signIn(ServerEntry? entry) async {
+  /// Opens the sign-in form for one server, or for a new one: [found] on
+  /// the network fills in its address. Only a server on this computer is
+  /// trusted as it says; any other asks about its certificate as usual.
+  Future<void> _signIn(ServerEntry? entry, {FoundServer? found}) async {
     ({String address, String? fingerprint, String username})? saved;
     final added = await Navigator.of(context).push(
       MaterialPageRoute<Session>(
         builder: (context) => ConnectScreen(
-          saved: entry?.saved ?? SavedServer(username: _username.text.trim()),
+          saved:
+              entry?.saved ??
+              SavedServer(
+                address: found?.address ?? '',
+                fingerprint:
+                    found != null &&
+                        found.thisComputer &&
+                        found.fingerprint.isNotEmpty
+                    ? found.fingerprint
+                    : null,
+                username: _username.text.trim(),
+              ),
           title: entry == null ? 'Add a server' : 'Sign in to ${entry.label}',
           finder: entry == null ? widget.finder : null,
           clientFactory: _s.clientFactory,
@@ -199,13 +258,17 @@ class _ServersScreenState extends State<ServersScreen> {
     );
     if (added == null || !mounted) return;
     setState(() => _failed = Map.of(_failed)..remove(added.entry.slot));
-    if (entry == null && added.entry.name.isEmpty) await _rename(added.entry);
+    if (entry == null && added.entry.name.isEmpty) {
+      await _rename(added.entry, suggest: found?.name ?? '');
+    }
   }
 
-  Future<void> _rename(ServerEntry e) async {
+  /// Asks what to call [e]; [suggest] is the name a server found on the
+  /// network gave itself.
+  Future<void> _rename(ServerEntry e, {String suggest = ''}) async {
     final name = await showDialog<String>(
       context: context,
-      builder: (_) => _NameDialog(entry: e),
+      builder: (_) => _NameDialog(entry: e, suggest: suggest),
     );
     if (name != null) await _s.rename(e.slot, name);
   }
@@ -240,6 +303,8 @@ class _ServersScreenState extends State<ServersScreen> {
     final servers = _s.book.servers;
     final waiting = servers.where((e) => _s.session(e.slot) == null).length;
     final signedIn = _s.signedIn.length;
+    final searching = servers.length > ServersScreen.searchFrom;
+    final shown = searching ? servers.where(_matches).toList() : servers;
     return Scaffold(
       appBar: AppBar(title: const Text('Site servers')),
       body: Center(
@@ -259,10 +324,19 @@ class _ServersScreenState extends State<ServersScreen> {
                 _allCard(context, waiting),
                 const SizedBox(height: 16),
               ],
+              if (searching) ...[_searchBox(), const SizedBox(height: 8)],
               Card(
                 child: Column(
                   children: [
-                    for (final e in servers) _row(context, e),
+                    for (final e in shown) _row(context, e),
+                    if (shown.isEmpty && servers.isNotEmpty)
+                      ListTile(
+                        key: const Key('no-servers-match'),
+                        leading: const Icon(Icons.search_off),
+                        title: Text(
+                          'No servers match "${_search.text.trim()}".',
+                        ),
+                      ),
                     ListTile(
                       key: const Key('add-server'),
                       leading: const Icon(Icons.add),
@@ -289,6 +363,42 @@ class _ServersScreenState extends State<ServersScreen> {
       ),
     );
   }
+
+  /// Whether [e] matches the words in Search servers: each word is in its
+  /// name, address, sign-in or health facts (such as its version).
+  bool _matches(ServerEntry e) {
+    final words = _search.text.trim().toLowerCase().split(RegExp(r'\s+'))
+      ..removeWhere((w) => w.isEmpty);
+    if (words.isEmpty) return true;
+    final s = _s.session(e.slot);
+    final text = [
+      e.label,
+      e.name,
+      e.address,
+      siteFacts(s == null ? null : _health[e.slot]?.watch),
+      if (s != null) s.user.username,
+    ].join(' ').toLowerCase();
+    return words.every(text.contains);
+  }
+
+  Widget _searchBox() => TextField(
+    key: const Key('search-servers'),
+    controller: _search,
+    onChanged: (_) => setState(() {}),
+    decoration: InputDecoration(
+      labelText: 'Search servers',
+      hintText: 'Name, address or version',
+      prefixIcon: const Icon(Icons.search),
+      suffixIcon: _search.text.isEmpty
+          ? null
+          : IconButton(
+              key: const Key('clear-server-search'),
+              tooltip: 'Clear search',
+              icon: const Icon(Icons.clear),
+              onPressed: () => setState(_search.clear),
+            ),
+    ),
+  );
 
   Widget _allCard(BuildContext context, int waiting) => Card(
     child: Padding(
@@ -446,18 +556,72 @@ class _ServersScreenState extends State<ServersScreen> {
   }
 }
 
+/// Tells the user about a server found on the network that isn't in the
+/// list: "Found a new server on this network: Depot (192.168.1.20)", with
+/// Add, which opens the Add form with its address filled in. It stays 30
+/// seconds, or until closed; a screen reader reads it out, and while one
+/// is on it stays until closed.
+///
+/// Completes with how it went once it has gone (for
+/// [ServerScout.onFound]).
+Future<NoticeEnd> showNewServer(
+  ScaffoldMessengerState messenger,
+  FoundServer server, {
+  required VoidCallback onAdd,
+}) {
+  final shown = messenger.showSnackBar(
+    SnackBar(
+      key: ValueKey('new-server-${ServerScout.keyOf(server)}'),
+      content: Row(
+        children: [
+          Builder(
+            builder: (context) => Icon(
+              Icons.dns_outlined,
+              color: Theme.of(context).colorScheme.onInverseSurface,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(child: Text(newServerMessage(server))),
+        ],
+      ),
+      action: SnackBarAction(label: 'Add', onPressed: onAdd),
+      duration: const Duration(seconds: 30),
+      // With Add it would stay until closed, holding up the app's other
+      // messages behind it.
+      persist:
+          MediaQuery.maybeAccessibleNavigationOf(messenger.context) ?? false,
+      showCloseIcon: true,
+    ),
+  );
+  return shown.closed.then(
+    (why) => switch (why) {
+      SnackBarClosedReason.timeout => NoticeEnd.timedOut,
+      SnackBarClosedReason.hide ||
+      SnackBarClosedReason.remove => NoticeEnd.pushedOff,
+      SnackBarClosedReason.action ||
+      SnackBarClosedReason.dismiss ||
+      SnackBarClosedReason.swipe => NoticeEnd.answered,
+    },
+  );
+}
+
 /// Asks what to call a server.
 class _NameDialog extends StatefulWidget {
-  const _NameDialog({required this.entry});
+  const _NameDialog({required this.entry, this.suggest = ''});
 
   final ServerEntry entry;
+
+  /// The name to start with when the server has none.
+  final String suggest;
 
   @override
   State<_NameDialog> createState() => _NameDialogState();
 }
 
 class _NameDialogState extends State<_NameDialog> {
-  late final _name = TextEditingController(text: widget.entry.name);
+  late final _name = TextEditingController(
+    text: widget.entry.name.isEmpty ? widget.suggest : widget.entry.name,
+  );
 
   @override
   void dispose() {

@@ -117,23 +117,25 @@ void main() {
     await run(tester, 'Go to Incidents');
     expect(find.byType(IncidentsPage), findsOneWidget);
 
+    // Reports, System health and Server settings open as tabs; Ctrl+W
+    // closes each, back to Incidents.
     await run(tester, 'Open reports');
     expect(find.byType(ReportsPage), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.keyW, control: true);
+    expect(find.byType(ReportsPage), findsNothing);
+    expect(find.byType(IncidentsPage), findsOneWidget);
 
     await run(tester, 'Open system health');
     expect(find.byType(HealthPage), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.keyW, control: true);
 
     // The audit log is a tab of Server settings, opened on it.
     await run(tester, 'Open audit log');
     expect(find.byType(SettingsPage), findsOneWidget);
     expect(find.byType(AuditLogTab), findsOneWidget);
     expect(find.textContaining('entry 20'), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.keyW, control: true);
+    expect(find.byType(SettingsPage), findsNothing);
 
     await run(tester, 'New incident');
     expect(find.byKey(const Key('incident-title')), findsOneWidget);

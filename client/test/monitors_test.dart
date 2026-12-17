@@ -1,7 +1,10 @@
 import 'dart:io';
 
 import 'package:amax_vms/api/models.dart';
+import 'package:amax_vms/screens/alarms.dart';
+import 'package:amax_vms/screens/health.dart';
 import 'package:amax_vms/screens/live.dart' show ViewGrid;
+import 'package:amax_vms/screens/search.dart';
 import 'package:amax_vms/state/board.dart';
 import 'package:amax_vms/state/servers.dart';
 import 'package:amax_vms/state/views.dart';
@@ -15,6 +18,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'board_test.dart' show FakeSource;
+import 'health_test.dart' show FakeHealth;
+import 'search_test.dart' show FakeBookmarks;
 import 'maps_test.dart' show FakeMaps;
 import 'shell_test.dart' show admin, setSize;
 
@@ -54,6 +59,29 @@ void main() {
     expect(t.user.role, 'operator');
   });
 
+  test('a window can be told a page in place of a view', () {
+    const args = MonitorArgs(
+      id: 'w2',
+      view: 'Car parks',
+      page: WindowPage.alarms,
+      servers: [],
+    );
+    final back = MonitorArgs.decode(args.encode())!;
+    expect(back.page, WindowPage.alarms);
+    expect(back.view, 'Car parks');
+    // A view's window says nothing of pages, as before.
+    const view = MonitorArgs(id: 'w3', view: 'Yard', servers: []);
+    expect(view.encode(), isNot(contains('page')));
+    expect(MonitorArgs.decode(view.encode())!.page, WindowPage.view);
+    // A page this version doesn't know shows the view.
+    expect(
+      MonitorArgs.decode(
+        '{"kind":"amax-vms-monitor","id":"w4","view":"Yard","page":"maps"}',
+      )!.page,
+      WindowPage.view,
+    );
+  });
+
   test('the main window has no monitor arguments', () {
     expect(MonitorArgs.decode(''), isNull);
     expect(MonitorArgs.decode('{"kind":"other"}'), isNull);
@@ -76,6 +104,29 @@ void main() {
     expect(b.fullScreen, isTrue);
     await b.forget();
     expect((await MonitorPlace.all()).single.view, 'Lobby');
+  });
+
+  test('a page window opens on its page again, named after it', () async {
+    SharedPreferences.setMockInitialValues({});
+    await const MonitorPlace(
+      id: 'p',
+      view: 'Lobby',
+      page: WindowPage.health,
+    ).save();
+    final p = (await MonitorPlace.load('p'))!;
+    expect(p.page, WindowPage.health);
+    expect(p.title, 'Amax VMS · System health');
+    // Moving it keeps the page.
+    expect(
+      p.copyWith(bounds: const Rect.fromLTWH(0, 0, 800, 600)).page,
+      WindowPage.health,
+    );
+    expect((await MonitorPlace.all()).single.page, WindowPage.health);
+    // A place saved before pages could open in a window is a view.
+    File('${dir.path}/old.json').writeAsStringSync('{"view":"Gate"}');
+    final old = (await MonitorPlace.load('old'))!;
+    expect(old.page, WindowPage.view);
+    expect(old.title, 'Amax VMS · Gate');
   });
 
   test(
@@ -153,5 +204,66 @@ void main() {
     grid.onReplay!(1);
     expect(replayed, 'cam1_hi true');
     board.dispose();
+  });
+
+  group('a page in a window of its own', () {
+    Future<Board> pumpPage(
+      WidgetTester tester,
+      WindowPage page, {
+      User user = admin,
+    }) async {
+      setSize(tester, const Size(1400, 900));
+      final board = Board(FakeSource());
+      await board.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.dark),
+          home: Scaffold(
+            body: MonitorPageView(
+              page: page,
+              board: board,
+              user: user,
+              actions: const VmsActions(),
+              bookmarks: FakeBookmarks(const []),
+              health: FakeHealth(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return board;
+    }
+
+    testWidgets('shows Alarms', (tester) async {
+      final board = await pumpPage(tester, WindowPage.alarms);
+      expect(find.byType(AlarmsPage), findsOneWidget);
+      board.dispose();
+    });
+
+    testWidgets('shows Search', (tester) async {
+      final board = await pumpPage(tester, WindowPage.search);
+      expect(find.byType(SearchPage), findsOneWidget);
+      board.dispose();
+    });
+
+    testWidgets('shows System health to operators and admins', (tester) async {
+      final board = await pumpPage(tester, WindowPage.health);
+      expect(find.byType(HealthPage), findsOneWidget);
+      board.dispose();
+    });
+
+    testWidgets('says System health is not for viewers', (tester) async {
+      final board = await pumpPage(
+        tester,
+        WindowPage.health,
+        user: const User(id: 2, username: 'guard', role: 'viewer'),
+      );
+      expect(find.byType(HealthPage), findsNothing);
+      expect(
+        find.text('System health is for operators and admins'),
+        findsOneWidget,
+      );
+      board.dispose();
+    });
   });
 }
