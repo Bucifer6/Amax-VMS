@@ -13,8 +13,8 @@ import (
 
 // applyRecordingDefaults puts cameras on the recording defaults new
 // cameras get: record on motion (with the server's own motion detection
-// on, so it works whatever the camera sends) and keep only the main
-// stream. Cameras listed by id, or all of them when none are listed.
+// on, so it works whatever the camera sends, and looking for people and
+// vehicles when the server can) and keep only the main stream. Cameras listed by id, or all of them when none are listed.
 // Video already recorded is kept: only what is recorded from now on is
 // kept around events. As that keeps less video from cameras that
 // recorded all the time or both streams, it then asks for the admin's
@@ -50,6 +50,10 @@ func (s *Server) applyRecordingDefaults(w http.ResponseWriter, r *http.Request) 
 		if c.Analytics != nil {
 			cp := *c.Analytics
 			cp.Motion = true
+			// Recording on motion goes with looking for people and
+			// vehicles, as on a new camera: without it the cameras
+			// only outline motion.
+			cp.Objects = cp.Objects || s.ObjectDetection
 			a = &cp
 		}
 		mode, streams := def.RecordMode, def.RecordStreams
