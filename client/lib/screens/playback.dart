@@ -22,6 +22,7 @@ import '../ui/keyboard.dart' show KeyFocusNode;
 import '../ui/widgets.dart';
 import '../ui/zoom.dart';
 import '../video/playback_proxy.dart';
+import '../video/seen.dart' show PauseWhenHidden;
 import '../ui/privacy.dart';
 import 'day_timeline.dart';
 import 'playback_controls.dart';
@@ -127,6 +128,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
   /// The player's own keyboard focus: the playback keys work while it has
   /// it (see [PlaybackKeys]). Clicking the video gives it the keyboard.
   final _keys = FocusNode(debugLabel: 'Recording player');
+
+  /// Pauses the recording while its page is hidden, such as a tab kept
+  /// behind Live, and plays on when it shows again.
+  late final _seen = PauseWhenHidden(
+    pause: () => _player.pause(),
+    play: () => _player.play(),
+  );
 
   /// The server's clock, which recorded times are read on: its time zone
   /// when it says (servers after 0.19.1), else this device's. A server
@@ -262,6 +270,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _seen.onScreen(
+      TickerMode.valuesOf(context).enabled,
+      playing: _player.state.playing,
+    );
     if (_started) return;
     _started = true;
     // Open in tile asks for a minute around the moment; a search result
@@ -503,7 +515,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
       from,
       length,
     );
-    await _player.open(Media(proxy.local(url).toString()));
+    // Out of sight, it waits to play until its page shows.
+    final play = _seen.shown;
+    await _player.open(Media(proxy.local(url).toString()), play: play);
+    if (!play) _seen.held();
     if (_speed != 1) await _player.setRate(_speed);
   }
 

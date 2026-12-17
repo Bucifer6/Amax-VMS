@@ -1313,6 +1313,16 @@ class ApiClient
     return SetupResult(user, restarting: j['restarting'] == true);
   }
 
+  /// The server's version, such as "0.22.0", from GET /api/v1/health,
+  /// which every server answers; empty when it gives none. A release
+  /// server says the tag it was built from, such as "v0.22.0": the "v" is
+  /// left out, as in the app's own version.
+  Future<String> serverVersion() async {
+    final j = await _request('GET', '/api/v1/health');
+    final v = j is Map ? (j['version'] as String? ?? '').trim() : '';
+    return v.startsWith('v') ? v.substring(1) : v;
+  }
+
   /// Waits for the server to answer again after it restarts, up to
   /// [limit]. Returns false if it doesn't.
   Future<bool> waitUntilUp({

@@ -10,6 +10,16 @@
 // CSV downloads, and the live events of admin and jo were recorded
 // throughout. Person detections came from a simulated camera meanwhile.
 //
+// The disk_* and disks_* answers come from a 0.22 server with two
+// recording disks on Linux: Disk 1, a small one in use (tmpfs), and "Yard
+// disk", a 40 GB ext4 disk added from the app. Disk 1 filled up, so the
+// cameras' second streams moved to Yard disk and their main streams after
+// them; Yard disk was stopped and resumed, then unmounted, and the lists,
+// exports and health were read again while it was not connected. It was
+// then removed and added again (as disk 3), counted, and unmounted once
+// more. A `.h` file beside an answer holds the headers and trailers the
+// server sent.
+//
 // Here a small HTTPS server sends those recordings back as answers to the
 // client's own calls, so each call is read by the same code as in the
 // app, and the test checks both what the client asks for and what it
@@ -20,9 +30,11 @@ import 'dart:io';
 
 import 'package:amax_vms/api/audit.dart';
 import 'package:amax_vms/api/client.dart';
+import 'package:amax_vms/api/disks.dart';
 import 'package:amax_vms/api/models.dart';
 import 'package:amax_vms/api/reports.dart';
 import 'package:amax_vms/state/board.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'client_test.dart' show testFingerprint;
@@ -51,6 +63,26 @@ class _Answer {
     if (!f.existsSync()) return null;
     return f.readAsStringSync().split(':').skip(1).join(':').trim();
   }
+
+  /// The server's own headers (`amax-…`) it sent with this answer, from
+  /// the `.h` file beside it.
+  Map<String, String> get headers => _recordedHeaders(file.split('.').first);
+}
+
+/// The `amax-…` fields of `<name>.h`, as curl saved them: the headers,
+/// or with [trailers] those after the body.
+Map<String, String> _recordedHeaders(String name, {bool trailers = false}) {
+  final f = File('$_dir/$name.h');
+  if (!f.existsSync()) return const {};
+  final parts = f.readAsStringSync().split(RegExp(r'\r?\n\r?\n'));
+  final part = trailers ? (parts.length > 1 ? parts[1] : '') : parts.first;
+  return {
+    for (final line in part.split(RegExp(r'\r?\n')))
+      if (line.toLowerCase().startsWith('amax-') && line.contains(':'))
+        line.substring(0, line.indexOf(':')).toLowerCase(): line
+            .substring(line.indexOf(':') + 1)
+            .trim(),
+  };
 }
 
 /// Recorded answers by "METHOD /path", or "METHOD /path?query" where the
@@ -134,6 +166,107 @@ final Map<String, List<_Answer>> _answers = {
   'GET /api/v1/events': [const _Answer('events-admin.sse')],
 };
 
+/// Recorded answers of the server with two recording disks, in the order
+/// they were asked.
+final Map<String, List<_Answer>> _diskAnswers = {
+  'GET /api/v1/recording-disks': [
+    const _Answer('disks.json'),
+    const _Answer('disks_offline.json'),
+  ],
+  'GET /api/v1/recording-disks/2': [const _Answer('disk_2.json')],
+  'GET /api/v1/recording-disks/volumes': [const _Answer('disk_volumes.json')],
+  'POST /api/v1/recording-disks': [
+    const _Answer('disk_add_bad_path.json', status: 400),
+    const _Answer('disk_add_system.json', status: 400),
+    const _Answer('disk_add_not_connected.json', status: 422),
+    const _Answer('disk_add_same_disk.json', status: 409),
+    const _Answer('disk_add_nested.json', status: 409),
+    const _Answer('disk_add.json', status: 201),
+    const _Answer('disk_add_already.json', status: 409),
+    const _Answer('disk_add_again.json', status: 201),
+  ],
+  'PATCH /api/v1/recording-disks/1': [const _Answer('disk_reserve.json')],
+  'PATCH /api/v1/recording-disks/2': [
+    const _Answer('disk_drain.json'),
+    const _Answer('disk_resume.json'),
+  ],
+  'DELETE /api/v1/recording-disks/2': [
+    const _Answer('disk_remove_password.json', status: 403),
+    const _Answer('disk_remove.json'),
+  ],
+  'GET /api/v1/system': [const _Answer('disks_system.json')],
+  'GET /api/v1/media': [const _Answer('disks_media.json')],
+  'GET /api/v1/health/overview': [const _Answer('disks_health.json')],
+  'GET /list': [
+    const _Answer('disks_list_recordings.json'),
+    const _Answer('disks_list_unavailable.json'),
+    const _Answer('disks_list_unavailable_span.json', status: 404),
+  ],
+  'GET /api/v1/cameras/1/export': [
+    const _Answer('disks_export_refused.json', status: 409),
+    const _Answer('disks_export_refused_span.json', status: 409),
+  ],
+};
+
+/// A server that answers an export with the trailers recorded in
+/// `<name>.h`, as Dart's HttpServer can't send trailers. The body is a
+/// stand-in for the recorded MP4, so `Amax-Sha256` and `Amax-Bytes` are
+/// worked out for it; the other trailers are as recorded.
+Future<SecureServerSocket> _trailerServer(
+  String name,
+  List<String> seen,
+) async {
+  final ctx = SecurityContext()
+    ..useCertificateChain('test/fixtures/test.crt')
+    ..usePrivateKey('test/fixtures/test.key');
+  final server = await SecureServerSocket.bind(
+    InternetAddress.loopbackIPv4,
+    0,
+    ctx,
+  );
+  const body = 'a stand-in for the recorded clip';
+  final trailers = {
+    ..._recordedHeaders(name, trailers: true),
+    'amax-sha256': sha256.convert(utf8.encode(body)).toString(),
+    'amax-bytes': '${body.length}',
+  };
+  server.listen((s) {
+    final head = <int>[];
+    var answered = false;
+    s.listen((d) async {
+      if (answered) return;
+      head.addAll(d);
+      final text = latin1.decode(head);
+      if (!text.contains('\r\n\r\n')) return;
+      answered = true;
+      seen.add(text.split('\r\n').first);
+      final b = StringBuffer(
+        'HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\n'
+        'Transfer-Encoding: chunked\r\n'
+        'Trailer: ${trailers.keys.join(', ')}\r\n\r\n'
+        '${body.length.toRadixString(16)}\r\n$body\r\n0\r\n',
+      );
+      trailers.forEach((k, v) => b.write('$k: $v\r\n'));
+      b.write('\r\n');
+      s.add(latin1.encode(b.toString()));
+      await s.flush();
+      await s.close();
+    }, onError: (_) {});
+  });
+  return server;
+}
+
+/// Keeps what an export writes.
+class _Collect implements IOSink {
+  final bytes = <int>[];
+  @override
+  void add(List<int> data) => bytes.addAll(data);
+  @override
+  Future<void> flush() async {}
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
 /// A server that sends the recorded answers back, noting each request as
 /// "METHOD /path?query body".
 Future<(HttpServer, List<String>)> _replay(
@@ -169,6 +302,7 @@ Future<(HttpServer, List<String>)> _replay(
       if (a.disposition case final d?) {
         res.headers.set('content-disposition', d);
       }
+      a.headers.forEach(res.headers.set);
       res.add(File('$_dir/${a.file}').readAsBytesSync());
     }
     await res.close();
@@ -826,10 +960,301 @@ void main() {
     });
   });
 
+  group('Recording disks (0.22, two disks)', () {
+    late HttpServer disks;
+    late List<String> asked;
+    late ApiClient d;
+
+    setUp(() async {
+      (disks, asked) = await _replay(_diskAnswers);
+      d = ApiClient(
+        Uri.parse('https://127.0.0.1:${disks.port}'),
+        pinnedFingerprint: testFingerprint,
+      )..token = 't0k';
+    });
+    tearDown(() async {
+      d.close();
+      await disks.close(force: true);
+    });
+
+    test('the disks after the cameras moved off a full disk', () async {
+      final got = await d.recordingDisks();
+      expect(got.disks.map((x) => x.label), ['Disk 1', 'Yard disk']);
+      final (one, yard) = (got.disks[0], got.disks[1]);
+      expect(one.state, DiskState.full);
+      expect(one.reason, DiskReason.full);
+      expect(one.first, isTrue);
+      expect(one.inUse, isTrue);
+      expect(one.takesRecordings, isTrue);
+      expect(one.streams, 0);
+      expect(one.reserveSet, isTrue);
+      expect(one.reserve, 8482560409);
+      expect(yard.id, 2);
+      expect(yard.state, DiskState.ok);
+      expect(yard.reason, DiskReason.none);
+      expect(yard.fsType, 'ext4');
+      expect(yard.streams, 4);
+      expect(yard.cameras, 2);
+      expect(yard.total, 42183639040);
+      expect(yard.oldest, _at('2026-12-16T20:36:12.624Z'));
+      expect(yard.addedBy, 'admin');
+      expect(got.pool.taking, 2);
+      expect(got.pool.full, isFalse);
+      expect(got.pool.daysHeld, 8);
+      expect(got.pool.retentionTargetDays, 30);
+      expect(got.pool.retentionMet, isFalse);
+      expect(got.pool.notRecording, 0);
+
+      final off = await d.recordingDisks();
+      final gone = off.disks[1];
+      expect(gone.state, DiskState.offline);
+      expect(gone.reason, DiskReason.missingFolder);
+      expect(gone.total, isNull);
+      expect(gone.free, isNull);
+      expect(gone.offlineSince, _at('2026-12-16T20:51:32.470636739Z'));
+      expect(off.pool.taking, 1);
+      expect(off.pool.full, isTrue);
+    });
+
+    test('one disk with the bookmark and incident on it', () async {
+      final got = await d.recordingDisk(2);
+      expect(asked.last, 'GET /api/v1/recording-disks/2');
+      expect(got.disk.label, 'Yard disk');
+      expect(got.bookmarks.single.note, 'Van at the gate');
+      expect(got.bookmarks.single.cameraId, 1);
+      expect(got.incidents.single, (
+        id: 1,
+        title: 'Van at the gate',
+        status: 'open',
+      ));
+    });
+
+    test('the volumes to pick a folder on', () async {
+      final got = await d.recordingDiskVolumes();
+      expect(got.map((v) => v.volume.path), ['/', '/mnt/amax2']);
+      expect(got[0].volume.system, isTrue);
+      expect(got[1].volume.folder, '/mnt/amax2/amaxvms-recordings');
+      expect(got[1].fsType, 'ext4');
+      expect(got[1].network, isFalse);
+      expect(got[1].diskId, 0);
+    });
+
+    test('adding a disk: each refusal, then the disk', () async {
+      Future<DiskRefused> refused(String path) async {
+        try {
+          await d.addRecordingDisk(path, confirmPassword: 'pw');
+        } on DiskRefused catch (e) {
+          return e;
+        }
+        fail('expected a refusal for $path');
+      }
+
+      final relative = await refused('amaxvms');
+      expect((relative.statusCode, relative.code), (400, 'bad_path'));
+      expect(relative.why, 'relative');
+      final system = await refused('/etc/amaxvms-video');
+      expect((system.code, system.why), ('bad_path', 'system'));
+      expect(system.message, '/etc/amaxvms-video is a system folder.');
+      final gone = await refused('/mnt/gone/amaxvms');
+      expect((gone.statusCode, gone.code), (422, 'not_connected'));
+      final same = await refused('/mnt/amax1/other');
+      expect((same.statusCode, same.code, same.diskId), (409, 'same_disk', 1));
+      final nested = await refused('/mnt/amax1/rec/inner');
+      expect((nested.code, nested.diskId), ('nested', 1));
+
+      final added = await d.addRecordingDisk(
+        '/mnt/amax2/rec',
+        label: 'Yard disk',
+        confirmPassword: 'pw',
+      );
+      expect(
+        asked.last,
+        'POST /api/v1/recording-disks '
+        '{"path":"/mnt/amax2/rec","label":"Yard disk"}',
+      );
+      expect(added.status, 201);
+      expect(added.disk.id, 2);
+      expect(added.disk.state, DiskState.ok);
+      expect(added.disk.addedBy, 'admin');
+
+      final again = await refused('/mnt/amax2/rec');
+      expect((again.code, again.diskId), ('already_added', 2));
+
+      // Removed and added again later: the same folder, a new number.
+      final back = await d.addRecordingDisk(
+        '/mnt/amax2/rec',
+        label: 'Yard disk',
+        confirmPassword: 'pw',
+      );
+      expect((back.status, back.disk.id), (201, 3));
+    });
+
+    test('free space to keep, stop and resume new recordings', () async {
+      final kept = await d.updateRecordingDisk(
+        1,
+        setReserve: true,
+        reserveGb: 8.53,
+        confirmPassword: 'pw',
+      );
+      expect(asked.last, 'PATCH /api/v1/recording-disks/1 {"reserve_gb":8.53}');
+      expect(kept.reserveSet, isTrue);
+      expect(kept.reserve, 9159017758);
+
+      final drained = await d.updateRecordingDisk(2, mode: 'drain');
+      expect(asked.last, 'PATCH /api/v1/recording-disks/2 {"mode":"drain"}');
+      expect(drained.mode, 'drain');
+      expect(drained.state, DiskState.draining);
+      expect(drained.takesRecordings, isFalse);
+      final resumed = await d.updateRecordingDisk(2, mode: 'record');
+      expect(resumed.mode, 'record');
+      expect(resumed.state, DiskState.ok);
+      expect(resumed.takesRecordings, isTrue);
+    });
+
+    test(
+      'removing a disk asks for the password, then says what is on it',
+      () async {
+        final e = await _failure(d.removeRecordingDisk(2));
+        expect(e, isA<PasswordRequired>());
+        final gone = await d.removeRecordingDisk(2, confirmPassword: 'pw');
+        expect(gone.id, 2);
+        expect(gone.label, 'Yard disk');
+        expect(gone.recordingsBytes, 107920105);
+        expect(gone.oldest, _at('2026-12-16T20:36:12.624035Z'));
+        expect(gone.newest, _at('2026-12-16T20:50:01.250660581Z'));
+      },
+    );
+
+    test('System lists the disks and where each stream records', () async {
+      final got = await d.systemInfo();
+      expect(got.disks?.map((x) => x.label), ['Disk 1', 'Yard disk']);
+      expect(got.diskTotal, 50773573632);
+      expect(got.minFree, 10591742361);
+      expect(got.cameras.map((c) => c.recordsOn), [
+        {'hi': 2, 'lo': 2},
+        {'hi': 2, 'lo': 2},
+      ]);
+      final media = await d.mediaInfo();
+      expect(media.recordingsAvailable, isTrue);
+      expect(media.liveAvailable, isTrue);
+      expect(media.playbackPort, 9996);
+    });
+
+    test('System health with a disk not connected', () async {
+      final got = await d.healthOverview();
+      final offline = got.problems.singleWhere(
+        (p) => p.key == 'storage.offline:2',
+      );
+      expect(offline.severity, 'warning');
+      expect(offline.area, 'storage');
+      expect(offline.title, 'Recording disk “Yard disk” is not connected');
+      final disks = got.storage!.disks!;
+      expect(disks.map((x) => (x.id, x.state, x.reason)), [
+        (1, 'full', 'full'),
+        (2, 'offline', 'missing_folder'),
+      ]);
+      expect(disks[1].free, isNull);
+      expect(disks[1].recordingsBytes, 93513785);
+    });
+
+    test('recordings across a move, then with a disk not connected', () async {
+      final from = _utc('2026-12-16T20:45:00Z');
+      final to = _utc('2026-12-16T20:52:00Z');
+      final both = await d.recordingList(disks.port, 'cam1_hi', from, to);
+      expect(asked.last, startsWith('GET /list?path=cam1_hi&start=2026-12-16'));
+      expect(both.unavailable, isEmpty);
+      expect(both.spans.map((s) => s.start), [
+        _at('2026-12-16T20:46:14.651377Z'),
+        _at('2026-12-16T20:49:12.651326Z'),
+      ]);
+      // The main stream moved at 20:49:12: 0.2 seconds were not recorded.
+      expect(
+        both.spans[1].start.difference(both.spans[0].end),
+        const Duration(milliseconds: 200),
+      );
+
+      final part = await d.recordingList(disks.port, 'cam1_hi', from, to);
+      expect(part.unavailable, [const UnavailableDisk(2)]);
+      expect(part.spans, hasLength(2));
+      // Its last count was before the move, so when it holds video is
+      // not known: the timeline shades nothing for it.
+      expect(unavailableSpans(part.unavailable, from, to, now: to), isEmpty);
+
+      // Later, counted after the move and unplugged again, with the
+      // recordings on Disk 1 deleted meanwhile: nothing can be read, and
+      // the timeline shades what the disk holds.
+      final none = await d.recordingList(disks.port, 'cam1_hi', from, to);
+      expect(none.spans, isEmpty);
+      final held = (
+        _utc('2026-12-16T20:49:12.651Z'),
+        _utc('2026-12-16T20:50:01.25Z'),
+      );
+      expect(none.unavailable, [
+        UnavailableDisk(3, from: held.$1, to: held.$2),
+      ]);
+      expect(unavailableSpans(none.unavailable, from, to, now: to), [held]);
+    });
+
+    test('an export refused for a disk not connected, then the rest', () async {
+      final start = _utc('2026-12-16T20:49:10Z');
+      final end = _utc('2026-12-16T20:49:14Z');
+      final e = await _failure(d.exportClip(1, start, end, _Collect()));
+      expect(e, isA<DiskUnavailable>());
+      final refused = e as DiskUnavailable;
+      expect(refused.statusCode, 409);
+      expect(
+        refused.message,
+        'Part of this time is on “Yard disk”, which is not connected.',
+      );
+      expect(refused.disks.single.id, 2);
+      expect(refused.disks.single.label, 'Yard disk');
+      expect(refused.disks.single.from, isNull);
+      final later = await _failure(d.exportClip(1, start, end, _Collect()));
+      final span = (later as DiskUnavailable).disks.single;
+      expect((span.id, span.label), (3, 'Yard disk'));
+      expect(span.from, _at('2026-12-16T20:49:12.651Z'));
+      expect(span.to, _at('2026-12-16T20:49:14Z'));
+
+      final seen = <String>[];
+      final raw = await _trailerServer('disks_export_partial', seen);
+      addTearDown(raw.close);
+      final r = ApiClient(
+        Uri.parse('https://127.0.0.1:${raw.port}'),
+        pinnedFingerprint: testFingerprint,
+      )..token = 't0k';
+      addTearDown(r.close);
+      ClipCoverage? got;
+      final out = _Collect();
+      await r.exportClip(
+        1,
+        start,
+        end,
+        out,
+        partial: true,
+        onCoverage: (c) => got = c,
+      );
+      expect(seen.single, contains('partial=1'));
+      expect(utf8.decode(out.bytes), 'a stand-in for the recorded clip');
+      expect(got!.start, _at('2026-12-16T20:49:10.051333Z'));
+      expect(got!.end, _at('2026-12-16T20:49:12.451333Z'));
+      expect(got!.gaps, [
+        (_utc('2026-12-16T20:49:12.451333Z'), _utc('2026-12-16T20:49:14Z')),
+      ]);
+      expect(got!.moreGaps, 0);
+    });
+  });
+
   test('every recorded answer is used', () {
     final used = {
-      for (final a in _answers.values)
+      for (final a in [..._answers.values, ..._diskAnswers.values])
         for (final x in a) x.file,
+      // Read by the export with trailers.
+      'disks_export_partial.h',
+      // The headers sent with an answer (the first list has none).
+      for (final a in _diskAnswers.values)
+        for (final x in a)
+          if (File('$_dir/${x.file.split('.').first}.h').existsSync())
+            '${x.file.split('.').first}.h',
     };
     final files = Directory(_dir)
         .listSync()

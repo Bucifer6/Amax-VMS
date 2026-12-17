@@ -9,6 +9,7 @@ import '../api/models.dart';
 import '../state/board.dart';
 import '../ui/incident_dialogs.dart';
 import '../ui/keyboard.dart';
+import '../ui/page_shown.dart';
 import '../ui/priority.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -135,6 +136,80 @@ void pressAlarmKey(
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(why)));
+}
+
+/// The Alarms page's keys ([alarmShortcuts]: J, K and the arrows move,
+/// Space ticks, Enter opens, and A, R, S, C and P act on the alarm open)
+/// for an Alarms page on its own, such as in a window of its own. In the
+/// main window the shell gives them.
+class AlarmKeys extends StatefulWidget {
+  const AlarmKeys({super.key, required this.commands, required this.child});
+
+  /// The Alarms page under it.
+  final AlarmCommands commands;
+  final Widget child;
+
+  @override
+  State<AlarmKeys> createState() => _AlarmKeysState();
+}
+
+class _AlarmKeysState extends State<AlarmKeys> {
+  final _keys = KeyFocusNode(debugLabel: 'Alarms keys');
+  final _map = KeyMap(shortcuts: alarmShortcuts);
+
+  AlarmCommands get _alarms => widget.commands;
+
+  @override
+  void initState() {
+    super.initState();
+    // The keys work at once, also under the window's own keys, unless a
+    // button or text box in the page already has the keyboard.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final had = FocusManager.instance.primaryFocus;
+      if (!mounted) return;
+      if (had == null ||
+          had is FocusScopeNode ||
+          _keys.ancestors.contains(had)) {
+        _keys.requestFocus();
+      }
+    });
+  }
+
+  late final Map<Type, Action<Intent>> _actions = {
+    MoveAlarmIntent: KeyAction<MoveAlarmIntent>((i) => _alarms.move(i.step)),
+    AlarmIntent: KeyAction<AlarmIntent>(
+      (i) => pressAlarmKey(context, _alarms, i.command),
+    ),
+    TickAlarmIntent: KeyAction<TickAlarmIntent>(
+      (_) => _alarms.tick(),
+      enabled: (_) => _alarms.canTick,
+    ),
+    OpenAlarmIntent: KeyAction<OpenAlarmIntent>(
+      (_) => _alarms.open(),
+      enabled: (_) => _alarms.canOpen,
+    ),
+  };
+
+  @override
+  void dispose() {
+    _keys.dispose();
+    _map.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Actions(
+    actions: _actions,
+    // It only holds the keyboard for the keys: screen readers see the
+    // page, not it.
+    child: Focus(
+      focusNode: _keys,
+      autofocus: true,
+      includeSemantics: false,
+      onKeyEvent: _map.onKeyEvent,
+      child: widget.child,
+    ),
+  );
 }
 
 enum _Show { waiting, all }
@@ -1763,9 +1838,29 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
   void initState() {
     super.initState();
     widget.board.addListener(_onBoard);
-    widget.board.openedAlarm(widget.alarmId);
     widget.commands?._panel = this;
     _load();
+  }
+
+  /// Whether the board counts the alarm as open: while it shows, not
+  /// while Alarms is kept hidden behind another page, so an escalation
+  /// is announced then.
+  bool _counted = false;
+
+  void _count(bool on) {
+    if (on == _counted) return;
+    _counted = on;
+    if (on) {
+      widget.board.openedAlarm(widget.alarmId);
+    } else {
+      widget.board.closedAlarm(widget.alarmId);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _count(PageShown.of(context));
   }
 
   @override
@@ -1776,12 +1871,12 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
       widget.commands?._panel = this;
     }
     if (old.board != widget.board || old.alarmId != widget.alarmId) {
-      old.board
-        ..removeListener(_onBoard)
-        ..closedAlarm(old.alarmId);
-      widget.board
-        ..addListener(_onBoard)
-        ..openedAlarm(widget.alarmId);
+      old.board.removeListener(_onBoard);
+      widget.board.addListener(_onBoard);
+      if (_counted) {
+        old.board.closedAlarm(old.alarmId);
+        widget.board.openedAlarm(widget.alarmId);
+      }
       _detail = null;
       _load();
     }
@@ -1789,9 +1884,8 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
 
   @override
   void dispose() {
-    widget.board
-      ..removeListener(_onBoard)
-      ..closedAlarm(widget.alarmId);
+    widget.board.removeListener(_onBoard);
+    if (_counted) widget.board.closedAlarm(widget.alarmId);
     if (widget.commands?._panel == this) widget.commands!._panel = null;
     _note.dispose();
     _firstSnooze.dispose();

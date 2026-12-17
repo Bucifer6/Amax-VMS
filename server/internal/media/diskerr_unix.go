@@ -7,6 +7,9 @@ import (
 	"syscall"
 )
 
+// errReadOnlyDisk is the error a write to a read-only disk gives.
+var errReadOnlyDisk error = syscall.EROFS
+
 // classifyErrno maps the errors of Unix file calls that section 4.1 of
 // docs/product/recording-disks-design.md names to a disk state and
 // reason.

@@ -20,7 +20,7 @@ class PollWhileSeen with WidgetsBindingObserver {
   PollWhileSeen(this.every, this.tick) {
     final binding = WidgetsBinding.instance;
     binding.addObserver(this);
-    _shown = _windowShows(binding.lifecycleState);
+    _shown = windowShows(binding.lifecycleState);
     _sync();
   }
 
@@ -40,7 +40,10 @@ class PollWhileSeen with WidgetsBindingObserver {
   /// Whether it is polling now.
   bool get polling => _timer != null;
 
-  static bool _windowShows(AppLifecycleState? s) =>
+  /// Whether the app's window shows in [s]: resumed, or shown without the
+  /// focus. Hidden, paused or detached (minimised, or in the background
+  /// on a phone) it does not. Unknown counts as shown.
+  static bool windowShows(AppLifecycleState? s) =>
       s == null ||
       s == AppLifecycleState.resumed ||
       s == AppLifecycleState.inactive;
@@ -54,7 +57,7 @@ class PollWhileSeen with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final shown = _windowShows(state);
+    final shown = windowShows(state);
     if (shown == _shown) return;
     _shown = shown;
     _sync();

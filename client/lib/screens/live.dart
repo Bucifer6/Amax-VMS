@@ -1,6 +1,7 @@
 import '../video/live_engine.dart';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
@@ -12,9 +13,12 @@ import 'package:material_ui/material_ui.dart';
 import '../api/activity.dart';
 import '../api/client.dart';
 import '../api/models.dart';
+import '../state/app_prefs.dart';
 import '../state/board.dart';
+import '../state/camera_list_width.dart';
 import '../state/groups.dart';
 import '../state/live_audio.dart';
+import '../state/live_budget.dart';
 import '../state/overlays.dart';
 import '../state/tile_fit.dart';
 import '../state/views.dart';
@@ -24,6 +28,7 @@ import '../ui/alarm_tile.dart';
 import '../ui/keyboard.dart';
 import '../ui/layout_canvas.dart';
 import '../ui/panel_tile.dart';
+import '../ui/splitter.dart';
 import '../ui/tile_items.dart';
 import '../ui/live_controls.dart';
 import '../ui/tile_actions.dart';
@@ -99,8 +104,18 @@ class LiveCommands {
   bool editLayouts() => _page?._keyEditLayouts() ?? false;
 }
 
+/// How long the pointer rests on the camera list's splitter before the
+/// tiles, which kept their streams while it moved, pick again for their
+/// new size.
+const listRest = Duration(seconds: 1);
+
 class _LivePageState extends State<LivePage> {
   bool _showCameras = true;
+
+  /// The camera list's width is changing: tiles keep the stream they play
+  /// until it has rested for [listRest].
+  bool _resizing = false;
+  Timer? _rest;
   bool? _showEvents;
   bool _mobileEvents = false;
   DateTime? _position;
@@ -126,11 +141,19 @@ class _LivePageState extends State<LivePage> {
   /// The camera search, for the / key.
   final _find = FocusNode(debugLabel: 'Find a camera');
 
+  /// The Hide camera list button, and the strip that takes its place.
+  /// Each hands the keyboard to the other, as it goes.
+  final _hideFocus = FocusNode(debugLabel: 'Hide camera list');
+  final _stripFocus = FocusNode(debugLabel: 'Show camera list');
+
   @override
   void dispose() {
     if (widget.commands?._page == this) widget.commands!._page = null;
+    _rest?.cancel();
     _search.dispose();
     _find.dispose();
+    _hideFocus.dispose();
+    _stripFocus.dispose();
     super.dispose();
   }
 
@@ -252,7 +275,22 @@ class _LivePageState extends State<LivePage> {
     final events = _showEvents ?? width >= 1450;
     final sideBySide = width >= 1320;
     final showExplorer = _showCameras && (!events || sideBySide);
-    return _wide(context, review, events, sideBySide, showExplorer);
+    return ValueListenableBuilder(
+      valueListenable: cameraListWidth,
+      builder: (context, _, _) =>
+          _wide(context, review, events, sideBySide, showExplorer),
+    );
+  }
+
+  /// The camera list's width moved to [width]. Tiles hold their streams
+  /// until it rests.
+  void _resizeList(double width) {
+    cameraListWidth.value = width;
+    _rest?.cancel();
+    if (!_resizing) setState(() => _resizing = true);
+    _rest = Timer(listRest, () {
+      if (mounted) setState(() => _resizing = false);
+    });
   }
 
   Widget _wide(
@@ -263,6 +301,8 @@ class _LivePageState extends State<LivePage> {
     bool showExplorer,
   ) {
     final LivePage(:board, :views, :user, :actions, :onAddCamera) = widget;
+    final window = MediaQuery.sizeOf(context).width;
+    final listWidth = CameraListWidth.fit(cameraListWidth.value, window);
     // Each column is its own group, so Tab finishes the camera list, then
     // the view, then the events, rather than crossing them by height.
     return Row(
@@ -271,7 +311,7 @@ class _LivePageState extends State<LivePage> {
         Offstage(
           offstage: !showExplorer,
           child: SizedBox(
-            width: 256,
+            width: listWidth,
             child: FocusTraversalGroup(
               // The list marks what the open view shows, and follows its
               // selected tile.
@@ -319,7 +359,27 @@ class _LivePageState extends State<LivePage> {
             ),
           ),
         ),
-        if (showExplorer) const VerticalDivider(width: 1),
+        if (showExplorer)
+          PaneSplitter(
+            value: listWidth,
+            min: CameraListWidth.least,
+            max: CameraListWidth.widest(window),
+            step: CameraListWidth.step,
+            onChanged: _resizeList,
+            onChangeEnd: () => cameraListWidth.set(cameraListWidth.value),
+            onReset: () {
+              _resizeList(CameraListWidth.standard);
+              cameraListWidth.set(CameraListWidth.standard);
+            },
+          )
+        else ...[
+          // Hidden, the list leaves a strip at the edge to bring it back.
+          FoldedPaneStrip(
+            focusNode: _stripFocus,
+            onOpen: () => _toggleExplorer(false, sideBySide),
+          ),
+          const VerticalDivider(width: 1),
+        ],
         Expanded(
           child: FocusTraversalGroup(
             child: ListenableBuilder(
@@ -333,8 +393,9 @@ class _LivePageState extends State<LivePage> {
                     _ViewBar(
                       views: views,
                       cameras: board.cameras,
-                      mode: _modeSwitch(false),
+                      mode: (tight) => _modeSwitch(false, iconsOnly: tight),
                       showCameras: showExplorer,
+                      hideFocus: _hideFocus,
                       toggleCameras: () =>
                           _toggleExplorer(showExplorer, sideBySide),
                       onButtons: actions.buttons == null || !user.canAcknowledge
@@ -347,13 +408,18 @@ class _LivePageState extends State<LivePage> {
                         ? _reviewSurface(review)
                         : ColoredBox(
                             color: VideoColors.backdrop,
-                            child: ViewGrid(
-                              board: board,
-                              views: views,
-                              user: user,
-                              actions: actions,
-                              maps: widget.maps,
-                              onReplay: _replay,
+                            // While the camera list's width changes, the
+                            // tiles keep their streams, as while they glide.
+                            child: TileMotion(
+                              moving: _resizing,
+                              child: ViewGrid(
+                                board: board,
+                                views: views,
+                                user: user,
+                                actions: actions,
+                                maps: widget.maps,
+                                onReplay: _replay,
+                              ),
                             ),
                           ),
                   ),
@@ -386,6 +452,7 @@ class _LivePageState extends State<LivePage> {
   }
 
   void _toggleExplorer(bool visible, bool sideBySide) {
+    _handOverFocus();
     setState(() {
       _showCameras = !visible;
       if (_showCameras && !sideBySide) _showEvents = false;
@@ -401,12 +468,18 @@ class _LivePageState extends State<LivePage> {
 
   Widget _reviewBar(int id, bool explorer, bool events) => Row(
     children: [
-      IconButton(
-        tooltip: explorer ? 'Hide camera list' : 'Show camera list',
-        icon: const Icon(Icons.view_sidebar_outlined),
-        onPressed: () =>
-            _toggleExplorer(explorer, MediaQuery.sizeOf(context).width >= 1320),
-      ),
+      if (explorer)
+        IconButton(
+          tooltip: 'Hide camera list',
+          focusNode: _hideFocus,
+          icon: const Icon(Icons.view_sidebar_outlined),
+          onPressed: () => _toggleExplorer(
+            explorer,
+            MediaQuery.sizeOf(context).width >= 1320,
+          ),
+        )
+      else
+        const SizedBox(width: Space.sm),
       const Icon(Icons.history, size: 18),
       const SizedBox(width: 8),
       Expanded(
@@ -445,7 +518,11 @@ class _LivePageState extends State<LivePage> {
   /// Switches between live video and recordings. Recordings opens the
   /// selected tile's camera (or the view's first) a minute back, with the
   /// timeline under it.
-  Widget _modeSwitch(bool recordings) {
+  ///
+  /// With [iconsOnly] the words go, each segment keeping its icon and
+  /// its name as a tooltip, for a view bar short of room (a wide camera
+  /// list in a small window).
+  Widget _modeSwitch(bool recordings, {bool iconsOnly = false}) {
     final views = widget.views;
     final id =
         views.current.cells[views.selectedCell] ??
@@ -454,17 +531,19 @@ class _LivePageState extends State<LivePage> {
       showSelectedIcon: false,
       style: ButtonStyle(visualDensity: compactDensity(context)),
       segments: [
-        const ButtonSegment(
+        ButtonSegment(
           value: false,
-          icon: Icon(Icons.live_tv, size: 16),
-          label: Text('Live'),
+          icon: const Icon(Icons.live_tv, size: 16),
+          label: iconsOnly ? null : const Text('Live'),
+          tooltip: iconsOnly ? 'Live' : null,
         ),
         ButtonSegment(
           value: true,
           enabled:
               recordings || (id != null && widget.actions.reviewPlayer != null),
           icon: const Icon(Icons.history, size: 16),
-          label: const Text('Recordings'),
+          label: iconsOnly ? null : const Text('Recordings'),
+          tooltip: iconsOnly ? 'Recordings' : null,
         ),
       ],
       selected: {recordings},
@@ -546,6 +625,20 @@ class _LivePageState extends State<LivePage> {
   }
 
   bool _panelsShown(bool events) => _showCameras || events;
+
+  /// Hiding or showing the camera list takes away the control that has
+  /// the keyboard, the Hide camera list button or the strip. The keyboard
+  /// moves to the one that takes its place, rather than back to the top
+  /// of the page.
+  void _handOverFocus() {
+    final to = _hideFocus.hasFocus
+        ? _stripFocus
+        : (_stripFocus.hasFocus ? _hideFocus : null);
+    if (to == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && to.context != null) to.requestFocus();
+    });
+  }
 
   void _setPanels(bool show) => setState(() {
     _showCameras = show;
@@ -1100,19 +1193,24 @@ class _ViewBar extends StatelessWidget {
     required this.mode,
     required this.showCameras,
     required this.toggleCameras,
+    this.hideFocus,
     this.onButtons,
   });
 
   final bool showCameras;
   final VoidCallback toggleCameras;
 
+  /// The Hide camera list button's focus, so the strip that replaces it
+  /// can take the keyboard.
+  final FocusNode? hideFocus;
+
   final Views views;
 
   /// Every camera, for the view editor.
   final List<Camera> cameras;
 
-  /// The Live / Recordings switch.
-  final Widget mode;
+  /// The Live / Recordings switch; tight when the bar is short of room.
+  final Widget Function(bool tight) mode;
 
   /// Shows the action buttons; null hides the button.
   final VoidCallback? onButtons;
@@ -1206,23 +1304,64 @@ class _ViewBar extends StatelessWidget {
   /// overflows.
   static const _narrow = 720.0;
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) => _bar(context, box.maxWidth < _narrow),
-  );
+  /// Below this width the Live / Recordings switch keeps only its icons.
+  /// Only a camera list widened in a small window leaves the bar this
+  /// short.
+  static const _tight = 640.0;
 
-  Widget _bar(BuildContext context, bool narrow) {
+  /// How much wider the switch's words are at this text size than at the
+  /// usual one. Both cut-offs move out by that much, so with large text
+  /// the bar drops the words before it runs out of room. Icons keep their
+  /// size, so scaling the cut-offs whole would drop them too soon.
+  static double _grown(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    if (scaler == TextScaler.noScaling) return 0;
+    final style = Theme.of(context).textTheme.labelLarge;
+    final direction = Directionality.of(context);
+    double words(TextScaler s) {
+      var width = 0.0;
+      for (final word in const ['Live', 'Recordings']) {
+        final p = TextPainter(
+          text: TextSpan(text: word, style: style),
+          textDirection: direction,
+          textScaler: s,
+        )..layout();
+        width += p.width;
+        p.dispose();
+      }
+      return width;
+    }
+
+    return math.max(0, words(scaler) - words(TextScaler.noScaling));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final grown = _grown(context);
+    return LayoutBuilder(
+      builder: (context, box) => _bar(
+        context,
+        box.maxWidth < _narrow + grown,
+        box.maxWidth < _tight + grown,
+      ),
+    );
+  }
+
+  Widget _bar(BuildContext context, bool narrow, bool tight) {
     final current = views.current;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       child: Row(
         children: [
-          IconButton(
-            tooltip: showCameras ? 'Hide camera list' : 'Show camera list',
-            onPressed: toggleCameras,
-            icon: Icon(showCameras ? Icons.chevron_left : Icons.chevron_right),
-          ),
-          mode,
+          // Hidden, the list brings itself back from the strip at the edge.
+          if (showCameras)
+            IconButton(
+              tooltip: 'Hide camera list',
+              focusNode: hideFocus,
+              onPressed: toggleCameras,
+              icon: const Icon(Icons.chevron_left),
+            ),
+          mode(tight),
           const SizedBox(width: 12),
           Expanded(
             child: SingleChildScrollView(
@@ -1760,6 +1899,9 @@ class _LayoutGridState extends State<LayoutGrid> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
+      // The whole grid is held still (the camera list is being resized):
+      // every tile keeps its stream, as one that glides does.
+      final held = TileMotion.of(context);
       final layout = widget.layout;
       final n = layout.tiles.length;
       final w = box.maxWidth / layout.cols;
@@ -1826,7 +1968,7 @@ class _LayoutGridState extends State<LayoutGrid> {
           width: r.width,
           height: r.height,
           child: TileMotion(
-            moving: _gliding.contains(key),
+            moving: held || _gliding.contains(key),
             child: ExcludeFocus(
               excluding: hidden,
               child: ExcludeSemantics(
@@ -1853,6 +1995,8 @@ class _LayoutGridState extends State<LayoutGrid> {
 /// Tells the widgets on a tile of a [LayoutGrid] whether the tile is
 /// gliding to a new place, so live video can keep its stream until the
 /// tile is in place rather than change it as the tile's size changes.
+/// Put around a whole [ViewGrid], it holds every tile the same way, as
+/// while the camera list beside it is resized.
 class TileMotion extends InheritedWidget {
   const TileMotion({super.key, required this.moving, required super.child});
 
@@ -2487,7 +2631,10 @@ class _Cell extends StatelessWidget {
       context: context,
       builder: (_) => TourDialog(
         cameras: [for (final t in board.tiles) t.camera],
-        tour: now ?? CameraTour(cameras: [cameraId]),
+        // A new tour starts with App settings' seconds per camera.
+        tour:
+            now ??
+            CameraTour(cameras: [cameraId], seconds: appPrefs.tourSeconds),
         editing: now != null,
       ),
     );
@@ -3281,9 +3428,13 @@ class TourDialog extends StatefulWidget {
 
 class _TourDialogState extends State<TourDialog> {
   late final List<int> _picked = [...widget.tour.cameras];
-  late int _seconds = CameraTour.choices.contains(widget.tour.seconds)
-      ? widget.tour.seconds
-      : 10;
+
+  /// The tour's time, which may be one App settings chose (3 to 600)
+  /// rather than one of [CameraTour.choices].
+  late int _seconds = widget.tour.seconds.clamp(
+    AppPrefs.leastTourSeconds,
+    AppPrefs.mostTourSeconds,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -3306,7 +3457,10 @@ class _TourDialogState extends State<TourDialog> {
               initialValue: _seconds,
               decoration: const InputDecoration(labelText: 'Show each for'),
               items: [
-                for (final s in CameraTour.choices)
+                for (final s in ({
+                  ...CameraTour.choices,
+                  _seconds,
+                }.toList()..sort()))
                   DropdownMenuItem(value: s, child: Text('$s seconds')),
               ],
               onChanged: (v) => setState(() => _seconds = v!),
@@ -3774,43 +3928,132 @@ class _AdaptiveVideoState extends State<_AdaptiveVideo> {
   StreamPath? _playing;
 
   @override
+  void dispose() {
+    liveBudget.drop(this);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final moving = TileMotion.of(context);
-    return LayoutBuilder(
-      builder: (context, box) {
-        final board = widget.board, cameraId = widget.cameraId;
-        // A picture the app turns sideways shows the stream's width down
-        // the tile.
-        final across = board.turnOf(cameraId) % 180 == 90
-            ? box.maxHeight
-            : box.maxWidth;
-        final px = across * MediaQuery.devicePixelRatioOf(context);
-        final anyCodec = LiveEngineChoice.instance.startWithPlayer(
-          board.media.rtspsPort,
-        );
-        final best = widget.single || widget.enlarged;
-        final held = _playing;
-        final StreamPath? stream;
-        if (moving && !best && held != null && held.cameraId == cameraId) {
-          stream = held;
-        } else {
-          stream = best
+    return ListenableBuilder(
+      // App settings > Video > "Most live video at once" shares out what
+      // the tiles may play (see [LiveBudget]).
+      listenable: liveBudget,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, box) {
+          final board = widget.board, cameraId = widget.cameraId;
+          // A picture the app turns sideways shows the stream's width down
+          // the tile.
+          final across = board.turnOf(cameraId) % 180 == 90
+              ? box.maxHeight
+              : box.maxWidth;
+          final px = across * MediaQuery.devicePixelRatioOf(context);
+          final anyCodec = LiveEngineChoice.instance.startWithPlayer(
+            board.media.rtspsPort,
+          );
+          final best = widget.single || widget.enlarged;
+          final wanted = best
               ? board.media.liveFull(cameraId, anyCodec: anyCodec)
               : board.media.liveFor(cameraId, px, anyCodec: anyCodec);
-        }
-        _playing = stream;
-        if (stream == null) return const SizedBox.shrink();
-        return _StreamHandOver(
-          stream: stream,
-          play: (s) => widget.actions.video!(
-            context,
-            s,
-            widget.enlarged || widget.whole,
-          ),
-        );
-      },
+          // The small stream it falls back to over the limit, when it has
+          // one this engine plays.
+          final lo = board.media.tileStream(cameraId);
+          final small = lo != null && (anyCodec || lo.playsLive) ? lo : wanted;
+          if (wanted == null) {
+            liveBudget.drop(this);
+          } else {
+            liveBudget.claim(
+              this,
+              best: streamMbit(wanted),
+              small: streamMbit(small ?? wanted),
+              first: best,
+            );
+          }
+          final limited =
+              wanted != null &&
+              small != null &&
+              small.path != wanted.path &&
+              !liveBudget.allows(this);
+          final held = _playing;
+          final StreamPath? stream;
+          if (moving && !best && held != null && held.cameraId == cameraId) {
+            stream = held;
+          } else {
+            stream = limited ? small : wanted;
+          }
+          _playing = stream;
+          if (stream == null) return const SizedBox.shrink();
+          final video = _StreamHandOver(
+            stream: stream,
+            play: (s) => widget.actions.video!(
+              context,
+              s,
+              widget.enlarged || widget.whole,
+            ),
+          );
+          if (!limited) return video;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              video,
+              Positioned(
+                right: 8,
+                bottom: 40,
+                child: SmallStreamMark(wide: box.maxWidth >= 240),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
+}
+
+/// Marks a tile that plays its small stream because of the limit on live
+/// video (App settings > Video): the speed icon, with "Small stream" when
+/// the tile has room. Screen readers and the tooltip say why.
+class SmallStreamMark extends StatelessWidget {
+  const SmallStreamMark({super.key, this.wide = true});
+
+  /// Whether the words show beside the icon.
+  final bool wide;
+
+  static const why = 'Small stream: bandwidth limit';
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: why,
+    excludeFromSemantics: true,
+    child: Semantics(
+      label: why,
+      child: ExcludeSemantics(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: VideoColors.scrim,
+            borderRadius: BorderRadius.circular(Corners.small),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.speed, size: 16, color: Colors.white),
+                if (wide) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    'Small stream',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: Colors.white),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// How long a camera's old stream plays on over the new one while the new

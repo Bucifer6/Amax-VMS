@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../state/poll.dart';
 
 /// The server's recent log, including the media server's lines about
 /// cameras and live video, with a filter and a copy button.
@@ -23,7 +24,10 @@ class _ServerLogPageState extends State<ServerLogPage> {
   String? _error;
   bool _loading = true;
   bool _follow = true;
-  Timer? _poll;
+
+  /// Follows the log while the page can be seen: not while it is hidden
+  /// behind another page or the app is in the background.
+  late final PollWhileSeen _poll;
   Timer? _typing;
 
   /// Quick filters for the usual questions.
@@ -38,14 +42,20 @@ class _ServerLogPageState extends State<ServerLogPage> {
   void initState() {
     super.initState();
     _load();
-    _poll = Timer.periodic(const Duration(seconds: 5), (_) {
+    _poll = PollWhileSeen(const Duration(seconds: 5), () {
       if (_follow) _load(quiet: true);
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _poll.onScreen(TickerMode.valuesOf(context).enabled);
+  }
+
+  @override
   void dispose() {
-    _poll?.cancel();
+    _poll.dispose();
     _typing?.cancel();
     _filter.dispose();
     _scroll.dispose();

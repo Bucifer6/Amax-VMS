@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import '../state/desktop_notices.dart' show extraWindowFocused;
 import '../state/servers.dart';
 import '../state/sessions.dart';
 
@@ -82,13 +83,35 @@ class MonitorTicket {
   }
 }
 
-/// What a new window is told: which saved spot it fills, the view to
-/// show, and the servers to show it from.
+/// What an extra window shows: a saved view's tiles, or one of the pages
+/// that can open in a window of their own.
+enum WindowPage {
+  view(''),
+  alarms('Alarms'),
+  search('Search'),
+  health('System health');
+
+  const WindowPage(this.title);
+
+  /// The page's name; empty for a view, which is named after the view.
+  final String title;
+
+  /// The page a window was told, or a view for anything else, such as a
+  /// window saved before pages could open in one.
+  static WindowPage parse(Object? name) => WindowPage.values.firstWhere(
+    (p) => p.name == name,
+    orElse: () => WindowPage.view,
+  );
+}
+
+/// What a new window is told: which saved spot it fills, the view or
+/// page to show, and the servers to show it from.
 class MonitorArgs {
   const MonitorArgs({
     required this.id,
     required this.view,
     required this.servers,
+    this.page = WindowPage.view,
   });
 
   static const kind = 'amax-vms-monitor';
@@ -98,10 +121,14 @@ class MonitorArgs {
   final String view;
   final List<MonitorTicket> servers;
 
+  /// The page it shows in place of the view's tiles.
+  final WindowPage page;
+
   String encode() => jsonEncode({
     'kind': kind,
     'id': id,
     'view': view,
+    if (page != WindowPage.view) 'page': page.name,
     'servers': [for (final s in servers) s.toJson()],
   });
 
@@ -114,6 +141,7 @@ class MonitorArgs {
       return MonitorArgs(
         id: j['id'] as String? ?? '',
         view: j['view'] as String? ?? '',
+        page: WindowPage.parse(j['page']),
         servers: [
           for (final s in j['servers'] as List? ?? const [])
             MonitorTicket.fromJson((s as Map).cast<String, dynamic>()),
@@ -130,14 +158,23 @@ class MonitorPlace {
   const MonitorPlace({
     required this.id,
     this.view = '',
+    this.page = WindowPage.view,
     this.bounds,
     this.fullScreen = false,
   });
 
   final String id;
   final String view;
+
+  /// The page it shows in place of [view]'s tiles. A place saved before
+  /// pages could open in a window reads as a view.
+  final WindowPage page;
   final Rect? bounds;
   final bool fullScreen;
+
+  /// The window's title: "Amax VMS · " and the view or page it shows.
+  String get title =>
+      'Amax VMS · ${page == WindowPage.view ? view : page.title}';
 
   /// Where places were kept before they had files of their own.
   static const prefix = 'monitor.';
@@ -161,12 +198,14 @@ class MonitorPlace {
       MonitorPlace(
         id: id,
         view: view ?? this.view,
+        page: page,
         bounds: bounds ?? this.bounds,
         fullScreen: fullScreen ?? this.fullScreen,
       );
 
   Map<String, dynamic> toJson() => {
     'view': view,
+    if (page != WindowPage.view) 'page': page.name,
     if (bounds case final b?) 'bounds': [b.left, b.top, b.width, b.height],
     'full_screen': fullScreen,
   };
@@ -176,6 +215,7 @@ class MonitorPlace {
     return MonitorPlace(
       id: id,
       view: j['view'] as String? ?? '',
+      page: WindowPage.parse(j['page']),
       bounds: b is List && b.length == 4
           ? Rect.fromLTWH(
               (b[0] as num).toDouble(),
@@ -260,23 +300,54 @@ class MonitorPlace {
 /// window signs out.
 const _closeMethod = 'monitor_close';
 
+/// An extra window tells the main window it has the focus, or has lost
+/// it, so the main window sends no desktop notice while the user works in
+/// one of the app's own windows.
+const _focusMethod = 'app_window_focus';
+
+/// What the main window hears from extra windows.
+@visibleForTesting
+Future<Object?> mainWindowCall(MethodCall call) async {
+  if (call.method == _focusMethod) {
+    extraWindowFocused = call.arguments == true;
+    return null;
+  }
+  throw MissingPluginException(call.method);
+}
+
 /// Opening and closing extra windows, from the main window.
 class Monitors {
   Monitors._();
 
-  /// Opens a window showing [view] from [sessions]; with [id], in the
-  /// place that window had before.
+  /// In the main window: hears when an extra window gets or loses the
+  /// focus.
+  static Future<void> listen() async {
+    if (!monitorsSupported) return;
+    try {
+      final main = await WindowController.fromCurrentEngine();
+      await main.setWindowMethodHandler(mainWindowCall);
+    } catch (_) {
+      // Not built with multi-window support: there are no extra windows.
+    }
+  }
+
+  /// Opens a window showing [view] from [sessions], or [page] in place
+  /// of the view's tiles; with [id], in the place that window had before.
   static Future<void> open(
     List<Session> sessions, {
     required String view,
+    WindowPage page = WindowPage.view,
     String? id,
   }) async {
     final args = MonitorArgs(
       id: id ?? DateTime.now().microsecondsSinceEpoch.toRadixString(36),
       view: view,
+      page: page,
       servers: [for (final s in sessions) MonitorTicket.of(s)],
     );
-    if (id == null) await MonitorPlace(id: args.id, view: view).save();
+    if (id == null) {
+      await MonitorPlace(id: args.id, view: view, page: page).save();
+    }
     final w = await WindowController.create(
       WindowConfiguration(arguments: args.encode(), hiddenAtLaunch: true),
     );
@@ -293,7 +364,12 @@ class Monitors {
       };
       for (final place in await MonitorPlace.all()) {
         if (open.contains(place.id)) continue;
-        await Monitors.open(sessions, view: place.view, id: place.id);
+        await Monitors.open(
+          sessions,
+          view: place.view,
+          page: place.page,
+          id: place.id,
+        );
       }
     } on MissingPluginException {
       // Not built with multi-window support.
@@ -382,10 +458,29 @@ class MonitorWindow with WindowListener {
   @override
   void onWindowResized() => _saveBounds();
 
+  @override
+  void onWindowFocus() => _tellMain(focused: true);
+
+  @override
+  void onWindowBlur() => _tellMain(focused: false);
+
+  /// Tells the main window whether this window has the focus.
+  Future<void> _tellMain({required bool focused}) async {
+    try {
+      for (final w in await WindowController.getAll()) {
+        if (MonitorArgs.decode(w.arguments) != null) continue;
+        await w.invokeMethod<void>(_focusMethod, focused);
+      }
+    } catch (_) {
+      // The main window can't hear: it sends notices as it did before.
+    }
+  }
+
   /// Closed by the user: not opened again next time.
   @override
   void onWindowClose() async {
     _saving?.cancel();
+    await _tellMain(focused: false);
     await place.forget();
     await windowManager.destroy();
   }

@@ -51,10 +51,14 @@ func (s *syncBuffer) count(text string) int {
 func newUpkeepTest(t *testing.T) *upkeepTest {
 	t.Helper()
 	root := t.TempDir()
+	// The added disks' space was checked when they were added. Unchecked,
+	// the server would check it in the background while a test runs, and
+	// group disks the test has made equally full as one space.
+	checked := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ut := &upkeepTest{
 		a:      &store.RecordingDisk{Path: filepath.Join(root, "a"), Origin: store.DiskFirst},
-		b:      &store.RecordingDisk{Path: filepath.Join(root, "b"), Origin: store.DiskApp},
-		c:      &store.RecordingDisk{Path: filepath.Join(root, "c"), Origin: store.DiskApp},
+		b:      &store.RecordingDisk{Path: filepath.Join(root, "b"), Origin: store.DiskApp, SpaceChecked: &checked},
+		c:      &store.RecordingDisk{Path: filepath.Join(root, "c"), Origin: store.DiskApp, SpaceChecked: &checked},
 		seg:    fixture(t),
 		policy: Retention{DefaultDays: 7},
 		logs:   &syncBuffer{},

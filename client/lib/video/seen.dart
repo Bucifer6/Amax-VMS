@@ -73,3 +73,46 @@ class StreamWhenSeen with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
   }
 }
+
+/// Recorded video that pauses while its page can't be seen, and plays on
+/// when the page shows again if it was playing then. A page the shell
+/// keeps hidden, such as a System health tab with a recording opened in
+/// it, stays in place with its tickers off. A recording's player is not
+/// a ticker: left alone it would go on playing, sound and all, behind
+/// the page in front.
+///
+/// The player passes on whether its page shows by calling [onScreen]
+/// from `didChangeDependencies` with `TickerMode.valuesOf(context)
+/// .enabled`, and asks [shown] before it starts a recording.
+class PauseWhenHidden {
+  PauseWhenHidden({required this.pause, required this.play});
+
+  /// Pauses the player, and plays it again.
+  final void Function() pause, play;
+
+  bool _shown = true;
+  bool _playOnShow = false;
+
+  /// Whether the page shows now. A recording opened while it doesn't
+  /// should wait: see [held].
+  bool get shown => _shown;
+
+  /// Says whether the page shows, and whether the player plays now.
+  void onScreen(bool shows, {required bool playing}) {
+    if (shows == _shown) return;
+    _shown = shows;
+    if (!shows) {
+      _playOnShow = playing;
+      if (playing) pause();
+    } else if (_playOnShow) {
+      _playOnShow = false;
+      play();
+    }
+  }
+
+  /// Says a recording was opened, paused, while the page was hidden: it
+  /// plays when the page shows.
+  void held() {
+    if (!_shown) _playOnShow = true;
+  }
+}

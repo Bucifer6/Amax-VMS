@@ -476,6 +476,71 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('Motion now stops while its page is hidden and starts again '
+      'when it shows', (tester) async {
+    final p = _Preview();
+    // Hidden as a page kept in place is, such as camera settings in a
+    // Server settings tab while Live shows.
+    Widget host(bool shown, String key) => _host(
+      TickerMode(
+        enabled: shown,
+        child: MotionNow(
+          preview: p.api,
+          draft: () => const Analytics(motion: true),
+          settingsKey: key,
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(true, 'a'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(p.started, hasLength(1));
+    expect(p.reads, 1);
+
+    await tester.pumpWidget(host(false, 'a'));
+    expect(p.stops, 1, reason: 'the server stops taking pictures');
+    // A setting changed meanwhile does not start it while hidden.
+    await tester.pumpWidget(host(false, 'b'));
+    await tester.pump(const Duration(minutes: 1));
+    expect(p.reads, 1);
+    expect(p.started, hasLength(1));
+
+    await tester.pumpWidget(host(true, 'b'));
+    await tester.pump();
+    expect(p.started, hasLength(2));
+    await tester.pump(const Duration(seconds: 1));
+    expect(p.reads, greaterThan(1));
+    await tester.pumpWidget(const SizedBox());
+    expect(p.stops, 2);
+  });
+
+  testWidgets('hidden while a preview starts, it stops it and starts again '
+      'when shown', (tester) async {
+    final p = _Preview()..gate = Completer<void>();
+    Widget host(bool shown) => _host(
+      TickerMode(
+        enabled: shown,
+        child: MotionNow(
+          preview: p.api,
+          draft: () => const Analytics(motion: true),
+          settingsKey: 'a',
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(true));
+    await tester.pumpWidget(host(false));
+    p.gate!.complete();
+    await tester.pump();
+    expect(p.started, hasLength(1));
+    expect(p.stops, 1, reason: 'what started while hidden is stopped');
+    p.gate = null;
+    await tester.pumpWidget(host(true));
+    await tester.pump();
+    expect(p.started, hasLength(2));
+    await tester.pumpWidget(const SizedBox());
+    expect(p.stops, 2);
+  });
+
   testWidgets('leaving while a preview starts stops it', (tester) async {
     final p = _Preview()..gate = Completer<void>();
     await tester.pumpWidget(

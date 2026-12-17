@@ -9,6 +9,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// errReadOnlyDisk is the error a write to a read-only disk gives.
+var errReadOnlyDisk error = windows.ERROR_WRITE_PROTECT
+
 // classifyErrno maps the errors of Windows file calls that section 4.1 of
 // docs/product/recording-disks-design.md names to a disk state and
 // reason.

@@ -712,6 +712,11 @@ func TestWebhookKeepsTryingOldDeliveriesAfterRestart(t *testing.T) {
 	if !waitFor(func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 10 }) {
 		t.Fatalf("delivered %v", got)
 	}
+	// The receiver has them all; wait until the server has also noted the
+	// last as delivered, or stopping now leaves it to be sent again.
+	if !waitFor(func() bool { h, _ := db.Webhook(context.Background(), hook.ID, false); return h.Pending == 0 }) {
+		t.Fatal("deliveries not noted as sent")
+	}
 	stop()
 
 	// Once the receiver has failed for MaxAge, old deliveries go one try

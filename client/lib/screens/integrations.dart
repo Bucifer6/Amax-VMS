@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import '../state/poll.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart'
     show
@@ -59,18 +60,27 @@ class _IntegrationsTabState extends State<IntegrationsTab> {
   List<Integration>? _list;
   List<Point> _points = const [];
   String? _error;
-  Timer? _timer;
+
+  /// Reloads while the tab can be seen: not while Server settings is
+  /// hidden behind another page or the app is in the background.
+  late final PollWhileSeen _poll;
 
   @override
   void initState() {
     super.initState();
     _load();
-    _timer = Timer.periodic(widget.refreshEvery, (_) => _load());
+    _poll = PollWhileSeen(widget.refreshEvery, _load);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _poll.onScreen(TickerMode.valuesOf(context).enabled);
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _poll.dispose();
     super.dispose();
   }
 

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
+import '../state/poll.dart';
 
 /// Live video on the System tab: how busy it is now, how cameras are
 /// reached, and the limits that keep many viewers from overloading the
@@ -21,7 +22,9 @@ class StreamingSection extends StatefulWidget {
 class _StreamingSectionState extends State<StreamingSection> {
   StreamingInfo? _info;
   String? _error;
-  Timer? _poll;
+
+  /// Reloads while the System tab can be seen.
+  late final PollWhileSeen _poll;
   bool _saving = false;
   final _mbps = TextEditingController();
   final _perUser = TextEditingController();
@@ -31,12 +34,18 @@ class _StreamingSectionState extends State<StreamingSection> {
   void initState() {
     super.initState();
     _load(fillIn: true);
-    _poll = Timer.periodic(const Duration(seconds: 5), (_) => _load());
+    _poll = PollWhileSeen(const Duration(seconds: 5), _load);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _poll.onScreen(TickerMode.valuesOf(context).enabled);
   }
 
   @override
   void dispose() {
-    _poll?.cancel();
+    _poll.dispose();
     _mbps.dispose();
     _perUser.dispose();
     _perStream.dispose();
@@ -65,7 +74,7 @@ class _StreamingSectionState extends State<StreamingSection> {
     } catch (e) {
       // Older servers have no streaming page; leave the section out.
       if (mounted) setState(() => _error = errorText(e));
-      _poll?.cancel();
+      _poll.dispose();
     }
   }
 

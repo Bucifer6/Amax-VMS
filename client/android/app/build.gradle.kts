@@ -6,12 +6,18 @@ plugins {
 
 android {
     namespace = "uk.co.amax.amax_vms"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications pulls in androidx.core 1.19, which must be
+    // compiled against API 37 (Flutter 3.50 defaults to 36). targetSdk is
+    // unchanged.
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // flutter_local_notifications needs Java 8+ library APIs on older
+        // Android versions.
+        isCoreLibraryDesugaringEnabled = true
     }
 
     defaultConfig {
@@ -46,4 +52,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

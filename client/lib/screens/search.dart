@@ -108,7 +108,22 @@ class SearchPage extends StatefulWidget {
     this.canTeach = false,
     this.incidents,
     this.openIncident,
+    this.initialMode = SearchMode.events,
+    this.onlyBookmarks = false,
+    this.onMode,
   });
+
+  /// What it looks through first, as the main menu's Search entries ask;
+  /// Events when that search isn't offered.
+  final SearchMode initialMode;
+
+  /// Whether Events starts with bookmarks only, alarms left out: the main
+  /// menu's Bookmarks.
+  final bool onlyBookmarks;
+
+  /// Told what it shows each time that changes: the mode, and whether it
+  /// is bookmarks alone. The main menu marks that entry "Open now".
+  final void Function(SearchMode mode, bool onlyBookmarks)? onMode;
 
   /// Where results are added to incidents; null leaves out Add to
   /// incident.
@@ -140,7 +155,11 @@ class _SearchPageState extends State<SearchPage> {
   SearchPeriod _period = SearchPeriod.week;
   bool _withBookmarks = true, _withAlarms = true;
   List<SearchHit>? _hits;
-  SearchMode _mode = SearchMode.events;
+  late SearchMode _mode = switch (widget.initialMode) {
+    SearchMode.objects when widget.objects != null => SearchMode.objects,
+    SearchMode.data when widget.data != null => SearchMode.data,
+    _ => SearchMode.events,
+  };
   ObjectResults? _found;
   List<DataRecord>? _records;
   List<DataSource> _sources = const [];
@@ -166,8 +185,17 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.onlyBookmarks && _mode == SearchMode.events) {
+      _withAlarms = false;
+    }
     _search();
   }
+
+  /// Tells [SearchPage.onMode] what shows now.
+  void _sayMode() => widget.onMode?.call(
+    _mode,
+    _mode == SearchMode.events && _withBookmarks && !_withAlarms,
+  );
 
   @override
   void dispose() {
@@ -180,6 +208,7 @@ class _SearchPageState extends State<SearchPage> {
 
   Future<void> _search() async {
     final run = ++_run;
+    _sayMode();
     setState(() {
       _busy = true;
       _error = null;

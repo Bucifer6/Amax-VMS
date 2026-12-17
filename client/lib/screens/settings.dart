@@ -34,7 +34,17 @@ import 'training.dart';
 /// something there. [logs] opens Logs on the site logs, [audit] on the
 /// audit log under it. [storage] opens Recording disks, where the server
 /// has them.
-enum SettingsTab { setup, integrations, backup, logs, audit, storage }
+enum SettingsTab {
+  setup,
+  integrations,
+  backup,
+  logs,
+  audit,
+  storage,
+
+  /// Users, showing who is signed in now.
+  signedIn,
+}
 
 /// Server settings for admins: a Setup page of tiles, then devices,
 /// users, rules, alarm handling, email groups, integrations, webhooks,
@@ -174,6 +184,7 @@ class SettingsPage extends StatelessWidget {
       UsersAndSessions(
         users: UsersTab(source: source, me: me, cameras: cameras),
         sessions: source is SessionSource ? source as SessionSource : null,
+        startWithSessions: initialTab == SettingsTab.signedIn,
         twoFactor: me.twoFactor,
         cameras: cameras,
       ),
@@ -399,6 +410,7 @@ class SettingsPage extends StatelessWidget {
         SettingsTab.backup => backup ?? 0,
         SettingsTab.logs || SettingsTab.audit => audit ?? 0,
         SettingsTab.storage => disks ?? system,
+        SettingsTab.signedIn => users,
       },
       child: Scaffold(
         appBar: AppBar(
