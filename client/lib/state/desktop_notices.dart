@@ -6,6 +6,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../ui/theme.dart';
+
 /// Whether this device shows desktop notifications: Windows, macOS and
 /// Linux.
 bool get desktopNoticesSupported =>
@@ -106,7 +108,7 @@ class LocalDesktopNotices implements DesktopNotices {
             ],
           ),
           windows: const WindowsInitializationSettings(
-            appName: 'Amax VMS',
+            appName: AppBrand.name,
             appUserModelId: 'Amax.AmaxVMS.Client',
             guid: '5b3f2a8e-4c1d-4e7a-9f2b-6d8c0a1e3b57',
           ),

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Amax VMS
-Comment=Watch and manage cameras on an Amax VMS server
+Name=Watchglass
+Comment=Watch and manage cameras on your video server
 Exec=/opt/amaxvms-client/amax_vms
 Icon=amaxvms-client
 Terminal=false

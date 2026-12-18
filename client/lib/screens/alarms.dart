@@ -821,9 +821,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
           ),
         );
     return ColoredBox(
-      color: wide
-          ? theme.colorScheme.surfaceContainerLow
-          : theme.colorScheme.surface,
+      color: wide ? paneColor(context) : Colors.transparent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2041,7 +2039,7 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
     }
     final can = _can(a);
     final old = widget.board.lifecycle == null || !a.lifecycle
-        ? 'This server is too old for that. It needs Amax VMS 0.19 or '
+        ? 'This server is too old for that. It needs ${AppBrand.name} 0.19 or '
               'later.'
         : null;
     switch (c) {

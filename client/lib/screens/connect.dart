@@ -304,21 +304,44 @@ class _ConnectScreenState extends State<ConnectScreen> {
             children: [
               Expanded(
                 flex: 5,
-                child: ColoredBox(
-                  color: AmaxBrand.rail,
-                  child: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const AmaxLogo(width: 300),
-                        const SizedBox(height: 32),
-                        Text(
-                          'Video management for the sites we protect',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: AmaxBrand.railText,
-                          ),
-                        ),
+                child: DecoratedBox(
+                  // Deep blue glass with soft glows, as on the app icon.
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color(0xFF1B3A82),
+                        Color(0xFF0F1F4D),
+                        Color(0xFF0A1230),
                       ],
+                    ),
+                  ),
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: RadialGradient(
+                        center: Alignment(0.9, 1),
+                        radius: 1,
+                        colors: [Color(0x598B5CFF), Color(0x008B5CFF)],
+                      ),
+                    ),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 24),
+                            child: AppLogo(height: 88, color: Colors.white),
+                          ),
+                          const SizedBox(height: 32),
+                          Text(
+                            'Video management for the sites we protect',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: AmaxBrand.railText,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -337,10 +360,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (logo) ...[
-          const Center(child: AmaxLogo(width: 150)),
+          const Center(child: AppLogo(height: 56)),
           const SizedBox(height: 16),
         ],
-        const Center(child: AmaxProductName()),
+        const Center(child: AppTagline()),
         const SizedBox(height: 8),
         const SizedBox(height: 16),
         Text(
@@ -390,7 +413,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
             autofocus: true,
             decoration: const InputDecoration(
               labelText: 'Code from your authenticator app',
-              helperText: 'The 6-digit code shown for Amax VMS',
+              helperText: 'The 6-digit code shown for ${AppBrand.name}',
             ),
             keyboardType: TextInputType.number,
             autofillHints: const [AutofillHints.oneTimeCode],

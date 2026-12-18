@@ -119,7 +119,7 @@ void main() {
     ).save();
     final p = (await MonitorPlace.load('p'))!;
     expect(p.page, WindowPage.health);
-    expect(p.title, 'Amax VMS · System health');
+    expect(p.title, 'Watchglass · System health');
     // Moving it keeps the page.
     expect(
       p.copyWith(bounds: const Rect.fromLTWH(0, 0, 800, 600)).page,
@@ -130,7 +130,7 @@ void main() {
     File('${dir.path}/old.json').writeAsStringSync('{"view":"Gate"}');
     final old = (await MonitorPlace.load('old'))!;
     expect(old.page, WindowPage.view);
-    expect(old.title, 'Amax VMS · Gate');
+    expect(old.title, 'Watchglass · Gate');
   });
 
   test(

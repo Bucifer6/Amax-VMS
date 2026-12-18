@@ -451,7 +451,7 @@ class _CameraSettingsPageState extends State<CameraSettingsPage> {
                     SizedBox(
                       width: 220,
                       child: Material(
-                        color: theme.colorScheme.surfaceContainerLow,
+                        color: paneColor(context),
                         child: ListView(
                           padding: const EdgeInsets.symmetric(vertical: 8),
                           children: [

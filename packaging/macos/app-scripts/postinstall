@@ -4,6 +4,6 @@
 user=$(stat -f%Su /dev/console 2>/dev/null || true)
 if [ -n "$user" ] && [ "$user" != root ] && [ "$COMMAND_LINE_INSTALL" != 1 ]; then
   uid=$(id -u "$user")
-  launchctl asuser "$uid" sudo -u "$user" open -a "/Applications/Amax VMS.app" >/dev/null 2>&1 || true
+  launchctl asuser "$uid" sudo -u "$user" open -a "/Applications/Watchglass.app" >/dev/null 2>&1 || true
 fi
 exit 0

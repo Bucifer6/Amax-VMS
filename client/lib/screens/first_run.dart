@@ -262,7 +262,7 @@ class _FirstRunPageState extends State<FirstRunPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Center(child: AmaxProductName()),
+                    const Center(child: AppTagline()),
                     const SizedBox(height: 12),
                     Text(
                       'Step $n of 3',

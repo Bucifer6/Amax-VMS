@@ -1004,7 +1004,7 @@ Future<void> _precache(WidgetTester tester) async {
     ]) {
       await precacheImage(MemoryImage(b), ctx);
     }
-    await precacheImage(const AssetImage(AmaxBrand.logo), ctx);
+    await precacheImage(const AssetImage(AppBrand.mark), ctx);
   });
   await tester.pumpAndSettle();
 }
