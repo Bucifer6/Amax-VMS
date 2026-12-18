@@ -254,12 +254,45 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Add an outcome first.'), findsOneWidget);
-    final sw = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
+    final sw = tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'Ask for an outcome when resolving'),
+    );
     expect(sw.value, isFalse, reason: 'removing the last one turns it off');
     expect(sw.onChanged, isNull);
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pumpAndSettle();
     expect(src.settings.dispositions, isEmpty);
     expect(src.settings.requireDisposition, isFalse);
+  });
+
+  testWidgets('one switch turns reminders off for every priority, and back', (
+    tester,
+  ) async {
+    final src = LifecycleSource();
+    await pumpTab(tester, src);
+    await show(tester, find.byKey(const ValueKey('escalation-3')));
+    await tester.enterText(find.byKey(const ValueKey('escalation-3')), '7');
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('escalation-on')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('escalation-3')), findsNothing);
+    expect(find.textContaining('Off for everyone'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(src.settings.escalation.values.every((m) => m == 0), isTrue);
+
+    // On again: the minutes it had come back.
+    await tester.ensureVisible(find.byKey(const ValueKey('escalation-on')));
+    await tester.tap(find.byKey(const ValueKey('escalation-on')));
+    await tester.pumpAndSettle();
+    await show(tester, find.byKey(const ValueKey('escalation-3')));
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('escalation-3')))
+          .controller!
+          .text,
+      '7',
+    );
   });
 }

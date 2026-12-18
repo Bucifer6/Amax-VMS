@@ -278,6 +278,33 @@ void main() {
     board.dispose();
   });
 
+  testWidgets('escalations are not announced with reminders off', (
+    tester,
+  ) async {
+    final board = Board(_Response()..alarmList = oneAlarm());
+    await pumpAlarms(tester, board);
+    await tester.tap(find.text('Live').first);
+    await tester.pumpAndSettle();
+    board.remindWaiting = false;
+    final seen = board.alertVersion;
+    board.apply(
+      alarmEv(
+        'alarm.escalated',
+        1,
+        7,
+        'tamper',
+        extra: {'priority': 3, 'escalations': 1, 'waiting_seconds': 2400},
+      ),
+    );
+    await tester.pump();
+    expect(board.alertVersion, seen);
+    expect(find.textContaining('not acknowledged after'), findsNothing);
+    // Still counted, and still waiting.
+    expect(board.alarm(7)?.escalations, 1);
+    expect(board.alarm(7)?.waiting, isTrue);
+    board.dispose();
+  });
+
   testWidgets('leaving while older alarms load does not break the app', (
     tester,
   ) async {

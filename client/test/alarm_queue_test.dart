@@ -416,6 +416,50 @@ void main() {
     board.dispose();
   });
 
+  testWidgets('Acknowledge all clears the whole queue without ticking', (
+    tester,
+  ) async {
+    final (src, board) = await pumpQueue(tester);
+    expect(find.text('To acknowledge (4)'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('acknowledge-all')));
+    await tester.pumpAndSettle();
+    expect(find.text('Acknowledge 4 alarms?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Acknowledge').last);
+    await tester.pumpAndSettle();
+    expect(src.calls.where((c) => c.startsWith('ack ')), hasLength(1));
+    expect(find.text('Acknowledged 4 alarms.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('acknowledge-all')), findsNothing);
+    board.dispose();
+  });
+
+  testWidgets('a reminder with many waiting offers Acknowledge all', (
+    tester,
+  ) async {
+    final (src, board) = await pumpQueue(tester);
+    await tester.tap(find.text('Live').first);
+    await tester.pumpAndSettle();
+    final tamper = board.unacknowledged.firstWhere((a) => a.kind == 'tamper');
+    board.apply(
+      alarmEv(
+        'alarm.escalated',
+        tamper.cameraId,
+        tamper.id,
+        'tamper',
+        extra: {'priority': 3, 'escalations': 1, 'waiting_seconds': 2400},
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Acknowledge all 4'));
+    await tester.pumpAndSettle();
+    // On the Alarms page, asking once for the whole queue.
+    expect(find.text('Acknowledge 4 alarms?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Acknowledge').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Acknowledged 4 alarms.'), findsOneWidget);
+    expect(src.calls.where((c) => c.startsWith('ack ')), hasLength(1));
+    board.dispose();
+  });
+
   testWidgets('resolving asks for an outcome when the settings say so', (
     tester,
   ) async {
