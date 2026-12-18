@@ -296,7 +296,7 @@ class _IncidentsPageState extends State<IncidentsPage> {
           icon: Icons.folder_off_outlined,
           title: 'This server has no incidents',
           message:
-              'Incidents need Amax VMS server 0.19 or later. Update the '
+              'Incidents need ${AppBrand.name} server 0.19 or later. Update the '
               'server to use them.',
         );
       }

@@ -92,8 +92,8 @@ class _MonitorAppState extends State<MonitorApp> {
   bool get _onPage => widget.args.page != WindowPage.view;
 
   String _title(Workspace ws) => _onPage
-      ? 'Amax VMS · ${widget.args.page.title}'
-      : 'Amax VMS · ${ws.views.current.name}';
+      ? '${AppBrand.name} · ${widget.args.page.title}'
+      : '${AppBrand.name} · ${ws.views.current.name}';
 
   @override
   void dispose() {
@@ -146,7 +146,7 @@ class _MonitorAppState extends State<MonitorApp> {
     valueListenable: widget.theme,
     builder: (context, look, _) => MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Amax VMS',
+      title: AppBrand.name,
       theme: buildTheme(Brightness.light),
       darkTheme: look.darkTheme(),
       themeMode: look.mode,
@@ -231,7 +231,7 @@ class _MonitorAppState extends State<MonitorApp> {
         child: Row(
           children: [
             const SizedBox(width: 12),
-            const AmaxLogo(width: 64),
+            const AppLogo(height: 32),
             const SizedBox(width: 16),
             if (_onPage)
               Flexible(

@@ -192,7 +192,7 @@ void main() {
         'Escape, a click outside or its close button', (tester) async {
       final board = await pumpApp(tester);
       final menu = tester.getRect(find.widgetWithText(TextButton, 'Menu'));
-      final logo = tester.getRect(find.byType(AmaxLogo).first);
+      final logo = tester.getRect(find.byType(AppLogo).first);
       expect(menu.right, lessThanOrEqualTo(logo.left));
 
       await openMenu(tester);
@@ -395,7 +395,7 @@ void main() {
       expect(find.byType(ShortcutsSheet), findsOneWidget);
       await closeDialog(tester);
 
-      await pick(tester, 'About Amax VMS');
+      await pick(tester, 'About Watchglass');
       expect(find.byType(AboutAmaxDialog), findsOneWidget);
       expect(find.text('Version 0.22.0'), findsOneWidget);
       board.dispose();
@@ -436,7 +436,7 @@ void main() {
         );
         // The site's servers and help are everyone's.
         expect(entry('Site servers'), findsOneWidget);
-        expect(entry('About Amax VMS'), findsOneWidget);
+        expect(entry('About Watchglass'), findsOneWidget);
         board.dispose();
       });
     }
@@ -556,7 +556,7 @@ void main() {
       'Open server log',
       'Show who is signed in now',
       'Open site servers',
-      'About Amax VMS',
+      'About Watchglass',
     ]) {
       await press(tester, LogicalKeyboardKey.keyK, control: true);
       await tester.enterText(paletteBox(), label);
@@ -586,7 +586,7 @@ void main() {
     final board = await pumpApp(tester, servers: false);
     await openMenu(tester);
     expect(entry('Site servers'), findsNothing);
-    expect(entry('About Amax VMS'), findsOneWidget);
+    expect(entry('About Watchglass'), findsOneWidget);
     await press(tester, LogicalKeyboardKey.escape);
     board.dispose();
   });
@@ -674,7 +674,7 @@ void main() {
     await openMenu(tester);
     expect(tester.takeException(), isNull);
     expect(drawer, findsOneWidget);
-    await tester.ensureVisible(entry('About Amax VMS'));
+    await tester.ensureVisible(entry('About Watchglass'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     board.dispose();

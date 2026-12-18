@@ -510,13 +510,13 @@ class _NotificationsTab extends StatelessWidget {
         if (desktopNoticesSupported)
           SwitchListTile(
             title: const Text(
-              'Show desktop notifications when Amax VMS is minimised or '
+              'Show desktop notifications when ${AppBrand.name} is minimised or '
               'behind other windows',
             ),
             subtitle: const Text(
               'For events set to Sound or Pop up. Each shows the camera, the '
               'event and the time, with Open, and may show on the lock '
-              'screen. None while you work in another Amax VMS window. They '
+              'screen. None while you work in another ${AppBrand.name} window. They '
               'go when you sign out.',
             ),
             value: appPrefs.desktopNotices,
@@ -619,7 +619,7 @@ class _SecurityTabState extends State<_SecurityTab> {
             icon: Icons.info_outline,
           ),
         const _Note(
-          'Amax VMS never stores your password, so there is no automatic '
+          '${AppBrand.name} never stores your password, so there is no automatic '
           'sign-in.',
           icon: Icons.lock_outline,
         ),

@@ -146,7 +146,7 @@ class EventFeed extends StatelessWidget {
       for (final a in feed.rest) () => card(a, pinned: false),
     ];
     return Material(
-      color: theme.colorScheme.surfaceContainerLow,
+      color: paneColor(context),
       child: ListView.builder(
         padding: const EdgeInsets.only(bottom: Space.lg),
         itemCount: items.length,

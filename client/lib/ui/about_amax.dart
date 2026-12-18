@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'brand.dart';
+import 'theme.dart';
 
 /// The version release builds are given (`--dart-define=AMAX_VERSION=
 /// v0.22.0`), without its "v"; empty in other builds.
@@ -67,7 +68,7 @@ class _AboutAmaxDialogState extends State<AboutAmaxDialog> {
     );
     final one = widget.servers.length == 1;
     return AlertDialog(
-      title: const Text('About Amax VMS'),
+      title: const Text('About ${AppBrand.name}'),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
         child: SingleChildScrollView(
@@ -75,7 +76,7 @@ class _AboutAmaxDialogState extends State<AboutAmaxDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const AmaxLogo(width: 96),
+              const AppLogo(height: 56),
               const SizedBox(height: 12),
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -112,7 +113,7 @@ class _AboutAmaxDialogState extends State<AboutAmaxDialog> {
         TextButton(
           onPressed: () => showLicensePage(
             context: context,
-            applicationName: 'Amax VMS',
+            applicationName: AppBrand.name,
             applicationVersion: widget.app.isEmpty ? null : widget.app,
           ),
           child: const Text('Licences'),

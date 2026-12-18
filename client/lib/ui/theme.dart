@@ -386,6 +386,21 @@ IconData alarmKindIcon(String kind) => switch (kind) {
   _ => pointKinds[kind]?.$2 ?? Icons.notification_important,
 };
 
+/// The app's name and mark, in one place so a rebrand is one edit.
+/// Program files, services and folders keep their amaxvms names, so
+/// installs update in place.
+abstract final class AppBrand {
+  /// What the app is called wherever people see it.
+  static const name = 'Watchglass';
+
+  /// The words under the name on the sign-in screen.
+  static const tagline = 'Video management';
+
+  /// The mark: a glass lens on a deep blue tile, as on the app icon.
+  /// The drawing is assets/brand/app-mark.svg.
+  static const mark = 'assets/brand/app-mark.png';
+}
+
 /// Amax brand colours: the navy and white of the Amax logo and app icon
 /// (navy sampled from the logo as #003E79), on cool white in the light
 /// theme or deep navy in the dark one.
@@ -413,9 +428,8 @@ class AmaxBrand {
   /// The Amax Portal's font.
   static const font = 'Inter';
 
-  /// The Amax logo: white oval, navy "amax", with a thin navy ring so it
-  /// also shows on white.
-  static const logo = 'assets/brand/amax-logo.png';
+  /// The app's mark (see [AppBrand]); the Amax oval is no longer used.
+  static const logo = AppBrand.mark;
 
   // Names from the earlier black-and-gold theme, kept so screens (and
   // branches still in flight) build unchanged. They now give the navy
@@ -425,6 +439,214 @@ class AmaxBrand {
   static const goldLight = accentLight;
   static const charcoal = ink;
 }
+
+/// The glass look: a still backdrop of soft colour glows behind every
+/// page, with see-through panels, cards and bars over it and a thin
+/// light edge round them, so the app looks like frosted glass.
+///
+/// It is made to cost next to nothing to draw. There is no live blur
+/// (BackdropFilter), which would make the graphics card blur everything
+/// behind a panel on every video frame: the panels are tinted see-through
+/// fills, and the glows are plain gradients drawn once per page and kept
+/// in their own layer, so video and other updates never redraw them.
+/// Nothing animates. The control room theme has no glass: it stays flat
+/// and plain (ISA-101).
+class GlassLook extends ThemeExtension<GlassLook> {
+  const GlassLook({
+    required this.base,
+    required this.baseEnd,
+    required this.glow,
+    required this.glowEnd,
+    required this.panel,
+    required this.bar,
+    required this.edge,
+    required this.sheen,
+  });
+
+  /// The backdrop: a gradient from [base] (top left) to [baseEnd]
+  /// (bottom right), with a soft [glow] at the top left and [glowEnd] at
+  /// the bottom right.
+  final Color base, baseEnd, glow, glowEnd;
+
+  /// Cards and panels: see-through, so the backdrop tints them.
+  final Color panel;
+
+  /// The top bar and the phone's bottom bar.
+  final Color bar;
+
+  /// The thin light line round panels, as on the edge of glass.
+  final Color edge;
+
+  /// The light across the top half of a filled button.
+  final Color sheen;
+
+  static const light = GlassLook(
+    base: Color(0xFFF3F6FB),
+    baseEnd: Color(0xFFE6ECF6),
+    glow: Color(0x667FB6F5),
+    glowEnd: Color(0x52B9A8F5),
+    panel: Color(0xB8FFFFFF),
+    bar: Color(0x99FFFFFF),
+    edge: Color(0xE6FFFFFF),
+    sheen: Color(0x33FFFFFF),
+  );
+
+  static const dark = GlassLook(
+    base: Color(0xFF0A1426),
+    baseEnd: Color(0xFF0C1C36),
+    glow: Color(0x472F7FD8),
+    glowEnd: Color(0x2E7C5CFF),
+    panel: Color(0x8C16273F),
+    bar: Color(0x990B1628),
+    edge: Color(0x1FFFFFFF),
+    sheen: Color(0x29FFFFFF),
+  );
+
+  /// The look of [context]'s theme, or null in a theme without glass.
+  static GlassLook? of(BuildContext context) =>
+      Theme.of(context).extension<GlassLook>();
+
+  @override
+  GlassLook copyWith({
+    Color? base,
+    Color? baseEnd,
+    Color? glow,
+    Color? glowEnd,
+    Color? panel,
+    Color? bar,
+    Color? edge,
+    Color? sheen,
+  }) => GlassLook(
+    base: base ?? this.base,
+    baseEnd: baseEnd ?? this.baseEnd,
+    glow: glow ?? this.glow,
+    glowEnd: glowEnd ?? this.glowEnd,
+    panel: panel ?? this.panel,
+    bar: bar ?? this.bar,
+    edge: edge ?? this.edge,
+    sheen: sheen ?? this.sheen,
+  );
+
+  @override
+  GlassLook lerp(GlassLook? other, double t) => other == null
+      ? this
+      : GlassLook(
+          base: Color.lerp(base, other.base, t)!,
+          baseEnd: Color.lerp(baseEnd, other.baseEnd, t)!,
+          glow: Color.lerp(glow, other.glow, t)!,
+          glowEnd: Color.lerp(glowEnd, other.glowEnd, t)!,
+          panel: Color.lerp(panel, other.panel, t)!,
+          bar: Color.lerp(bar, other.bar, t)!,
+          edge: Color.lerp(edge, other.edge, t)!,
+          sheen: Color.lerp(sheen, other.sheen, t)!,
+        );
+}
+
+/// The glass backdrop behind [child]: the theme's gradient and glows, or
+/// its plain background in a theme without glass. Every page gets one
+/// (see [GlassPageTransitionsBuilder]), so the pages' own Scaffolds can
+/// be see-through.
+class GlassBackdrop extends StatelessWidget {
+  const GlassBackdrop({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = GlassLook.of(context);
+    if (look == null) {
+      return ColoredBox(
+        color: Theme.of(context).colorScheme.surface,
+        child: child,
+      );
+    }
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [look.base, look.baseEnd],
+        ),
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(-0.85, -1.15),
+            radius: 1.25,
+            colors: [look.glow, look.glow.withValues(alpha: 0)],
+          ),
+        ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(1.1, 1.2),
+              radius: 1.1,
+              colors: [look.glowEnd, look.glowEnd.withValues(alpha: 0)],
+            ),
+          ),
+          // The page repaints in its own layer, so the glows are drawn
+          // once and never again while video plays.
+          child: RepaintBoundary(child: child),
+        ),
+      ),
+    );
+  }
+}
+
+/// The fill of a side pane or list that sits on the page, such as the
+/// camera list or the alarm queue: see-through glass where the theme has
+/// it, else the theme's low surface.
+Color paneColor(BuildContext context) =>
+    GlassLook.of(context)?.panel ??
+    Theme.of(context).colorScheme.surfaceContainerLow;
+
+/// The platform's own page transition, with the [GlassBackdrop] under
+/// the page, so each page brings its own backdrop and a page coming in
+/// never shows the one behind through it.
+class GlassPageTransitionsBuilder extends PageTransitionsBuilder {
+  const GlassPageTransitionsBuilder(this.inner);
+
+  final PageTransitionsBuilder inner;
+
+  @override
+  Duration get transitionDuration => inner.transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration => inner.reverseTransitionDuration;
+
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition =>
+      inner.delegatedTransition;
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => inner.buildTransitions(
+    route,
+    context,
+    animation,
+    secondaryAnimation,
+    GlassBackdrop(child: child),
+  );
+}
+
+/// The light across the top of a filled button, so it looks lit from
+/// above. A see-through gradient, so the press ripple still shows.
+Widget _sheen(Color sheen, Widget? child) => DecoratedBox(
+  decoration: BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [sheen, sheen.withValues(alpha: 0)],
+      stops: const [0, 0.6],
+    ),
+  ),
+  child: child,
+);
 
 /// The app's theme. [controlRoom] gives the dark control room look
 /// whatever [brightness] says.
@@ -513,6 +735,22 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
       : AmaxBrand.rail;
   final railText = room ? const Color(0xFF9AA0A8) : AmaxBrand.railText;
   final railSelected = room ? const Color(0xFFE3E6EA) : Colors.white;
+  // Glass in the light and dark themes; the control room stays flat.
+  final glass = room ? null : (dark ? GlassLook.dark : GlassLook.light);
+  final edge = glass?.edge ?? scheme.outlineVariant;
+  // Cards and panels: see-through on glass, so the backdrop tints them,
+  // with a light edge; on light glass a faint outline under it as well,
+  // so a white card still has an edge on a pale page.
+  final cardSide = glass == null
+      ? BorderSide(color: scheme.outlineVariant)
+      : BorderSide(
+          color: dark
+              ? edge
+              : Color.alphaBlend(
+                  edge.withValues(alpha: 0.4),
+                  scheme.outlineVariant,
+                ),
+        );
   const buttonText = TextStyle(
     fontFamily: AmaxBrand.font,
     fontWeight: FontWeight.w600,
@@ -523,15 +761,27 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
     useMaterial3: true,
     fontFamily: AmaxBrand.font,
     visualDensity: VisualDensity.standard,
-    scaffoldBackgroundColor: scheme.surface,
-    extensions: [states, priorities],
+    // On glass every page brings its own backdrop (see
+    // GlassPageTransitionsBuilder), so Scaffolds are see-through.
+    scaffoldBackgroundColor: glass == null
+        ? scheme.surface
+        : Colors.transparent,
+    extensions: [states, priorities, ?glass],
+    pageTransitionsTheme: glass == null
+        ? const PageTransitionsTheme()
+        : PageTransitionsTheme(
+            builders: {
+              for (final e in const PageTransitionsTheme().builders.entries)
+                e.key: GlassPageTransitionsBuilder(e.value),
+            },
+          ),
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant,
       space: 1,
       thickness: 1,
     ),
     appBarTheme: AppBarTheme(
-      backgroundColor: scheme.surface,
+      backgroundColor: glass?.bar ?? scheme.surface,
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       elevation: 0,
@@ -544,15 +794,15 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
         color: scheme.onSurface,
         letterSpacing: 0.2,
       ),
-      shape: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+      shape: Border(bottom: cardSide),
     ),
     cardTheme: CardThemeData(
       elevation: 0,
-      color: scheme.surfaceContainerLow,
+      color: glass?.panel ?? scheme.surfaceContainerLow,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(Corners.large),
-        side: BorderSide(color: scheme.outlineVariant),
+        side: cardSide,
       ),
     ),
     navigationRailTheme: NavigationRailThemeData(
@@ -576,7 +826,8 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: dark ? scheme.surfaceContainerLow : Colors.white,
+      backgroundColor:
+          glass?.bar ?? (dark ? scheme.surfaceContainerLow : Colors.white),
       indicatorColor: scheme.secondaryContainer,
       surfaceTintColor: Colors.transparent,
     ),
@@ -592,12 +843,19 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
       ),
       isDense: true,
       filled: true,
-      fillColor: scheme.surfaceContainerLowest,
+      fillColor: glass == null
+          ? scheme.surfaceContainerLowest
+          : scheme.surfaceContainerLowest.withValues(alpha: dark ? 0.7 : 0.85),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         shape: RoundedRectangleBorder(borderRadius: radius),
         textStyle: buttonText,
+        backgroundBuilder: glass == null
+            ? null
+            : (context, states, child) => states.contains(WidgetState.disabled)
+                  ? child!
+                  : _sheen(glass.sheen, child),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -653,20 +911,20 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
           ? AmaxBrand.accent.withValues(alpha: 0.18)
           : scheme.secondaryContainer.withValues(alpha: 0.8),
     ),
+    // Dialogs and menus stay solid: with no blur behind them, words on
+    // a see-through panel would fight with whatever is under it.
     dialogTheme: DialogThemeData(
       backgroundColor: scheme.surfaceContainerLow,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(Corners.dialog),
+        side: glass == null ? BorderSide.none : cardSide,
       ),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: scheme.surfaceContainerLow,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: radius,
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: radius, side: cardSide),
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,

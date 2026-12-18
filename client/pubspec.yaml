@@ -43,7 +43,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/brand/amax-logo.png
+    - assets/brand/app-mark.png
   fonts:
     - family: Inter
       fonts:

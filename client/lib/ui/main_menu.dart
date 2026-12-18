@@ -148,7 +148,7 @@ class MainMenuDrawer extends StatelessWidget {
               padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 4, 8),
               child: Row(
                 children: [
-                  const AmaxLogo(width: 56),
+                  const AppLogo(height: 32, showName: false),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Semantics(

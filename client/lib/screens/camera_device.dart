@@ -569,7 +569,7 @@ class CameraStreamsForm extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Amax VMS records the main stream and uses the live '
+                  '${AppBrand.name} records the main stream and uses the live '
                   'stream for small tiles, phones and remote viewing. '
                   'Changing a stream restarts its video for a few seconds.',
                   style: theme.textTheme.bodySmall,
@@ -597,7 +597,7 @@ class CameraStreamsForm extends StatelessWidget {
                       key: const ValueKey('more-streams'),
                       title: Text('More streams (${more.length})'),
                       subtitle: const Text(
-                        'Other streams the camera offers. Amax VMS does not '
+                        'Other streams the camera offers. ${AppBrand.name} does not '
                         'use them.',
                       ),
                       childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),

@@ -2518,7 +2518,7 @@ class _MailDialogState extends State<MailDialog> {
               keyboardType: TextInputType.emailAddress,
               decoration: const InputDecoration(
                 labelText: 'From address',
-                hintText: 'Amax VMS <vms@example.com>',
+                hintText: '${AppBrand.name} <vms@example.com>',
               ),
             ),
             if (_error != null)
