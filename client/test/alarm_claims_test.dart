@@ -8,7 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'alarm_lifecycle_test.dart' show LifecycleSource, waitingAlarm;
 import 'alarm_queue_test.dart' show card, op;
-import 'shell_test.dart' show app, setSize, videoActions;
+import 'shell_test.dart' show app, openPage, setSize, videoActions;
 
 /// A server that keeps what each history page asked for, and, like a
 /// server from this version, answers claimed=me with the user's own
@@ -94,7 +94,7 @@ Future<Board> _pump(
     app(board, Views.starter([1]), op, actions: videoActions()),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.text('Alarms').last);
+  await openPage(tester, 'Alarms');
   await tester.pumpAndSettle();
   return board;
 }
