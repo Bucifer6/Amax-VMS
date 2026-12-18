@@ -168,6 +168,32 @@ class _AlarmSettingsTabState extends State<AlarmSettingsTab> {
     return d.copyWith(priorities: own);
   });
 
+  /// The minutes each priority had before escalation was switched off,
+  /// to bring back when it is switched on again.
+  Map<int, int>? _escalationWas;
+
+  /// Switches escalation off for every priority (all 0, never), or back
+  /// on with the minutes it had, or the standard ones.
+  void _setEscalating(bool on) {
+    final d = _draft!;
+    final Map<int, int> next;
+    if (on) {
+      final was = _escalationWas;
+      next = was != null && was.values.any((m) => m > 0)
+          ? was
+          : AlarmSettings.defaultEscalation;
+    } else {
+      _escalationWas = {...d.escalation};
+      next = {for (final p in d.escalation.keys) p: 0};
+    }
+    setState(() {
+      _draft = d.copyWith(escalation: next);
+      for (final e in _minutes.entries) {
+        e.value.text = '${next[e.key] ?? 0}';
+      }
+    });
+  }
+
   void _setMinutes(int p, String text) {
     final m = int.tryParse(text.trim());
     setState(() {
@@ -198,6 +224,7 @@ class _AlarmSettingsTabState extends State<AlarmSettingsTab> {
     final bad = _badMinutes;
     final problem = bad.isNotEmpty ? bad.values.first : d.problem;
     final changed = d != saved || bad.isNotEmpty;
+    final escalating = d.escalation.values.any((m) => m > 0);
     final muted = theme.textTheme.bodySmall?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
@@ -324,51 +351,65 @@ class _AlarmSettingsTabState extends State<AlarmSettingsTab> {
                 ),
               ),
               heading('Escalate unattended alarms'),
-              Text(
-                'An alarm nobody acknowledges escalates after this many '
-                'minutes, and again each time they pass, up to 10 times. '
-                'Rules can email or message people when it does. Snoozed '
-                'alarms don\'t escalate. 0 never escalates.',
-                style: muted,
+              SwitchListTile(
+                key: const ValueKey('escalation-on'),
+                contentPadding: EdgeInsets.zero,
+                value: escalating,
+                onChanged: _busy ? null : _setEscalating,
+                title: const Text('Remind about unacknowledged alarms'),
+                subtitle: Text(
+                  escalating
+                      ? 'An alarm nobody acknowledges escalates after the '
+                            'minutes below, and again each time they pass, '
+                            'up to 10 times: it sounds and shows "not '
+                            'acknowledged after ..." again, and rules can '
+                            'email or message people. Snoozed alarms don\'t '
+                            'escalate. 0 never escalates.'
+                      : 'Off for everyone: alarms wait in the queue until '
+                            'someone acknowledges them, with no reminders. '
+                            'Each operator can also turn reminders off for '
+                            'themselves in App settings > Notifications.',
+                ),
               ),
               const SizedBox(height: 8),
-              for (final p in const [4, 3, 2, 1])
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(minWidth: 140),
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 12, right: 12),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: PriorityBadge(p),
+              if (escalating)
+                for (final p in const [4, 3, 2, 1])
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 140),
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 12, right: 12),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: PriorityBadge(p),
+                            ),
                           ),
                         ),
-                      ),
-                      SizedBox(
-                        width: 220,
-                        child: TextField(
-                          key: ValueKey('escalation-$p'),
-                          controller: _minutes[p],
-                          enabled: !_busy,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          decoration: InputDecoration(
-                            labelText: 'Minutes',
-                            errorText: bad[p],
-                            errorMaxLines: 2,
+                        SizedBox(
+                          width: 220,
+                          child: TextField(
+                            key: ValueKey('escalation-$p'),
+                            controller: _minutes[p],
+                            enabled: !_busy,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            decoration: InputDecoration(
+                              labelText: 'Minutes',
+                              errorText: bad[p],
+                              errorMaxLines: 2,
+                            ),
+                            onChanged: (t) => _setMinutes(p, t),
                           ),
-                          onChanged: (t) => _setMinutes(p, t),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
               if (d.canAutoAcknowledge) ...[
                 heading('Acknowledge as soon as it starts'),
                 Text(

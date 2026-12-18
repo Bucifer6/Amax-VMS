@@ -46,6 +46,7 @@ class AppPrefs extends ChangeNotifier {
   static const _tourKey = 'app.tour_seconds';
   static const _noticesKey = 'app.desktop_notices';
   static const _soundKey = 'app.alert_sound';
+  static const _remindKey = 'app.alarm_reminders';
   static const _capKey = 'app.live_cap';
   static const _serversKey = 'app.new_server_notices';
 
@@ -56,6 +57,7 @@ class AppPrefs extends ChangeNotifier {
   int _tour = standardTourSeconds;
   bool _notices = true;
   bool _sound = true;
+  bool _remind = true;
   LiveCap _cap = LiveCap.automatic;
   bool _servers = true;
 
@@ -82,6 +84,12 @@ class AppPrefs extends ChangeNotifier {
   /// sound.
   bool get alertSound => _sound;
 
+  /// Whether alarms nobody has acknowledged are announced again each
+  /// time they escalate ("not acknowledged after 40 min"): the sound,
+  /// the message, the tile and the rule's pop-up window. On to start
+  /// with. Off, they still wait on the Alarms page.
+  bool get alarmReminders => _remind;
+
   /// The most live video the app plays at once.
   LiveCap get liveCap => _cap;
 
@@ -102,6 +110,7 @@ class AppPrefs extends ChangeNotifier {
     _tour = clampTour(p.getInt(_tourKey) ?? standardTourSeconds);
     _notices = p.getBool(_noticesKey) ?? true;
     _sound = p.getBool(_soundKey) ?? true;
+    _remind = p.getBool(_remindKey) ?? true;
     _cap = LiveCap.values.firstWhere(
       (c) => c.name == p.getString(_capKey),
       orElse: () => LiveCap.automatic,
@@ -156,6 +165,12 @@ class AppPrefs extends ChangeNotifier {
     _sound = on;
     notifyListeners();
     await (await SharedPreferences.getInstance()).setBool(_soundKey, on);
+  }
+
+  Future<void> setAlarmReminders(bool on) async {
+    _remind = on;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool(_remindKey, on);
   }
 
   Future<void> setNewServerNotices(bool on) async {

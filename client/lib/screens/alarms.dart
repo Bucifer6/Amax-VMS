@@ -64,6 +64,22 @@ class AlarmCommands {
   /// An alarm asked for before the page was built.
   int? _pending;
 
+  /// Set when Acknowledge all was asked for before the page was built.
+  bool _pendingAll = false;
+
+  /// Asks to acknowledge every alarm waiting in the queue, with one note.
+  void acknowledgeAll() {
+    final page = _page;
+    if (page != null && page.mounted) {
+      page._showQueue();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (page.mounted) page._acknowledgeAll();
+      });
+    } else {
+      _pendingAll = true;
+    }
+  }
+
   /// Shows an alarm: beside the queue in a wide window, on its own page
   /// in a narrow one.
   void show(int alarmId) {
@@ -410,7 +426,33 @@ class _AlarmsPageState extends State<AlarmsPage> {
       final pending = commands._pending;
       commands._pending = null;
       if (pending != null) _revealNow(pending);
+      if (commands._pendingAll) {
+        commands._pendingAll = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _acknowledgeAll();
+        });
+      }
     }
+  }
+
+  /// The alarms waiting in the queue as last shown, filters applied.
+  List<int> _waitingNow = const [];
+
+  /// Shows the queue of waiting alarms, not the history.
+  void _showQueue() {
+    if (_show != _Show.waiting) setState(() => _show = _Show.waiting);
+  }
+
+  /// Acknowledges every alarm waiting in the queue, as shown, together.
+  void _acknowledgeAll() {
+    final ids = _waitingNow;
+    if (ids.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('No alarms are waiting.')));
+      return;
+    }
+    _acknowledgeChecked(ids.toList());
   }
 
   @override
@@ -674,6 +716,7 @@ class _AlarmsPageState extends State<AlarmsPage> {
         final list = _show == _Show.waiting ? [...waiting, ...snoozed] : all;
         // Ticks stay only on alarms still waiting in the queue.
         _checked.retainAll({for (final a in waiting) a.id});
+        _waitingNow = [for (final a in waiting) a.id];
         return LayoutBuilder(
           builder: (context, box) {
             final wide = box.maxWidth >= 1000;
@@ -897,6 +940,8 @@ class _AlarmsPageState extends State<AlarmsPage> {
                     : _checked.clear(),
               ),
               onAcknowledge: () => _acknowledgeChecked(_checked.toList()),
+              onAcknowledgeAll: () =>
+                  _acknowledgeChecked([for (final a in waiting) a.id]),
             ),
           Divider(height: 1, color: theme.colorScheme.outlineVariant),
           Expanded(
@@ -1260,18 +1305,23 @@ class _SnoozedHeading extends StatelessWidget {
   }
 }
 
-/// Ticks every waiting alarm, or none, and acknowledges the ticked ones.
+/// Ticks every waiting alarm, or none, and acknowledges the ticked ones,
+/// or all of them at once.
 class _SelectionBar extends StatelessWidget {
   const _SelectionBar({
     required this.checked,
     required this.total,
     required this.onAll,
     required this.onAcknowledge,
+    required this.onAcknowledgeAll,
   });
 
   final int checked, total;
   final ValueChanged<bool> onAll;
   final VoidCallback onAcknowledge;
+
+  /// Acknowledges every waiting alarm at once, without ticking each.
+  final VoidCallback onAcknowledgeAll;
 
   @override
   Widget build(BuildContext context) {
@@ -1297,7 +1347,30 @@ class _SelectionBar extends StatelessWidget {
               onPressed: onAcknowledge,
               icon: const Icon(Icons.done_all, size: 18),
               label: const Text('Acknowledge selected'),
-            ),
+            )
+          else if (total > 1)
+            // With large text, an icon keeps the queue from being pushed
+            // off the bottom; its tooltip names it.
+            MediaQuery.textScalerOf(context).scale(10) > 15
+                ? IconButton(
+                    key: const ValueKey('acknowledge-all'),
+                    tooltip: 'Acknowledge all $total',
+                    onPressed: onAcknowledgeAll,
+                    icon: const Icon(Icons.done_all),
+                  )
+                : Flexible(
+                    flex: 2,
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('acknowledge-all'),
+                      onPressed: onAcknowledgeAll,
+                      icon: const Icon(Icons.done_all, size: 18),
+                      label: Text(
+                        'Acknowledge all $total',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
         ],
       ),
     );

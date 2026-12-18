@@ -1599,11 +1599,18 @@ class Board extends ChangeNotifier {
   /// At most this many alarms' pop-up windows are kept to bring up again.
   static const maxPopups = 200;
 
+  /// Whether alarms that escalate are announced again (App settings >
+  /// Notifications > Remind me about unacknowledged alarms). Off, they
+  /// are still counted and wait in the queue, but nothing sounds or
+  /// pops up.
+  bool remindWaiting = true;
+
   /// Announces an alarm that escalated again, as when it started: the
   /// alert sound (and the camera brought up, for those who chose that),
   /// its tile and a rule's pop-up window. Only for users who hear alarms
   /// like it, and not while they have it open.
   void _escalated(VmsEvent e, int id, int priority) {
+    if (!remindWaiting) return;
     final a = _alarms[id];
     if (isOpen(id) || (a != null && !a.waiting)) return;
     String text(String key) =>

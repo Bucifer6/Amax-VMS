@@ -105,7 +105,7 @@ void main() {
     ) async {
       final src = AutoAckSource(auto: {'input'});
       await pumpTab(tester, src);
-      await show(tester, find.text(heading));
+      await show(tester, find.textContaining('never wait in the queue'));
       expect(find.text(heading), findsOneWidget);
       expect(
         find.textContaining('never wait in the queue or escalate'),
@@ -141,6 +141,8 @@ void main() {
       final src = AutoAckSource(auto: {'forklift'});
       await pumpTab(tester, src);
       await show(tester, chip('forklift'));
+      await tester.ensureVisible(chip('forklift'));
+      await tester.pumpAndSettle();
       expect(tester.widget<FilterChip>(chip('forklift')).selected, isTrue);
       await tester.tap(chip('forklift'));
       await tester.pump();

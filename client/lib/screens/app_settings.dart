@@ -535,6 +535,16 @@ class _NotificationsTab extends StatelessWidget {
           value: appPrefs.alertSound,
           onChanged: appPrefs.setAlertSound,
         ),
+        SwitchListTile(
+          title: const Text('Remind me about unacknowledged alarms'),
+          subtitle: const Text(
+            'Sounds and shows "not acknowledged after ..." each time an '
+            'alarm nobody has acknowledged escalates. Off, they still wait '
+            'on the Alarms page. On this device only.',
+          ),
+          value: appPrefs.alarmReminders,
+          onChanged: appPrefs.setAlarmReminders,
+        ),
         if (onEventPrefs != null)
           ListTile(
             leading: const Icon(Icons.tune),

@@ -1236,6 +1236,8 @@ class _HomeShellState extends State<HomeShell> {
     _incidentSeen = widget.board.incidentsVersion;
     _chrome = _chromeOf(widget.board);
     widget.board.addListener(_onBoard);
+    widget.board.remindWaiting = appPrefs.alarmReminders;
+    appPrefs.addListener(_onAppPrefs);
     FocusManager.instance.addListener(_keepKeys);
     final health = widget.health;
     if (health != null && widget.user.canAcknowledge) {
@@ -1263,6 +1265,16 @@ class _HomeShellState extends State<HomeShell> {
       }
     }
     desktopNotices.onOpen = _openNotice;
+  }
+
+  /// App settings changed: whether alarms waiting too long are
+  /// announced again.
+  void _onAppPrefs() => widget.board.remindWaiting = appPrefs.alarmReminders;
+
+  /// Opens Alarms and asks to acknowledge every alarm waiting there.
+  void _acknowledgeAllWaiting() {
+    _alarms.acknowledgeAll();
+    _go(_Page.alarms);
   }
 
   /// Notes the page shown, for "Open at start: the page I was on". Tabs
@@ -1413,11 +1425,31 @@ class _HomeShellState extends State<HomeShell> {
       _showCamera(a.cameraId, text);
       return;
     }
+    // A reminder about an alarm left waiting: with many waiting, one
+    // button acknowledges them all rather than one at a time.
+    final many =
+        waited != null &&
+        widget.user.canAcknowledge &&
+        board.lifecycle != null &&
+        board.shownWaiting.length > 1;
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
-        content: Text(text),
+        content: many
+            ? Row(
+                children: [
+                  Expanded(child: Text(text)),
+                  TextButton(
+                    onPressed: () {
+                      messenger.hideCurrentSnackBar();
+                      _acknowledgeAllWaiting();
+                    },
+                    child: Text('Acknowledge all ${board.shownWaiting.length}'),
+                  ),
+                ],
+              )
+            : Text(text),
         duration: const Duration(seconds: 10),
         showCloseIcon: true,
         action: SnackBarAction(
@@ -1549,6 +1581,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     widget.board.removeListener(_onBoard);
+    appPrefs.removeListener(_onAppPrefs);
     FocusManager.instance.removeListener(_keepKeys);
     if (desktopNotices.onOpen == _openNotice) desktopNotices.onOpen = null;
     // Signed out, or the sign-in ended: the notices shown, which name
