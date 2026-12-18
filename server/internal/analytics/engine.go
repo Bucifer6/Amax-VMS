@@ -305,7 +305,7 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 		if e.Live != nil && (look || !objects.anyActive()) {
 			// While objects are in view but this picture was skipped, the
 			// last outlines stay until they expire.
-			e.Live.Put(cam.ID, liveBoxes(m, m.Active(), dets))
+			e.Live.Put(cam.ID, liveBoxes(dets))
 		}
 	}
 }

@@ -497,7 +497,7 @@ class TalkButton extends StatelessWidget {
 }
 
 /// Draws the analytics' outlines over the picture: people, vehicles and
-/// what moved, each labelled. Follows the app's setting and the camera's
+/// other analytics objects (never plain motion), each labelled. Follows the app's setting and the camera's
 /// own toggle.
 class BoxesOverlay extends StatefulWidget {
   const BoxesOverlay({

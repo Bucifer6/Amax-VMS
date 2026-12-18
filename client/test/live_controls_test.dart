@@ -282,4 +282,39 @@ void _boxesWhileHidden() {
     await tester.pumpWidget(const SizedBox());
     boxes.dispose();
   });
+
+  test('motion outlines from older servers are not shown', () {
+    final got = liveBoxesFromJson({
+      'cameras': {
+        '1': {
+          'boxes': [
+            {
+              'kind': 'motion',
+              'box': [0.1, 0.1, 0.5, 0.5],
+            },
+            {
+              'kind': 'person',
+              'score': 0.8,
+              'box': [0.2, 0.2, 0.3, 0.6],
+            },
+            {
+              'kind': 'forklift',
+              'score': 0.7,
+              'box': [0.5, 0.5, 0.9, 0.9],
+            },
+          ],
+        },
+        '2': {
+          'boxes': [
+            {
+              'kind': 'motion',
+              'box': [0, 0, 1, 1],
+            },
+          ],
+        },
+      },
+    });
+    expect(got[1]!.map((b) => b.kind), ['person', 'forklift']);
+    expect(got[2], isEmpty);
+  });
 }
