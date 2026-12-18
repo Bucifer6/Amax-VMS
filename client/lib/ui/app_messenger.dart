@@ -55,9 +55,41 @@ class AppMessengerState extends ScaffoldMessengerState {
     if (_quiet != null && !_quietGoing) hideCurrentSnackBar();
     return _track(
       super.showSnackBar(
-        snackBar,
+        _timed(snackBar),
         snackBarAnimationStyle: snackBarAnimationStyle,
       ),
+    );
+  }
+
+  /// A message with a button, such as Undo, would stay up until closed
+  /// (the framework's default for one with an action). Here it goes
+  /// after its time like any other, and every message has its close
+  /// button from the theme. With a screen reader's navigation on, it
+  /// still stays until closed, so there is time to reach the button.
+  SnackBar _timed(SnackBar s) {
+    if (!s.persist || s.action == null) return s;
+    if (MediaQuery.maybeAccessibleNavigationOf(context) ?? false) return s;
+    return SnackBar(
+      key: s.key,
+      content: s.content,
+      backgroundColor: s.backgroundColor,
+      elevation: s.elevation,
+      margin: s.margin,
+      padding: s.padding,
+      width: s.width,
+      shape: s.shape,
+      hitTestBehavior: s.hitTestBehavior,
+      behavior: s.behavior,
+      action: s.action,
+      actionOverflowThreshold: s.actionOverflowThreshold,
+      showCloseIcon: s.showCloseIcon,
+      closeIconColor: s.closeIconColor,
+      duration: s.duration,
+      persist: false,
+      animation: s.animation,
+      onVisible: s.onVisible,
+      dismissDirection: s.dismissDirection,
+      clipBehavior: s.clipBehavior,
     );
   }
 

@@ -573,7 +573,16 @@ void main() {
       expect(find.text('Live tiles'), findsOneWidget);
       await tester.tap(find.text('Fill the tile (crop the edges)'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Close').last);
+      await tester.tap(
+        find
+            .byElementPredicate(
+              (e) =>
+                  e.widget is Tooltip &&
+                  (e.widget as Tooltip).message == 'Close' &&
+                  e.findAncestorWidgetOfExactType<SnackBar>() == null,
+            )
+            .last,
+      );
       await tester.pumpAndSettle();
       expect(tileFit.value, isTrue);
       final prefs = await SharedPreferences.getInstance();

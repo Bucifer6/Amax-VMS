@@ -671,6 +671,8 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: radius),
+      // Every message can be closed by hand, not only by waiting.
+      showCloseIcon: true,
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(color: scheme.primary),
     floatingActionButtonTheme: FloatingActionButtonThemeData(
