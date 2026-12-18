@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'board_test.dart' show FakeSource;
 import 'search_test.dart' show FakeBookmarks;
+import 'shell_test.dart' show openPage;
 
 const operator = User(id: 3, username: 'sam', role: 'operator');
 
@@ -88,10 +89,7 @@ void main() {
     );
   }
 
-  Future<void> goTo(WidgetTester tester, String page) async {
-    await tester.tap(find.text(page).last);
-    await tester.pumpAndSettle();
-  }
+  Future<void> goTo(WidgetTester tester, String page) => openPage(tester, page);
 
   testWidgets('an alarm opens in the selected tile at its moment', (
     tester,

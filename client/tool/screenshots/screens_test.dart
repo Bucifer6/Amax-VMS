@@ -44,6 +44,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
 import '../../test/ptz_test.dart' show FakePtz;
+import '../../test/shell_test.dart' show openPage;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
 
 import 'package:amax_vms/screens/camera_clocks.dart';
@@ -1583,8 +1584,7 @@ void main() {
     );
     await _shot(tester, 'desktop-live-control-room');
     for (final page in ['Focus', 'Alarms']) {
-      await tester.tap(find.text(page).first);
-      await tester.pumpAndSettle();
+      await openPage(tester, page);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 300)),
       );
@@ -1753,8 +1753,7 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       for (final page in ['Focus', 'Alarms', 'Search', 'Doors', 'Maps']) {
-        await tester.tap(find.text(page).first);
-        await tester.pumpAndSettle();
+        await openPage(tester, page);
         if (page == 'Alarms') {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 300)),

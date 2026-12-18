@@ -9,6 +9,7 @@ import 'package:amax_vms/ui/command_palette.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:amax_vms/ui/widgets.dart';
 import 'package:flutter/services.dart';
+import 'package:amax_vms/ui/main_menu.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -132,9 +133,11 @@ void main() {
         actions: VmsActions(video: videoActions().video, addCamera: (_) {}),
       ),
     );
-    // Pages sit in the top bar; there is no side rail taking width.
+    // The pages are in the Menu; there is no side rail taking width, and
+    // the top bar names only the page open now.
     expect(find.byType(NavigationRail), findsNothing);
-    expect(find.text('Focus'), findsOneWidget);
+    expect(find.text('Focus'), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Menu'), findsOneWidget);
     expect(find.text('Add camera'), findsOneWidget);
     // The starter view shows camera 1 in a single tile, at best quality,
     // the whole picture.
@@ -364,8 +367,7 @@ void main() {
       ],
     );
     await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
-    await tester.tap(find.text('Focus'));
-    await tester.pumpAndSettle();
+    await openPage(tester, 'Focus');
     expect(find.bySemanticsLabel(RegExp('Front, Alarm')), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('Yard, Offline')), findsOneWidget);
     expect(find.text('Needs attention'), findsOneWidget);
@@ -393,8 +395,7 @@ void main() {
     setSize(tester, const Size(1400, 900));
     final (board, views, _) = await setUpBoard();
     await tester.pumpWidget(app(board, views, admin, actions: videoActions()));
-    await tester.tap(find.text('Focus'));
-    await tester.pumpAndSettle();
+    await openPage(tester, 'Focus');
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
     addTearDown(mouse.removePointer);
@@ -425,11 +426,9 @@ void main() {
     await tester.enterText(find.byType(TextField), 'Yard');
     await tester.pumpAndSettle();
     expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
-    await tester.tap(find.text('Focus'));
-    await tester.pumpAndSettle();
+    await openPage(tester, 'Focus');
     expect(find.text('Find a camera'), findsNothing, reason: 'hidden');
-    await tester.tap(find.text('Live'));
-    await tester.pumpAndSettle();
+    await openPage(tester, 'Live');
     expect(find.widgetWithText(TextField, 'Yard'), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'Front'), findsNothing);
     board.dispose();
@@ -504,8 +503,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Alarms').last);
-    await tester.pumpAndSettle();
+    await openPage(tester, 'Alarms');
     await tester.tap(find.text('Play recording'));
     expect(replay, 'cam1_hi@${started.hour}');
     await tester.tap(find.text('Acknowledge'));
@@ -816,6 +814,39 @@ Finder pageClose() => find
           e.findAncestorWidgetOfExactType<SnackBar>() == null,
     )
     .last;
+
+/// Opens [page] as a person would: from a phone's bottom bar when it is
+/// there, otherwise from the Menu, the one place the pages are listed.
+Future<void> openPage(WidgetTester tester, String page) async {
+  await tester.pumpAndSettle();
+  final bar = find.byType(NavigationBar);
+  final inBar = find.descendant(of: bar, matching: find.text(page));
+  if (inBar.evaluate().isNotEmpty) {
+    await tester.tap(inBar);
+    await tester.pumpAndSettle();
+    return;
+  }
+  if (bar.evaluate().isNotEmpty) {
+    await tester.tap(
+      find.descendant(of: bar, matching: find.byIcon(Icons.more_horiz)),
+    );
+  } else {
+    await tester.tap(
+      find.byTooltip('Menu').hitTestable().evaluate().isNotEmpty
+          ? find.byTooltip('Menu')
+          : find.widgetWithText(TextButton, 'Menu'),
+    );
+  }
+  await tester.pumpAndSettle();
+  final entry = find.descendant(
+    of: find.byType(MainMenuList),
+    matching: find.widgetWithText(ListTile, page),
+  );
+  await tester.ensureVisible(entry);
+  await tester.pumpAndSettle();
+  await tester.tap(entry);
+  await tester.pumpAndSettle();
+}
 
 Finder modeSwitch(String label) => find.descendant(
   of: find.byType(SegmentedButton<bool>),

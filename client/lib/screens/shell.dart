@@ -790,12 +790,19 @@ class _HomeShellState extends State<HomeShell> {
     final admin = user.isAdmin ? widget.admin : null;
     final waiting = _chrome.waiting;
     final onSearch = _current == _Page.search;
-    MenuEntry page(_Page p, {String detail = ''}) => MenuEntry(
+    MenuEntry page(
+      _Page p, {
+      String detail = '',
+      List<String> keys = const [],
+    }) => MenuEntry(
       group: MenuGroup.view,
       icon: p == _current ? p.selectedIcon : p.icon,
       label: p.title,
       detail: detail,
-      open: p == _current,
+      keys: keys,
+      // On Search, the kind of search open (Events, Bookmarks...) is the
+      // entry marked, not the page.
+      open: p == _current && p != _Page.search,
       run: () => _go(p),
     );
     MenuEntry search(
@@ -817,19 +824,14 @@ class _HomeShellState extends State<HomeShell> {
     );
     final pages = _pages;
     return [
-      for (final p in [
-        _Page.live,
-        _Page.focus,
-        _Page.alarms,
-        _Page.incidents,
-        _Page.maps,
-        _Page.doors,
-      ])
-        if (pages.contains(p))
-          page(
-            p,
-            detail: p == _Page.alarms && waiting > 0 ? '$waiting waiting' : '',
-          ),
+      // Every page, in the order of their Alt and digit keys, each with
+      // its key: the Menu is the one place the pages are listed.
+      for (final (i, p) in pages.indexed)
+        page(
+          p,
+          detail: p == _Page.alarms && waiting > 0 ? '$waiting waiting' : '',
+          keys: i < pageKeyCount ? [pageKey, '${i + 1}'] : const [],
+        ),
       if (mainFullScreen.value)
         MenuEntry(
           group: MenuGroup.view,
@@ -998,14 +1000,9 @@ class _HomeShellState extends State<HomeShell> {
     ];
   }
 
-  /// The drawer from the Menu button. The top bar already lists every
-  /// page, so the drawer leaves them out and keeps only what the bar
-  /// does not have: new windows, searches, exports, settings and help.
-  /// The phone's More sheet and the command palette keep the pages.
-  void _openMenu(BuildContext context) => showMainMenu(context, [
-    for (final e in _menu())
-      if (!(e.group == MenuGroup.view && e.command == null)) e,
-  ]);
+  /// The drawer from the Menu button: every page and function. The top
+  /// bar names only the page open now, so the pages are listed here once.
+  void _openMenu(BuildContext context) => showMainMenu(context, _menu());
 
   /// Everything the command palette offers, by group, for this user and
   /// what is on screen. Cameras and alarms are only those the board holds,
@@ -1769,7 +1766,7 @@ class _HomeShellState extends State<HomeShell> {
                 titleSpacing: 0,
                 automaticallyImplyLeading: false,
                 // The main menu, left of the logo: every page and function
-                // in one place. Where the bar is short of room, Menu loses
+                // in one place, and the only place the pages are listed. Where the bar is short of room, Menu loses
                 // its word, then the logo goes. Large text alone does not
                 // drop the word: the bar's title caps its text at about
                 // 134%, so the word still fits.
@@ -1803,17 +1800,15 @@ class _HomeShellState extends State<HomeShell> {
                             scrollDirection: Axis.horizontal,
                             child: Row(
                               children: [
-                                for (final p in pages)
-                                  _TopTab(
-                                    key: _tabKeys.putIfAbsent(p, GlobalKey.new),
-                                    label: p.title,
-                                    icon: _icon(p, p == _current, badge),
-                                    selected: p == _current,
-                                    compact: !wide,
-                                    onTap: () => _go(p),
+                                // The pages live only in the Menu; the bar
+                                // names the one open now.
+                                if (!_current.closes)
+                                  _PageName(
+                                    label: _current.title,
+                                    icon: _icon(_current, true, badge),
                                   ),
                                 // System health, Reports and Server
-                                // settings, after the fixed pages, each
+                                // settings, opened from the Menu, each
                                 // with its X.
                                 for (final t in tabs)
                                   _TopTab(
@@ -2467,6 +2462,44 @@ class _HomeShellState extends State<HomeShell> {
       return;
     }
     open(context, camera, stream, at: at.subtract(const Duration(seconds: 5)));
+  }
+}
+
+/// The name of the page open now, in the top bar: a heading, not a
+/// link, since the pages are listed only in the Menu.
+class _PageName extends StatelessWidget {
+  const _PageName({required this.label, required this.icon});
+
+  final String label;
+  final Widget icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.onSurface;
+    return Semantics(
+      header: true,
+      child: Container(
+        height: 52,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            IconTheme.merge(
+              data: IconThemeData(color: color, size: 20),
+              child: icon,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: color,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

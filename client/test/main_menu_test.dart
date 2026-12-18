@@ -160,15 +160,7 @@ String? openNow(WidgetTester tester) {
   return (tile.title! as Text).data;
 }
 
-/// Opens [label] from its tab in the top bar, where the pages live.
-Future<void> goTo(WidgetTester tester, String label) async {
-  await tester.tap(
-    find.descendant(of: find.byType(AppBar), matching: find.text(label)),
-  );
-  await tester.pumpAndSettle();
-}
-
-const pageNames = ['Live', 'Focus', 'Alarms', 'Incidents', 'Maps', 'Doors'];
+const pageNames = ['Live', 'Focus', 'Alarms', 'Incidents', 'Search'];
 
 Future<void> back(WidgetTester tester) async {
   await tester.pageBack();
@@ -204,12 +196,17 @@ void main() {
           reason: g,
         );
       }
-      // The pages are in the top bar, so the drawer does not list them
-      // again.
+      // The pages are listed here and only here: the top bar names
+      // the one open now.
       for (final p in pageNames) {
-        expect(entry(p), findsNothing, reason: p);
+        expect(entry(p), findsOneWidget, reason: p);
+        expect(
+          find.descendant(of: find.byType(AppBar), matching: find.text(p)),
+          p == 'Live' ? findsOneWidget : findsNothing,
+          reason: p,
+        );
       }
-      expect(openNow(tester), isNull);
+      expect(openNow(tester), 'Live');
 
       await press(tester, LogicalKeyboardKey.escape);
       expect(drawer, findsNothing);
@@ -233,14 +230,12 @@ void main() {
       tester,
     ) async {
       final board = await pumpApp(tester);
-      await goTo(tester, 'Focus');
+      await pick(tester, 'Focus');
       expect(find.byType(FocusPage), findsOneWidget);
-      // A page open from the top bar is not marked in the drawer: the
-      // drawer has no pages.
       await openMenu(tester);
-      expect(openNow(tester), isNull);
+      expect(openNow(tester), 'Focus');
       await press(tester, LogicalKeyboardKey.escape);
-      await goTo(tester, 'Live');
+      await pick(tester, 'Live');
 
       await pick(tester, 'Open view in new window');
       expect(opened, ['new window']);
@@ -305,25 +300,18 @@ void main() {
       bool alarmsChip() => tester
           .widget<FilterChip>(find.widgetWithText(FilterChip, 'Alarms'))
           .selected;
-      final searchTab = find.descendant(
-        of: find.byType(AppBar),
-        matching: find.text('Search'),
-      );
-
-      // The top tab, before the menu has asked for anything: events with
+      // The Search page entry, before the menu has asked for anything: events with
       // alarms, as always.
-      await tester.tap(searchTab);
-      await tester.pumpAndSettle();
+      await pick(tester, 'Search');
       expect(mode(), SearchMode.events);
       expect(alarmsChip(), isTrue);
 
-      // From the top tab, after the menu asked for bookmarks.
+      // From the Search page entry, after the menu asked for bookmarks.
       await pick(tester, 'Bookmarks');
       expect(alarmsChip(), isFalse);
-      await goTo(tester, 'Live');
-      await tester.tap(searchTab);
-      await tester.pumpAndSettle();
-      expect(alarmsChip(), isFalse, reason: 'top tab');
+      await pick(tester, 'Live');
+      await pick(tester, 'Search');
+      expect(alarmsChip(), isFalse, reason: 'Search page entry');
       await openMenu(tester);
       expect(openNow(tester), 'Bookmarks');
       await press(tester, LogicalKeyboardKey.escape);
@@ -331,13 +319,13 @@ void main() {
       // From Alt and its number.
       await pick(tester, 'People and vehicles');
       expect(mode(), SearchMode.objects);
-      await goTo(tester, 'Live');
+      await pick(tester, 'Live');
       await press(tester, LogicalKeyboardKey.digit5, alt: true);
       await tester.pumpAndSettle();
       expect(mode(), SearchMode.objects, reason: 'Alt+5');
 
       // From the palette's Go to Search.
-      await goTo(tester, 'Live');
+      await pick(tester, 'Live');
       await press(tester, LogicalKeyboardKey.keyK, control: true);
       await tester.enterText(paletteBox(), 'Go to Search');
       await tester.pumpAndSettle();

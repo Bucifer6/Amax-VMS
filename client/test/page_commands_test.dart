@@ -16,6 +16,7 @@ import 'package:amax_vms/ui/command_palette.dart';
 import 'package:amax_vms/ui/keyboard.dart';
 import 'package:amax_vms/ui/theme.dart';
 import 'package:flutter/services.dart';
+import 'package:amax_vms/ui/main_menu.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -142,7 +143,7 @@ void main() {
     board.dispose();
   });
 
-  testWidgets('Alt and a digit follow the page bar, and the sheet lists '
+  testWidgets('Alt and a digit follow the menu\'s pages, and the sheet lists '
       'each with its key', (tester) async {
     final (_, board, _) = await incidents.pumpApp(tester, doorsAndMaps: true);
     const order = [
@@ -155,12 +156,33 @@ void main() {
       'Maps',
     ];
     expect(order, hasLength(pageKeyCount), reason: 'every page has a key');
-    final bar = find.byType(AppBar).first;
-    final x = [
+    // The Menu lists the pages in the order of their keys, each with it.
+    await tester.tap(find.widgetWithText(TextButton, 'Menu'));
+    await tester.pumpAndSettle();
+    final list = find.byType(MainMenuList);
+    final y = [
       for (final t in order)
-        tester.getTopLeft(find.descendant(of: bar, matching: find.text(t))).dx,
+        tester
+            .getTopLeft(
+              find.descendant(
+                of: list,
+                matching: find.widgetWithText(ListTile, t),
+              ),
+            )
+            .dy,
     ];
-    expect(x, orderedEquals([...x]..sort()), reason: 'the bar\'s order');
+    expect(y, orderedEquals([...y]..sort()), reason: 'the menu\'s order');
+    // Live, open now, is marked so instead.
+    for (final (i, t) in order.indexed.skip(1)) {
+      final hint = find.descendant(
+        of: find.widgetWithText(ListTile, t),
+        matching: find.byType(KeyHint),
+      );
+      expect(tester.widget<KeyHint>(hint).keys, [
+        [pageKey, '${i + 1}'],
+      ], reason: '$t shows Alt ${i + 1}');
+    }
+    await press(tester, LogicalKeyboardKey.escape);
 
     const pages = [
       null,

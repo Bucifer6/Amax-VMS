@@ -23,7 +23,7 @@ import 'incidents_test.dart' show incidentEv, incidentJson;
 import 'keyboard_test.dart' show paletteBox, press;
 import 'maps_test.dart' show FakeMaps;
 import 'search_test.dart' show FakeBookmarks, FakeObjects;
-import 'shell_test.dart' show setSize, videoActions;
+import 'shell_test.dart' show openPage, setSize, videoActions;
 
 const sam = User(id: 2, username: 'sam', role: 'operator');
 const viewer = User(id: 4, username: 'vic', role: 'viewer');
@@ -432,11 +432,6 @@ Future<(AppSource, Board, FakeIncidents)> pumpApp(
   );
   await tester.pumpAndSettle();
   return (src, board, incidents);
-}
-
-Future<void> openPage(WidgetTester tester, String page) async {
-  await tester.tap(find.text(page).last);
-  await tester.pumpAndSettle();
 }
 
 /// A button in a dialog, by its words.
@@ -1251,11 +1246,15 @@ void main() {
   group('in the app', () {
     testWidgets('Incidents sits between Alarms and Search', (tester) async {
       await pumpApp(tester);
-      final x = [
+      // In the Menu, the one place the pages are listed.
+      await tester.tap(find.widgetWithText(TextButton, 'Menu'));
+      await tester.pumpAndSettle();
+      final y = [
         for (final t in ['Alarms', 'Incidents', 'Search'])
-          tester.getTopLeft(find.text(t).last).dx,
+          tester.getTopLeft(find.widgetWithText(ListTile, t).first).dy,
       ];
-      expect(x, orderedEquals([...x]..sort()));
+      expect(y, orderedEquals([...y]..sort()));
+      await press(tester, LogicalKeyboardKey.escape);
       await openPage(tester, 'Incidents');
       expect(find.text('#12 Break-in at the yard'), findsOneWidget);
 

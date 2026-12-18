@@ -26,9 +26,9 @@ import 'health_test.dart'
         loadedBoard,
         noBackup,
         panelSilent;
-import 'incidents_page_test.dart' show openPage, pumpApp;
+import 'incidents_page_test.dart' show pumpApp;
 import 'reports_test.dart' show FakeReports, cams, now;
-import 'shell_test.dart' show setSize;
+import 'shell_test.dart' show openPage, setSize;
 
 /// WCAG 2.2's smallest target for a mouse.
 const pointerTarget = MinimumTapTargetGuideline(
@@ -55,18 +55,7 @@ Future<void> pumpPage(
   );
   addTearDown(board.dispose);
   if (page == 'Live') return;
-  // On a phone a page that doesn't fit in the bottom bar is under More,
-  // the main menu.
-  if (find.text(page).evaluate().isEmpty) {
-    await tester.tap(find.text('More'));
-    await tester.pumpAndSettle();
-    final entry = find.widgetWithText(ListTile, page);
-    await tester.ensureVisible(entry);
-    await tester.pumpAndSettle();
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
-    return;
-  }
+  // From the bottom bar, or the main menu (More on a phone).
   await openPage(tester, page);
 }
 

@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'board_test.dart' show FakeSource, alarmEv;
-import 'shell_test.dart' show app, setSize, videoActions;
+import 'shell_test.dart' show app, openPage, setSize, videoActions;
 
 class _Response extends FakeSource implements AlarmResponseSource {
   final claims = <(int, bool)>[];
@@ -136,7 +136,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Alarms').last);
+    await openPage(tester, 'Alarms');
     await tester.pumpAndSettle();
 
     expect(find.text('RESPONSE PLAN'), findsOneWidget);
@@ -187,7 +187,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Alarms').last);
+    await openPage(tester, 'Alarms');
     await tester.pumpAndSettle();
     return board.source as _Response;
   }
@@ -266,7 +266,7 @@ void main() {
     expect(find.textContaining('not acknowledged after'), findsNothing);
 
     // Back on Live, the next one is announced.
-    await tester.tap(find.text('Live').first);
+    await openPage(tester, 'Live');
     await tester.pumpAndSettle();
     expect(board.isOpen(7), isFalse);
     board.apply(escalated(2));
@@ -283,7 +283,7 @@ void main() {
   ) async {
     final board = Board(_Response()..alarmList = oneAlarm());
     await pumpAlarms(tester, board);
-    await tester.tap(find.text('Live').first);
+    await openPage(tester, 'Live');
     await tester.pumpAndSettle();
     board.remindWaiting = false;
     final seen = board.alertVersion;
@@ -316,7 +316,7 @@ void main() {
     await tester.tap(find.text('Load older alarms'));
     await tester.pump();
     expect(find.text('Loading...'), findsOneWidget);
-    await tester.tap(find.text('Live').first);
+    await openPage(tester, 'Live');
     await tester.pumpAndSettle();
     src.olderGate!.complete();
     await tester.pumpAndSettle();
