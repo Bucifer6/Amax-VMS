@@ -286,9 +286,13 @@ type countingDetector struct {
 	n  int
 }
 
-func (c *countingDetector) Detect(context.Context, image.Image) ([]Detection, error) {
+// Detect counts the whole pictures looked at, not closer looks at part
+// of one.
+func (c *countingDetector) Detect(_ context.Context, img image.Image) ([]Detection, error) {
 	c.mu.Lock()
-	c.n++
+	if img.Bounds().Dx() == 640 {
+		c.n++
+	}
 	c.mu.Unlock()
 	return nil, nil
 }

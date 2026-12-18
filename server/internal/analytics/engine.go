@@ -279,6 +279,11 @@ func (e *Engine) watch(ctx context.Context, cam store.Camera) {
 			// finds; each keeps what is sure enough for it.
 			var changes []change
 			var forRules []Detection
+			objects.focus = nil
+			if m.Moving() {
+				box := m.Box
+				objects.focus = &box
+			}
 			changes, dets, forRules = objects.feed(ctx, img, e.Log, cam.ID)
 			if len(dets) == 0 {
 				empty++
@@ -318,18 +323,40 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// analysisWidth is the narrowest picture the analytics like to look at:
+// in a smaller one, people far from the camera are too few pixels for
+// the detector to know them, even with a closer look.
+const analysisWidth = 960
+
+// analysisProfile is the video profile whose snapshots the analytics
+// look at: the smallest at least analysisWidth wide, so pictures stay
+// quick to fetch and decode, else the largest there is.
+func analysisProfile(streams []store.Stream) store.Stream {
+	best := streams[0]
+	for _, s := range streams[1:] {
+		switch {
+		case s.Width == 0:
+		case best.Width == 0:
+			best = s
+		case best.Width < analysisWidth:
+			// Too small: any wider one is better.
+			if s.Width > best.Width {
+				best = s
+			}
+		case s.Width >= analysisWidth && s.Width < best.Width:
+			best = s
+		}
+	}
+	return best
+}
+
 // ONVIFFrames takes pictures with the camera's ONVIF snapshot address,
-// from its smallest video profile.
+// from the video profile analysisProfile picks.
 func ONVIFFrames(ctx context.Context, cam store.Camera) (Grab, error) {
 	if len(cam.Streams) == 0 {
 		return nil, errors.New("camera has no video profiles")
 	}
-	profile := cam.Streams[0]
-	for _, s := range cam.Streams {
-		if s.Width > 0 && (profile.Width == 0 || s.Width < profile.Width) {
-			profile = s
-		}
-	}
+	profile := analysisProfile(cam.Streams)
 	c := onvif.NewClient(cam.DeviceURL, cam.Username, cam.Password).Pin(cam.TLSFingerprint)
 	if err := c.Connect(ctx); err != nil {
 		return nil, err

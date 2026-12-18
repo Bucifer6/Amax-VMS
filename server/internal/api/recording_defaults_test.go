@@ -64,3 +64,37 @@ func TestNewCameraRecordsOnMotion(t *testing.T) {
 		t.Errorf("unknown camera: %d", res.StatusCode)
 	}
 }
+
+// A camera whose own analytics left people and vehicles off only ever
+// outlined motion; the defaults turn looking for them on, when the
+// server can.
+func TestRecordingDefaultsLookForPeopleAndVehicles(t *testing.T) {
+	for _, can := range []bool{true, false} {
+		api := newCameraAPI(t)
+		api.ObjectDetection = can
+		ts := httptest.NewTLSServer(api.Handler())
+		t.Cleanup(ts.Close)
+		if res, body := do(t, ts, "POST", "/api/v1/cameras", map[string]string{"address": "10.0.0.5", "username": "admin", "password": "right"}); res.StatusCode != http.StatusCreated {
+			t.Fatalf("add: %d %s", res.StatusCode, body)
+		}
+		if res, body := do(t, ts, "PATCH", "/api/v1/cameras/1", map[string]any{"analytics": map[string]any{"motion": false, "objects": false, "sensitivity": 5, "zones": []any{}}}); res.StatusCode != http.StatusOK {
+			t.Fatalf("patch: %d %s", res.StatusCode, body)
+		}
+		if res, body := do(t, ts, "POST", "/api/v1/cameras/recording-defaults", nil); res.StatusCode != http.StatusOK {
+			t.Fatalf("defaults: %d %s", res.StatusCode, body)
+		}
+		_, body := do(t, ts, "GET", "/api/v1/cameras/1", nil)
+		var got struct {
+			Analytics *struct {
+				Motion  bool `json:"motion"`
+				Objects bool `json:"objects"`
+			} `json:"analytics"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Analytics == nil || !got.Analytics.Motion || got.Analytics.Objects != can {
+			t.Errorf("server can detect %v: %s", can, body)
+		}
+	}
+}

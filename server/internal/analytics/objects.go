@@ -33,6 +33,9 @@ type objects struct {
 	// store.Analytics.Floor. rulesFloor is the lowest the camera's rules
 	// ask for; see RulesFloor.
 	floor, rulesFloor float64
+	// focus, when set, is where something moves in the next picture fed,
+	// for a closer look there; see detectCloser.
+	focus *[4]float64
 }
 
 type change struct {
@@ -78,7 +81,7 @@ func (o *objects) inZones(box [4]float64) bool {
 // everything sure enough for any of its rules (each rule then keeps what
 // is sure enough for it).
 func (o *objects) feed(ctx context.Context, img image.Image, log *slog.Logger, cam int64) ([]change, []Detection, []Detection) {
-	found, err := o.det.Detect(ctx, img)
+	found, err := detectCloser(ctx, o.det, img, o.focus)
 	if err != nil {
 		if !o.failed {
 			log.Warn("analytics: object detection failed", "camera", cam, "err", err)

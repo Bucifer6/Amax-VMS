@@ -859,8 +859,8 @@ In the API these are the camera's `analytics` object (`PATCH
   0.20.0 ignore the three fields and use `seconds` and `count` only for
   loitering, left objects and crowds.
 
-The server takes a still picture from the camera's smallest profile about
-once a second (`-analytics-interval`), using the camera's ONVIF snapshot
+The server takes a still picture from the camera's smallest profile at
+least 960 pixels wide (else its largest) about once a second (`-analytics-interval`), using the camera's ONVIF snapshot
 address, and compares it with a slowly learned background on a coarse
 grid. Changes across most of the picture at once (lights, the IR filter
 switching) are ignored. Motion it finds is an ordinary `motion` alarm with
@@ -874,8 +874,13 @@ checks moving things with a built-in YOLOX-nano detector (Apache 2.0, see
 motion, and a person or vehicle standing in a zone is a `person` or
 `vehicle` alarm with source `server`. **Detection sensitivity** (1 to 10,
 `detect_sensitivity`) sets how sure it must be: higher finds more people
-and vehicles, and more false events. Turn it off with
-`-detect-objects=false`.
+and vehicles, and more false events. While something moves in a small
+part of the picture, the detector also looks at a square around it at
+full size, so people far from the camera are found too. If ONNX Runtime
+loads but then keeps failing to run the model, the built-in engine takes
+over and the server log says so. Turn it off with
+`-detect-objects=false`. **Record all on motion** on the Recording
+schedules page also turns this on for the cameras it changes.
 
 ### What runs the AI
 

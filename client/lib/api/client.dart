@@ -815,7 +815,8 @@ abstract interface class SetupSource {
 
   /// Puts cameras (all when [cameras] is empty) on the recording
   /// defaults: record on motion, main stream only, the server's motion
-  /// detection on. Returns the cameras changed.
+  /// detection on, and looking for people and vehicles when the server
+  /// can. Returns the cameras changed.
   Future<List<int>> applyRecordingDefaults({
     List<int> cameras = const [],
     String confirmPassword = '',

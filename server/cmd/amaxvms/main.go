@@ -265,6 +265,9 @@ func serve(ctx context.Context, args []string) error {
 		if det, err := detect.NewYOLOX(ai.Runtime); err != nil {
 			log.Warn("object detection is off: cannot load the model", "err", err)
 		} else {
+			det.OnFallback = func(err error) {
+				log.Warn("ONNX Runtime keeps failing to look for people and vehicles; the built-in engine does it from now on", "err", err)
+			}
 			// The site's own trained model, once installed, runs beside it.
 			site = &detect.Site{Base: det, Dir: filepath.Join(cfg.DataDir, "models", "detector"), Runtime: ai.Runtime}
 			if err := site.Load(); err != nil {

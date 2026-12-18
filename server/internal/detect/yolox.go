@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Bucifer6/amax-vms/server/internal/analytics"
 	"github.com/Bucifer6/amax-vms/server/internal/ort"
@@ -57,10 +58,24 @@ type YOLOX struct {
 	// "built-in".
 	Engine string
 
-	m    *model       // the built-in interpreter, when ses is nil
-	ses  *ort.Session // ONNX Runtime, much faster, when available
-	mu   sync.Mutex   // the built-in interpreter's runs take turns
+	// OnFallback, when set, hears that ONNX Runtime kept failing to run
+	// the model, and the built-in interpreter took over.
+	OnFallback func(err error)
+
+	m    *model                                   // the built-in interpreter, when ses is nil
+	ses  func([]ort.Tensor) ([]ort.Tensor, error) // ONNX Runtime's Run, much faster, when available
+	mu   sync.Mutex                               // the built-in interpreter's runs take turns
 	slot chan struct{}
+
+	// onnx is the model, kept so the built-in interpreter can take over
+	// from ONNX Runtime. A session can load and then fail every run, as
+	// some graphics drivers do; detection would quietly stop, leaving
+	// only motion outlined.
+	onnx      []byte
+	ortFails  atomic.Int32
+	ortBroken atomic.Bool
+	takeOver  sync.Once
+	takeErr   error
 
 	// names are the model's classes; report the ones Detect returns,
 	// and kindOf the person or vehicle kind of each. custom marks a site
@@ -111,7 +126,7 @@ func load(rt *ort.Runtime, onnx []byte) (*YOLOX, error) {
 		if err == nil {
 			// Each run uses several threads; two at once keeps the CPU busy
 			// without cameras queueing behind one another.
-			return &YOLOX{ses: s, Engine: "onnxruntime " + rt.Version + " (" + rt.Device + ")", slot: make(chan struct{}, 2)}, nil
+			return &YOLOX{ses: s.Run, onnx: onnx, Engine: "onnxruntime " + rt.Version + " (" + rt.Device + ")", slot: make(chan struct{}, 2)}, nil
 		}
 		// Fall back to the built-in interpreter, saying why.
 		y, berr := load(nil, onnx)
@@ -135,9 +150,13 @@ func load(rt *ort.Runtime, onnx []byte) (*YOLOX, error) {
 	return &YOLOX{m: m, Engine: "built-in"}, nil
 }
 
+// ortFailsBeforeTakeOver is how many ONNX Runtime runs in a row may fail
+// before the built-in interpreter takes over for good.
+const ortFailsBeforeTakeOver = 3
+
 // run runs the model on a 1x3x416x416 input.
 func (y *YOLOX) run(ctx context.Context, in *tensor) (*tensor, error) {
-	if y.ses == nil {
+	if y.ses == nil || y.ortBroken.Load() {
 		y.mu.Lock()
 		out, err := y.m.run(in)
 		y.mu.Unlock()
@@ -156,15 +175,42 @@ func (y *YOLOX) run(ctx context.Context, in *tensor) (*tensor, error) {
 		return nil, ctx.Err()
 	}
 	defer func() { <-y.slot }()
-	out, err := y.ses.Run([]ort.Tensor{{Shape: []int64{1, 3, inputSize, inputSize}, F: in.f}})
+	out, err := y.ses([]ort.Tensor{{Shape: []int64{1, 3, inputSize, inputSize}, F: in.f}})
 	if err != nil {
-		return nil, err
+		if y.ortFails.Add(1) < ortFailsBeforeTakeOver || y.onnx == nil {
+			return nil, err
+		}
+		if terr := y.takeOverFromORT(err); terr != nil {
+			return nil, fmt.Errorf("%w (and the built-in engine: %v)", err, terr)
+		}
+		return y.run(ctx, in)
 	}
+	y.ortFails.Store(0)
 	shape := make([]int, len(out[0].Shape))
 	for i, d := range out[0].Shape {
 		shape[i] = int(d)
 	}
 	return &tensor{shape: shape, f: out[0].F}, nil
+}
+
+// takeOverFromORT has the built-in interpreter run the model from now on,
+// as ONNX Runtime keeps failing with err.
+func (y *YOLOX) takeOverFromORT(err error) error {
+	y.takeOver.Do(func() {
+		m, perr := parseModel(y.onnx)
+		if perr != nil {
+			y.takeErr = perr
+			return
+		}
+		y.mu.Lock()
+		y.m = m
+		y.mu.Unlock()
+		y.ortBroken.Store(true)
+		if y.OnFallback != nil {
+			y.OnFallback(err)
+		}
+	})
+	return y.takeErr
 }
 
 // Detect implements analytics.Detector.
