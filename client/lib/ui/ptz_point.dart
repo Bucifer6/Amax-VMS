@@ -25,7 +25,11 @@ class PtzVideo extends StatefulWidget {
     this.compact = false,
     this.cover = false,
     this.turn = 0,
+    this.zoomKey,
   });
+
+  /// Keeps the digital zoom by this key (see [ZoomableVideo.memoryKey]).
+  final Object? zoomKey;
 
   /// True when the video fills the space and crops the picture, as tiles
   /// do; false when the whole picture fits inside it.
@@ -186,6 +190,7 @@ class _PtzVideoState extends State<PtzVideo> {
       fit: StackFit.expand,
       children: [
         ZoomableVideo(
+          memoryKey: widget.zoomKey,
           compact: widget.compact,
           pan: !point,
           // Pointing happens inside the zoomed picture, so a click lands on

@@ -31,7 +31,12 @@ class LiveCameraVideo extends StatefulWidget {
     this.cover = false,
     this.onReplay,
     this.soundMark = false,
+    this.zoomKey,
   });
+
+  /// Keeps the picture's digital zoom by this key, such as the tile's
+  /// place in a view, so it is still zoomed after another page.
+  final Object? zoomKey;
 
   /// Plays the last 30 seconds; null hides the button.
   final VoidCallback? onReplay;
@@ -124,6 +129,7 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
           compact: widget.compact,
           cover: widget.cover,
           turn: turn,
+          zoomKey: widget.zoomKey,
           child: boxSource == null
               ? widget.video
               : Stack(
