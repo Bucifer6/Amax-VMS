@@ -13,7 +13,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'alarm_lifecycle_test.dart' show LifecycleSource;
 import 'alarm_queue_test.dart' show card, mixedQueue, op;
-import 'shell_test.dart' show admin, app, setSize, setUpBoard, videoActions;
+import 'shell_test.dart'
+    show admin, app, openPage, setSize, setUpBoard, videoActions;
 
 const guard = User(id: 2, username: 'guard', role: 'viewer');
 
@@ -478,7 +479,7 @@ void main() {
       // Page keys wait while typing, as every key but Esc and Ctrl+K does.
       await press(tester, LogicalKeyboardKey.digit3, alt: true);
       expect(find.byType(AlarmsPage), findsNothing);
-      await tester.tap(find.text('Alarms').last);
+      await openPage(tester, 'Alarms');
       await tester.pumpAndSettle();
       expect(find.byType(AlarmsPage), findsOneWidget);
       expect(typing(), isFalse, reason: 'the hidden search let go');

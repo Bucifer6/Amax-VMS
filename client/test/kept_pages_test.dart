@@ -28,7 +28,7 @@ import 'incidents_page_test.dart' as incidents;
 import 'keyboard_test.dart' show paletteBox, press;
 import 'reports_test.dart' show FakeReports;
 import 'search_test.dart' show FakeBookmarks;
-import 'shell_test.dart' show setSize;
+import 'shell_test.dart' show openPage, setSize;
 import 'streaming_test.dart' show FakeStreaming;
 
 final _now = DateTime.now();
@@ -88,8 +88,8 @@ Future<Board> pumpApp(
   return board;
 }
 
-/// A page in the top bar, by its name: in the bar's scrolling row, not
-/// the title of the page under it.
+/// A tab in the top bar, by its name: one of the pages that close
+/// (System health, Reports, Server settings) or the page open now.
 Finder tab(String name) => find.descendant(
   of: find.descendant(
     of: find.byType(AppBar),
@@ -98,7 +98,9 @@ Finder tab(String name) => find.descendant(
   matching: find.text(name),
 );
 
+/// Opens [name]: its tab when it has one, otherwise from the Menu.
 Future<void> go(WidgetTester tester, String name) async {
+  if (tab(name).evaluate().isEmpty) return openPage(tester, name);
   await tester.ensureVisible(tab(name));
   await tester.tap(tab(name));
   await tester.pumpAndSettle();
@@ -323,14 +325,14 @@ void main() {
 
   group('tabs that close', () {
     testWidgets('System health, Reports and Server settings open as tabs '
-        'after the fixed pages, each with an X', (tester) async {
+        'in the top bar, each with an X', (tester) async {
       final board = await pumpApp(tester);
       await run(tester, 'Open system health');
       await run(tester, 'Open reports');
       await run(tester, 'Open server settings');
       expect(find.byType(SettingsPage), findsOneWidget);
 
-      var left = tester.getRect(tab('Search')).right;
+      var left = 0.0;
       for (final name in ['System health', 'Reports', 'Server settings']) {
         final r = tester.getRect(tab(name));
         expect(r.left, greaterThanOrEqualTo(left), reason: name);

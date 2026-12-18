@@ -15,7 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'alarm_lifecycle_test.dart'
     show LifecycleSource, standardOutcomes, waitingAlarm;
 import 'board_test.dart' show PagedSource, alarmEv;
-import 'shell_test.dart' show app, setSize, videoActions;
+import 'shell_test.dart' show app, openPage, setSize, videoActions;
 
 const op = User(id: 3, username: 'op', role: 'operator');
 
@@ -49,7 +49,7 @@ Future<(LifecycleSource, Board)> pumpQueue(
     app(board, Views.starter([1]), user, actions: videoActions()),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.text('Alarms').last);
+  await openPage(tester, 'Alarms');
   await tester.pumpAndSettle();
   return (src, board);
 }
@@ -150,7 +150,7 @@ void main() {
         app(board, Views.starter([1]), op, actions: videoActions()),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Alarms').last);
+      await openPage(tester, 'Alarms');
       await tester.pumpAndSettle();
       await tester.tap(find.text('History'));
       await tester.pumpAndSettle();
@@ -236,7 +236,7 @@ void main() {
       app(board, Views.starter([1]), op, actions: videoActions()),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Alarms').last);
+    await openPage(tester, 'Alarms');
     await tester.pumpAndSettle();
     await tester.tap(find.text('History'));
     await tester.pumpAndSettle();
@@ -304,7 +304,7 @@ void main() {
       app(board, Views.starter([1]), op, actions: videoActions()),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Alarms').last);
+    await openPage(tester, 'Alarms');
     await tester.pumpAndSettle();
     await tester.tap(find.text('History'));
     await tester.pumpAndSettle();
@@ -436,7 +436,7 @@ void main() {
     tester,
   ) async {
     final (src, board) = await pumpQueue(tester);
-    await tester.tap(find.text('Live').first);
+    await openPage(tester, 'Live');
     await tester.pumpAndSettle();
     final tamper = board.unacknowledged.firstWhere((a) => a.kind == 'tamper');
     board.apply(

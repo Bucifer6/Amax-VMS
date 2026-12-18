@@ -27,6 +27,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'board_test.dart' show alarmEv;
 import 'shell_test.dart'
     show admin, hoverOver, setSize, setUpBoard, videoActions, viewer;
+import 'shell_test.dart' show openPage;
 
 /// Desktop notifications kept for the test to read.
 class FakeNotices implements DesktopNotices {
@@ -446,7 +447,7 @@ void main() {
       addTearDown(board.dispose);
       await tester.pumpWidget(shell(views, board, remembersPage: true));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Alarms').first);
+      await openPage(tester, 'Alarms');
       await tester.pumpAndSettle();
       final p = await SharedPreferences.getInstance();
       expect(p.getString('app.last_page'), 'alarms');
