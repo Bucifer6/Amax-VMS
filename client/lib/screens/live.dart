@@ -2216,6 +2216,14 @@ class _Cell extends StatelessWidget {
                     compact: true,
                     cover: fill,
                     soundMark: true,
+                    // The same camera can be on two tiles, each zoomed
+                    // its own way, so the zoom is kept by the tile.
+                    zoomKey: (
+                      'live',
+                      views.current.name,
+                      index,
+                      tile.camera.id,
+                    ),
                     onReplay: onReplay == null
                         ? null
                         : () => onReplay!(tile.camera.id),
