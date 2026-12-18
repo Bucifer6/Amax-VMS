@@ -1852,7 +1852,10 @@ class _BackupTabState extends State<BackupTab> {
         path = (await getSaveLocation(
           suggestedName: name,
           acceptedTypeGroups: const [
-            XTypeGroup(label: 'Amax VMS backup', extensions: ['amaxbackup']),
+            XTypeGroup(
+              label: '${AppBrand.name} backup',
+              extensions: ['amaxbackup'],
+            ),
           ],
         ))?.path;
       }
@@ -1871,7 +1874,10 @@ class _BackupTabState extends State<BackupTab> {
   Future<void> _restore() async {
     final file = await openFile(
       acceptedTypeGroups: const [
-        XTypeGroup(label: 'Amax VMS backup', extensions: ['amaxbackup']),
+        XTypeGroup(
+          label: '${AppBrand.name} backup',
+          extensions: ['amaxbackup'],
+        ),
       ],
     );
     if (file == null || !mounted) return;
@@ -1940,7 +1946,7 @@ class _BackupTabState extends State<BackupTab> {
               'From ${m.host.isEmpty ? 'the server' : m.host}, '
               '${m.created.toString().substring(0, 16)}: ${m.cameras} cameras, '
               '${m.users} users, ${m.rules} rules.\n\n'
-              '${r.restarting ? 'The server is restarting now. Sign in again in a minute.' : 'Restart the Amax VMS server to finish.'}',
+              '${r.restarting ? 'The server is restarting now. Sign in again in a minute.' : 'Restart the ${AppBrand.name} server to finish.'}',
             ),
             actions: [
               FilledButton(

@@ -10,6 +10,7 @@ import '../state/board.dart';
 import '../ui/confirm_identity.dart';
 import '../ui/widgets.dart' show formatBytes;
 import 'health.dart' show healthColor, healthIcon;
+import '../ui/theme.dart';
 
 const _months = [
   'Jan',
@@ -574,7 +575,7 @@ const recordingDisksMore =
     'Adding a disk here doesn’t change the disk itself. To make a disk '
     'bigger, or to join several disks into one (RAID, Storage Spaces, LVM), '
     'do it in the operating system, then keep using the same folder here. '
-    'Amax VMS doesn’t copy video between disks: video stays where it was '
+    '${AppBrand.name} doesn’t copy video between disks: video stays where it was '
     'recorded until its retention ends. A camera that moves to another disk '
     'loses up to one key-frame interval of video.';
 
@@ -1084,7 +1085,7 @@ class _AddDiskDialogState extends State<AddDiskDialog> {
           builder: (context) => AlertDialog(
             title: const Text('Recordings from another server'),
             content: const Text(
-              'This folder holds recordings from another Amax VMS server. '
+              'This folder holds recordings from another ${AppBrand.name} server. '
               'Add it only if they are this server’s, for example after '
               'reinstalling it: its cameras’ video will play as this '
               'server’s cameras with the same numbers.',

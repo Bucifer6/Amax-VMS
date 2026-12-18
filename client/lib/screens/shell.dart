@@ -992,8 +992,8 @@ class _HomeShellState extends State<HomeShell> {
       MenuEntry(
         group: MenuGroup.help,
         icon: Icons.info_outline,
-        label: 'About Amax VMS',
-        command: 'About Amax VMS',
+        label: 'About ${AppBrand.name}',
+        command: 'About ${AppBrand.name}',
         keywords: 'version licences licenses help',
         run: () => showAboutAmax(context, servers: widget.serverVersions),
       ),
@@ -1731,7 +1731,7 @@ class _HomeShellState extends State<HomeShell> {
                 ? null
                 : const Padding(
                     padding: EdgeInsets.only(left: 12),
-                    child: Center(child: AmaxLogo(width: 60)),
+                    child: Center(child: AppLogo(height: 36, showName: false)),
                   ),
             title: Text(_current.title),
             actions: [
@@ -1774,6 +1774,9 @@ class _HomeShellState extends State<HomeShell> {
                   builder: (context, box) {
                     final labelled = wide && box.maxWidth >= 400;
                     final logo = box.maxWidth >= (labelled ? 120 : 56) + 132;
+                    // The name beside the mark only where the bar is
+                    // roomy; the pages need the width more.
+                    final named = wide && box.maxWidth >= 1100;
                     return Row(
                       children: [
                         Padding(
@@ -1791,9 +1794,9 @@ class _HomeShellState extends State<HomeShell> {
                                 ),
                         ),
                         if (logo)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 14),
-                            child: AmaxLogo(width: 56),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            child: AppLogo(height: 28, showName: named),
                           ),
                         Expanded(
                           child: SingleChildScrollView(
@@ -2503,7 +2506,7 @@ class _PageName extends StatelessWidget {
   }
 }
 
-/// A page link in the top bar: icon and label, underlined in gold when
+/// A page link in the top bar: icon and label, underlined when
 /// open. With [onClose], a tab that closes: an X after the label.
 class _TopTab extends StatelessWidget {
   const _TopTab({
@@ -2532,6 +2535,17 @@ class _TopTab extends StatelessWidget {
     return Container(
       height: 52,
       decoration: BoxDecoration(
+        // The open page glows softly up from its line.
+        gradient: selected
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  theme.colorScheme.primary.withValues(alpha: 0),
+                  theme.colorScheme.primary.withValues(alpha: 0.12),
+                ],
+              )
+            : null,
         border: Border(
           bottom: BorderSide(
             width: 2,

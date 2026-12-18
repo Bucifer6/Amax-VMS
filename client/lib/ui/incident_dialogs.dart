@@ -5,6 +5,7 @@ import '../api/models.dart';
 import 'file_dialogs.dart';
 import 'priority.dart';
 import 'widgets.dart';
+import 'theme.dart';
 
 /// "#12 Break-in at the yard".
 String incidentName(Incident i) => '#${i.id} ${i.title}';
@@ -599,7 +600,7 @@ class _AddToIncidentDialogState extends State<AddToIncidentDialog> {
             ? 'This server has no incidents'
             : 'Cannot load incidents',
         message: _missing
-            ? 'Incidents need Amax VMS server 0.19 or later.'
+            ? 'Incidents need ${AppBrand.name} server 0.19 or later.'
             : _loadError,
         action: _missing
             ? null

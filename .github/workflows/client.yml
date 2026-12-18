@@ -98,7 +98,7 @@ jobs:
           case "${{ matrix.target }}" in
             linux) tar -czf "../dist/$name-x64.tar.gz" -C build/linux/x64/release bundle ;;
             windows) (cd build/windows/x64/runner/Release && 7z a -tzip "../../../../../../dist/$name-x64.zip" . >/dev/null) ;;
-            macos) ditto -c -k --keepParent "build/macos/Build/Products/Release/Amax VMS.app" "../dist/$name.zip" ;;
+            macos) ditto -c -k --keepParent "build/macos/Build/Products/Release/Watchglass.app" "../dist/$name.zip" ;;
             apk) cp build/app/outputs/flutter-apk/app-release.apk "../dist/amaxvms-client-pr${{ github.event.pull_request.number || github.run_number }}-android.apk" ;;
             ios) mkdir -p Payload && cp -R build/ios/iphoneos/Runner.app Payload/ && zip -qry "../dist/amaxvms-client-pr${{ github.event.pull_request.number || github.run_number }}-ios-unsigned.ipa" Payload ;;
           esac

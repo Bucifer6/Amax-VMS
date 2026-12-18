@@ -418,7 +418,7 @@ class _AmaxVmsAppState extends State<AmaxVmsApp> {
             onIdle: _scout.tellWaiting,
             child: child!,
           ),
-          title: 'Amax VMS',
+          title: AppBrand.name,
           theme: buildTheme(Brightness.light),
           darkTheme: look.darkTheme(),
           themeMode: look.mode,

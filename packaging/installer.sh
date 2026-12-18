@@ -71,8 +71,8 @@ case "$target" in
     # The app.
     app=$work/app
     mkdir -p "$app"
-    cp -R "client/build/macos/Build/Products/Release/Amax VMS.app" "$app/"
-    pkgbuild --component "$app/Amax VMS.app" --identifier com.amaxvms.app --version "$version" \
+    cp -R "client/build/macos/Build/Products/Release/Watchglass.app" "$app/"
+    pkgbuild --component "$app/Watchglass.app" --identifier com.amaxvms.app --version "$version" \
       --scripts packaging/macos/app-scripts --install-location /Applications "$work/app.pkg"
     sed "s|@VERSION@|$version|g" packaging/macos/distribution.xml > "$work/distribution.xml"
     productbuild --distribution "$work/distribution.xml" --package-path "$work" \

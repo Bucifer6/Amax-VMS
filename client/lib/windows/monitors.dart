@@ -15,6 +15,7 @@ import '../api/models.dart';
 import '../state/desktop_notices.dart' show extraWindowFocused;
 import '../state/servers.dart';
 import '../state/sessions.dart';
+import '../ui/theme.dart';
 
 /// Extra windows, one per monitor, each showing a saved view. Each window
 /// runs its own copy of the app, signed in with the main window's
@@ -174,7 +175,7 @@ class MonitorPlace {
 
   /// The window's title: "Amax VMS · " and the view or page it shows.
   String get title =>
-      'Amax VMS · ${page == WindowPage.view ? view : page.title}';
+      '${AppBrand.name} · ${page == WindowPage.view ? view : page.title}';
 
   /// Where places were kept before they had files of their own.
   static const prefix = 'monitor.';

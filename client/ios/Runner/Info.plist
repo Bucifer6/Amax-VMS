@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Amax VMS</string>
+	<string>Watchglass</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -27,11 +27,11 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Amax VMS connects to your video server on the local network.</string>
+	<string>Watchglass connects to your video server on the local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Amax VMS uses the microphone only while you talk through a camera's speaker.</string>
+	<string>Watchglass uses the microphone only while you talk through a camera's speaker.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Amax VMS does not use the phone camera. This is only asked for by the video library.</string>
+	<string>Watchglass does not use the phone camera. This is only asked for by the video library.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

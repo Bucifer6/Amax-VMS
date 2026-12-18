@@ -76,7 +76,7 @@ class _EventDockState extends State<EventDock> {
           return p != 0 ? p : b.$2.compareTo(a.$2);
         });
     return Material(
-      color: theme.colorScheme.surfaceContainerLow,
+      color: paneColor(context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
