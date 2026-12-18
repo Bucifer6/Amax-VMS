@@ -50,6 +50,10 @@ func (t *ONVIFTalk) Open(ctx context.Context, cam store.Camera, who string) (Tal
 var (
 	talkMax  = 10 * time.Minute
 	talkIdle = 10 * time.Second
+	// talkCheck is how often an open session checks that its operator
+	// may still talk on the camera: still signed in, still an operator,
+	// and still allowed the camera.
+	talkCheck = 2 * time.Second
 )
 
 // talkInfo answers whether operators can talk through the camera:
@@ -126,13 +130,14 @@ func (s *Server) talkLive(w http.ResponseWriter, r *http.Request) {
 		Handler: func(c *websocket.Conn) {
 			defer c.Close()
 			c.MaxPayloadBytes = 64 << 10
-			s.talkSession(r, c, cam, p.Name, rs)
+			s.talkSession(r, c, cam, p, rs)
 		},
 	}
 	ws.ServeHTTP(w, r)
 }
 
-func (s *Server) talkSession(r *http.Request, c *websocket.Conn, cam store.Camera, user string, rs *talk.Resampler) {
+func (s *Server) talkSession(r *http.Request, c *websocket.Conn, cam store.Camera, p principal, rs *talk.Resampler) {
+	user := p.Name
 	ended := func(err error) {
 		msg := map[string]string{"state": "ended"}
 		if err != nil {
@@ -166,7 +171,19 @@ func (s *Server) talkSession(r *http.Request, c *websocket.Conn, cam store.Camer
 		_ = c.SetReadDeadline(time.Now())
 	}()
 	limit := start.Add(talkMax)
+	checked := start
 	for {
+		// Ending the operator's session, disabling them, making them a
+		// viewer or taking the camera from them ends their talking too,
+		// as it ends their video (video_revoke.go).
+		if time.Since(checked) >= talkCheck {
+			checked = time.Now()
+			if !s.mayStillTalk(p, cam.ID) {
+				s.Log.Info("talking ended: the operator may no longer talk on the camera", "user", user, "camera", cam.ID)
+				ended(errors.New("your sign-in has ended, or you may no longer talk on this camera"))
+				return
+			}
+		}
 		dl := time.Now().Add(talkIdle)
 		if dl.After(limit) {
 			dl = limit
@@ -196,6 +213,28 @@ func (s *Server) talkSession(r *http.Request, c *websocket.Conn, cam store.Camer
 			return
 		}
 	}
+}
+
+// mayStillTalk says whether the session p opened a talk session with
+// may still talk on the camera. When that can't be read now it says yes,
+// and the next check decides.
+func (s *Server) mayStillTalk(p principal, camID int64) bool {
+	if p.Token == "" || s.Store == nil {
+		return true // no session to end (tests)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	now, err := s.viewer(ctx, p.Token)
+	if err != nil {
+		return true
+	}
+	if now == nil || !now.Role.AtLeast(store.RoleOperator) {
+		return false
+	}
+	if _, err := s.camera(ctx, *now, camID); errors.Is(err, errNoCamera) {
+		return false
+	}
+	return true
 }
 
 // wsFrame is one message from the app, and whether it was text.

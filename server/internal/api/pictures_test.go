@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Bucifer6/amax-vms/server/internal/store"
 )
@@ -70,5 +71,50 @@ func TestNotePicture(t *testing.T) {
 	// Signed out: refused.
 	if res, _ := doAs(t, ts, "", "POST", path(park.ID), map[string]string{"at": "2026-12-15T15:11:52Z"}); res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("signed out: %d", res.StatusCode)
+	}
+}
+
+// One account can't fill the audit log with noted pictures.
+func TestNotePictureLimit(t *testing.T) {
+	s := newCameraAPI(t)
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	c := &store.Camera{Name: "Yard", DeviceURL: "http://10.0.0.3/onvif/device_service"}
+	if err := s.Store.AddCamera(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/v1/cameras/%d/pictures", c.ID)
+	limited := 0
+	for i := 0; i < maxPicturesPerMinute+10; i++ {
+		res, _ := doAs(t, ts, token, "POST", path, map[string]string{"at": "2026-12-15T15:11:52Z"})
+		if res.StatusCode == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited != 10 {
+		t.Fatalf("%d of %d refused, want 10", limited, maxPicturesPerMinute+10)
+	}
+	log, err := s.Store.AuditLog(ctx, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range log {
+		if e.Action == VideoPicture {
+			n++
+		}
+	}
+	if n != maxPicturesPerMinute {
+		t.Fatalf("%d entries, want %d", n, maxPicturesPerMinute)
+	}
+	// A minute later the user may note pictures again.
+	var l pictureLimit
+	now := time.Now()
+	for i := 0; i < maxPicturesPerMinute; i++ {
+		l.allow("Ann", now)
+	}
+	if l.allow("ann", now.Add(30*time.Second)) || !l.allow("ann", now.Add(time.Minute)) {
+		t.Fatal("the limit is not one minute per user")
 	}
 }

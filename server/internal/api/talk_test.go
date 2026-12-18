@@ -224,3 +224,58 @@ func TestTalkIdle(t *testing.T) {
 		t.Fatalf("idle: %v %v", msg, err)
 	}
 }
+
+// Signing out (or any change that takes the camera from the operator)
+// ends talking, as it ends video, instead of letting it run on for up
+// to talkMax.
+func TestTalkEndsWhenAccessEnds(t *testing.T) {
+	old := talkCheck
+	talkCheck = 50 * time.Millisecond
+	defer func() { talkCheck = old }()
+	s := newCameraAPI(t)
+	ft := &fakeTalker{}
+	s.Talk = ft
+	ts := httptest.NewTLSServer(s.Handler())
+	defer ts.Close()
+	c := store.Camera{Name: "Yard", DeviceURL: "http://10.0.0.9/onvif/device_service"}
+	if err := s.Store.AddCamera(context.Background(), &c); err != nil {
+		t.Fatal(err)
+	}
+	if res, body := doAs(t, ts, token, "POST", "/api/v1/users", map[string]any{"username": "ops", "password": "operator password 1", "role": "operator"}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("add operator: %d %s", res.StatusCode, body)
+	}
+	op := loginAs(t, ts, "ops", "operator password 1")
+	ws, err := dialTalk(t, ts, op, fmt.Sprintf("/api/v1/cameras/%d/talk/live", c.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	var msg map[string]string
+	if err := websocket.JSON.Receive(ws, &msg); err != nil || msg["state"] != "open" {
+		t.Fatalf("open: %v %v", msg, err)
+	}
+	if res, body := doAs(t, ts, op, "POST", "/api/v1/auth/logout", nil); res.StatusCode >= 300 {
+		t.Fatalf("logout: %d %s", res.StatusCode, body)
+	}
+	// The app goes on sending sound, as it would.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				if websocket.Message.Send(ws, make([]byte, 320)) != nil {
+					return
+				}
+			}
+		}
+	}()
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	msg = nil
+	if err := websocket.JSON.Receive(ws, &msg); err != nil || msg["state"] != "ended" || !strings.Contains(msg["error"], "sign-in has ended") {
+		t.Fatalf("after sign-out: %v %v", msg, err)
+	}
+	waitFor(t, "speaker released", func() bool { return ft.Talking(0) == "" })
+}

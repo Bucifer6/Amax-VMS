@@ -378,12 +378,34 @@ void main() {
       });
       await _settle(t, ms: 1500);
 
-      final pages = ['Live', 'Focus', 'Alarms', 'Search', 'Doors', 'Maps'];
+      final pages = [
+        'Live',
+        'Focus',
+        'Alarms',
+        'Incidents',
+        'Search',
+        'Doors',
+        'Maps',
+      ];
+      // The pages are listed only in the Menu (since v0.26): open it,
+      // then pick the page there.
       Future<void> open(String page) async {
         await _popAll(t);
+        var m = find.text('Menu').hitTestable();
+        if (m.evaluate().isEmpty) m = find.byTooltip('Menu').hitTestable();
+        if (m.evaluate().isEmpty) {
+          _problems.add('$_where: no Menu button to open $page');
+          return;
+        }
+        await t.tap(m.first);
+        await _settle(t, ms: 800);
         final f = find.text(page).hitTestable();
-        if (f.evaluate().isEmpty) return;
-        await t.tap(f.first);
+        if (f.evaluate().isEmpty) {
+          _problems.add('$_where: the Menu has no $page');
+          await _popAll(t);
+          return;
+        }
+        await t.tap(f.last);
         await _settle(t);
       }
 
