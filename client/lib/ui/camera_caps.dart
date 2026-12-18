@@ -9,6 +9,7 @@ class CameraCaps {
 
   static final _ptz = <(PtzSource, int), Future<PtzInfo>>{};
   static final _relays = <(PtzSource, int), Future<List<Relay>>>{};
+  static final _talk = <(TalkSource, int), Future<TalkInfo>>{};
 
   /// The camera's pan, tilt and zoom abilities and presets.
   static Future<PtzInfo> ptz(PtzSource source, int cameraId) {
@@ -28,9 +29,19 @@ class CameraCaps {
     });
   }
 
+  /// Whether operators can talk through the camera's speaker.
+  static Future<TalkInfo> talk(TalkSource source, int cameraId) {
+    final key = (source, cameraId);
+    return _talk[key] ??= source.talkInfo(cameraId).catchError((Object e) {
+      _talk.remove(key);
+      return const TalkInfo(supported: false);
+    });
+  }
+
   /// Forgets everything, as after a camera's settings change.
   static void clear() {
     _ptz.clear();
     _relays.clear();
+    _talk.clear();
   }
 }

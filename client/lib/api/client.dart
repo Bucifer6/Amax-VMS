@@ -268,6 +268,115 @@ abstract interface class LiveBoxSource {
   Future<Map<int, List<LiveBox>>> liveBoxes();
 }
 
+/// Talking through a camera's speaker (the ONVIF audio backchannel).
+/// Servers before 0.26 can't.
+abstract interface class TalkSource {
+  /// Whether operators can talk through the camera, and who is talking.
+  Future<TalkInfo> talkInfo(int cameraId);
+
+  /// Opens the camera's speaker for sound recorded at [rate] Hz (16-bit
+  /// mono PCM). Throws [ApiException] with the reason when it can't.
+  Future<TalkLink> openTalk(int cameraId, {int rate = talkSampleRate});
+}
+
+/// The rate the app records the microphone at for a camera's speaker.
+/// The server takes it down to the 8 kHz cameras play.
+const talkSampleRate = 16000;
+
+/// An open way to a camera's speaker.
+abstract class TalkLink {
+  /// Sends 16-bit little-endian mono PCM.
+  void send(Uint8List pcm);
+
+  /// Completes when the speaker closes, with the reason, or null when the
+  /// app closed it.
+  Future<String?> get ended;
+
+  /// Closes the speaker.
+  Future<void> close();
+}
+
+/// [TalkLink] over the server's WebSocket.
+class WebSocketTalkLink implements TalkLink {
+  WebSocketTalkLink._(this._ws);
+
+  final WebSocket _ws;
+  final _ended = Completer<String?>();
+  bool _closing = false;
+
+  /// Waits for the server to say the speaker is open.
+  static Future<WebSocketTalkLink> start(WebSocket ws) async {
+    final link = WebSocketTalkLink._(ws);
+    final opened = Completer<void>();
+    ws.listen(
+      (m) {
+        if (m is! String) return;
+        final j = jsonDecode(m);
+        if (j is! Map) return;
+        switch (j['state']) {
+          case 'open':
+            if (!opened.isCompleted) opened.complete();
+          case 'ended':
+            final why = j['error'] as String?;
+            if (!opened.isCompleted) {
+              opened.completeError(
+                ApiException(502, why ?? 'The camera\'s speaker did not open'),
+              );
+            }
+            link._end(why);
+        }
+      },
+      onDone: () {
+        if (!opened.isCompleted) {
+          opened.completeError(
+            const ApiException(502, 'The server closed the connection'),
+          );
+        }
+        link._end(link._closing ? null : 'The connection to the server closed');
+      },
+      onError: (Object _) {},
+      cancelOnError: false,
+    );
+    try {
+      await opened.future.timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      await ws.close();
+      throw const ApiException(504, 'The camera\'s speaker did not answer');
+    } catch (_) {
+      await ws.close();
+      rethrow;
+    }
+    return link;
+  }
+
+  void _end(String? why) {
+    if (!_ended.isCompleted) _ended.complete(why);
+  }
+
+  @override
+  void send(Uint8List pcm) {
+    if (_ended.isCompleted) return;
+    _ws.add(pcm);
+  }
+
+  @override
+  Future<String?> get ended => _ended.future;
+
+  @override
+  Future<void> close() async {
+    if (_ended.isCompleted) return;
+    _closing = true;
+    _ws.add('stop');
+    // The server answers and closes; don't wait long for it.
+    await _ended.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => null,
+    );
+    await _ws.close();
+    _end(null);
+  }
+}
+
 /// Quick actions on a live tile: recording on demand and raising an
 /// alarm by hand. Servers before 0.16 have neither.
 abstract interface class TileActionSource {
@@ -1034,6 +1143,7 @@ class ApiClient
         ActivitySource,
         AlarmPictureSource,
         LiveBoxSource,
+        TalkSource,
         AlarmNameSource,
         MotionPreviewSource,
         DeviceListSource,
@@ -3871,6 +3981,35 @@ class ApiClient
       body: {'turn': turn},
     ) as Map<String, dynamic>,
   );
+
+  @override
+  Future<TalkInfo> talkInfo(int cameraId) async => TalkInfo.fromJson(
+    await _request('GET', '/api/v1/cameras/$cameraId/talk')
+        as Map<String, dynamic>,
+  );
+
+  @override
+  Future<TalkLink> openTalk(int cameraId, {int rate = talkSampleRate}) async {
+    final url = base.replace(
+      scheme: base.scheme == 'http' ? 'ws' : 'wss',
+      path: '/api/v1/cameras/$cameraId/talk/live',
+      queryParameters: {'rate': '$rate'},
+    );
+    final WebSocket ws;
+    try {
+      ws = await WebSocket.connect(
+        url.toString(),
+        headers: {HttpHeaders.authorizationHeader: 'Bearer $token'},
+        customClient: _http,
+      ).timeout(const Duration(seconds: 15));
+    } on WebSocketException catch (e) {
+      throw ApiException(
+        502,
+        'Cannot open the camera\'s speaker: ${e.message}',
+      );
+    }
+    return WebSocketTalkLink.start(ws);
+  }
 
   @override
   Future<List<Relay>> relays(int cameraId) async {

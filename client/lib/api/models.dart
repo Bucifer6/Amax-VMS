@@ -5461,3 +5461,31 @@ class NewIncidentItem {
     if (text.trim().isNotEmpty) 'text': text.trim(),
   };
 }
+
+/// Whether operators can talk through a camera's speaker.
+class TalkInfo {
+  const TalkInfo({
+    required this.supported,
+    this.codec = '',
+    this.talking = '',
+    this.error = '',
+  });
+
+  factory TalkInfo.fromJson(Map<String, dynamic> j) => TalkInfo(
+    supported: j['supported'] == true,
+    codec: j['codec'] as String? ?? '',
+    talking: j['talking'] as String? ?? '',
+    error: j['error'] as String? ?? '',
+  );
+
+  final bool supported;
+
+  /// "PCMU" or "PCMA".
+  final String codec;
+
+  /// Who is talking on the camera now, or "".
+  final String talking;
+
+  /// Why the camera can't take sound, when it can't.
+  final String error;
+}

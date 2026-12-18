@@ -119,6 +119,10 @@ abstract final class VideoColors {
   /// The bell on a tile armed for alarms.
   static const armed = Color(0xFFFFC94D);
 
+  /// Behind the Talk button while the microphone goes to the camera
+  /// (white on it is 5:1).
+  static const talking = Color(0xFFD32F2F);
+
   /// Boxes round what analytics found: people, vehicles, motion and
   /// anything else.
   static const person = Color(0xFF4CC38A);

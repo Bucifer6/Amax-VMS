@@ -5,6 +5,7 @@ import '../api/models.dart';
 import '../state/board.dart';
 import '../state/live_audio.dart';
 import '../state/live_boxes.dart';
+import '../state/live_talk.dart';
 import '../state/overlays.dart';
 import 'camera_caps.dart';
 import 'ptz.dart';
@@ -17,7 +18,8 @@ import 'widgets.dart';
 /// Live video of one camera with the controls that sit on the picture:
 /// the mouse wheel zooms into the picture; buttons turn on the PTZ pad
 /// (and pointing by clicking), trigger an output, play the camera's sound
-/// with its volume, and show or hide the analytics outlines. Each button
+/// with its volume, talk through the camera's speaker, and show or hide
+/// the analytics outlines. Each button
 /// only shows when the camera has that ability. Used by live tiles and
 /// the camera page.
 class LiveCameraVideo extends StatefulWidget {
@@ -66,18 +68,30 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
   bool _ptzOn = false;
   bool _ptz = false;
   bool _outputs = false;
+  bool _talk = false;
 
   @override
   void initState() {
     super.initState();
+    LiveTalk.instance.shown(widget.cameraId);
     _load();
+  }
+
+  @override
+  void dispose() {
+    LiveTalk.instance.hidden(widget.cameraId);
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(LiveCameraVideo old) {
     super.didUpdateWidget(old);
+    if (old.cameraId != widget.cameraId) {
+      LiveTalk.instance.hidden(old.cameraId);
+      LiveTalk.instance.shown(widget.cameraId);
+    }
     if (old.cameraId != widget.cameraId || old.controls != widget.controls) {
-      _ptzOn = _ptz = _outputs = false;
+      _ptzOn = _ptz = _outputs = _talk = false;
       _load();
     }
   }
@@ -86,14 +100,18 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
     final src = widget.controls;
     if (src == null) return;
     final id = widget.cameraId;
-    final (info, relays) = await (
+    final (info, relays, talk) = await (
       CameraCaps.ptz(src, id),
       CameraCaps.relays(src, id),
+      src is TalkSource
+          ? CameraCaps.talk(src as TalkSource, id)
+          : Future.value(const TalkInfo(supported: false)),
     ).wait;
     if (!mounted || id != widget.cameraId) return;
     setState(() {
       _ptz = info.supported;
       _outputs = relays.isNotEmpty;
+      _talk = talk.supported;
     });
   }
 
@@ -149,7 +167,13 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
         Positioned(
           left: 8,
           bottom: 8,
-          child: HoverOnly(
+          // While the operator talks through this camera, its buttons
+          // stay on the picture, so how to stop is always in sight.
+          child: ListenableBuilder(
+            listenable: LiveTalk.instance,
+            builder: (context, bar) => LiveTalk.instance.on(widget.cameraId)
+                ? bar!
+                : HoverOnly(child: bar!),
             child: _ControlBar(
               compact: widget.compact,
               children: [
@@ -183,6 +207,12 @@ class _LiveCameraVideoState extends State<LiveCameraVideo> {
                   ),
                 if (audio)
                   _AudioButton(
+                    cameraId: widget.cameraId,
+                    compact: widget.compact,
+                  ),
+                if (_talk && src is TalkSource)
+                  TalkButton(
+                    source: src as TalkSource,
                     cameraId: widget.cameraId,
                     compact: widget.compact,
                   ),
@@ -377,6 +407,88 @@ class _AudioButton extends StatelessWidget {
                   ),
                 ),
               ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Talks through the camera's speaker, or stops. While talking it is red,
+/// with the microphone on; a reason shows if the camera ends it.
+class TalkButton extends StatelessWidget {
+  const TalkButton({
+    super.key,
+    required this.source,
+    required this.cameraId,
+    required this.compact,
+  });
+
+  final TalkSource source;
+  final int cameraId;
+  final bool compact;
+
+  static const startText = 'Talk through the camera\'s speaker';
+  static const stopText = 'Stop talking';
+
+  @override
+  Widget build(BuildContext context) {
+    final talk = LiveTalk.instance;
+    return ListenableBuilder(
+      listenable: talk,
+      builder: (context, _) {
+        final on = talk.on(cameraId);
+        final live = talk.talking(cameraId);
+        final side = onVideoButtonSize(context, compact: compact);
+        final button = IconButton(
+          tooltip: on ? stopText : startText,
+          isSelected: on,
+          style: onVideoButtonStyle.merge(
+            IconButton.styleFrom(
+              backgroundColor: live ? VideoColors.talking : null,
+            ),
+          ),
+          color: VideoColors.text,
+          padding: EdgeInsets.zero,
+          constraints: BoxConstraints.tightFor(width: side, height: side),
+          iconSize: compact ? 20 : 24,
+          icon: const Icon(Icons.mic_none),
+          selectedIcon: on && !live
+              ? SizedBox(
+                  width: compact ? 14 : 18,
+                  height: compact ? 14 : 18,
+                  child: const CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: VideoColors.text,
+                  ),
+                )
+              : const Icon(Icons.mic, color: VideoColors.text),
+          onPressed: () {
+            final messenger = ScaffoldMessenger.maybeOf(context);
+            talk.toggle(
+              source,
+              cameraId,
+              onError: (why) => messenger?.showSnackBar(
+                SnackBar(content: Text('Talking stopped: $why')),
+              ),
+            );
+          },
+        );
+        if (!live || compact) return button;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            button,
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                'Talking',
+                style: TextStyle(
+                  color: VideoColors.text,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           ],
         );
       },

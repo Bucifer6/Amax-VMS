@@ -17,6 +17,8 @@ import 'package:amax_vms/api/event_prefs.dart';
 import 'package:amax_vms/api/finder.dart';
 import 'package:amax_vms/api/fleet.dart';
 import 'package:amax_vms/screens/servers.dart';
+import 'package:amax_vms/state/live_talk.dart';
+import 'package:amax_vms/ui/live_controls.dart' show TalkButton;
 import 'package:amax_vms/state/servers.dart';
 import 'package:amax_vms/state/sessions.dart';
 import 'package:amax_vms/screens/first_run.dart';
@@ -43,6 +45,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/camera_device_test.dart' show FakeDevice;
+import '../../test/live_talk_test.dart' show FakeMic, FakeTalk;
 import '../../test/ptz_test.dart' show FakePtz;
 import '../../test/shell_test.dart' show openPage;
 import '../../test/camera_clocks_test.dart' show FakeClocks;
@@ -985,7 +988,7 @@ VmsActions _actions() => VmsActions(
     gaplessPlayback: true,
   ),
   recordings: (context, camera, stream, {at}) {},
-  ptz: FakePtz(),
+  ptz: FakeTalk(),
   addCamera: (_) {},
   removeCamera: (_, {password = '', code = ''}) async {},
   editCamera: (_, _, {password = '', code = ''}) async {},
@@ -2512,6 +2515,37 @@ void main() {
     await tester.pumpAndSettle();
     await _shot(tester, 'verify-export-dark');
   });
+  testWidgets('talking through a camera speaker', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final realTalk = LiveTalk.instance;
+    LiveTalk.instance = LiveTalk(microphone: FakeMic.new);
+    addTearDown(() => LiveTalk.instance = realTalk);
+    final board = Board(_Source());
+    addTearDown(board.dispose);
+    await tester.runAsync(board.refresh);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(Brightness.dark),
+        home: CameraPage(
+          board: board,
+          user: _john,
+          cameraId: 1,
+          actions: _actions(),
+        ),
+      ),
+    );
+    await _precache(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(TalkButton.startText));
+    await tester.pumpAndSettle();
+    await _shot(tester, 'desktop-camera-talk-dark');
+    await tester.tap(find.byTooltip(TalkButton.stopText));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('access control systems', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;

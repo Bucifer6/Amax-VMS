@@ -112,6 +112,8 @@ type Server struct {
 	Recorder ManualRecorder
 	// Relays switches camera outputs; nil means none can be.
 	Relays RelayController
+	// Talk sends operators' voices to camera speakers; nil means none can.
+	Talk Talker
 	// Devices restarts cameras and changes their passwords; nil uses ONVIF.
 	Devices DeviceAdmin
 	// Clocks keeps cameras' clocks on the server's time; nil turns the
@@ -274,6 +276,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/move", s.require(operator, s.ptzMove))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/stop", s.require(operator, s.ptzStop))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/point", s.require(operator, s.ptzPoint))
+	mux.Handle("GET /api/v1/cameras/{id}/talk", s.require(operator, s.talkInfo))
+	mux.Handle("GET /api/v1/cameras/{id}/talk/live", s.require(operator, s.talkLive))
 	mux.Handle("POST /api/v1/cameras/{id}/ptz/preset", s.require(operator, s.ptzPreset))
 	mux.Handle("GET /api/v1/status", s.require(viewer, s.status))
 	mux.Handle("GET /api/v1/health/overview", s.require(operator, s.healthOverview))
