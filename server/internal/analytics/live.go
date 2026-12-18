@@ -7,7 +7,8 @@ import (
 
 // LiveBox is one thing to outline on live video.
 type LiveBox struct {
-	// Kind is person, vehicle, motion, or a site model's own class.
+	// Kind is person, vehicle, or a site model's own class. Servers up
+	// to 0.24 also sent motion.
 	Kind  string  `json:"kind"`
 	Class string  `json:"class,omitempty"`
 	Score float64 `json:"score,omitempty"`
@@ -146,8 +147,11 @@ func (l *Live) Frames(allow func(cam int64) bool) map[int64]LiveFrame {
 	return out
 }
 
-// liveBoxes turns a picture's motion and detections into outlines.
-func liveBoxes(motion *Motion, moving bool, dets []Detection) []LiveBox {
+// liveBoxes turns a picture's detections into outlines: people,
+// vehicles and a site model's own classes. Motion is not outlined: it
+// shows as the camera's motion level, and outlining every change, such
+// as leaves and shadows, only distracts.
+func liveBoxes(dets []Detection) []LiveBox {
 	var out []LiveBox
 	for _, d := range dets {
 		kind := d.Kind
@@ -158,9 +162,6 @@ func liveBoxes(motion *Motion, moving bool, dets []Detection) []LiveBox {
 			continue // things people carry: not outlined on their own
 		}
 		out = append(out, LiveBox{Kind: kind, Class: d.Class, Score: d.Score, Box: d.Box})
-	}
-	if moving && len(out) == 0 && motion.Box[2] > motion.Box[0] {
-		out = append(out, LiveBox{Kind: "motion", Box: motion.Box})
 	}
 	return out
 }

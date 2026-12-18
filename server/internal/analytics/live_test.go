@@ -29,8 +29,7 @@ func TestLiveKeepsRecentOutlinesOnly(t *testing.T) {
 }
 
 func TestLiveBoxes(t *testing.T) {
-	m := &Motion{Box: [4]float64{0.2, 0.2, 0.5, 0.5}}
-	got := liveBoxes(m, true, []Detection{
+	got := liveBoxes([]Detection{
 		{Kind: "person", Class: "person", Score: 0.9, Box: [4]float64{0.1, 0.1, 0.3, 0.6}},
 		{Class: "backpack", Score: 0.8},
 		{Class: "forklift", Custom: true, Score: 0.7},
@@ -38,10 +37,8 @@ func TestLiveBoxes(t *testing.T) {
 	if len(got) != 2 || got[0].Kind != "person" || got[1].Kind != "forklift" {
 		t.Fatalf("boxes = %+v", got)
 	}
-	if got := liveBoxes(m, true, nil); len(got) != 1 || got[0].Kind != "motion" {
-		t.Fatalf("motion only = %+v", got)
-	}
-	if got := liveBoxes(m, false, nil); len(got) != 0 {
-		t.Fatalf("still picture = %+v", got)
+	// Motion alone outlines nothing.
+	if got := liveBoxes(nil); len(got) != 0 {
+		t.Fatalf("nothing found = %+v", got)
 	}
 }

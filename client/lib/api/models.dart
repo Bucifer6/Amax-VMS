@@ -5132,10 +5132,14 @@ Map<int, List<LiveBox>> liveBoxesFromJson(Map<String, dynamic> j) {
   for (final e in ((j['cameras'] as Map?) ?? const {}).entries) {
     final id = int.tryParse('${e.key}');
     if (id == null) continue;
-    out[id] = [
-      for (final b in ((e.value as Map)['boxes'] as List? ?? const []))
-        LiveBox.fromJson((b as Map).cast<String, dynamic>()),
-    ];
+    out[id] =
+        [
+            for (final b in ((e.value as Map)['boxes'] as List? ?? const []))
+              LiveBox.fromJson((b as Map).cast<String, dynamic>()),
+          ]
+          // Only people, vehicles and other analytics objects are outlined.
+          // Servers up to 0.24 also outlined what moved.
+          ..removeWhere((b) => b.kind == 'motion');
   }
   return out;
 }
