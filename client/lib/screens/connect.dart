@@ -413,7 +413,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
             autofocus: true,
             decoration: const InputDecoration(
               labelText: 'Code from your authenticator app',
-              helperText: 'The 6-digit code shown for ${AppBrand.name}',
+              // Authenticator apps list the server as "Amax VMS": that is the
+              // issuer the server gives them (totp.URI in auth.go).
+              helperText: 'The 6-digit code shown for Amax VMS',
             ),
             keyboardType: TextInputType.number,
             autofillHints: const [AutofillHints.oneTimeCode],

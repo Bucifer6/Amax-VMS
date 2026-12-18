@@ -1,0 +1,9 @@
+#!/bin/sh
+# The app was called "Amax VMS" up to v0.27. Take that copy out of
+# Applications, but only when it is ours (same bundle id), so the Dock and
+# Launchpad don't keep the old name next to Watchglass.
+old="/Applications/Amax VMS.app"
+if [ -d "$old" ] && [ "$(defaults read "$old/Contents/Info" CFBundleIdentifier 2>/dev/null)" = uk.co.amax.amaxVms ]; then
+  rm -rf "$old"
+fi
+exit 0
