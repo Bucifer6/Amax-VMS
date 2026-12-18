@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -36,6 +38,53 @@ func (s *Server) notePicture(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at must be an RFC 3339 time"})
 		return
 	}
+	if !s.pictureAudits.allow(who(r).Name, time.Now()) {
+		// Each picture needs the user to pick where to save it, so
+		// this many is a script filling the audit log.
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many pictures noted at once; wait a minute"})
+		return
+	}
 	s.audit(r, "", VideoPicture, fmt.Sprintf("camera %d (%s), picture at %s", cam.ID, cam.Name, at.UTC().Format(time.RFC3339)))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Each user may note at most maxPicturesPerMinute pictures a minute, so
+// one account can't fill the audit log.
+const (
+	maxPicturesPerMinute = 20
+	maxPictureUsers      = 10_000
+)
+
+// pictureLimit counts each user's noted pictures in the last minute.
+type pictureLimit struct {
+	mu     sync.Mutex
+	recent map[string][]time.Time
+}
+
+func (l *pictureLimit) allow(user string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.recent == nil {
+		l.recent = map[string][]time.Time{}
+	}
+	key := strings.ToLower(user)
+	kept := l.recent[key][:0]
+	for _, t := range l.recent[key] {
+		if now.Sub(t) < time.Minute && !now.Before(t) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= maxPicturesPerMinute {
+		l.recent[key] = kept
+		return false
+	}
+	if _, ok := l.recent[key]; !ok && len(l.recent) >= maxPictureUsers {
+		for k, ts := range l.recent {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= time.Minute {
+				delete(l.recent, k)
+			}
+		}
+	}
+	l.recent[key] = append(kept, now)
+	return true
 }

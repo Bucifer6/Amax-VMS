@@ -231,7 +231,7 @@ func (c *conn) read() (*response, error) {
 			}
 			continue
 		}
-		line, err := c.r.ReadString('\n')
+		line, err := c.readLine()
 		if err != nil {
 			return nil, err
 		}
@@ -269,6 +269,27 @@ func (c *conn) read() (*response, error) {
 	}
 }
 
+// maxRTSPLine is the longest line taken from a camera: a camera (or
+// whatever answers at its address) sending a line with no end would
+// otherwise fill the server's memory.
+const maxRTSPLine = 16 << 10
+
+// readLine reads one line of at most maxRTSPLine bytes.
+func (c *conn) readLine() (string, error) {
+	var b []byte
+	for {
+		frag, err := c.r.ReadSlice('\n')
+		b = append(b, frag...)
+		if len(b) > maxRTSPLine {
+			return "", errors.New("the camera sent an RTSP line that is too long")
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return string(b), err
+	}
+}
+
 type headerBlock struct {
 	h    map[string][]string
 	body []byte
@@ -280,7 +301,7 @@ func (c *conn) headers() (headerBlock, error) {
 		if n > 100 {
 			return hb, errors.New("too many RTSP headers")
 		}
-		line, err := c.r.ReadString('\n')
+		line, err := c.readLine()
 		if err != nil {
 			return hb, err
 		}

@@ -302,3 +302,32 @@ func TestServiceOneTalkerPerCamera(t *testing.T) {
 		t.Fatalf("probe after open: %+v %v", info, err)
 	}
 }
+
+// Something at a camera's address that sends a line with no end is
+// refused, instead of filling the server's memory.
+func TestProbeEndlessLine(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		chunk := []byte(strings.Repeat("A", 64<<10))
+		for range 1024 { // 64 MB, all one line
+			if _, err := c.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = Probe(ctx, Target{URL: "rtsp://" + ln.Addr().String() + "/s", Username: "admin", Password: "secret"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("got %v", err)
+	}
+}

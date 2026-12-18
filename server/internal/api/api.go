@@ -205,7 +205,9 @@ type Server struct {
 	// videoAudited is when each user's live and recorded video was last
 	// audited, by camera.
 	videoAudited videoAudit
-	moves        sync.Map // camera id -> networkMove after a network change
+	// pictureAudits limits how many saved pictures each user notes.
+	pictureAudits pictureLimit
+	moves         sync.Map // camera id -> networkMove after a network change
 	// checks reads cameras' MAC addresses and ports for the devices
 	// table, once StartDeviceChecks runs.
 	checks deviceCheckRef
