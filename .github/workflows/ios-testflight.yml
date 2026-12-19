@@ -34,6 +34,8 @@ jobs:
       - name: Check the Apple secrets
         id: secrets
         shell: bash
+        # Before checkout there is no client folder to run in yet.
+        working-directory: .
         run: |
           missing=""
           for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 IOS_DIST_P12_BASE64 IOS_DIST_P12_PASSWORD; do
