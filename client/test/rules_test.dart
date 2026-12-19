@@ -92,6 +92,7 @@ class FakeRules implements AdminSource, PtzSource, DoorSource, ObjectSource {
     String address, {
     String joinKey = '',
     bool clearJoinKey = false,
+    String enrolCode = '',
   }) async => const RemoteAccess();
 
   var integrations_ = <Integration>[];

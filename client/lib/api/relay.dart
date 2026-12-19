@@ -13,8 +13,11 @@ class RelayAddress {
   final int port;
   final String siteId;
 
-  /// Reads a relay address, or returns null for an ordinary address.
+  /// Reads a relay address, or a server's QR code link, or returns null
+  /// for an ordinary address.
   static RelayAddress? parse(String input) {
+    final link = PairLink.parse(input);
+    if (link != null) return parse(link.address);
     var text = input.trim();
     if (text.startsWith('relay://')) text = text.substring(8);
     if (text.startsWith('https://')) text = text.substring(8);
@@ -34,6 +37,43 @@ class RelayAddress {
   /// Whether a certificate fingerprint belongs to this site.
   bool matches(String fingerprint) =>
       fingerprint.toLowerCase().startsWith(siteId);
+}
+
+/// What a server's QR code holds: `amaxvms://add?relay=…&site=…&name=…`.
+/// Nothing in it is secret; people still sign in with their own account.
+class PairLink {
+  const PairLink({required this.relay, required this.siteId, this.name = ''});
+
+  /// The relay, as host or host:port.
+  final String relay;
+
+  /// The site ID, which pins the server's certificate.
+  final String siteId;
+
+  /// The server's name, to show while adding it.
+  final String name;
+
+  /// The address the app keeps for the site: `relay/site`.
+  String get address => '$relay/$siteId';
+
+  /// Reads a QR code or pasted link; null if it is not a server's link.
+  static PairLink? parse(String input) {
+    final text = input.trim();
+    if (!text.toLowerCase().startsWith('amaxvms://')) return null;
+    final uri = Uri.tryParse(text);
+    if (uri == null || uri.host != 'add') return null;
+    final relay = uri.queryParameters['relay']?.trim() ?? '';
+    final site = uri.queryParameters['site']?.trim().toLowerCase() ?? '';
+    if (!RegExp(r'^[0-9a-f]{20}$').hasMatch(site)) return null;
+    // A host name with an optional port, nothing else.
+    if (!RegExp(r'^[A-Za-z0-9.\-]+(:[0-9]{1,5})?$').hasMatch(relay)) {
+      return null;
+    }
+    var name = (uri.queryParameters['name'] ?? '').trim();
+    name = name.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '');
+    if (name.length > 60) name = name.substring(0, 60);
+    return PairLink(relay: relay, siteId: site, name: name);
+  }
 }
 
 /// Local ports that lead through the relay to the server's API and media

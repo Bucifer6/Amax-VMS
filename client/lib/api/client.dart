@@ -22,7 +22,7 @@ import 'reports.dart';
 import 'relay.dart';
 import 'sessions.dart';
 
-export 'relay.dart' show RelayAddress, RelayTunnel;
+export 'relay.dart' show PairLink, RelayAddress, RelayTunnel;
 import 'sse.dart';
 
 /// The server answered with an error.
@@ -1080,11 +1080,14 @@ abstract interface class AdminSource {
   Future<RemoteAccess> remote();
 
   /// Sets the relay; an empty [address] turns remote access off, and an
-  /// empty [joinKey] keeps the saved key unless [clearJoinKey].
+  /// empty [joinKey] keeps the saved key unless [clearJoinKey]. An
+  /// [enrolCode] from the relay's admin page lets the server on without a
+  /// join key; it is used once, not saved.
   Future<RemoteAccess> setRemote(
     String address, {
     String joinKey = '',
     bool clearJoinKey = false,
+    String enrolCode = '',
   });
   Future<List<Webhook>> webhooks();
   Future<Webhook> addWebhook(String url, List<String> events);
@@ -1852,6 +1855,7 @@ class ApiClient
     String address, {
     String joinKey = '',
     bool clearJoinKey = false,
+    String enrolCode = '',
   }) async => RemoteAccess.fromJson(
     await _request(
       'PUT',
@@ -1860,6 +1864,7 @@ class ApiClient
         'address': address,
         'join_key': joinKey,
         'clear_join_key': clearJoinKey,
+        if (enrolCode.isNotEmpty) 'enrol_code': enrolCode,
       },
     ) as Map<String, dynamic>,
   );

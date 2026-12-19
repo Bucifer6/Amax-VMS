@@ -482,6 +482,8 @@ class _Admin implements AdminSource, AuditSource {
     appAddress: 'relay.amaxvms.example/5bdfc49c5df696a24cf8',
     waiting: 3,
     connectedAt: DateTime(2026, 12, 10, 19, 9),
+    defaultRelay: 'relay.amaxvms.example',
+    pairLink: 'amaxvms://add?name=NVR-01&relay=relay.amaxvms.example&site=5bdfc49c5df696a24cf8',
   );
 
   @override
@@ -489,6 +491,7 @@ class _Admin implements AdminSource, AuditSource {
     String address, {
     String joinKey = '',
     bool clearJoinKey = false,
+    String enrolCode = '',
   }) async => remote();
 
   var integrations_ = <Integration>[
@@ -2185,6 +2188,26 @@ void main() {
     );
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-system-light');
+    // Remote access, with the QR code phones scan to add the site.
+    await tester.tap(find.widgetWithText(Tab, 'System'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('remote-qr')),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(SystemTab),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const Key('remote-qr')),
+      const Offset(0, -150),
+    );
+    await tester.pumpAndSettle();
+    await _shot(tester, 'settings-remote-access-light');
     await tester.tap(find.text('Users').last);
     await tester.pumpAndSettle();
     await _shot(tester, 'settings-users-light');

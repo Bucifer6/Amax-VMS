@@ -141,6 +141,67 @@ void main() {
     await settle(tester);
     expect(loggedIn?.username, 'guard');
   });
+
+  testWidgets('scanning a server\'s QR code fills in its remote address', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(500, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    RelayAddress? dialled;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConnectScreen(
+          saved: const SavedServer(),
+          scanQr: (_) async => 'amaxvms://add?name=Office&relay=relay.example.com%3A8443&site=3f0a9c2e7d4b51a8e6c0',
+          clientFactory: (base, fp) => FakeClient(base, pinnedFingerprint: fp),
+          relayClientFactory: (a) async {
+            dialled = a;
+            return FakeClient(
+              Uri.parse('https://127.0.0.1:1'),
+              pinnedFingerprint: FakeClient.fp,
+            );
+          },
+          onConnected: (_, _) {},
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('scan-qr')));
+    await settle(tester);
+    final box = tester.widget<TextField>(find.byKey(const Key('address')));
+    expect(box.controller!.text, 'relay.example.com:8443/3f0a9c2e7d4b51a8e6c0');
+    expect(find.textContaining('Adding Office'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('username')), 'john');
+    await tester.enterText(find.byKey(const Key('password')), 'right');
+    await tester.ensureVisible(find.text('Log in'));
+    await tester.tap(find.text('Log in'));
+    await settle(tester);
+    expect(dialled?.siteId, '3f0a9c2e7d4b51a8e6c0');
+    expect(dialled?.port, 8443);
+  });
+
+  testWidgets('a pasted QR code link becomes the remote address', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConnectScreen(
+          saved: const SavedServer(),
+          scanQr: null,
+          onConnected: (_, _) {},
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('scan-qr')), findsNothing);
+    await tester.enterText(
+      find.byKey(const Key('address')),
+      'amaxvms://add?relay=relay.example.com&site=3f0a9c2e7d4b51a8e6c0',
+    );
+    await tester.pump();
+    final box = tester.widget<TextField>(find.byKey(const Key('address')));
+    expect(box.controller!.text, 'relay.example.com/3f0a9c2e7d4b51a8e6c0');
+  });
 }
 
 /// Lets async work and dialog animations finish. pumpAndSettle would wait

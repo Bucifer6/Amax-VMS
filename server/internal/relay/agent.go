@@ -2,9 +2,11 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +26,15 @@ type Agent struct {
 	// Relay is the relay's address: a host name, host:port or https URL.
 	Relay   string
 	JoinKey string
+	// EnrolCode is a one-time code from the relay's admin page; with no
+	// join key the server uses it to join the relay at once instead of
+	// waiting for the owner's approval.
+	EnrolCode string
+	// Name is how the relay's admin page lists this server.
+	Name string
+	// PendingRetry is how often a server waiting for approval checks
+	// again: default 10s.
+	PendingRetry time.Duration
 	// Cert is the server's own certificate, which names the site.
 	Cert tls.Certificate
 	// API receives connections for the server's API.
@@ -41,6 +52,10 @@ type Agent struct {
 	waiting   int
 	lastErr   string
 	connected time.Time
+	pending   bool
+	enrolErr  string
+	enrolled  time.Time // when enrol last asked
+	enrolMu   sync.Mutex
 }
 
 // Status is how the agent's link to the relay is.
@@ -51,15 +66,22 @@ type Status struct {
 	// Connected is when the link last came up; zero if it never did.
 	Connected time.Time `json:"connected_at,omitzero"`
 	Error     string    `json:"error,omitempty"`
+	// Pending says the relay is waiting for its owner to approve this
+	// server; Match is the code the owner sees next to it.
+	Pending bool   `json:"pending,omitempty"`
+	Match   string `json:"match,omitempty"`
 }
 
 // Status reports the link.
 func (a *Agent) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := Status{Relay: a.Relay, Waiting: a.waiting, Connected: a.connected, Error: a.lastErr}
+	st := Status{Relay: a.Relay, Waiting: a.waiting, Connected: a.connected, Error: a.lastErr, Pending: a.pending && a.waiting == 0}
 	if len(a.Cert.Certificate) > 0 {
 		st.SiteID = SiteID(a.Cert.Certificate[0])
+		if st.Pending {
+			st.Match = MatchCode(st.SiteID)
+		}
 	}
 	return st
 }
@@ -93,13 +115,31 @@ func (a *Agent) worker(ctx context.Context) {
 	for ctx.Err() == nil {
 		conn, r, err := a.dial(ctx)
 		if err != nil {
+			wait := backoff
+			backoff = min(backoff*2, time.Minute)
+			var se *statusError
+			if errors.As(err, &se) && se.code == http.StatusForbidden && a.JoinKey == "" {
+				// Not let on yet: ask to join, with the enrolment code if
+				// there is one.
+				approved, eerr := a.enrol(ctx)
+				if approved {
+					backoff = time.Second
+					continue
+				}
+				if eerr != nil {
+					err = eerr
+				} else {
+					err = errors.New("waiting for the relay's owner to approve this server")
+					// Check often, so approval shows within seconds.
+					wait = a.pendingRetry()
+				}
+			}
 			a.setErr(err)
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(backoff):
+			case <-time.After(wait):
 			}
-			backoff = min(backoff*2, time.Minute)
 			continue
 		}
 		backoff = time.Second
@@ -122,6 +162,7 @@ func (a *Agent) wait(ctx context.Context, conn net.Conn, r *bufio.Reader) {
 	a.mu.Lock()
 	a.waiting++
 	a.lastErr = ""
+	a.pending = false
 	a.connected = time.Now()
 	a.mu.Unlock()
 	defer func() {
@@ -234,9 +275,88 @@ func handshake(conn net.Conn, path, host, headers string) (*bufio.Reader, error)
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		msg, _ := io.ReadAll(io.LimitReader(res.Body, 300))
 		res.Body.Close()
-		return nil, fmt.Errorf("relay answered %d: %s", res.StatusCode, strings.TrimSpace(string(msg)))
+		return nil, &statusError{code: res.StatusCode, msg: strings.TrimSpace(string(msg))}
 	}
 	return r, nil
+}
+
+// statusError is a relay's refusal.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("relay answered %d: %s", e.code, e.msg) }
+
+// enrol asks the relay to let this server on without the join key, and
+// says whether it did. Workers share one answer for a few seconds.
+func (a *Agent) enrol(ctx context.Context) (bool, error) {
+	a.enrolMu.Lock()
+	defer a.enrolMu.Unlock()
+	a.mu.Lock()
+	code, recent, last := a.EnrolCode, time.Since(a.enrolled) < min(8*time.Second, a.pendingRetry()/2), a.enrolErr
+	a.mu.Unlock()
+	if recent && code == "" {
+		if last != "" {
+			return false, errors.New(last)
+		}
+		return false, nil
+	}
+	host, err := Address(a.Relay)
+	if err != nil {
+		return false, err
+	}
+	name, _, _ := net.SplitHostPort(host)
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			ServerName:   name,
+			RootCAs:      a.RootCAs,
+			Certificates: []tls.Certificate{a.Cert},
+			MinVersion:   tls.VersionTLS12,
+		},
+		ForceAttemptHTTP2: false,
+	}
+	defer tr.CloseIdleConnections()
+	body, _ := json.Marshal(map[string]string{"name": a.Name, "code": code})
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+host+"/v1/enrol", bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := (&http.Client{Transport: tr}).Do(req)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.enrolled = time.Now()
+	if err != nil {
+		a.enrolErr = ""
+		return false, err
+	}
+	defer res.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(res.Body, 500))
+	switch res.StatusCode {
+	case http.StatusOK:
+		a.pending, a.enrolErr, a.EnrolCode = false, "", ""
+		a.log().Info("relay: this server may use the relay", "relay", a.Relay)
+		return true, nil
+	case http.StatusAccepted:
+		a.pending, a.enrolErr = true, ""
+		return false, nil
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		a.enrolErr = "this relay needs its join key: ask the relay's owner for it"
+	default:
+		a.enrolErr = strings.TrimSpace(string(msg))
+		if a.enrolErr == "" {
+			a.enrolErr = res.Status
+		}
+		if res.StatusCode == http.StatusForbidden && code != "" {
+			// A bad code stays bad: wait for approval instead.
+			a.EnrolCode = ""
+			a.pending = true
+		}
+	}
+	return false, errors.New(a.enrolErr)
 }
 
 // Dial opens a pipe to a site's port through a relay, as an app does. The
@@ -341,4 +461,11 @@ func tcpAddr(s string) net.Addr {
 		return net.TCPAddrFromAddrPort(ap)
 	}
 	return &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1)}
+}
+
+func (a *Agent) pendingRetry() time.Duration {
+	if a.PendingRetry > 0 {
+		return a.PendingRetry
+	}
+	return 10 * time.Second
 }

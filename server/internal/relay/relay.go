@@ -57,7 +57,13 @@ type Relay struct {
 	// JoinKey is the secret servers need to use this relay; empty lets
 	// any server on.
 	JoinKey string
-	Log     *slog.Logger
+	// Sites lists servers approved to use the relay without the join key;
+	// nil lets on only servers with the key.
+	Sites *Sites
+	// AdminKey opens the admin page (/admin), where the owner approves
+	// servers and makes enrolment codes; empty turns the page off.
+	AdminKey string
+	Log      *slog.Logger
 	// MaxIdle is how many waiting connections a site may keep: default 8.
 	MaxIdle int
 	// Wait is how long an app waits for a free connection: default 10s.
@@ -126,6 +132,8 @@ func (r *Relay) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/site", r.serveSite)
 	mux.HandleFunc("GET /v1/connect/{site}/{port}", r.serveConnect)
+	mux.HandleFunc("POST /v1/enrol", r.serveEnrol)
+	r.adminRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, "ok\n")
 	})
@@ -138,10 +146,17 @@ func (r *Relay) serveSite(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "present the server's certificate", http.StatusUnauthorized)
 		return
 	}
+	id := SiteID(req.TLS.PeerCertificates[0].Raw)
 	if r.JoinKey != "" {
 		key, _ := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(key), []byte(r.JoinKey)) != 1 {
+		switch {
+		case key != "" && subtle.ConstantTimeCompare([]byte(key), []byte(r.JoinKey)) == 1:
+		case r.Sites != nil && r.Sites.Approved(id):
+		case key != "":
 			http.Error(w, "wrong join key", http.StatusForbidden)
+			return
+		default:
+			http.Error(w, "this server is not approved on this relay yet", http.StatusForbidden)
 			return
 		}
 	}
@@ -149,7 +164,6 @@ func (r *Relay) serveSite(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "upgrade to "+Protocol, http.StatusBadRequest)
 		return
 	}
-	id := SiteID(req.TLS.PeerCertificates[0].Raw)
 	r.mu.Lock()
 	s := r.site(id)
 	full := len(s.idle) >= r.maxIdle()

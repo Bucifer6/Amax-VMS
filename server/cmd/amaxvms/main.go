@@ -546,7 +546,8 @@ func serve(ctx context.Context, args []string) error {
 	// Remote access: apps outside the site reach the API, and the media
 	// server's ports, through a relay the server connects out to.
 	relayLn := relay.NewListener()
-	remote := &relay.Manager{Cert: cert, API: relayLn, Log: log, Local: func() map[string]string {
+	hostName, _ := os.Hostname()
+	remote := &relay.Manager{Cert: cert, API: relayLn, Log: log, Name: hostName, Local: func() map[string]string {
 		return relayPorts(mediaSet, apiServer.Media != nil)
 	}}
 	remote.Start(ctx)

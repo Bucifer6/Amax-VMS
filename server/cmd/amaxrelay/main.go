@@ -5,6 +5,12 @@
 //
 //	amaxrelay -domain relay.example.com -join-key-file /etc/amaxrelay/key
 //
+// Servers either bring the join key or ask to join: the owner approves them
+// on the admin page at https://relay.example.com/admin (opened with the
+// join key, or -admin-key-file), or makes a one-time enrolment code there
+// for the installer to type on the server. Approved servers are kept in
+// sites.json in the -data folder.
+//
 // It also answers STUN on UDP port 3478, so apps can often get video from
 // a server directly instead of through the relay.
 //
@@ -58,6 +64,8 @@ func run() error {
 	joinKeyFile := flag.String("join-key-file", "", "file holding the key servers need to use this relay (make one with: amaxrelay new-key)")
 	stun := flag.String("stun", ":3478", "UDP address for STUN, which helps apps reach servers peer to peer; empty turns it off")
 	open := flag.Bool("open", false, "let any server use the relay without a join key")
+	adminKeyFile := flag.String("admin-key-file", "", "file holding the key for the admin page at /admin, where you approve servers and make enrolment codes; default: the join key")
+	noAdmin := flag.Bool("no-admin", false, "turn the admin page off (servers then need the join key)")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -99,7 +107,25 @@ func run() error {
 		return errors.New("pass -domain for a Let's Encrypt certificate, or -cert and -key")
 	}
 
-	rel := &relay.Relay{JoinKey: key, Log: log}
+	adminKey := key
+	if *adminKeyFile != "" {
+		b, err := os.ReadFile(*adminKeyFile)
+		if err != nil {
+			return err
+		}
+		adminKey = strings.TrimSpace(string(b))
+	}
+	if *noAdmin {
+		adminKey = ""
+	}
+	if adminKey != "" && len(adminKey) < 16 {
+		return errors.New("the admin key must be at least 16 characters (make one with: amaxrelay new-key)")
+	}
+	sites, err := relay.LoadSites(filepath.Join(*data, "sites.json"))
+	if err != nil {
+		return fmt.Errorf("read the approved servers: %w", err)
+	}
+	rel := &relay.Relay{JoinKey: key, Sites: sites, AdminKey: adminKey, Log: log}
 	// The relay's requests have no body and are taken over (or answered)
 	// within seconds, so a request may take 30 seconds in all; taken-over
 	// connections clear the deadline. Idle connections close after 2
@@ -125,7 +151,7 @@ func run() error {
 		}
 		go relay.STUN(ctx, pc)
 	}
-	log.Info("amaxrelay listening", "addr", *listen, "domain", *domain)
+	log.Info("amaxrelay listening", "addr", *listen, "domain", *domain, "admin_page", adminKey != "")
 	if err := srv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

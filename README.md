@@ -279,7 +279,7 @@ A request's headers must arrive within 10 seconds, and its body must keep coming
 | `POST /api/v1/recording-disks` `{"path", "label", "reserve_gb", "adopt"}` | admin | Adds a folder as a recording disk. The folder is made if it is not there (its parent must be), marked with the `.amaxvms-recordings` file, and must be empty or a recordings folder; it can't be a system folder, a person's home folder itself, a hidden folder, a disk's mount point, the data folder, a link, inside or around another disk's folder, on the same disk as another recording disk, or (on Windows) on a mapped drive letter, which the service can't see. A folder holding another server's recordings is refused (409 `foreign`, with `server`) unless `adopt` is true, which takes them over. `201` with the disk when added; `202` when it is listed but the server's account can't make or mark the folder yet, with `grant` saying how to let it (the disk starts by itself once it can); `200` when the folder holds a listed disk that is not connected at its own folder (a drive letter or mount point that changed), which moves there. Refusals: 400 `bad_path` with `why` (`relative`, `control`, `link`, `hidden`, `system`, `home`, `mount_root` or `data_folder`); 422 `not_connected` (the parent folder is not there or did not answer within 5 seconds; `why` `mapped_drive` for a mapped drive); 409 `nested`, `same_disk`, `not_empty`, `foreign`, `already_added`, `belongs_to` or `fixed`, with `disk_id` where another disk is in the way. Asks for the admin's password again (see [Asking for the password again](#asking-for-the-password-again)). Audited as `recording_disk.add` (and `recording_disk.adopt` or `recording_disk.relocate`) |
 | `PATCH /api/v1/recording-disks/{id}` `{"label", "mode", "reserve_gb", "use_found"}` | admin | Renames a disk, stops (`drain`) or resumes (`record`) its new recordings, sets the free space to keep on it in GB (`null` for the server's), or uses its folder as it is (`use_found`, for a disk whose marker file was lost). Streams on a disk set to `drain` move to other disks, and its recordings stay until retention deletes them; draining the only disk that takes recordings while cameras record is refused (409 `last_disk`). Letting a retired disk take recordings checks first that it is not on the same disk as another (409 `same_disk`). Keeping more free space and `use_found` need the admin's password again. Audited as `recording_disk.update` |
 | `DELETE /api/v1/recording-disks/{id}` | admin | Takes a disk out of the list, after its streams have moved to other disks. Its files stay in its folder, but its recordings can't be played from the server afterwards. Refused for the folder the service's `-recordings` names (409 `fixed`) and for the only disk that takes recordings, or a disk that cameras still record onto because no other disk can take them (409 `last_disk`); removing the folder in use moves recording to another disk that takes recordings, from now on and after a restart. Needs the admin's password again when it holds recordings, a camera records onto it now, or it has not been counted yet; the disk is counted again first, so video recorded since its last count (every 5 minutes) counts. `200` with `id`, `label`, `path`, `recordings_bytes`, `oldest` and `newest` of what was left there. Audited as `recording_disk.remove`, with what was left |
-| `GET /api/v1/remote`, `PUT /api/v1/remote` `{"address", "join_key", "clear_join_key"}` | admin | Remote access: the relay `address`, `join_key_set`, `site_id`, `status` and any `error`. An empty `join_key` keeps the saved one for the relay it was typed for; another relay (or port) needs it again (400, in the audit log as `remote.update.refused`). See [Remote access](#remote-access) |
+| `GET /api/v1/remote`, `PUT /api/v1/remote` `{"address", "join_key", "clear_join_key", "enrol_code"}` | admin | Remote access: the relay `address`, `join_key_set`, `site_id`, `status` (with `pending` and `match` while the relay's owner hasn't approved the server) and any `error`, `default_relay`, and once set `pair_link` (the QR code's link) and `relay_admin`. `enrol_code` is a one-time code from the relay's admin page, used once and never saved. An empty `join_key` keeps the saved one for the relay it was typed for; another relay (or port) needs it again (400, in the audit log as `remote.update.refused`). See [Remote access](#remote-access) |
 | `GET /api/v1/alarms?camera=1&after=...&before=...&before_id=812&unacked=true&priority_min=3&state=waiting&kind=fire,smoke&claimed=me&sort=priority&limit=200` | viewer | Alarm history (detections, motion, tamper, inputs), newest first (by start, then by id). To page back, send `before` as the oldest alarm's `started_at`, exactly as the server sent it, and `before_id` as its id: the next page starts with the alarms that started in that same millisecond with a lower id, so none is lost or repeated. `before` alone leaves that millisecond out, as older servers, which ignore `before_id`, always do. `priority_min` (1 to 4) keeps that priority and above. `state` is `waiting` (everything not acknowledged that isn't snoozed, in hand or not; motion and detections, which need no acknowledgement, are listed too, so pick kinds with `kind` for a queue), `in_hand`, `snoozed`, `acknowledged` or `resolved`. `kind` is a list separated by commas. `claimed` keeps alarms by who has them, as `claimed_by` says now: `me` (you took it with "I'm on it", or it was forwarded to you; usernames match whatever their case), `others` (someone else has it) or `none` (nobody has it); anything else is a 400. A claim stays with an alarm once it is acknowledged, so `claimed=me` with no `state` is your own history. `claimed=me` and `claimed=others` read an index of the alarms someone has, so paging through them stays quick however much unclaimed motion is kept. Older servers ignore `claimed`, so apps filter what comes back too. `sort=priority` puts the most urgent first, then the newest. Each alarm has its `priority` (1 low to 4 critical) and `state`, and, when they apply, `claimed_by`, `forwarded_to`, `acked_at`, `acked_by`, `resolved_at`, `resolved_by`, `disposition`, `snoozed_until`, `snoozed_by`, `escalated_at` and `escalations`. Every alarm also has `has_picture`, true once its [event picture](#event-pictures) is saved, and `auto_acknowledged`, true when the server acknowledged it as it started (`acked_by` is then `Automatic`). See [Alarm handling](#alarm-handling) |
 | `GET /api/v1/alarms/names?camera=1&after=...&before=...` | viewer | Each kind and source of alarm on the cameras you can see, once, such as the person alarms a camera's own "Day activity" rule raises: `{"names": [{"kind": "person", "source": "Day activity", "camera_ids": [1, 4], "count": 37, "origin": "camera"}]}`. Most alarms first, up to 500. `source` is empty for alarms that name none; `camera_ids` leaves out 0, so alarms with no camera have none. `origin` says what raised them: `camera` (what the camera itself detects and sends: motion, tamper, inputs and its own analytics), `server` (the server's own motion, object detection and analytics rules), `rule`, `manual`, `point` (an integration point, such as a tamper contact linked to the camera), `door` or `other`; it is worked out from the kind, the source and the points as they are now, so alarms from a tamper point since renamed or deleted count as the camera's. The same kind and source from two origins are listed apart. `camera` keeps to one camera. `after` and `before` (RFC 3339) bound when the alarms started, at most 90 days apart (400 beyond); `after` is 30 days before `before` (or now) when left out. The app lists a camera's own events with it, and offers its names as a rule's "Only from" sources. Servers 0.19 and 0.20 answer 400 `invalid alarm id` (they read `names` as an alarm id); older ones answer 404 |
 | `GET /api/v1/alarms/{id}` | viewer | One alarm with its `history` (every entry: `at`, `by`, `action`, `text` and `detail`), its `notes` (the entries with text) and the response `plan` of the rule that raised it |
@@ -1228,15 +1228,53 @@ must be passed to allow that. A request to the relay must be done within 30
 seconds (a joined connection then has no limit), and a connection left idle
 between requests is closed after 2 minutes.
 
-On the site, an admin opens Server settings → System → Set up remote access
-and enters the relay address and join key (or `PUT /api/v1/remote` with
+**Setting up a site (scan a QR code).** On the site, an admin opens
+Server settings → System → Remote access and taps **Turn on remote
+access**. The server uses the built-in Amax relay
+(`relay.DefaultAddress`, `home-relay.bj82.ro:8443`; a build can set another
+with `-ldflags "-X github.com/Bucifer6/amax-vms/server/internal/relay.DefaultAddress=relay.example.com"`)
+and asks it to join. The page then shows a short code, such as
+`3F0A-91BC`, and waits; the relay's owner approves the server showing that
+code on the relay's admin page (below), and the page moves on by itself
+within seconds. An installer who got a one-time **enrolment code** from the
+relay's owner types it under **Enter enrolment code** instead, and the
+server joins at once. Once the link is up, the page shows a **QR code**. In
+the phone app, **Scan the server's QR code** on the sign-in page (or
+Servers → Add a server) reads it and fills in the remote address; then
+people sign in with their own account and two-factor as usual. On a
+computer, **Copy link for a computer** copies the same link
+(`amaxvms://add?relay=…&site=…&name=…`), which can be pasted as the server
+address. The QR code holds nothing secret: only the relay, the site ID
+(which pins the server's certificate) and the server's name. **Use another
+relay** sets any relay, with an enrolment code or its join key. The same as
+an API call: `PUT /api/v1/remote` with `{"address": "relay.example.com",
+"enrol_code": "K7QD-M2XP"}` (used once, never saved) or `"join_key"`;
+`GET /api/v1/remote` answers with `pair_link` (the QR code's link),
+`relay_admin` and `status.pending`/`status.match` while waiting.
+
+**The relay's admin page** is at `https://<relay>/admin` (for example
+`https://home-relay.bj82.ro:8443/admin`). It opens with the relay's join
+key, or with its own key given by `-admin-key-file`; `-no-admin` turns it
+off. It lists servers waiting for approval (with their code, name and
+address), approved servers (connected now or last seen) with **Remove**,
+which cuts a server off at once, and **Make a code**: a one-time enrolment
+code, such as `K7QD-M2XP`, that works once within 24 hours. Approved
+servers are kept in `sites.json` in the relay's `-data` folder
+(`/var/lib/amaxrelay`), so a relay restart keeps them. Servers with the
+join key still work as before and don't appear in the list. At most 50
+servers wait at once, and a request older than 7 days is dropped. Approval
+only decides who may use the relay: each site's own certificate, sign-in
+and two-factor keep its video private, whoever runs the relay.
+
+**By hand.** The join key still works: **Use another relay** takes the
+relay address and its join key (or `PUT /api/v1/remote` with
 `{"address": "relay.example.com", "join_key": "..."}`). The join key is
 only sent to the relay it was typed for: changing the address needs it
 again, as does the email server's password and an MQTT broker's (up to
 v0.19.0 they went to the new address). Turning remote access off and on
 again with the same relay keeps it. The page shows the
 remote address, such as `relay.example.com/5bdfc49c5df696a24cf8`, which people
-type in the app instead of the server's local address. The site ID is the
+can also type in the app instead of the server's local address. The site ID is the
 first 20 hex digits of the SHA-256 of the server's certificate.
 
 ## Releasing
