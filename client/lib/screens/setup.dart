@@ -1951,7 +1951,7 @@ class _BackupTabState extends State<BackupTab> {
             actions: [
               FilledButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text('OK'),
+                child: const Text('Done'),
               ),
             ],
           ),
@@ -2107,7 +2107,10 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancel'),
       ),
-      FilledButton(onPressed: _done, child: const Text('OK')),
+      FilledButton(
+        onPressed: _done,
+        child: Text(widget.twice ? 'Make backup' : 'Continue'),
+      ),
     ],
   );
 }

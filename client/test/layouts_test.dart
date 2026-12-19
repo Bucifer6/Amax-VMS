@@ -573,7 +573,7 @@ void main() {
 
       // OK keeps the list and puts the view on the layout, cameras in
       // tile order.
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Save layouts'));
       await tester.pumpAndSettle();
       expect(find.byType(LayoutEditor), findsNothing);
       final edited = TileLayout.of(3, 3, const [
@@ -690,7 +690,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.byTooltip('Fewer columns'));
       await tester.pump();
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Save layouts'));
       await tester.pumpAndSettle();
       expect(views.current.layout.name, '2 tiles');
       expect(views.layouts.layouts.take(3).map((l) => l.name), [
@@ -717,7 +717,7 @@ void main() {
       expect(enabled(tester, 'Remove'), isFalse);
       expect(enabled(tester, 'Add a copy'), isTrue);
       // OK without picking anything leaves the view as it is.
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Save layouts'));
       await tester.pumpAndSettle();
       expect(views.current.layout, TileLayout.grid(1));
     });
@@ -893,7 +893,7 @@ void main() {
       expect(selected(tester), '6 tiles');
       await tester.tap(find.byTooltip('More rows'));
       await tester.pump();
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Save layouts'));
       await tester.pumpAndSettle();
       expect(got!.apply!.name, '9 tiles');
       expect(got!.layouts[7], got!.apply);
@@ -916,7 +916,10 @@ void main() {
             tester.getSize(drawing).height,
             greaterThanOrEqualTo(LayoutCanvas.minDrawingHeight),
           );
-          expect(tester.getRect(find.text('OK')).bottom, lessThan(size.height));
+          expect(
+            tester.getRect(find.text('Save layouts')).bottom,
+            lessThan(size.height),
+          );
           // The drawing scrolls into view and still works. A drag down it
           // picks the tiles from the square it starts on; it doesn't
           // scroll the dialog, which would pick nothing.

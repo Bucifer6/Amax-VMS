@@ -2707,6 +2707,7 @@ class _AlarmResponsePanelState extends State<AlarmResponsePanel> {
                 maxLength,
               }) => null,
               decoration: InputDecoration(
+                labelText: 'Add a note',
                 hintText: 'What did you see or do?',
                 suffixIcon: IconButton(
                   tooltip: 'Add note',

@@ -1726,7 +1726,7 @@ class _HomeShellState extends State<HomeShell> {
           final body = _body(wide);
           final appBar = AppBar(
             toolbarHeight: 64,
-            leadingWidth: rail ? null : 76,
+            leadingWidth: rail ? null : 60,
             leading: rail
                 ? null
                 : const Padding(
@@ -2225,16 +2225,20 @@ class _HomeShellState extends State<HomeShell> {
         message: live ? 'Live updates on' : 'Reconnecting for live updates',
         child: _LiveChip(live: live, compact: !roomy),
       ),
-      IconButton(
-        tooltip: 'Refresh',
-        icon: const Icon(Icons.refresh),
-        onPressed: widget.board.refresh,
-      ),
+      // On a phone the bar is short of room, and every icon here takes it
+      // from the page's name, so Refresh moves into the account menu.
+      if (_rail)
+        IconButton(
+          tooltip: 'Refresh',
+          icon: const Icon(Icons.refresh),
+          onPressed: widget.board.refresh,
+        ),
       PopupMenuButton<String>(
         tooltip: 'Account and settings',
         icon: _Avatar(name: widget.user.username),
         onSelected: (v) => switch (v) {
           'logout' => widget.onLogout(),
+          'refresh' => widget.board.refresh(),
           'servers' => widget.onServers?.call(),
           'new-window' => widget.onNewWindow?.call(),
           'app-settings' => _openAppSettings(context),
@@ -2255,6 +2259,17 @@ class _HomeShellState extends State<HomeShell> {
             child: Text('${widget.user.username} (${widget.user.role})'),
           ),
           const PopupMenuDivider(),
+          if (!_rail)
+            const PopupMenuItem(
+              value: 'refresh',
+              child: Row(
+                children: [
+                  Icon(Icons.refresh),
+                  SizedBox(width: 12),
+                  Expanded(child: Text('Refresh')),
+                ],
+              ),
+            ),
           // Theme, video, Save data, outlines, notifications and the
           // user's password, two-factor and other sign-ins are all in App
           // settings now.
