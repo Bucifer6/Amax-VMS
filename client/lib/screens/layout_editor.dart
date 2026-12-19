@@ -262,7 +262,10 @@ class _LayoutEditorState extends State<LayoutEditor> {
                     child: const Text('Cancel'),
                   ),
                   const SizedBox(width: Space.sm),
-                  FilledButton(onPressed: _ok, child: const Text('OK')),
+                  FilledButton(
+                    onPressed: _ok,
+                    child: const Text('Save layouts'),
+                  ),
                 ],
               ),
             ],

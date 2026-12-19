@@ -173,10 +173,10 @@ class StateColors extends ThemeExtension<StateColors> {
   static const light = StateColors(
     alarm: Color(0xFFB32424),
     motion: Color(0xFF135EB2),
-    offline: Color(0xFF5B6066),
+    offline: Color(0xFF575C62),
     normal: Color(0xFF286C2B),
     recording: Color(0xFFB32424),
-    fault: Color(0xFF8B5200),
+    fault: Color(0xFF865000),
     selected: AmaxBrand.accent,
     recordedVideo: Color(0xFF3A6F9E),
     motionVideo: Color(0xFFC0002F),
@@ -686,7 +686,7 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
           surfaceContainer: const Color(0xFF15253C),
           surfaceContainerHigh: const Color(0xFF1B2D47),
           surfaceContainerHighest: const Color(0xFF233752),
-          outline: const Color(0xFF5A7090),
+          outline: const Color(0xFF7088AA),
           outlineVariant: const Color(0xFF233752),
           inverseSurface: const Color(0xFFE6ECF5),
           onInverseSurface: AmaxBrand.ink,
@@ -708,13 +708,13 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
           onErrorContainer: const Color(0xFF7A1A12),
           surface: AmaxBrand.offWhite,
           onSurface: AmaxBrand.ink,
-          onSurfaceVariant: const Color(0xFF556071),
+          onSurfaceVariant: const Color(0xFF525D6E),
           surfaceContainerLowest: Colors.white,
           surfaceContainerLow: Colors.white,
           surfaceContainer: const Color(0xFFEDF1F7),
           surfaceContainerHigh: const Color(0xFFE6EBF3),
           surfaceContainerHighest: const Color(0xFFDDE4EE),
-          outline: const Color(0xFF768BA8),
+          outline: const Color(0xFF62789A),
           outlineVariant: const Color(0xFFDCE3ED),
           inverseSurface: AmaxBrand.ink,
           onInverseSurface: AmaxBrand.offWhite,
@@ -966,6 +966,13 @@ ThemeData buildTheme(Brightness brightness, {bool controlRoom = false}) {
           bodyColor: scheme.onSurface,
           displayColor: scheme.onSurface,
         ),
+  );
+  // Fields draw typed words in bodyLarge: keep it at 16 px, so a phone
+  // does not zoom in when a field takes focus and typed words read well.
+  theme = theme.copyWith(
+    textTheme: theme.textTheme.copyWith(
+      bodyLarge: theme.textTheme.bodyLarge?.copyWith(fontSize: 16),
+    ),
   );
   return theme;
 }

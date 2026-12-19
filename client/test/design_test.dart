@@ -67,6 +67,17 @@ void main() {
         'card': scheme.surfaceContainerLow,
         'panel': scheme.surfaceContainer,
         'hovered row': scheme.surfaceContainerHigh,
+        // On glass, pages are the backdrop's gradient under its glows,
+        // so words and outlines sit on its darkest corners too, bare or
+        // under a see-through pane.
+        if (theme.extension<GlassLook>() case final g?) ...{
+          'glass page, top left': Color.alphaBlend(g.glow, g.base),
+          'glass page, bottom right': Color.alphaBlend(g.glowEnd, g.baseEnd),
+          'glass pane, top left': Color.alphaBlend(
+            g.panel,
+            Color.alphaBlend(g.glow, g.base),
+          ),
+        },
       };
       final stateColours = {
         'alarm': states.alarm,
@@ -88,8 +99,9 @@ void main() {
       });
 
       test('field borders and outlines stand out from the page', () {
-        for (final where in ['page', 'field', 'card', 'panel']) {
-          atLeast(scheme.outline, surfaces[where]!, parts, 'outline, $where');
+        for (final MapEntry(key: where, value: bg) in surfaces.entries) {
+          if (where == 'hovered row') continue;
+          atLeast(scheme.outline, bg, parts, 'outline, $where');
         }
       });
 

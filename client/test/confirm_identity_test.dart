@@ -193,7 +193,7 @@ void main() {
         find.byKey(const ValueKey('passphrase-again')),
         'long passphrase',
       );
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Make backup'));
       await tester.pumpAndSettle();
     }
 
@@ -273,7 +273,7 @@ void main() {
         find.byKey(const ValueKey('passphrase')),
         'long passphrase',
       );
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Restore and restart'));
       await tester.pump();
@@ -316,7 +316,7 @@ void main() {
         find.byKey(const ValueKey('passphrase')),
         'long passphrase',
       );
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(find.text('Replace this server’s settings?'), findsOneWidget);
       expect(find.textContaining('Recordings stay.'), findsNothing);
@@ -355,7 +355,7 @@ void main() {
         find.byKey(const ValueKey('passphrase')),
         'long passphrase',
       );
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(find.textContaining('keep everyone signed in'), findsNothing);
       expect(
