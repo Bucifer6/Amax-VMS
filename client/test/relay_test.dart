@@ -25,6 +25,29 @@ void main() {
     }
   });
 
+  test('server QR code links', () {
+    const link =
+        'amaxvms://add?name=Office%20NVR&relay=home-relay.example.ro%3A8443&site=3F0A9C2E7D4B51A8E6C0';
+    final p = PairLink.parse(link)!;
+    expect(p.relay, 'home-relay.example.ro:8443');
+    expect(p.siteId, '3f0a9c2e7d4b51a8e6c0');
+    expect(p.name, 'Office NVR');
+    expect(p.address, 'home-relay.example.ro:8443/3f0a9c2e7d4b51a8e6c0');
+    // The app connects to it like a typed relay address.
+    final a = RelayAddress.parse(link)!;
+    expect(a.port, 8443);
+    expect(a.siteId, '3f0a9c2e7d4b51a8e6c0');
+    for (final bad in [
+      'https://example.com/?relay=a&site=3f0a9c2e7d4b51a8e6c0',
+      'amaxvms://add?relay=relay.example.com&site=short',
+      'amaxvms://add?relay=evil.com/x@y&site=3f0a9c2e7d4b51a8e6c0',
+      'amaxvms://other?relay=relay.example.com&site=3f0a9c2e7d4b51a8e6c0',
+      'otpauth://totp/x',
+    ]) {
+      expect(PairLink.parse(bad), isNull, reason: bad);
+    }
+  });
+
   // An end-to-end check against a running relay and server, for a
   // developer: RELAY_E2E=host:port/site RELAY_CA=relay-cert.pem
   // RELAY_TOKEN=<session token> flutter test test/relay_test.dart

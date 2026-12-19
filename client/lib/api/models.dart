@@ -3828,6 +3828,11 @@ class RemoteAccess {
     this.waiting = 0,
     this.connectedAt,
     this.error = '',
+    this.defaultRelay = '',
+    this.pairLink = '',
+    this.relayAdmin = '',
+    this.pending = false,
+    this.match = '',
   });
 
   /// The relay, as host or host:port; empty when remote access is off.
@@ -3843,6 +3848,20 @@ class RemoteAccess {
   final DateTime? connectedAt;
   final String error;
 
+  /// The relay the server offers when remote access is turned on.
+  final String defaultRelay;
+
+  /// What the server's QR code holds, for the app to add the site.
+  final String pairLink;
+
+  /// The relay's admin page, where its owner approves servers.
+  final String relayAdmin;
+
+  /// The relay is waiting for its owner to approve this server; [match] is
+  /// the code shown next to it there.
+  final bool pending;
+  final String match;
+
   bool get enabled => address.isNotEmpty;
   bool get online => enabled && waiting > 0;
 
@@ -3857,6 +3876,11 @@ class RemoteAccess {
       waiting: (s['waiting'] as num?)?.toInt() ?? 0,
       connectedAt: at == null ? null : DateTime.tryParse(at)?.toLocal(),
       error: s['error'] as String? ?? '',
+      defaultRelay: j['default_relay'] as String? ?? '',
+      pairLink: j['pair_link'] as String? ?? '',
+      relayAdmin: j['relay_admin'] as String? ?? '',
+      pending: s['pending'] as bool? ?? false,
+      match: s['match'] as String? ?? '',
     );
   }
 }

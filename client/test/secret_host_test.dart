@@ -56,6 +56,7 @@ class StrictAdmin extends FakeAdmin {
     String address, {
     String joinKey = '',
     bool clearJoinKey = false,
+    String enrolCode = '',
   }) async {
     sent.add('relay $address ${joinKey.or}');
     final was = remote_;

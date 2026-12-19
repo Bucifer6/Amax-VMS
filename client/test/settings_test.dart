@@ -137,6 +137,7 @@ class FakeAdmin implements AdminSource {
       m;
   var remote_ = const RemoteAccess();
   String? remoteKey;
+  String? remoteCode;
 
   @override
   Future<RemoteAccess> remote() async => remote_;
@@ -146,8 +147,10 @@ class FakeAdmin implements AdminSource {
     String address, {
     String joinKey = '',
     bool clearJoinKey = false,
+    String enrolCode = '',
   }) async {
     remoteKey = joinKey;
+    remoteCode = enrolCode;
     return remote_ = address.isEmpty
         ? const RemoteAccess(siteId: '0123456789abcdef0123')
         : RemoteAccess(
@@ -852,6 +855,42 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
   });
 
+  testWidgets(
+    'remote access turns on with the built-in relay and shows a QR code',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final a = _EnrolAdmin();
+      await tester.pumpWidget(app(a));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'System'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Uses the Amax relay, relay.amax.example'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('remote-turn-on')));
+      await tester.pumpAndSettle();
+      expect(a.sent, ['relay.amax.example code=']);
+      // Waiting for the relay's owner: the page shows the code to match.
+      expect(find.text('Waiting for approval on the relay'), findsOneWidget);
+      expect(find.text('3F0A-9C2E'), findsOneWidget);
+
+      await tester.tap(find.text('Enter enrolment code'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('enrol-code')), 'K7QD-M2XP');
+      await tester.tap(find.text('Join the relay'));
+      await tester.pumpAndSettle();
+      expect(a.sent.last, 'relay.amax.example code=K7QD-M2XP');
+      expect(find.text('Reachable from anywhere'), findsOneWidget);
+      expect(find.byKey(const Key('remote-qr')), findsOneWidget);
+      expect(find.text('Copy link for a computer'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+    },
+  );
+
   testWidgets('admins add a fire panel, try a line and link a detector', (
     tester,
   ) async {
@@ -1069,4 +1108,47 @@ void main() {
     expect(diskDaysText(1.2), 'about 1 day');
     expect(diskDaysText(12.4), 'about 12 days');
   });
+}
+
+/// A server whose relay asks its owner to approve it, until it gets an
+/// enrolment code.
+class _EnrolAdmin extends FakeAdmin {
+  _EnrolAdmin() {
+    remote_ = const RemoteAccess(
+      siteId: '3f0a9c2e7d4b51a8e6c0',
+      defaultRelay: 'relay.amax.example',
+    );
+  }
+
+  final sent = <String>[];
+
+  @override
+  Future<RemoteAccess> remote() async => remote_;
+
+  @override
+  Future<RemoteAccess> setRemote(
+    String address, {
+    String joinKey = '',
+    bool clearJoinKey = false,
+    String enrolCode = '',
+  }) async {
+    sent.add('$address code=$enrolCode');
+    return remote_ = enrolCode.isEmpty
+        ? RemoteAccess(
+            address: address,
+            siteId: '3f0a9c2e7d4b51a8e6c0',
+            defaultRelay: 'relay.amax.example',
+            pending: true,
+            match: '3F0A-9C2E',
+            relayAdmin: 'https://relay.amax.example/admin',
+          )
+        : RemoteAccess(
+            address: address,
+            siteId: '3f0a9c2e7d4b51a8e6c0',
+            appAddress: '$address/3f0a9c2e7d4b51a8e6c0',
+            defaultRelay: 'relay.amax.example',
+            waiting: 3,
+            pairLink: 'amaxvms://add?relay=$address&site=3f0a9c2e7d4b51a8e6c0',
+          );
+  }
 }

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Relay admin</title>
+<link rel="stylesheet" href="/admin/app.css">
+<script src="/admin/app.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Relay admin</h1>
+  <p class="lead">Approve the servers that may use this relay, or make a one-time code for an installer to type on the server.</p>
+
+  <section id="login" hidden>
+    <label for="key">Admin key</label>
+    <p class="hint">The relay's join key, unless the relay was started with its own admin key.</p>
+    <div class="row">
+      <input id="key" type="password" autocomplete="current-password" spellcheck="false">
+      <button id="signin" class="primary">Open</button>
+    </div>
+    <label class="check"><input id="remember" type="checkbox"> Remember on this device</label>
+    <p id="login-error" class="error" role="alert"></p>
+  </section>
+
+  <div id="admin" hidden>
+    <section>
+      <h2>Waiting for approval</h2>
+      <p class="hint">Check that the code matches the one on the server's Remote access page before you approve it.</p>
+      <ul id="pending" class="list"></ul>
+    </section>
+
+    <section>
+      <h2>Enrolment codes</h2>
+      <p class="hint">A code lets one server on without waiting for you. It works once and runs out after 24 hours.</p>
+      <div class="row">
+        <input id="note" type="text" placeholder="Site or installer (optional)" maxlength="60">
+        <button id="newcode" class="primary">Make a code</button>
+      </div>
+      <p id="code" class="code" aria-live="polite"></p>
+      <p id="codes" class="hint"></p>
+    </section>
+
+    <section>
+      <h2>Approved servers</h2>
+      <ul id="approved" class="list"></ul>
+    </section>
+
+    <p><button id="signout">Sign out</button></p>
+  </div>
+  <p id="error" class="error" role="alert"></p>
+</main>
+</body>
+</html>

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api/client.dart';
 import '../api/clocks.dart';
@@ -2013,11 +2015,19 @@ class RemoteAccessSection extends StatefulWidget {
 class _RemoteAccessSectionState extends State<RemoteAccessSection> {
   RemoteAccess? _remote;
   String? _error;
+  bool _busy = false;
+  Timer? _poll;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -2028,10 +2038,31 @@ class _RemoteAccessSectionState extends State<RemoteAccessSection> {
           _remote = r;
           _error = null;
         });
+        _keepChecking(r);
       }
     } catch (e) {
       if (mounted) setState(() => _error = _message(e));
     }
+  }
+
+  /// While the link is coming up or waiting for the relay owner's
+  /// approval, checks every few seconds, so the page moves on by itself.
+  void _keepChecking(RemoteAccess r) {
+    _poll?.cancel();
+    if (r.enabled && !r.online) {
+      _poll = Timer(const Duration(seconds: 5), () {
+        if (mounted) _load();
+      });
+    }
+  }
+
+  void _show(RemoteAccess r) {
+    setState(() => _remote = r);
+    // The link takes a moment to come up.
+    _poll?.cancel();
+    _poll = Timer(const Duration(seconds: 2), () {
+      if (mounted) _load();
+    });
   }
 
   Future<void> _edit() async {
@@ -2039,18 +2070,36 @@ class _RemoteAccessSectionState extends State<RemoteAccessSection> {
       context: context,
       builder: (_) => _RemoteDialog(source: widget.source, current: _remote!),
     );
-    if (r != null && mounted) {
-      setState(() => _remote = r);
-      // The link takes a moment to come up.
-      Future.delayed(const Duration(seconds: 3), () {
-        if (mounted) _load();
-      });
+    if (r != null && mounted) _show(r);
+  }
+
+  /// Turns remote access on through the built-in relay.
+  Future<void> _turnOn() async {
+    setState(() => _busy = true);
+    try {
+      final r = await widget.source.setRemote(_remote!.defaultRelay);
+      if (mounted) _show(r);
+    } catch (e) {
+      if (mounted) _snack(context, 'Could not turn it on: ${_message(e)}');
     }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _enterCode() async {
+    final r = await showDialog<RemoteAccess>(
+      context: context,
+      builder: (_) =>
+          _EnrolCodeDialog(source: widget.source, current: _remote!),
+    );
+    if (r != null && mounted) _show(r);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final muted = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     final r = _remote;
     final children = <Widget>[
       Text('Remote access', style: theme.textTheme.titleMedium),
@@ -2059,9 +2108,7 @@ class _RemoteAccessSectionState extends State<RemoteAccessSection> {
         'Watch from anywhere without opening ports: the server connects out '
         'to a relay, and video is end-to-end encrypted. Sign-in and '
         'two-factor still apply.',
-        style: theme.textTheme.bodyMedium?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
+        style: muted,
       ),
       const SizedBox(height: 8),
     ];
@@ -2079,44 +2126,142 @@ class _RemoteAccessSectionState extends State<RemoteAccessSection> {
                 ],
               ),
       );
-    } else {
-      final (icon, title, subtitle) = !r.enabled
-          ? (
-              Icons.cloud_off_outlined,
-              'Off',
-              'Only reachable on the site network',
-            )
-          : r.online
-          ? (
-              Icons.cloud_done_outlined,
-              'Reachable from anywhere',
-              'Through ${r.address}',
-            )
-          : (
-              Icons.cloud_sync_outlined,
-              'Not connected to the relay yet',
-              r.error.isEmpty ? 'Trying ${r.address}' : r.error,
-            );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      );
+    }
+    final (icon, title, subtitle) = !r.enabled
+        ? (
+            Icons.cloud_off_outlined,
+            'Off',
+            'Only reachable on the site network',
+          )
+        : r.online
+        ? (
+            Icons.cloud_done_outlined,
+            'Reachable from anywhere',
+            'Through ${r.address}',
+          )
+        : r.pending
+        ? (
+            Icons.hourglass_top,
+            'Waiting for approval on the relay',
+            'The relay\'s owner approves this server once',
+          )
+        : (
+            Icons.cloud_sync_outlined,
+            'Not connected to the relay yet',
+            r.error.isEmpty ? 'Trying ${r.address}' : r.error,
+          );
+    children.add(
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(icon),
+        title: Text(title),
+        subtitle: Text(subtitle),
+        trailing: IconButton(
+          tooltip: 'Check remote access',
+          onPressed: _load,
+          icon: const Icon(Icons.refresh),
+        ),
+      ),
+    );
+    if (!r.enabled) {
       children.add(
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(icon),
-          title: Text(title),
-          subtitle: Text(subtitle),
-          trailing: IconButton(
-            tooltip: 'Check remote access',
-            onPressed: _load,
-            icon: const Icon(Icons.refresh),
-          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (r.defaultRelay.isNotEmpty)
+              FilledButton.icon(
+                key: const Key('remote-turn-on'),
+                onPressed: _busy ? null : _turnOn,
+                icon: const Icon(Icons.cloud_upload_outlined),
+                label: const Text('Turn on remote access'),
+              ),
+            TextButton(
+              onPressed: _busy ? null : _edit,
+              child: Text(
+                r.defaultRelay.isEmpty
+                    ? 'Set up remote access'
+                    : 'Use another relay',
+              ),
+            ),
+          ],
         ),
       );
-      if (r.enabled && r.appAddress.isNotEmpty) {
+      if (r.defaultRelay.isNotEmpty) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              'Uses the Amax relay, ${r.defaultRelay}.',
+              style: muted,
+            ),
+          ),
+        );
+      }
+    } else if (r.pending) {
+      children.addAll([
+        Text(
+          'Ask the relay\'s owner to approve the server showing this code on '
+          'the relay\'s admin page, or enter an enrolment code they give you.',
+          style: muted,
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: SelectableText(
+            r.match,
+            key: const Key('remote-match'),
+            style: AmaxType.code.copyWith(
+              fontSize: 32,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 2,
+            ),
+          ),
+        ),
+        if (r.error.isNotEmpty && !r.error.startsWith('waiting')) ...[
+          const SizedBox(height: 8),
+          Text(r.error, style: TextStyle(color: theme.colorScheme.error)),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              onPressed: _enterCode,
+              icon: const Icon(Icons.password),
+              label: const Text('Enter enrolment code'),
+            ),
+            if (r.relayAdmin.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () => launchUrl(
+                  Uri.parse(r.relayAdmin),
+                  mode: LaunchMode.externalApplication,
+                ),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('Open the relay\'s admin page'),
+              ),
+            TextButton(onPressed: _edit, child: const Text('Change relay')),
+          ],
+        ),
+      ]);
+    } else {
+      if (r.online && r.pairLink.isNotEmpty) {
+        children.add(_PairCode(remote: r));
+      }
+      if (r.appAddress.isNotEmpty) {
         children.add(
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.link),
             title: SelectableText(r.appAddress),
-            subtitle: const Text('Type this as the server address in the app'),
+            subtitle: const Text(
+              'Or type this as the server address in the app',
+            ),
             trailing: TextButton.icon(
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: r.appAddress));
@@ -2134,9 +2279,7 @@ class _RemoteAccessSectionState extends State<RemoteAccessSection> {
           child: OutlinedButton.icon(
             onPressed: _edit,
             icon: const Icon(Icons.settings_remote_outlined),
-            label: Text(
-              r.enabled ? 'Change remote access' : 'Set up remote access',
-            ),
+            label: const Text('Change remote access'),
           ),
         ),
       );
@@ -2146,6 +2289,180 @@ class _RemoteAccessSectionState extends State<RemoteAccessSection> {
       children: children,
     );
   }
+}
+
+/// The QR code phones scan to add this site: it holds the relay and the
+/// site ID (which pins the server's certificate), nothing secret.
+class _PairCode extends StatelessWidget {
+  const _PairCode({required this.remote});
+
+  final RemoteAccess remote;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final code = Container(
+      // A quiet zone in white, so the code scans in dark mode too.
+      color: Colors.white,
+      padding: const EdgeInsets.all(12),
+      child: Semantics(
+        label: 'QR code to add this server in the app',
+        image: true,
+        child: CustomPaint(
+          key: const Key('remote-qr'),
+          size: const Size.square(176),
+          painter: QrPainter(
+            data: remote.pairLink,
+            version: QrVersions.auto,
+            eyeStyle: const QrEyeStyle(
+              eyeShape: QrEyeShape.square,
+              color: Colors.black,
+            ),
+            dataModuleStyle: const QrDataModuleStyle(
+              dataModuleShape: QrDataModuleShape.square,
+              color: Colors.black,
+            ),
+          ),
+        ),
+      ),
+    );
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('Add this site to a phone', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        const Text(
+          'In the Watchglass app, tap Scan the server\'s QR code on the sign-in '
+          'page (or Servers, Add a server) and point the phone at this code. Then '
+          'sign in with your own account.',
+        ),
+        const SizedBox(height: 8),
+        TextButton.icon(
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: remote.pairLink));
+            _snack(context, 'Link copied: paste it as the server address');
+          },
+          icon: const Icon(Icons.copy),
+          label: const Text('Copy link for a computer'),
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: LayoutBuilder(
+        builder: (context, box) => box.maxWidth < 480
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(child: code),
+                  const SizedBox(height: 12),
+                  words,
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  code,
+                  const SizedBox(width: 16),
+                  Expanded(child: words),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+/// Lets the server on a relay with a one-time code from its owner.
+class _EnrolCodeDialog extends StatefulWidget {
+  const _EnrolCodeDialog({required this.source, required this.current});
+
+  final AdminSource source;
+  final RemoteAccess current;
+
+  @override
+  State<_EnrolCodeDialog> createState() => _EnrolCodeDialogState();
+}
+
+class _EnrolCodeDialogState extends State<_EnrolCodeDialog> {
+  final _code = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final code = _code.text.trim();
+    if (code.isEmpty) {
+      setState(() => _error = 'Enter the code from the relay\'s owner');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final r = await widget.source.setRemote(
+        widget.current.address,
+        enrolCode: code,
+      );
+      if (mounted) Navigator.pop(context, r);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = _message(e);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Enrolment code'),
+    content: SizedBox(
+      width: 380,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'The relay\'s owner makes a code on its admin page. It works '
+            'once, for 24 hours.',
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('enrol-code'),
+            controller: _code,
+            autofocus: true,
+            textCapitalization: TextCapitalization.characters,
+            autocorrect: false,
+            onSubmitted: (_) => _saving ? null : _save(),
+            decoration: InputDecoration(
+              labelText: 'Code',
+              hintText: 'K7QD-M2XP',
+              errorText: _error,
+              errorMaxLines: 3,
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _save,
+        child: const Text('Join the relay'),
+      ),
+    ],
+  );
 }
 
 class _RemoteDialog extends StatefulWidget {
@@ -2159,8 +2476,13 @@ class _RemoteDialog extends StatefulWidget {
 }
 
 class _RemoteDialogState extends State<_RemoteDialog> {
-  late final _address = TextEditingController(text: widget.current.address);
+  late final _address = TextEditingController(
+    text: widget.current.address.isNotEmpty
+        ? widget.current.address
+        : widget.current.defaultRelay,
+  );
   final _key = TextEditingController();
+  final _code = TextEditingController();
   final _keyFocus = FocusNode();
   bool _saving = false, _keyMissing = false;
   String? _error;
@@ -2171,6 +2493,7 @@ class _RemoteDialogState extends State<_RemoteDialog> {
   void dispose() {
     _address.dispose();
     _key.dispose();
+    _code.dispose();
     _keyFocus.dispose();
     super.dispose();
   }
@@ -2193,7 +2516,8 @@ class _RemoteDialogState extends State<_RemoteDialog> {
       setState(() => _error = 'Enter the relay address');
       return;
     }
-    if (!off && _keyAgain && _key.text.trim().isEmpty) {
+    final code = off ? '' : _code.text.trim();
+    if (!off && _keyAgain && _key.text.trim().isEmpty && code.isEmpty) {
       setState(() => _keyMissing = true);
       _keyFocus.requestFocus();
       return;
@@ -2207,6 +2531,7 @@ class _RemoteDialogState extends State<_RemoteDialog> {
         address,
         joinKey: off ? '' : _key.text.trim(),
         clearJoinKey: off,
+        enrolCode: code,
       );
       if (mounted) Navigator.pop(context, r);
     } catch (e) {
@@ -2241,6 +2566,21 @@ class _RemoteDialogState extends State<_RemoteDialog> {
           ),
           const SizedBox(height: 12),
           TextField(
+            key: const ValueKey('relay-enrol-code'),
+            controller: _code,
+            textCapitalization: TextCapitalization.characters,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'Enrolment code',
+              hintText: 'K7QD-M2XP',
+              helperText:
+                  'A one-time code from the relay\'s admin page. Leave empty '
+                  'to ask its owner to approve this server.',
+              helperMaxLines: 3,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
             key: const ValueKey('relay-join-key'),
             controller: _key,
             focusNode: _keyFocus,
@@ -2254,7 +2594,7 @@ class _RemoteDialogState extends State<_RemoteDialog> {
                   ? _why
                   : widget.current.joinKeySet
                   ? 'Leave empty to keep the saved key'
-                  : 'From the relay\'s owner; empty if the relay is open',
+                  : 'Only for relays without an admin page',
               helperMaxLines: 2,
               errorText: _keyAgain && _keyMissing ? _why : null,
               errorMaxLines: 2,

@@ -15,6 +15,7 @@ export '../state/sessions.dart'
 import '../ui/brand.dart';
 import '../ui/theme.dart';
 import 'first_run.dart';
+import 'scan_qr.dart';
 
 /// Server address and login.
 class ConnectScreen extends StatefulWidget {
@@ -28,7 +29,12 @@ class ConnectScreen extends StatefulWidget {
     this.finder,
     this.title = 'Sign in',
     this.footer,
+    this.scanQr = scanServerQr,
   });
+
+  /// Scans a server's QR code; null for none. The camera scanner shows
+  /// only on phones.
+  final QrScanner? scanQr;
 
   /// The form's heading, such as "Add a server".
   final String title;
@@ -68,6 +74,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
   /// Servers that answered on this computer or the network; null while
   /// looking.
   List<FoundServer>? _found;
+
+  /// The server a QR code or pasted link named, while it is being added.
+  String? _adding;
 
   @override
   void initState() {
@@ -111,6 +120,34 @@ class _ConnectScreenState extends State<ConnectScreen> {
       }
     });
     if (s.setupNeeded && !_busy) _connect(setupOnly: true);
+  }
+
+  QrScanner? get _scanner =>
+      identical(widget.scanQr, scanServerQr) && !canScanQr
+      ? null
+      : widget.scanQr;
+
+  /// Scans a server's QR code and fills in its remote address.
+  Future<void> _scan() async {
+    final text = await _scanner!(context);
+    if (text == null || !mounted) return;
+    if (!_usePairLink(text)) {
+      setState(() => _error = 'That QR code is not a server\'s code.');
+    }
+  }
+
+  /// Puts a server's QR code link, scanned or pasted, in the Server box as
+  /// its remote address; false if the text is not one.
+  bool _usePairLink(String text) {
+    final link = PairLink.parse(text);
+    if (link == null) return false;
+    setState(() {
+      _address.text = link.address;
+      _address.selection = TextSelection.collapsed(offset: link.address.length);
+      _adding = link.name.isEmpty ? 'the server' : link.name;
+      _error = null;
+    });
+    return true;
   }
 
   @override
@@ -373,16 +410,34 @@ class _ConnectScreenState extends State<ConnectScreen> {
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 24),
+        if (_scanner != null) ...[
+          OutlinedButton.icon(
+            key: const Key('scan-qr'),
+            onPressed: _busy ? null : _scan,
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('Scan the server\'s QR code'),
+          ),
+          const SizedBox(height: 16),
+        ],
         TextField(
           key: const Key('address'),
           controller: _address,
-          decoration: const InputDecoration(
+          // A pasted QR code link becomes the remote address.
+          onChanged: (text) {
+            if (!_usePairLink(text) && _adding != null) {
+              setState(() => _adding = null);
+            }
+          },
+          decoration: InputDecoration(
             labelText: 'Server',
             hintText: '192.168.1.10 or vms.local',
-            helperText:
-                'Away from the site: the remote address from '
-                'Server settings, such as relay.example.com/3f0a…',
-            helperMaxLines: 2,
+            helperText: _adding != null
+                ? 'Adding $_adding through its relay. Sign in with your '
+                      'own account.'
+                : 'Away from the site: scan or paste the link from the '
+                      'server\'s Remote access page, or type its remote '
+                      'address, such as relay.example.com/3f0a…',
+            helperMaxLines: 3,
           ),
           keyboardType: TextInputType.url,
           autocorrect: false,
