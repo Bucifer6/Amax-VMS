@@ -93,6 +93,15 @@ jobs:
     with:
       tag: ${{ inputs.tag || github.ref_name }}
 
+  # The iPhone/iPad app, signed and sent to TestFlight once the Apple
+  # secrets are set (docs/ios-app.md); without them it is skipped.
+  testflight:
+    needs: build
+    uses: ./.github/workflows/ios-testflight.yml
+    secrets: inherit
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+
   # The client apps, attached to the same release once the server job has made it.
   client:
     needs: build
@@ -140,7 +149,8 @@ jobs:
           flutter-version: 3.50.2
           cache: true
       - run: flutter pub get
-      - run: flutter build ${{ matrix.target }} --release ${{ matrix.args }} --dart-define=AMAX_VERSION=${{ env.TAG }}
+      - run: flutter build ${{ matrix.target }} --release ${{ matrix.args }} --build-name="${TAG#v}" --dart-define=AMAX_VERSION=${{ env.TAG }}
+        shell: bash
       - name: Package
         shell: bash
         run: |

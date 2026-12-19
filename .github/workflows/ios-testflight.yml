@@ -1,0 +1,84 @@
+# Signs the iPhone/iPad app and sends it to TestFlight.
+#
+# Runs by hand (Actions > iOS TestFlight > Run workflow) and after every
+# release. It needs five repository secrets, made once as docs/ios-app.md
+# explains; until they are all set it only says what is missing and stops.
+name: iOS TestFlight
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    # Apple only takes apps built with Xcode 26 or later (since April 2026).
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: client
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+      IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+    steps:
+      - name: Check the Apple secrets
+        id: secrets
+        shell: bash
+        run: |
+          missing=""
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 IOS_DIST_P12_BASE64 IOS_DIST_P12_PASSWORD; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::TestFlight upload skipped. Missing repository secrets:$missing (see docs/ios-app.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+          cache: true
+      - if: steps.secrets.outputs.ready == 'true'
+        name: Prepare the Xcode project
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d ' \n' < ../VERSION)
+          # TestFlight needs a bigger build number for every upload, reruns
+          # and hand runs too: minutes since 1 January 2026.
+          build=$(( ($(date -u +%s) - 1767225600) / 60 ))
+          echo "Watchglass $version ($build)"
+          flutter pub get
+          flutter build ios --release --config-only \
+            --build-name="$version" --build-number="$build" \
+            --dart-define=AMAX_VERSION="v$version"
+      - if: steps.secrets.outputs.ready == 'true'
+        name: Sign and upload to TestFlight
+        shell: bash
+        working-directory: client/ios
+        run: |
+          set -euo pipefail
+          export IOS_DIST_P12_PATH="$RUNNER_TEMP/dist.p12"
+          echo "$IOS_DIST_P12_BASE64" | base64 --decode > "$IOS_DIST_P12_PATH"
+          fastlane beta
+      - if: always() && steps.secrets.outputs.ready == 'true'
+        name: Remove the certificate copy
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/dist.p12"

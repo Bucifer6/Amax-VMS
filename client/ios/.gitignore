@@ -32,3 +32,8 @@ Runner/GeneratedPluginRegistrant.*
 !default.mode2v3
 !default.pbxuser
 !default.perspectivev3
+
+# fastlane output
+fastlane/report.xml
+fastlane/README.md
+fastlane/test_output/
