@@ -160,7 +160,10 @@ func TestAdminPageOffWithoutKey(t *testing.T) {
 		}
 	}
 	rel.AdminKey = "an admin key here"
-	res, _ := ts.Client().Get(ts.URL + "/admin")
+	res, err := ts.Client().Get(ts.URL + "/admin")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 || !strings.Contains(res.Header.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Errorf("page: %d %v", res.StatusCode, res.Header)
